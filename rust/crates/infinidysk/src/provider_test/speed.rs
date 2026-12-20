@@ -1,4 +1,4 @@
-//! Speed tests on the fork's dedicated sample pool.
+//! Speed tests on the provider's production workers (#1038 stage 2).
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt as _, StreamExt as _};
+use infinidysk_core::gate::GateGuard;
 use infinidysk_nntp::{
-    Bandwidth, Connections, DiagnosticReply, Downloads, Endpoint, Error as NntpError, Pool,
-    PoolConfig, PoolConnectErrorKind, ReplyMeter,
+    DiagnosticReply, Error as NntpError, Pool, PoolConnectErrorKind, ReplyMeter,
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -20,8 +20,7 @@ use super::policy::{self, Admission, Reserve};
 use super::window::{MEASURED, Reply as WindowReply, STALL, Tick, WARMUP, Window};
 use super::workload::{Cursor, Draw, Workload};
 use super::{
-    Abort, Job, LimitEvidence, LimitKind, Phase, Problem, Reason, RunState, Sample, Speed, Warning,
-    lock,
+    Job, LimitEvidence, LimitKind, Phase, Problem, Reason, RunState, Sample, Speed, Warning, lock,
 };
 use crate::admin::Admin;
 use crate::config;
@@ -29,6 +28,8 @@ use crate::metrics::unix_ms;
 
 const SECOND: Duration = Duration::from_secs(1);
 const HARD_LIMIT: Duration = Duration::from_secs(90);
+/// Backstop margin around the pool's handover bound for the cleanup drains.
+const DRAIN_MARGIN: Duration = Duration::from_secs(1);
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 const MB: f64 = 1_000_000.0;
 
@@ -54,6 +55,9 @@ pub(super) async fn run(
         Ok(verified) => commit(&admin, &job, revision, verified, &cancel).await,
         Err(problem) => Err(problem),
     };
+    // The benchmark gate is released by now; due queue work starts without waiting out
+    // the dispatcher's poll.
+    admin.queue.wake_dispatcher();
 
     let state = match &outcome {
         Ok(()) => RunState::Done,
@@ -87,7 +91,15 @@ async fn execute(
     reserve: Reserve,
     cancel: &CancellationToken,
 ) -> Result<LeasedVerified, Problem> {
-    let _gate = admin.benchmark.enter();
+    // Due queue work and active imports get their turn before the test holds the gate.
+    let gate = acquire_gate(admin, cancel).await?;
+    // New VFS reads preempt the test immediately; an open read refuses the start.
+    let Some(mut vfs_watch) = admin.vfs.sessions().watch_while_idle() else {
+        return Err(Problem::new(
+            Reason::Busy,
+            "playback is active; try again when nothing is playing",
+        ));
+    };
     let corpus = tokio::select! {
         biased;
         () = cancel.cancelled() => return Err(stop_problem(admin, cancel, None)),
@@ -127,15 +139,28 @@ async fn execute(
     lock(job).budget_bytes = Some(ledger.budget());
     edit(job, |run| run.stage = Some(Phase::Waiting));
     let key = provider.id.to_string();
-    let lease = tokio::select! {
+    if ignore_download_limit {
+        return Err(Problem::new(
+            Reason::Budget,
+            "ignoring the download limit is not supported when measuring on production workers",
+        ));
+    }
+    let diagnostic = tokio::select! {
         biased;
         () = cancel.cancelled() => return Err(stop_problem(admin, cancel, None)),
-        lease = admin.client.exclusive(&key, super::DRAIN) => {
-            lease.ok_or_else(|| Problem::new(Reason::Busy, "the providers are busy; try again when nothing is playing or importing"))?
+        diagnostic = admin.client.diagnose(&key, super::DRAIN) => {
+            diagnostic.map_err(|busy| Problem::new(Reason::Busy, busy_reason(busy)))?
         }
     };
-    let endpoint = crate::app::endpoint(&provider)
-        .map_err(|e| Problem::new(Reason::Connect, e.to_string()))?;
+    // A VFS read that starts now preempts at once: cancelling the token cuts the test's
+    // sockets within the handover bound, and measure stops with Reason::Playback. A read
+    // that started since the watch was taken fires the changed() immediately.
+    let token = diagnostic.token().clone();
+    let watcher = tokio::spawn(async move {
+        if vfs_watch.changed().await.is_ok() {
+            token.cancel();
+        }
+    });
     let result = measure(
         job,
         &provider,
@@ -147,22 +172,56 @@ async fn execute(
         &cursor,
         min_body,
         seed,
-        endpoint,
-        Some(Arc::clone(&admin.live.bandwidth)),
-        Some(Arc::clone(&admin.live.connections)),
+        diagnostic.pool(),
         &admin.cancel,
         cancel,
-        lease.token(),
+        diagnostic.token(),
         WARMUP,
         MEASURED,
         HARD_LIMIT,
     )
     .await;
-    if cancel.is_cancelled() || lease.token().is_cancelled() {
-        return Err(stop_problem(admin, cancel, Some(&lease)));
+    watcher.abort();
+    if cancel.is_cancelled() || diagnostic.token().is_cancelled() {
+        return Err(stop_problem(admin, cancel, Some(&diagnostic)));
     }
     let verified = result?;
-    Ok(LeasedVerified { verified, lease })
+    Ok(LeasedVerified {
+        verified,
+        diagnostic,
+        gate,
+    })
+}
+
+/// Due queue work and active imports get their turn before the test holds the benchmark
+/// gate; the hold then lasts through commit. Bounded, so a busy queue answers Busy
+/// instead of starving behind the test.
+async fn acquire_gate(
+    admin: &Arc<Admin>,
+    cancel: &CancellationToken,
+) -> Result<GateGuard, Problem> {
+    const ACQUIRE: Duration = Duration::from_secs(10);
+    const FIRST_PAUSE: Duration = Duration::from_millis(100);
+    const MAX_PAUSE: Duration = Duration::from_secs(1);
+    let deadline = Instant::now() + ACQUIRE;
+    let mut pause = FIRST_PAUSE;
+    loop {
+        if !admin.queue.diagnostic_wait().await {
+            return Ok(admin.benchmark.enter());
+        }
+        if Instant::now() >= deadline {
+            return Err(Problem::new(
+                Reason::Busy,
+                "due queue work has priority; try again when it has run",
+            ));
+        }
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(stop_problem(admin, cancel, None)),
+            () = tokio::time::sleep(pause) => {}
+        }
+        pause = (pause * 2).min(MAX_PAUSE);
+    }
 }
 
 #[derive(Debug)]
@@ -173,7 +232,10 @@ struct Verified {
 
 struct LeasedVerified {
     verified: Verified,
-    lease: infinidysk_nntp::Lease,
+    diagnostic: infinidysk_nntp::Diagnostic,
+    /// The benchmark gate, held through commit so queue claims stay parked until the
+    /// result is stored; drops exactly once.
+    gate: GateGuard,
 }
 
 async fn commit(
@@ -191,12 +253,13 @@ async fn commit(
             "the provider settings or quota usage changed",
         ));
     }
-    if cancel.is_cancelled() || verified.lease.token().is_cancelled() {
-        return Err(stop_problem(admin, cancel, Some(&verified.lease)));
+    if cancel.is_cancelled() || verified.diagnostic.token().is_cancelled() {
+        return Err(stop_problem(admin, cancel, Some(&verified.diagnostic)));
     }
     let LeasedVerified {
         verified: Verified { speed, store },
-        lease,
+        diagnostic,
+        gate,
     } = verified;
     let id = speed_provider(job);
     let stored = if store {
@@ -220,7 +283,8 @@ async fn commit(
     drop(job);
     drop(commit);
     drop(settings);
-    drop(lease);
+    drop(diagnostic);
+    drop(gate);
     Ok(())
 }
 
@@ -231,13 +295,25 @@ fn speed_provider(job: &Arc<Mutex<Job>>) -> Uuid {
 fn stop_problem(
     admin: &Admin,
     cancel: &CancellationToken,
-    lease: Option<&infinidysk_nntp::Lease>,
+    diagnostic: Option<&infinidysk_nntp::Diagnostic>,
 ) -> Problem {
     stop_reason(
         &admin.cancel,
         cancel,
-        lease.map(infinidysk_nntp::Lease::token),
+        diagnostic.map(infinidysk_nntp::Diagnostic::token),
     )
+}
+
+fn busy_reason(busy: infinidysk_nntp::Busy) -> String {
+    use infinidysk_nntp::Busy;
+    match busy {
+        Busy::Active => "another provider test is already running".to_owned(),
+        Busy::Playback => "playback started; try again when nothing is playing".to_owned(),
+        Busy::Deadline => {
+            "the providers are busy; try again when nothing is playing or importing".to_owned()
+        }
+        Busy::Unknown => "the provider is not configured".to_owned(),
+    }
 }
 
 fn stop_reason(
@@ -271,9 +347,7 @@ async fn measure(
     cursor: &Cursor,
     min_body: u64,
     seed: u64,
-    mut endpoint: Endpoint,
-    bandwidth: Option<Arc<Bandwidth>>,
-    connections: Option<Arc<Connections>>,
+    pool: &Pool,
     shutdown: &CancellationToken,
     cancel: &CancellationToken,
     playback: &CancellationToken,
@@ -296,27 +370,9 @@ async fn measure(
             "the test NZB has no articles",
         ));
     }
-    endpoint = endpoint.with_usage(Arc::clone(ledger.meter()));
-    if !ignore_download_limit && let Some(bandwidth) = bandwidth {
-        endpoint = endpoint.with_bandwidth(bandwidth);
-    }
-    let pool = Pool::new(
-        endpoint,
-        PoolConfig {
-            max_connections: wanted,
-            pipeline_depth: saved_depth,
-            idle_timeout: warmup + measured + SECOND,
-            min_connections: wanted,
-        },
-        Downloads::new(wanted.saturating_mul(saved_depth)),
-    )
-    .map_err(|e| Problem::new(Reason::Connect, e.to_string()))?
-    .with_weight_large(infinidysk_core::experiment("weight-large"));
-    let pool = match connections {
-        Some(connections) => pool.with_connections(connections),
-        None => pool,
-    };
-    let mut abort = Abort::new(&pool);
+    // Connections already open when the test starts cost it no setup bytes; only the
+    // cohort the prewarm adds is charged, conservatively at the per-attempt maximum.
+    let before = pool.diagnostic_connection_ids().len();
     let hard = tokio::time::Instant::now() + hard_limit;
     edit(job, |run| {
         run.stage = Some(Phase::Opening);
@@ -324,10 +380,7 @@ async fn measure(
         run.reserved_connections = Some(reserved);
     });
     let mut setup = ledger
-        .admit_now(Command::Setup(configured.saturating_add(1)))
-        .map_err(|reason| budget_problem(reason, ledger))?;
-    let mut quit = ledger
-        .admit_now(Command::Quit(configured))
+        .admit_now(Command::Setup(wanted.saturating_add(1)))
         .map_err(|reason| budget_problem(reason, ledger))?;
     let mut limit_kind = LimitKind::None;
     let mut opened = 0;
@@ -346,7 +399,7 @@ async fn measure(
             run.connections = opened;
             run.peak_open_connections = Some(opened);
             run.tested_connections = Some(opened);
-            run.received_bytes = ledger.meter().used();
+            run.received_bytes = ledger.spend().received;
             run.limit_evidence = Some(evidence);
         });
         if report.fatal_error.as_ref().is_some_and(|error| {
@@ -358,29 +411,33 @@ async fn measure(
                 super::capacity_reason(&report, report.last_error.as_ref()),
             ));
         }
-        let setup_bytes = ledger.meter().used();
-        let arrived = setup.arrived(setup_bytes);
-        let finished = setup.finish(Outcome::Complete { bytes: setup_bytes });
-        if arrived.is_err() || finished.is_err() {
+        // Only connections the prewarm added cost this test setup bytes; charge the
+        // conservative per-attempt maximum, so the budget never appears larger than spent.
+        let newly = opened.saturating_sub(before);
+        setup.shrink(Command::Setup(newly.saturating_add(1)));
+        let setup_bytes = Command::Setup(newly.saturating_add(1)).reservation();
+        let finished = setup.finish(Outcome::Complete {
+            bytes: setup_bytes,
+        });
+        if finished.is_err() {
             return Err(Problem::new(
                 Reason::InvalidReply,
                 "the provider sent more setup data than reserved",
             ));
         }
-        quit.shrink(Command::Quit(opened));
         let depth = if opened == 1 { 1 } else { saved_depth };
         check_pipeline_budget(opened, depth, ledger, min_body)?;
-        preflight(&pool, ledger, cursor, shutdown, cancel, playback, hard).await?;
+        preflight(pool, ledger, cursor, shutdown, cancel, playback, hard).await?;
         let mut progress = |phase, sample| {
             edit(job, |run| {
                 run.stage = Some(phase);
                 run.sample = Some(sample);
-                run.received_bytes = ledger.meter().used();
+                run.received_bytes = ledger.spend().received;
             });
         };
         measure_window(
-            &pool,
-            opened,
+            pool,
+            opened.min(wanted),
             depth,
             ledger,
             cursor,
@@ -395,20 +452,22 @@ async fn measure(
         .await
     }
     .await;
-    let before_close = ledger.meter().used();
-    let shutdown_report =
-        tokio::time::timeout_at(hard, pool.shutdown(super::SAMPLE_SHUTDOWN)).await;
-    let clean = shutdown_report.as_ref().is_ok_and(|report| report.clean);
-    if shutdown_report.is_ok() {
-        abort.disarm();
-    }
-    let quit_bytes = ledger.meter().used().saturating_sub(before_close);
-    let arrived = quit.arrived(quit_bytes);
-    let finished = quit.finish(if clean {
-        Outcome::Complete { bytes: quit_bytes }
+    // The lent pool stays open: cleanup means every diagnostic reply reconciled, bounded
+    // by the hard deadline. Playback may keep the shared pool busy, so the ledger, not
+    // the pool, is the cleanup signal. Once playback cancelled, the pool cuts preempted
+    // replies within its handover bound, and this drain tightens to that bound.
+    let drain_hard = if playback.is_cancelled() {
+        hard.min(tokio::time::Instant::now() + infinidysk_nntp::HANDOVER_DRAIN + DRAIN_MARGIN)
     } else {
-        Outcome::Closed
-    });
+        hard
+    };
+    let drained = tokio::time::timeout_at(drain_hard, async {
+        while ledger.spend().open != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let clean = drained.is_ok();
     let spend = ledger.spend();
     edit(job, |run| {
         run.received_bytes = spend.received;
@@ -423,7 +482,7 @@ async fn measure(
     if cancel.is_cancelled() || playback.is_cancelled() {
         return Err(stop_reason(shutdown, cancel, Some(playback)));
     }
-    if !clean || arrived.is_err() || finished.is_err() {
+    if !clean {
         edit(job, |run| run.warnings.push(Warning::CleanupUnverified));
         return Err(Problem::new(
             Reason::ConnectionLost,
@@ -628,7 +687,7 @@ async fn preflight(
             .admit_now(Command::Stat(article))
             .map_err(|reason| budget_problem(reason, ledger))?;
         let request = pool
-            .stat_diagnostic(&article.id)
+            .stat_diagnostic(&article.id, playback.clone())
             .map_err(|error| Problem::new(Reason::Internal, error.to_string()))?;
         let reply = tokio::select! {
             biased;
@@ -692,6 +751,7 @@ struct Flight<'a> {
     pool: &'a Pool,
     ledger: &'a Arc<Ledger>,
     cursor: &'a Cursor,
+    preempt: &'a CancellationToken,
     pending: FuturesUnordered<Pending<'a>>,
     active: HashMap<u64, Active>,
     workers: HashMap<u32, usize>,
@@ -708,10 +768,10 @@ struct Flight<'a> {
 impl<'a> Flight<'a> {
     fn new(
         pool: &'a Pool,
-        opened: usize,
-        depth: usize,
+        limit: usize,
         ledger: &'a Arc<Ledger>,
         cursor: &'a Cursor,
+        preempt: &'a CancellationToken,
         warmup: Duration,
         measured: Duration,
     ) -> Self {
@@ -725,12 +785,13 @@ impl<'a> Flight<'a> {
             pool,
             ledger,
             cursor,
+            preempt,
             pending: FuturesUnordered::new(),
             active: HashMap::new(),
             workers,
             order,
             next: 1,
-            limit: opened.saturating_mul(depth),
+            limit,
             warmup,
             measured,
             measuring: false,
@@ -783,7 +844,10 @@ impl<'a> Flight<'a> {
                     return Err(budget_problem(reason, self.ledger));
                 }
             };
-            let request = match self.pool.body_diagnostic(&draw.article.id) {
+            let request = match self
+                .pool
+                .body_diagnostic(&draw.article.id, self.preempt.clone())
+            {
                 Ok(request) => request,
                 Err(error) => {
                     let _ = ticket.finish(Outcome::Unsent);
@@ -904,9 +968,17 @@ async fn measure_window(
     hard: tokio::time::Instant,
     progress: &mut (dyn FnMut(Phase, Sample) + Send),
 ) -> Result<Measurement, Problem> {
-    let mut flight = Flight::new(pool, opened, depth, ledger, cursor, warmup, measured);
+    let mut flight = Flight::new(
+        pool,
+        opened.saturating_mul(depth),
+        ledger,
+        cursor,
+        playback,
+        warmup,
+        measured,
+    );
     let first = Instant::now();
-    let base = ledger.meter().used();
+    let base = ledger.spend().received;
     let warm = tokio::time::Instant::from_std(first + warmup);
     let tick_every = measured.min(SECOND).max(Duration::from_millis(1));
     let mut ticks = tokio::time::interval(tick_every);
@@ -948,8 +1020,12 @@ async fn measure_window(
                     halt = Some(problem);
                     continue;
                 }
+                if let Err(problem) = flight.reconcile() {
+                    halt = Some(problem);
+                    continue;
+                }
                 let now = Instant::now();
-                let wire = ledger.meter().used();
+                let wire = ledger.spend().received;
                 pool.watch_diagnostic_silence(STALL);
                 window = Some((Window::start_with(now, wire, opened, measured), now, wire));
                 ticks = tokio::time::interval_at(
@@ -961,7 +1037,11 @@ async fn measure_window(
             }
             _ = ticks.tick(), if window.is_some() => {
                 let Some((w, at, wire)) = &mut window else { continue };
-                let (now, used) = (Instant::now(), ledger.meter().used());
+                if let Err(problem) = flight.reconcile() {
+                    halt = Some(problem);
+                    continue;
+                }
+                let (now, used) = (Instant::now(), ledger.spend().received);
                 if w.tick(now, used) == Tick::Done {
                     end = Some((now, used));
                     break;
@@ -978,13 +1058,14 @@ async fn measure_window(
             Some((sequence, reply)) = flight.pending.next() => {
                 let result = flight.complete(sequence, reply, window.as_mut().map(|(w, _, _)| w))
                     .and_then(|()| flight.drain_ready(window.as_mut().map(|(w, _, _)| w)))
-                    .and_then(|()| flight.fill());
+                    .and_then(|()| flight.fill())
+                    .and_then(|()| flight.reconcile());
                 if let Err(problem) = result {
                     halt = Some(problem);
                 }
                 if shown.elapsed() >= PROGRESS_EVERY {
                     let now = Instant::now();
-                    let used = ledger.meter().used();
+                    let used = ledger.spend().received;
                     let start = window.as_ref().map(|(_, at, wire)| (*at, *wire));
                     progress(phase, sample(&flight, depth, first, base, now, used, start));
                     shown = now;
@@ -1007,7 +1088,10 @@ async fn measure_window(
         w.hear(silence);
     }
     let start = window.as_ref().map(|(_, at, wire)| (*at, *wire));
-    let (now, used) = end.unwrap_or_else(|| (Instant::now(), ledger.meter().used()));
+    if end.is_none() {
+        let _ = flight.reconcile();
+    }
+    let (now, used) = end.unwrap_or_else(|| (Instant::now(), ledger.spend().received));
     let mut frozen = sample(&flight, depth, first, base, now, used, start);
     if end.is_none() {
         frozen.mb_per_s = None;
@@ -1016,10 +1100,17 @@ async fn measure_window(
         }
     }
     progress(Phase::CleaningUp, frozen);
+    // Preempted diagnostics are cut by the pool within its handover bound; this drain
+    // is the backstop, so it tightens to that bound once playback cancelled.
+    let drain_hard = if playback.is_cancelled() {
+        hard.min(tokio::time::Instant::now() + infinidysk_nntp::HANDOVER_DRAIN + DRAIN_MARGIN)
+    } else {
+        hard
+    };
     while !flight.active.is_empty() {
         tokio::select! {
             biased;
-            () = tokio::time::sleep_until(hard) => {
+            () = tokio::time::sleep_until(drain_hard) => {
                 halt.get_or_insert_with(|| stop_reason(shutdown, cancel, Some(playback)));
                 break;
             }

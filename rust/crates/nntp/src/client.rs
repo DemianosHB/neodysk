@@ -111,6 +111,53 @@ impl Drop for Lease {
     }
 }
 
+/// Why a [`Client::diagnose`] could not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Busy {
+    /// Another lease or diagnostic holds the providers.
+    Active,
+    /// Playback started while the diagnostic waited for the pool to quiet down.
+    Playback,
+    /// The drain deadline passed with requests still running.
+    Deadline,
+    /// No provider with this key is configured.
+    Unknown,
+}
+
+/// Production-worker use of one provider for a diagnostic: background requests wait at
+/// admission until it drops, and playback cancels [`token`](Self::token). Unlike
+/// [`Lease`], the production sockets stay open and the pool is lent to the caller, so
+/// the diagnostic measures the same workers, shared limiter and recovery behavior as
+/// playback.
+pub struct Diagnostic {
+    _gate: OwnedRwLockWriteGuard<()>,
+    token: CancellationToken,
+    preempt: Arc<Mutex<Option<CancellationToken>>>,
+    snapshot: Arc<[Entry]>,
+    index: usize,
+}
+
+impl Diagnostic {
+    /// Cancelled when playback needs the providers.
+    #[must_use]
+    pub const fn token(&self) -> &CancellationToken {
+        &self.token
+    }
+
+    /// The provider's production pool, borrowed from the guard's request snapshot; a
+    /// settings swap never cuts off transfers in flight.
+    #[must_use]
+    pub fn pool(&self) -> &Pool {
+        &self.snapshot[self.index].provider.pool
+    }
+}
+
+impl Drop for Diagnostic {
+    fn drop(&mut self) {
+        *self.preempt.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
 struct Known {
     key: String,
     name: String,
@@ -1161,6 +1208,72 @@ impl Client {
         Some(lease)
     }
 
+    /// Lends one provider's production pool to a diagnostic, waiting up to `drain` for
+    /// admitted requests and the pool's own transfers to finish. Unlike [`Lease`], the
+    /// production sockets stay open and the pool is lent to the caller, so the
+    /// diagnostic measures the same workers, shared limiter and recovery behavior as
+    /// playback. Background requests wait at the gate until the returned [`Diagnostic`]
+    /// drops; playback cancels its [`token`](Diagnostic::token) instead of waiting.
+    pub async fn diagnose(&self, close: &str, drain: Duration) -> Result<Diagnostic, Busy> {
+        if self
+            .preempt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+        {
+            return Err(Busy::Active);
+        }
+        let gate = Arc::clone(&self.gate).write_owned().await;
+        let token = CancellationToken::new();
+        *self.preempt.lock().unwrap_or_else(PoisonError::into_inner) = Some(token.clone());
+        match self.diagnose_inner(close, drain, &token).await {
+            Ok((snapshot, index)) => Ok(Diagnostic {
+                _gate: gate,
+                token,
+                preempt: Arc::clone(&self.preempt),
+                snapshot,
+                index,
+            }),
+            Err(busy) => {
+                *self.preempt.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                Err(busy)
+            }
+        }
+    }
+
+    async fn diagnose_inner(
+        &self,
+        close: &str,
+        drain: Duration,
+        token: &CancellationToken,
+    ) -> Result<(Arc<[Entry]>, usize), Busy> {
+        let locate = |snapshot: &Arc<[Entry]>| {
+            snapshot
+                .iter()
+                .position(|entry| entry.provider.key == close)
+                .ok_or(Busy::Unknown)
+        };
+        let deadline = Instant::now() + drain;
+        let snapshot = self.snapshot();
+        let index = locate(&snapshot)?;
+        while self.admitted.load(Ordering::SeqCst) > 0 || snapshot[index].provider.pool.busy() > 0 {
+            if token.is_cancelled() {
+                return Err(Busy::Playback);
+            }
+            if Instant::now() >= deadline {
+                return Err(Busy::Deadline);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // A settings swap may have replaced the pool while waiting; lend the current one.
+        let snapshot = self.snapshot();
+        let index = locate(&snapshot)?;
+        if token.is_cancelled() {
+            return Err(Busy::Playback);
+        }
+        Ok((snapshot, index))
+    }
+
     fn cancel_lease(&self) {
         if let Some(token) = &*self.preempt.lock().unwrap_or_else(PoisonError::into_inner) {
             token.cancel();
@@ -1816,6 +1929,251 @@ mod tests {
         provider.pool = Pool::new(endpoint, config, Arc::clone(downloads)).unwrap();
         provider.priority = priority;
         provider
+    }
+
+    #[tokio::test]
+    async fn diagnose_lends_the_production_pool_and_playback_cancels_the_token() {
+        let corpus = Corpus::generate(1025, 2, 64 * 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Arc::new(Client::new([provider(&server, &downloads)]));
+        let key = server.addr().port().to_string();
+
+        let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
+        // The lent pool is the production pool: a diagnostic request runs on it.
+        let id = corpus.articles[0].message_id.clone();
+        let reply = diagnostic
+            .pool()
+            .body_diagnostic(&id, diagnostic.token().clone())
+            .unwrap()
+            .await;
+        assert!(reply.result.unwrap().is_some());
+        assert!(reply.wire_bytes > 0);
+        assert!(!diagnostic.token().is_cancelled());
+
+        // Playback cancels the token instead of waiting for the gate.
+        let playback = tokio::spawn({
+            let (client, id) = (Arc::clone(&client), id.clone());
+            async move { client.body(&id, Workload::Stream, None).await }
+        });
+        playback.await.unwrap().unwrap();
+        assert!(diagnostic.token().is_cancelled());
+
+        // Dropping the guard frees the slot: a new diagnostic can start.
+        drop(diagnostic);
+        assert!(client.diagnose(&key, Duration::from_secs(5)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn prewarm_preempts_a_diagnostic() {
+        let corpus = Corpus::generate(1025, 1, 64 * 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Arc::new(Client::new([provider(&server, &downloads)]));
+        let key = server.addr().port().to_string();
+
+        let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
+        assert!(!diagnostic.token().is_cancelled());
+
+        // Prewarm preempts without waiting for the gate, like playback does.
+        client.prewarm(1).await;
+        assert!(diagnostic.token().is_cancelled());
+        drop(diagnostic);
+    }
+
+    #[tokio::test]
+    async fn sustained_capped_playback_preempts_repeatedly_and_restores_permits() {
+        // Every connection is paced at 1 MB/s, so playback is sustained rather than
+        // instant, and each round's cut is observable against that trickle.
+        let corpus = Corpus::generate(1025, 4, 256 * 1024);
+        let server = LoopbackServer::start_impaired(
+            corpus.articles.clone(),
+            Impairment {
+                bandwidth: Some(1_000_000),
+                ..Impairment::default()
+            },
+        )
+        .await
+        .unwrap();
+        let downloads = Downloads::new(4);
+        let port = server.addr().port();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            port,
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let config = PoolConfig {
+            max_connections: 2,
+            pipeline_depth: 1,
+            idle_timeout: Duration::from_secs(1),
+            min_connections: 0,
+        };
+        let client = Arc::new(Client::new([Provider {
+            pool: Pool::new(endpoint, config, Arc::clone(&downloads)).unwrap(),
+            key: port.to_string(),
+            name: port.to_string(),
+            priority: 0,
+            backbone: None,
+        }]));
+        let key = port.to_string();
+        let total = downloads.total_permits();
+
+        for round in 0..2 {
+            let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
+            // A held diagnostic body occupies one connection of the lent pool.
+            let article = &corpus.articles[round];
+            let (arrived, release) = server.hold_trailer(&article.message_id);
+            let held = diagnostic
+                .pool()
+                .body_diagnostic(&article.message_id, diagnostic.token().clone())
+                .unwrap();
+            let mut held = Box::pin(held);
+            tokio::select! {
+                _ = arrived => {}
+                reply = &mut held => panic!("round {round}: the held reply finished early: {reply:?}"),
+            }
+
+            // Sustained playback on the second connection; its first admit preempts.
+            let playback = tokio::spawn({
+                let client = Arc::clone(&client);
+                let ids: Vec<String> = corpus
+                    .articles
+                    .iter()
+                    .map(|a| a.message_id.clone())
+                    .collect();
+                async move {
+                    let mut served = 0usize;
+                    for id in ids.iter().cycle() {
+                        if client.body(id, Workload::Stream, None).await.is_err() {
+                            break;
+                        }
+                        served += 1;
+                        if served >= 2 {
+                            break;
+                        }
+                    }
+                    served
+                }
+            });
+            let start = Instant::now();
+            let reply = held.await;
+            let elapsed = start.elapsed();
+            assert!(
+                reply.result.is_err(),
+                "round {round}: the preempted reply ends: {reply:?}"
+            );
+            assert!(
+                elapsed < crate::HANDOVER_DRAIN + Duration::from_secs(2),
+                "round {round}: the cut took {elapsed:?}"
+            );
+            let served = playback.await.unwrap();
+            assert!(
+                served > 0,
+                "round {round}: capped playback made progress during the test"
+            );
+            // Let the server's held write hit the cut socket so its task ends.
+            drop(release);
+            drop(diagnostic);
+
+            // Permits and connection slots come back after every cancellation.
+            assert_eq!(
+                downloads.available_permits(),
+                total,
+                "round {round}: download permits restored"
+            );
+            for _ in 0..100 {
+                if server.open_connections() == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(
+                server.open_connections(),
+                0,
+                "round {round}: no connection slot leaks"
+            );
+        }
+
+        // The gate is free and the pool still serves after repeated cancellation.
+        let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
+        let reply = diagnostic
+            .pool()
+            .body_diagnostic(&corpus.articles[3].message_id, diagnostic.token().clone())
+            .unwrap()
+            .await;
+        assert!(reply.result.is_ok(), "{reply:?}");
+        drop(diagnostic);
+    }
+
+    #[tokio::test]
+    async fn diagnose_refuses_an_unknown_provider() {
+        let corpus = Corpus::generate(1025, 1, 64 * 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Client::new([provider(&server, &downloads)]);
+        assert!(matches!(
+            client.diagnose("missing", Duration::from_secs(1)).await,
+            Err(Busy::Unknown)
+        ));
+    }
+
+    #[tokio::test]
+    async fn diagnose_refuses_a_second_diagnostic_while_one_holds() {
+        let corpus = Corpus::generate(1025, 1, 64 * 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Client::new([provider(&server, &downloads)]);
+        let key = server.addr().port().to_string();
+
+        let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
+        assert!(matches!(
+            client.diagnose(&key, Duration::from_secs(1)).await,
+            Err(Busy::Active)
+        ));
+        drop(diagnostic);
+        assert!(client.diagnose(&key, Duration::from_secs(5)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn diagnose_playback_during_the_wait_wins() {
+        let corpus = Corpus::generate(1025, 2, 64 * 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let (arrived, release) = server.drop_midway(&corpus.articles[0].message_id);
+        let downloads = Downloads::new(4);
+        let client = Arc::new(Client::new([provider(&server, &downloads)]));
+        let key = server.addr().port().to_string();
+
+        // A background request in flight keeps the pool busy, so diagnose waits.
+        let background = tokio::spawn({
+            let (client, id) = (Arc::clone(&client), corpus.articles[0].message_id.clone());
+            async move { client.body(&id, Workload::Health, None).await }
+        });
+        arrived.await.unwrap();
+        let waiting = tokio::spawn({
+            let client = Arc::clone(&client);
+            async move { client.diagnose(&key, Duration::from_secs(5)).await }
+        });
+        // Give the wait a moment to start, then let playback in: it cancels the token.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let id = corpus.articles[1].message_id.clone();
+        client.body(&id, Workload::Stream, None).await.unwrap();
+        assert!(matches!(waiting.await.unwrap(), Err(Busy::Playback)));
+
+        release.send(()).unwrap();
+        let _ = background.await;
     }
 
     #[tokio::test]

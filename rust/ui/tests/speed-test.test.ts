@@ -71,11 +71,9 @@ test("a start that answers after the dialog closed stops the job it created", ()
   assert.deepEqual(s.afterStart(false, "a", 5), { follow: { kind: "job", id: "a", since: 5 } });
 });
 
-test("ignoring the download limit drops the capped estimate", () => {
-  assert.equal(s.shownEstimate(preview, false), 1_300_000_000);
-  assert.equal(s.shownEstimate(preview, true), null);
-  assert.equal(s.shownEstimate({ ...preview, limit_mb_per_s: null }, true), 1_300_000_000);
-  assert.equal(s.shownEstimate({ ...preview, estimate_bytes: null }, false), null);
+test("the estimate comes from the preview", () => {
+  assert.equal(s.shownEstimate(preview), 1_300_000_000);
+  assert.equal(s.shownEstimate({ ...preview, estimate_bytes: null }), null);
 });
 
 const sample = {
@@ -147,8 +145,7 @@ test("a start submits the typed budget, held to the remaining quota shown", () =
 });
 
 test("suggested budget leaves room above the in-flight reserve, estimate or limit", () => {
-  assert.equal(s.suggestedBudgetMb(preview, false), 2000);
-  assert.equal(s.suggestedBudgetMb(preview, true), 2000);
+  assert.equal(s.suggestedBudgetMb(preview), 2000);
   const wide: s.Preview = {
     ...preview,
     tested_connections: 149,
@@ -157,7 +154,7 @@ test("suggested budget leaves room above the in-flight reserve, estimate or limi
     estimate_bytes: null,
     limit_mb_per_s: null,
   };
-  assert.equal(s.suggestedBudgetMb(wide, false), 5000);
+  assert.equal(s.suggestedBudgetMb(wide), 5000);
   const capped: s.Preview = {
     ...preview,
     tested_connections: 8,
@@ -166,13 +163,12 @@ test("suggested budget leaves room above the in-flight reserve, estimate or limi
     estimate_bytes: null,
     limit_mb_per_s: 10,
   };
-  assert.equal(s.suggestedBudgetMb(capped, false), 200);
-  assert.equal(s.suggestedBudgetMb(capped, true), 2000);
-  assert.equal(s.suggestedBudgetMb({ ...capped, remaining_quota_bytes: 0 }, true), 0);
-  assert.equal(s.suggestedBudgetMb({ ...capped, remaining_quota_bytes: 1_000_400_000 }, true), 1000);
-  assert.equal(s.suggestedBudgetMb({ ...capped, remaining_quota_bytes: 5_000_000_000 }, true), 2000);
-  assert.equal(s.suggestedBudgetMb({ ...capped, remaining_quota_bytes: 400_000 }, true), 0.4);
+  assert.equal(s.suggestedBudgetMb(capped), 200);
+  assert.equal(s.suggestedBudgetMb({ ...capped, remaining_quota_bytes: 0 }), 0);
+  assert.equal(s.suggestedBudgetMb({ ...capped, remaining_quota_bytes: 1_000_400_000 }), 200);
+  assert.equal(s.suggestedBudgetMb({ ...capped, remaining_quota_bytes: 5_000_000_000 }), 200);
+  assert.equal(s.suggestedBudgetMb({ ...capped, remaining_quota_bytes: 400_000 }), 0.4);
   const small: s.Preview = { ...capped, in_flight_bytes: 1_200_000 };
-  assert.equal(s.suggestedBudgetMb({ ...small, remaining_quota_bytes: 1_500_000 }, true), 1.5);
-  assert.equal(s.suggestedBudgetMb({ ...small, remaining_quota_bytes: 2_500_000 }, true), 2);
+  assert.equal(s.suggestedBudgetMb({ ...small, remaining_quota_bytes: 1_500_000 }), 1.5);
+  assert.equal(s.suggestedBudgetMb({ ...small, remaining_quota_bytes: 2_500_000 }), 2);
 });

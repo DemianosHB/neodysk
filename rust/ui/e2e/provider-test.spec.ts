@@ -128,6 +128,10 @@ test("speed preview checks consent, sends its revision and resets choices on a n
   const start = dialog.getByRole("button", { name: "Start speed test" });
   await expect(budget).toBeVisible();
   await expect(dialog.getByText(/48 connections at depth 4/)).toBeVisible();
+  // The limit cannot be ignored on production workers: disabled, unchecked, explained.
+  await expect(ignore).toHaveAttribute("aria-disabled", "true");
+  await expect(ignore).not.toBeChecked();
+  await expect(dialog.getByText(/production workers/)).toBeVisible();
 
   await budget.fill("100");
   await expect(dialog.getByText(/100,000,000 bytes/)).toBeVisible();
@@ -135,7 +139,6 @@ test("speed preview checks consent, sends its revision and resets choices on a n
   await expect(dialog.getByText("Confirm to spend block quota, or cancel the test.")).toBeVisible();
   expect(requests).toHaveLength(0);
 
-  await ignore.check();
   await block.check();
   revision = R2;
   remaining = null;
@@ -148,7 +151,6 @@ test("speed preview checks consent, sends its revision and resets choices on a n
     {
       budget_bytes: 100_000_000,
       allow_block: true,
-      ignore_download_limit: true,
       revision: R1,
     },
   ]);
