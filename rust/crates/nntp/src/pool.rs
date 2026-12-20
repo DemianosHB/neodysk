@@ -1,9 +1,9 @@
 use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::task::Poll;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use infinidysk_core::trace::{Outcome, Probe, Reason, Step, duration_ns};
@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::article::{Body, Expect};
 use crate::breaker::{Attempt, Outcome as BreakerOutcome};
 use crate::client::BodySink;
-use crate::connection::{ConnectionStats, Link, Phase, Timing, validate_message_id};
+use crate::connection::{ConnectionStats, Link, Phase, Silence, Timing, validate_message_id};
 use crate::connections::{ConnectionSlot, Connections};
 use crate::downloads::{Downloads, Lane, Permit};
 use crate::stall::{PROMPT_REPLY, SLOW_STALL, StallAttempt, StallOutcome};
@@ -447,6 +447,124 @@ pub(crate) enum Command {
     Head,
 }
 
+/// Live transport evidence of one diagnostic STAT or BODY request.
+#[derive(Debug)]
+pub struct ReplyMeter {
+    consumed: Arc<AtomicU64>,
+    sent: AtomicBool,
+    connection: AtomicU32,
+    status_wait: AtomicU64,
+    body_wait: AtomicU64,
+    completed: Mutex<Option<Instant>>,
+}
+
+impl Default for ReplyMeter {
+    fn default() -> Self {
+        Self {
+            consumed: Arc::default(),
+            sent: AtomicBool::new(false),
+            connection: AtomicU32::new(0),
+            status_wait: AtomicU64::new(u64::MAX),
+            body_wait: AtomicU64::new(0),
+            completed: Mutex::new(None),
+        }
+    }
+}
+
+impl ReplyMeter {
+    /// NNTP bytes of this reply consumed by the reader so far, framing included.
+    #[must_use]
+    pub fn wire_bytes(&self) -> u64 {
+        self.consumed.load(Ordering::Acquire)
+    }
+
+    /// Whether the command reached a connection's write buffer.
+    #[must_use]
+    pub fn sent(&self) -> bool {
+        self.sent.load(Ordering::Acquire)
+    }
+
+    /// The connection reading the reply, or 0 before one was assigned.
+    #[must_use]
+    pub fn connection(&self) -> u32 {
+        self.connection.load(Ordering::Acquire)
+    }
+
+    fn status_wait(&self) -> Option<Duration> {
+        match self.status_wait.load(Ordering::Acquire) {
+            u64::MAX => None,
+            nanos => Some(Duration::from_nanos(nanos)),
+        }
+    }
+
+    fn body_wait(&self) -> Option<Duration> {
+        self.status_wait()
+            .map(|_| Duration::from_nanos(self.body_wait.load(Ordering::Acquire)))
+    }
+
+    fn mark_complete(&self) {
+        *self
+            .completed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+
+    fn completed(&self) -> Option<Instant> {
+        *self
+            .completed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The completed transport result of a diagnostic request. Errors carry their wire
+/// evidence too, so partial and abandoned replies reconcile exactly once.
+#[derive(Debug)]
+pub struct DiagnosticReply {
+    pub result: Result<Option<Body>, Error>,
+    /// When the connection worker finished this reply.
+    pub at: Instant,
+    pub wire_bytes: u64,
+    pub sent: bool,
+    pub connection: u32,
+    pub status_wait: Option<Duration>,
+    pub body_time: Option<Duration>,
+}
+
+/// A STAT or BODY future with live wire progress. Diagnostic requests do not retry
+/// internally: every reservation corresponds to exactly one command and one reply.
+pub struct TrackedRequest<'a> {
+    meter: Arc<ReplyMeter>,
+    future: Pin<Box<dyn Future<Output = Result<Option<Body>, Error>> + Send + 'a>>,
+}
+
+impl TrackedRequest<'_> {
+    #[must_use]
+    pub fn meter(&self) -> Arc<ReplyMeter> {
+        Arc::clone(&self.meter)
+    }
+}
+
+impl Future for TrackedRequest<'_> {
+    type Output = DiagnosticReply;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let result = match self.future.as_mut().poll(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(result) => result,
+        };
+        Poll::Ready(DiagnosticReply {
+            result,
+            at: self.meter.completed().unwrap_or_else(Instant::now),
+            wire_bytes: self.meter.wire_bytes(),
+            sent: self.meter.sent(),
+            connection: self.meter.connection(),
+            status_wait: self.meter.status_wait(),
+            body_time: self.meter.body_wait(),
+        })
+    }
+}
+
 /// Who a request is for, so its completion lands in the right counters and trace.
 #[derive(Clone)]
 pub(crate) struct Tag {
@@ -476,6 +594,8 @@ pub(crate) struct Tag {
     pub(crate) avoid: Option<u16>,
     /// Charged for every transfer of this request, retries included.
     pub(crate) run: Option<Arc<RunBudget>>,
+    /// Wire progress for one dedicated diagnostic request; disables internal retries.
+    pub(crate) diagnostic: Option<Arc<ReplyMeter>>,
 }
 
 impl Tag {
@@ -494,6 +614,7 @@ impl Tag {
         remember: true,
         avoid: None,
         run: None,
+        diagnostic: None,
     };
 
     fn step(&self, step: Step) {
@@ -820,6 +941,69 @@ impl Pool {
                 Err(error)
             }
         }
+    }
+
+    /// A BODY whose exact wire progress can be reconciled while it is in flight.
+    pub fn body_diagnostic<'a>(&'a self, message_id: &'a str) -> Result<TrackedRequest<'a>, Error> {
+        self.tracked(Command::Body, message_id)
+    }
+
+    /// A STAT whose exact wire progress can be reconciled while it is in flight.
+    pub fn stat_diagnostic<'a>(&'a self, message_id: &'a str) -> Result<TrackedRequest<'a>, Error> {
+        self.tracked(Command::Stat, message_id)
+    }
+
+    fn tracked<'a>(
+        &'a self,
+        command: Command,
+        message_id: &'a str,
+    ) -> Result<TrackedRequest<'a>, Error> {
+        validate_message_id(message_id)?;
+        let meter = Arc::new(ReplyMeter::default());
+        let tag = Tag {
+            workload: Workload::Health,
+            diagnostic: Some(Arc::clone(&meter)),
+            ..Tag::UNTRACKED
+        };
+        let message_id = Arc::<str>::from(message_id);
+        let future = Box::pin(async move {
+            match self.fetch(command, &message_id, &tag).await {
+                Ok(body) => Ok(body),
+                Err(Failure::Connect(error) | Failure::Paused(error) | Failure::Request(error)) => {
+                    Err(error)
+                }
+            }
+        });
+        Ok(TrackedRequest { meter, future })
+    }
+
+    /// Ids of the currently open connections, in pool order.
+    #[must_use]
+    pub fn diagnostic_connection_ids(&self) -> Vec<u32> {
+        self.lock()
+            .workers
+            .iter()
+            .filter(|worker| !worker.tx.is_closed())
+            .map(|worker| worker.link.id)
+            .collect()
+    }
+
+    /// Starts measuring wire silence on every current connection.
+    pub fn watch_diagnostic_silence(&self, stall: Duration) {
+        for worker in &self.lock().workers {
+            worker.link.watch(stall);
+        }
+    }
+
+    /// Wire silence of every current connection, in pool order.
+    #[must_use]
+    pub fn diagnostic_silence(&self) -> Vec<(u32, Silence)> {
+        self.lock()
+            .workers
+            .iter()
+            .filter(|worker| !worker.tx.is_closed())
+            .map(|worker| (worker.link.id, worker.link.silence()))
+            .collect()
     }
 
     /// Opens connections concurrently until `connections` (capped at the limit) are open
@@ -1302,6 +1486,12 @@ impl Pool {
             let reply = dispatch(tx, request).await;
             if let Some(charge) = charge {
                 charge.settle(reply.as_ref());
+            }
+            if tag.diagnostic.is_some() {
+                return match reply {
+                    Some(result) => result.map_err(Failure::Request),
+                    None => Err(Failure::Request(Error::Closed)),
+                };
             }
             match reply {
                 // Playback fails over to the next provider rather than wait out another stall.
@@ -2079,7 +2269,12 @@ async fn run(
         // The fetch's own wait hears of each byte, so its reader can tell a silent
         // transfer from a slow one.
         let wait = request.tag.probe.as_ref().and_then(|p| p.wait.clone());
-        conn.serve(wait, abandoned);
+        let diagnostic = request.tag.diagnostic.clone();
+        if let Some(meter) = &diagnostic {
+            meter.connection.store(link.id, Ordering::Release);
+        }
+        let progress = diagnostic.as_ref().map(|meter| Arc::clone(&meter.consumed));
+        conn.serve(wait, abandoned, progress.is_some(), progress);
         // The reply arrived here: how long the body then takes is its own throughput.
         let mut replied_at = None;
         let mut reply_wait = None;
@@ -2136,6 +2331,21 @@ async fn run(
         }
         // A dropped receiver means the caller was cancelled; the reply is drained anyway.
         let transfer = replied_at.map_or(Duration::ZERO, |at| at.elapsed());
+        if let Some(meter) = &diagnostic {
+            meter.mark_complete();
+        }
+        if let Some(meter) = &diagnostic
+            && let Some(wait) = reply_wait
+        {
+            meter.status_wait.store(
+                u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX - 1),
+                Ordering::Release,
+            );
+            meter.body_wait.store(
+                u64::try_from(transfer.as_nanos()).unwrap_or(u64::MAX - 1),
+                Ordering::Release,
+            );
+        }
         request.answer(result, timing.decode, transfer, reply_wait, drain_cut);
         if !reusable {
             return;
@@ -2163,7 +2373,12 @@ fn enqueue(conn: &mut Connection, in_flight: &mut VecDeque<Request>, request: Re
         Command::Stat => conn.send_stat(&request.message_id),
     };
     match sent {
-        Ok(()) => in_flight.push_back(request),
+        Ok(()) => {
+            if let Some(diagnostic) = &request.tag.diagnostic {
+                diagnostic.sent.store(true, Ordering::Release);
+            }
+            in_flight.push_back(request);
+        }
         Err(error) => request.answer(Err(error), Duration::ZERO, Duration::ZERO, None, false),
     }
 }
@@ -2991,5 +3206,97 @@ mod tests {
         }
         pool.abort();
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn diagnostic_reply_reports_live_and_exact_wire_bytes() {
+        let corpus = infinidysk_testkit::Corpus::generate(1025, 1, 100_000);
+        let article = &corpus.articles[0];
+        let server = infinidysk_testkit::LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            crate::TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 1,
+                pipeline_depth: 1,
+                idle_timeout: Duration::from_secs(60),
+                min_connections: 0,
+            },
+            Downloads::new(1),
+        )
+        .unwrap();
+        pool.prewarm(1).await;
+        let (arrived, release) = server.hold_trailer(&article.message_id);
+        let request = pool.body_diagnostic(&article.message_id).unwrap();
+        let meter = request.meter();
+        let mut task = Box::pin(request);
+        tokio::select! {
+            _ = arrived => {}
+            reply = &mut task => panic!("the held reply finished early: {reply:?}"),
+        }
+        assert!(meter.sent());
+        for _ in 0..100 {
+            if meter.wire_bytes() > 0 {
+                break;
+            }
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+                reply = &mut task => panic!("the held reply finished early: {reply:?}"),
+            }
+        }
+        assert!(meter.wire_bytes() > 0);
+        assert_ne!(meter.connection(), 0);
+        release.send(()).unwrap();
+        let reply = task.await;
+        let expected = format!("222 0 <{}> body follows\r\n", article.message_id).len() as u64
+            + article.wire.len() as u64;
+        assert_eq!(reply.wire_bytes, expected);
+        assert_eq!(reply.connection, meter.connection());
+        assert!(reply.result.is_ok());
+        pool.abort();
+    }
+
+    #[tokio::test]
+    async fn diagnostic_reply_does_not_retry_a_lost_connection() {
+        let corpus = infinidysk_testkit::Corpus::generate(1025, 1, 100_000);
+        let article = &corpus.articles[0];
+        let server = infinidysk_testkit::LoopbackServer::start_dropping(corpus.articles.clone(), 1)
+            .await
+            .unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            crate::TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 1,
+                pipeline_depth: 1,
+                idle_timeout: Duration::from_secs(60),
+                min_connections: 0,
+            },
+            Downloads::new(1),
+        )
+        .unwrap();
+        pool.prewarm(1).await;
+        let first = pool.body_diagnostic(&article.message_id).unwrap().await;
+        assert!(first.result.is_ok());
+        let second = pool.body_diagnostic(&article.message_id).unwrap().await;
+        assert!(second.result.is_err(), "{second:?}");
+        assert_eq!(server.body_commands(), 1);
+        pool.abort();
     }
 }

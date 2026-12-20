@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use futures_util::StreamExt as _;
@@ -28,16 +29,16 @@ use crate::app;
 use crate::config;
 use crate::metrics::unix_ms;
 
-const MANIFEST: &str = "https://sabnzbd.org/tests/test_download_1GB.nzb";
-const MANIFEST_MAX: usize = 4 << 20;
+mod budget;
+mod policy;
+mod speed;
+mod window;
+mod workload;
+
+use workload::{Corpus, MANIFEST, MANIFEST_MAX};
 /// How long running work gets to finish before a test gives up as busy.
 const DRAIN: Duration = Duration::from_secs(10);
 const SAMPLE_SHUTDOWN: Duration = Duration::from_secs(10);
-/// Connections ramp up and TCP windows open before the measurement starts. Tests run for
-/// a fixed time, cycling through the test articles, so fast links are measured as well as
-/// slow ones.
-const SPEED_WARMUP: Duration = Duration::from_secs(5);
-const SPEED_WINDOW: Duration = Duration::from_secs(20);
 const DEPTHS: [usize; 4] = [1, 4, 8, 16];
 /// Candidate port/security combos a tune sweeps: SSL 563/443/993, plain 119.
 const PORTS: [(bool, u16); 4] = [(true, 563), (true, 443), (true, 993), (false, 119)];
@@ -65,9 +66,122 @@ pub enum Kind {
 pub enum RunState {
     Pending,
     Running,
+    Stopping,
     Done,
     Failed,
     Cancelled,
+}
+
+impl RunState {
+    pub(crate) const fn ended(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = TestPhase)]
+pub enum Phase {
+    Preparing,
+    Waiting,
+    Opening,
+    WarmingUp,
+    Measuring,
+    CleaningUp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Route {
+    Direct,
+    Socks5,
+}
+
+impl Route {
+    pub(crate) fn of(provider: &config::Provider) -> Self {
+        if infinidysk_proxy::global()
+            .proxy_for(&provider.hostname)
+            .is_some()
+        {
+            Self::Socks5
+        } else {
+            Self::Direct
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = TestReason)]
+pub enum Reason {
+    Cancelled,
+    Shutdown,
+    SettingsChanged,
+    Playback,
+    Busy,
+    TimeLimit,
+    TestNzb,
+    Connect,
+    Budget,
+    Quota,
+    ArticleMissing,
+    InvalidReply,
+    ConnectionLost,
+    Incomplete,
+    IdleConnections,
+    NoProgress,
+    Internal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = TestProblem)]
+pub struct Problem {
+    reason: Reason,
+    detail: String,
+}
+
+impl Problem {
+    pub(crate) fn new(reason: Reason, detail: impl Into<String>) -> Self {
+        Self {
+            reason,
+            detail: detail.into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = TestWarning)]
+pub enum Warning {
+    ReducedCapacity,
+    SingleConnection,
+    Stalls,
+    RepeatedArticles,
+    CleanupUnverified,
+    NotStored,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitKind {
+    None,
+    Explicit,
+    Suspected,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub struct LimitEvidence {
+    kind: LimitKind,
+    stage: Option<String>,
+    reason: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = TestPercentiles)]
+pub struct Percentiles {
+    p50: f64,
+    p90: f64,
+    p99: f64,
 }
 
 #[derive(Clone, Serialize, ToSchema)]
@@ -75,7 +189,25 @@ pub struct Job {
     id: Uuid,
     kind: Kind,
     state: RunState,
+    route: Option<Route>,
+    budget_bytes: Option<u64>,
+    limit_mb_per_s: Option<u32>,
+    ignore_download_limit: bool,
     providers: Vec<Run>,
+}
+
+impl Job {
+    pub(crate) fn begin_stop(&mut self) {
+        if self.state.ended() {
+            return;
+        }
+        self.state = RunState::Stopping;
+        for run in &mut self.providers {
+            if !run.state.ended() {
+                run.state = RunState::Stopping;
+            }
+        }
+    }
 }
 
 /// One provider's part of a job.
@@ -84,25 +216,28 @@ pub struct Run {
     provider_id: Uuid,
     name: String,
     state: RunState,
-    /// What the test is doing now.
     phase: String,
-    /// Connections the test opens.
+    stage: Option<Phase>,
     connections: usize,
-    /// Connections used by the pipeline-depth sweep, once that sweep starts.
+    configured_connections: Option<usize>,
+    peak_open_connections: Option<usize>,
+    reserved_connections: Option<usize>,
+    tested_connections: Option<usize>,
+    sustained_connections: Option<usize>,
+    limit_evidence: Option<LimitEvidence>,
     depth_connections: Option<usize>,
-    /// Speed test progress and result.
     sample: Option<Sample>,
-    /// Auto-tune: one sample per pipeline depth tried, in order.
-    depths: Vec<Sample>,
+    depths: Vec<TuneSample>,
     current_depth: u8,
     recommended_depth: Option<u8>,
-    /// Auto-tune connections: one measurement per port/security/connections combo tried.
     combos: Vec<Combo>,
-    /// The winning port/security/connections combo; applying it stays with the settings.
     recommended: Option<Recommended>,
-    /// Whether `recommended_depth` was saved.
     applied: bool,
+    received_bytes: u64,
+    saved: bool,
+    warnings: Vec<Warning>,
     error: Option<String>,
+    failure: Option<Problem>,
 }
 
 /// One port/security/connections combo measured during a tune.
@@ -117,7 +252,7 @@ pub struct Combo {
 }
 
 impl Combo {
-    fn new(tls: bool, port: u16, connections: usize, sample: &Sample) -> Self {
+    fn new(tls: bool, port: u16, connections: usize, sample: &TuneSample) -> Self {
         Self {
             tls,
             port,
@@ -137,39 +272,76 @@ pub struct Recommended {
     connections: u16,
 }
 
-/// NNTP data received in a timed run: a warm-up, then the measured window.
+/// NNTP data received in a timed tune run.
 #[derive(Clone, Copy, Debug, Default, Serialize, ToSchema)]
-pub struct Sample {
+pub struct TuneSample {
     depth: usize,
-    /// NNTP bytes received since the first request, warm-up included; they count against
-    /// the quota.
     bytes: u64,
     elapsed_ms: u64,
-    /// Planned length of the run, warm-up included.
     duration_ms: u64,
-    /// Still warming up; `mb_per_s` is then the rate since the start.
     warming: bool,
     articles: usize,
     failed: usize,
-    /// Decimal MB per second of NNTP data received during the measured window; since
-    /// the start while warming up.
     mb_per_s: f64,
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+/// Progress and verified result of a speed measurement.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, ToSchema)]
+pub struct Sample {
+    depth: usize,
+    warmup_ms: u64,
+    window_ms: u64,
+    elapsed_ms: u64,
+    warming: bool,
+    bytes: u64,
+    window_bytes: u64,
+    mb_per_s: Option<f64>,
+    seconds_mb_per_s: Vec<f64>,
+    articles: usize,
+    window_articles: usize,
+    decoded_bytes: u64,
+    longest_silence_ms: Option<u64>,
+    stalls: usize,
+    status_wait: Option<Percentiles>,
+    body: Option<Percentiles>,
+    repeats: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Speed {
-    /// Decimal MB per second of NNTP data received during the measured window.
     mb_per_s: f64,
-    /// Unix milliseconds.
     at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    route: Option<Route>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    depth: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    configured_connections: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    peak_open_connections: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reserved_connections: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tested_connections: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sustained_connections: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit_evidence: Option<LimitKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit_mb_per_s: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repeats: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ignore_download_limit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    corpus_seed: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct TestStatus {
-    /// The running or last job since start.
     job: Option<Job>,
-    /// Latest speed test result by provider id.
     speeds: HashMap<Uuid, Speed>,
+    previews: HashMap<Uuid, policy::SpeedTestPreview>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -180,13 +352,14 @@ pub struct Started {
 pub struct Tests {
     current: Mutex<Option<Current>>,
     speeds: Mutex<HashMap<Uuid, Speed>>,
-    /// Message-ids of the test NZB, fetched once.
-    manifest: tokio::sync::Mutex<Option<Arc<[String]>>>,
+    commit: tokio::sync::Mutex<()>,
+    manifest: tokio::sync::Mutex<Option<Arc<Corpus>>>,
     http: reqwest::Client,
     db: Db,
 }
 
 struct Current {
+    id: Uuid,
     job: Arc<Mutex<Job>>,
     cancel: CancellationToken,
 }
@@ -213,16 +386,17 @@ impl Tests {
         Ok(Self {
             current: Mutex::default(),
             speeds: Mutex::new(speeds),
+            commit: tokio::sync::Mutex::default(),
             manifest: tokio::sync::Mutex::default(),
             http,
             db,
         })
     }
 
-    async fn manifest(&self) -> Result<Arc<[String]>, String> {
+    pub(super) async fn manifest(&self) -> Result<Arc<Corpus>, String> {
         let mut cached = self.manifest.lock().await;
-        if let Some(ids) = &*cached {
-            return Ok(Arc::clone(ids));
+        if let Some(corpus) = &*cached {
+            return Ok(Arc::clone(corpus));
         }
         let failed = |e: reqwest::Error| format!("could not download the test NZB: {e}");
         let mut response = self
@@ -240,40 +414,39 @@ impl Tests {
             }
         }
         let parsed = nzb::parse(&raw).map_err(|e| format!("the test NZB is invalid: {e}"))?;
-        let ids: Arc<[String]> = parsed
-            .files
-            .into_iter()
-            .flat_map(|f| f.segments)
-            .map(|s| s.id)
-            .collect();
-        *cached = Some(Arc::clone(&ids));
+        let corpus = Arc::new(Corpus::from_nzb(parsed).map_err(|e| e.to_string())?);
+        *cached = Some(Arc::clone(&corpus));
         drop(cached);
-        Ok(ids)
+        Ok(corpus)
     }
 
-    async fn record(&self, id: Uuid, mb_per_s: f64) {
-        let json = {
-            let mut speeds = self.speeds.lock().unwrap_or_else(PoisonError::into_inner);
-            speeds.insert(
-                id,
-                Speed {
-                    mb_per_s,
-                    at: unix_ms(std::time::SystemTime::now()),
-                },
-            );
-            serde_json::to_string(&*speeds)
-        };
-        let stored = match json {
-            Ok(json) => self
-                .db
-                .write_config(&[(SPEEDS_KEY, &json)], &[])
-                .await
-                .map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        };
-        if let Err(reason) = stored {
-            tracing::warn!(%reason, "could not store the provider speed");
-        }
+    pub(super) async fn store(&self, id: Uuid, speed: Speed) -> Result<(), String> {
+        let mut speeds = self
+            .speeds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        speeds.insert(id, speed);
+        let json = serde_json::to_string(&speeds).map_err(|e| e.to_string())?;
+        self.db
+            .write_config(&[(SPEEDS_KEY, &json)], &[])
+            .await
+            .map_err(|e| e.to_string())?;
+        *self.speeds.lock().unwrap_or_else(PoisonError::into_inner) = speeds;
+        Ok(())
+    }
+
+    async fn stop(&self, id: Uuid) -> Result<(), Fail> {
+        let _commit = self.commit.lock().await;
+        let guard = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = guard
+            .as_ref()
+            .filter(|current| current.id == id)
+            .ok_or(Fail::NotFound)?;
+        current.cancel.cancel();
+        lock(&current.job).begin_stop();
+        drop(guard);
+        Ok(())
     }
 
     fn status(&self) -> TestStatus {
@@ -290,6 +463,7 @@ impl Tests {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone(),
+            previews: HashMap::new(),
         }
     }
 }
@@ -298,26 +472,107 @@ fn lock(job: &Mutex<Job>) -> std::sync::MutexGuard<'_, Job> {
     job.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn run_for(provider: &config::Provider) -> Run {
+    Run {
+        provider_id: provider.id,
+        name: if provider.name.is_empty() {
+            provider.hostname.clone()
+        } else {
+            provider.name.clone()
+        },
+        state: RunState::Pending,
+        phase: String::new(),
+        stage: None,
+        connections: provider.max_connections.into(),
+        configured_connections: None,
+        peak_open_connections: None,
+        reserved_connections: None,
+        tested_connections: None,
+        sustained_connections: None,
+        limit_evidence: None,
+        depth_connections: None,
+        sample: None,
+        depths: Vec::new(),
+        current_depth: provider.pipeline_depth,
+        recommended_depth: None,
+        combos: Vec::new(),
+        recommended: None,
+        applied: false,
+        received_bytes: 0,
+        saved: false,
+        warnings: Vec::new(),
+        error: None,
+        failure: None,
+    }
+}
+
 /// Starts a speed test of one saved provider, enabled or not, at its saved settings.
 #[utoipa::path(post, path = "/api/v1/providers/{id}/speed-test", tag = "settings",
     params(("id" = Uuid, Path)),
-    responses((status = 202, body = Started), (status = 404, body = ApiError),
-        (status = 409, body = ApiError, description = "A test is already running")))]
+    request_body = policy::SpeedTestRequest,
+    responses((status = 202, body = Started), (status = 400, body = ApiError),
+        (status = 404, body = ApiError),
+        (status = 409, body = ApiError, description = "A test is already running or the preview is stale")))]
 pub async fn post_speed_test(
     State(admin): State<Arc<Admin>>,
     Path(id): Path<Uuid>,
+    body: Result<Json<policy::SpeedTestRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Started>), Fail> {
-    let provider = admin
-        .config
-        .read()
-        .await
-        .settings()
+    let store = admin.config.read().await;
+    let settings = store.settings();
+    let provider = settings
         .providers
         .iter()
-        .find(|p| p.id == id)
-        .cloned()
+        .find(|provider| provider.id == id)
         .ok_or(Fail::NotFound)?;
-    start(&admin, Kind::Speed, vec![provider])
+    let route = Route::of(provider);
+    let reserve = policy::reserve_for(provider, policy::primary_priority(settings));
+    let revision = store.revision();
+    let admission = policy::admit(body, id, settings, revision, route, |id| {
+        admin.live.quotas().usage(id)
+    })?;
+    let provider = admission.provider.clone();
+    drop(store);
+    let mut current = admin
+        .tests
+        .current
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if current
+        .as_ref()
+        .is_some_and(|current| !lock(&current.job).state.ended())
+    {
+        return Err(Fail::Conflict(
+            "a provider test is already running".to_owned(),
+        ));
+    }
+    let id = Uuid::now_v7();
+    let job = Arc::new(Mutex::new(Job {
+        id,
+        kind: Kind::Speed,
+        state: RunState::Pending,
+        route: Some(admission.route),
+        budget_bytes: Some(admission.budget_bytes),
+        limit_mb_per_s: admission.limit_mb_per_s,
+        ignore_download_limit: admission.ignore_download_limit,
+        providers: vec![run_for(&provider)],
+    }));
+    let cancel = admin.cancel.child_token();
+    *current = Some(Current {
+        id,
+        job: Arc::clone(&job),
+        cancel: cancel.clone(),
+    });
+    drop(current);
+    tokio::spawn(speed::run(
+        Arc::clone(&admin),
+        job,
+        admission,
+        revision,
+        reserve,
+        cancel,
+    ));
+    Ok((StatusCode::ACCEPTED, Json(Started { id })))
 }
 
 /// Measures pipeline depths 1, 4, 8 and 16 and port/security/connections combos on every
@@ -388,7 +643,18 @@ pub async fn post_tune_connections(
 #[utoipa::path(get, path = "/api/v1/provider-tests", tag = "settings",
     responses((status = 200, body = TestStatus)))]
 pub async fn get_provider_tests(State(admin): State<Arc<Admin>>) -> Json<TestStatus> {
-    Json(admin.tests.status())
+    let mut status = admin.tests.status();
+    let store = admin.config.read().await;
+    status.previews = policy::previews(
+        store.settings(),
+        store.revision(),
+        Route::of,
+        &status.speeds,
+        unix_ms(std::time::SystemTime::now()),
+        |id| admin.live.quotas().usage(id),
+    );
+    drop(store);
+    Json(status)
 }
 
 /// Stops the running test job; depths already saved stay.
@@ -406,6 +672,18 @@ pub async fn delete_provider_tests(State(admin): State<Arc<Admin>>) -> StatusCod
     StatusCode::NO_CONTENT
 }
 
+/// Stops only test job `id`.
+#[utoipa::path(delete, path = "/api/v1/provider-tests/{id}", tag = "settings",
+    params(("id" = Uuid, Path)),
+    responses((status = 204), (status = 404, body = ApiError)))]
+pub async fn delete_provider_test(
+    State(admin): State<Arc<Admin>>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, Fail> {
+    admin.tests.stop(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 fn start(
     admin: &Arc<Admin>,
     kind: Kind,
@@ -418,7 +696,7 @@ fn start(
         .unwrap_or_else(PoisonError::into_inner);
     if current
         .as_ref()
-        .is_some_and(|c| lock(&c.job).state == RunState::Running)
+        .is_some_and(|c| !lock(&c.job).state.ended())
     {
         return Err(Fail::Conflict(
             "a provider test is already running".to_owned(),
@@ -429,32 +707,15 @@ fn start(
         id,
         kind,
         state: RunState::Running,
-        providers: providers
-            .iter()
-            .map(|p| Run {
-                provider_id: p.id,
-                name: if p.name.is_empty() {
-                    p.hostname.clone()
-                } else {
-                    p.name.clone()
-                },
-                state: RunState::Pending,
-                phase: String::new(),
-                connections: p.max_connections.into(),
-                depth_connections: None,
-                sample: None,
-                depths: Vec::new(),
-                current_depth: p.pipeline_depth,
-                recommended_depth: None,
-                combos: Vec::new(),
-                recommended: None,
-                applied: false,
-                error: None,
-            })
-            .collect(),
+        route: None,
+        budget_bytes: None,
+        limit_mb_per_s: None,
+        ignore_download_limit: false,
+        providers: providers.iter().map(run_for).collect(),
     }));
     let cancel = admin.cancel.child_token();
     *current = Some(Current {
+        id,
         job: Arc::clone(&job),
         cancel: cancel.clone(),
     });
@@ -480,7 +741,7 @@ async fn run(
         () = cancel.cancelled() => Err("cancelled".to_owned()),
     };
     let ids = match ids {
-        Ok(ids) if ids.is_empty() => Err("the test NZB has no articles".to_owned()),
+        Ok(corpus) if corpus.len() == 0 => Err("the test NZB has no articles".to_owned()),
         ids => ids,
     };
     let ids = match ids {
@@ -498,6 +759,11 @@ async fn run(
             return;
         }
     };
+    let ids: Vec<String> = ids
+        .articles()
+        .iter()
+        .map(|article| article.id.clone())
+        .collect();
 
     let mut tune_lease = None;
     if kind == Kind::Tune {
@@ -560,13 +826,10 @@ async fn run(
             };
             match lease {
                 Some(lease) => {
-                    let progress = |sample: Sample| {
-                        edit(index, &|r| match kind {
-                            Kind::Speed => r.sample = Some(sample),
-                            Kind::Tune => match r.depths.last_mut() {
-                                Some(last) if last.depth == sample.depth => *last = sample,
-                                _ => r.depths.push(sample),
-                            },
+                    let progress = |sample: TuneSample| {
+                        edit(index, &|r| match r.depths.last_mut() {
+                            Some(last) if last.depth == sample.depth => *last = sample,
+                            _ => r.depths.push(sample),
                         });
                     };
                     let phase = |text: String| edit(index, &|r| r.phase.clone_from(&text));
@@ -598,10 +861,6 @@ async fn run(
         };
         drop(speed_lease);
         let outcome = match result {
-            Ok(Measured::Speed(sample)) => {
-                admin.tests.record(provider.id, sample.mb_per_s).await;
-                Ok(())
-            }
             Ok(Measured::Tune(tune)) => {
                 edit(index, &|r| {
                     r.recommended_depth = Some(tune.depth);
@@ -672,7 +931,6 @@ enum Stop {
 }
 
 enum Measured {
-    Speed(Sample),
     Tune(TuneResult),
     Inconclusive,
 }
@@ -761,7 +1019,7 @@ async fn measure_with_lease(
     provider: &config::Provider,
     quota: &Arc<Usage>,
     ids: &[String],
-    progress: &(dyn Fn(Sample) + Sync),
+    progress: &(dyn Fn(TuneSample) + Sync),
     on_combo: &(dyn Fn(Combo) + Sync),
     on_depth: &(dyn Fn(usize) + Sync),
     phase: &(dyn Fn(String) + Sync),
@@ -783,7 +1041,7 @@ async fn measure(
     provider: &config::Provider,
     quota: &Arc<Usage>,
     ids: &[String],
-    progress: &(dyn Fn(Sample) + Sync),
+    progress: &(dyn Fn(TuneSample) + Sync),
     on_combo: &(dyn Fn(Combo) + Sync),
     on_depth: &(dyn Fn(usize) + Sync),
     phase: &(dyn Fn(String) + Sync),
@@ -791,20 +1049,12 @@ async fn measure(
     let endpoint = app::endpoint(provider).map_err(|e| e.to_string())?;
     let connections = usize::from(provider.max_connections);
     match kind {
-        Kind::Speed => {
-            phase("measuring download speed".to_owned());
-            let depth = provider.pipeline_depth.into();
-            let timing = (0, SPEED_WARMUP, SPEED_WINDOW);
-            sample(endpoint, quota, connections, depth, ids, timing, progress)
-                .await
-                .map_err(|e| e.to_string())
-                .map(Measured::Speed)
-        }
+        Kind::Speed => Err("speed tests use the budgeted runner".to_owned()),
         Kind::Tune => {
             let depth = provider.pipeline_depth.into();
             // Baseline and combo runs report through `on_combo`; their progress must
             // not land in `depths`, which charts the pipeline-depth sweep only.
-            let none = |_: Sample| {};
+            let none = |_: TuneSample| {};
             // Baseline: the provider's saved port, security and connection count.
             phase("measuring the saved settings".to_owned());
             let baseline = sample(
@@ -1052,8 +1302,8 @@ async fn sample(
     depth: usize,
     ids: &[String],
     (offset, warmup, window): (usize, Duration, Duration),
-    progress: &(dyn Fn(Sample) + Sync),
-) -> Result<Sample, SampleError> {
+    progress: &(dyn Fn(TuneSample) + Sync),
+) -> Result<TuneSample, SampleError> {
     let sample_id = Uuid::now_v7();
     let config = PoolConfig {
         max_connections: connections,
@@ -1152,8 +1402,8 @@ async fn measure_pool<'a>(
     depth: usize,
     ids: &'a [String],
     (offset, warmup, window): (usize, Duration, Duration),
-    progress: &(dyn Fn(Sample) + Sync),
-) -> Result<Sample, SampleError> {
+    progress: &(dyn Fn(TuneSample) + Sync),
+) -> Result<TuneSample, SampleError> {
     let in_flight = connections * depth;
     let mut ids = ids.iter().cycle().skip(offset);
     // Nothing is requested before the first poll below, so `opened` holds no article bytes.
@@ -1162,11 +1412,11 @@ async fn measure_pool<'a>(
     let warm = tokio::time::sleep_until((opened.at + warmup).into());
     let deadline = tokio::time::sleep_until((opened.at + warmup + window).into());
     tokio::pin!(warm, deadline);
-    let mut sample = Sample {
+    let mut sample = TuneSample {
         depth,
         duration_ms: millis(warmup + window),
         warming: true,
-        ..Sample::default()
+        ..TuneSample::default()
     };
     // Taken when the warm-up actually ended, so a late wake-up does not stretch the window.
     let mut warmed = None;
@@ -1252,7 +1502,7 @@ fn rate(bytes: u64, elapsed: Duration) -> f64 {
 
 /// The fastest depth at least [`TUNE_GAIN`] times faster than depth 1, else 1; lower
 /// depths win ties. `None` without a depth 1 measurement.
-fn best_depth(samples: &[Sample]) -> Option<usize> {
+fn best_depth(samples: &[TuneSample]) -> Option<usize> {
     let base = samples
         .iter()
         .find(|s| s.depth == 1)
@@ -1332,16 +1582,70 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn job_stop_rejects_another_id_and_stops_only_the_matching_job() {
+        let path = std::env::temp_dir().join(format!(
+            "infinidysk-provider-test-{}.sqlite",
+            Uuid::now_v7()
+        ));
+        let db = Db::connect(&format!("sqlite:{}", path.display()))
+            .await
+            .expect("connect");
+        let tests = Tests::load(db.clone()).await.expect("load");
+        let id = Uuid::now_v7();
+        let provider = config::Provider::default();
+        let mut running = run_for(&provider);
+        running.state = RunState::Running;
+        let mut done = run_for(&provider);
+        done.state = RunState::Done;
+        let job = Arc::new(Mutex::new(Job {
+            id,
+            kind: Kind::Speed,
+            state: RunState::Running,
+            route: None,
+            budget_bytes: None,
+            limit_mb_per_s: None,
+            ignore_download_limit: false,
+            providers: vec![running, done],
+        }));
+        let cancel = CancellationToken::new();
+        *tests.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(Current {
+            id,
+            job: Arc::clone(&job),
+            cancel: cancel.clone(),
+        });
+
+        assert!(matches!(tests.stop(Uuid::nil()).await, Err(Fail::NotFound)));
+        assert!(!cancel.is_cancelled());
+        assert_eq!(lock(&job).state, RunState::Running);
+
+        assert!(tests.stop(id).await.is_ok());
+        assert!(cancel.is_cancelled());
+        {
+            let current = lock(&job);
+            assert_eq!(current.state, RunState::Stopping);
+            assert_eq!(current.providers[0].state, RunState::Stopping);
+            assert_eq!(current.providers[1].state, RunState::Done);
+        }
+
+        *tests.current.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        drop(tests);
+        db.close().await;
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
     #[test]
     fn best_depth_needs_a_ten_percent_gain_and_prefers_lower_depths() {
-        let samples = |rates: &[f64]| -> Vec<Sample> {
+        let samples = |rates: &[f64]| -> Vec<TuneSample> {
             DEPTHS
                 .iter()
                 .zip(rates)
-                .map(|(&depth, &mb_per_s)| Sample {
+                .map(|(&depth, &mb_per_s)| TuneSample {
                     depth,
                     mb_per_s,
-                    ..Sample::default()
+                    ..TuneSample::default()
                 })
                 .collect()
         };
@@ -1775,7 +2079,7 @@ mod tests {
         let ids = [a.message_id.clone(), b.message_id.clone()];
         // Production traffic on the same provider while the test runs.
         let shown = Mutex::new(None);
-        let production = |update: Sample| {
+        let production = |update: TuneSample| {
             quota.set_used(quota.used() + 5_000_000);
             *shown.lock().unwrap_or_else(PoisonError::into_inner) = Some(update);
         };

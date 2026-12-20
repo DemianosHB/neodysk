@@ -1,15 +1,15 @@
+import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { createAdmin, serverSettings } from "./helpers";
 
 const JOB_ID = "00000000-0000-4000-8000-000000000955";
 
-test("depth connection hint appears only with the reported depth count", async ({ page }) => {
+async function addProvider(page: Page): Promise<string> {
   await createAdmin(page);
   await page.getByRole("button", { name: "Skip setup" }).click();
   await page.waitForURL(/overview/);
   await page.route("**/api/v1/providers/check", (route) => route.fulfill({ json: { ok: true } }));
   await page.goto("/settings/providers");
-
   await page.getByRole("button", { name: "Add provider" }).first().click();
   const sheet = page.getByRole("dialog");
   await sheet.getByRole("combobox", { name: "Provider" }).click();
@@ -21,7 +21,11 @@ test("depth connection hint appears only with the reported depth count", async (
   await sheet.getByRole("button", { name: "Add provider" }).click();
   await expect(sheet).toBeHidden();
   const stored = (await serverSettings(page)).providers;
-  const providerId = stored[0].id as string;
+  return stored[0].id as string;
+}
+
+test("depth connection hint appears only with the reported depth count", async ({ page }) => {
+  const providerId = await addProvider(page);
 
   let depthConnections: number | null = null;
   let phase = "testing port 563 (SSL) with 4 connections";
@@ -58,6 +62,11 @@ test("depth connection hint appears only with the reported depth count", async (
   await page.route("**/api/v1/providers/*/tune-connections", (route) =>
     route.fulfill({ status: 202, json: { id: JOB_ID } }),
   );
+  const stopped: string[] = [];
+  await page.route("**/api/v1/provider-tests/*", (route) => {
+    stopped.push(route.request().url().split("/").pop() ?? "");
+    return route.fulfill({ status: 204 });
+  });
 
   await page.getByRole("button", { name: "Tune connections Primary" }).click();
   const dialog = page.getByRole("dialog");
@@ -70,4 +79,81 @@ test("depth connection hint appears only with the reported depth count", async (
   phase = "testing pipeline depth 1";
   await expect(dialog.getByText("8 connections while testing", { exact: true })).toBeVisible();
   await expect(dialog.getByText("50 connections while testing", { exact: true })).toHaveCount(0);
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => stopped).toEqual([JOB_ID]);
+});
+
+test("speed preview checks consent, sends its revision and resets choices on a new revision", async ({ page }) => {
+  const providerId = await addProvider(page);
+  const R1 = "00000000-0000-4000-8000-000000000001";
+  const R2 = "00000000-0000-4000-8000-000000000002";
+  let revision = R1;
+  let remaining: number | null = 150_000_000;
+  let tested = 48;
+  const requests: unknown[] = [];
+
+  await page.route("**/api/v1/provider-tests", (route) =>
+    route.fulfill({
+      json: {
+        job: null,
+        previews: {
+          [providerId]: {
+            block_consent_required: true,
+            depth: 4,
+            estimate_bytes: 1_300_000_000,
+            in_flight_bytes: 207_700_000,
+            limit_mb_per_s: 50,
+            remaining_quota_bytes: remaining,
+            revision,
+            route: "direct",
+            tested_connections: tested,
+          },
+        },
+        speeds: {},
+      },
+    }),
+  );
+  await page.route("**/api/v1/providers/*/speed-test", (route) => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { error: "stale preview" } });
+  });
+
+  await page.getByRole("button", { name: "Speed test Primary" }).click();
+  const dialog = page.getByRole("dialog");
+  const budget = dialog.getByLabel("Budget", { exact: true });
+  const ignore = dialog.getByRole("checkbox", { name: "Ignore the download limit for this test" });
+  const block = dialog.getByRole("checkbox", { name: "Spend block quota" });
+  const start = dialog.getByRole("button", { name: "Start speed test" });
+  await expect(budget).toBeVisible();
+  await expect(dialog.getByText(/48 connections at depth 4/)).toBeVisible();
+
+  await budget.fill("100");
+  await expect(dialog.getByText(/100,000,000 bytes/)).toBeVisible();
+  await start.click();
+  await expect(dialog.getByText("Confirm to spend block quota, or cancel the test.")).toBeVisible();
+  expect(requests).toHaveLength(0);
+
+  await ignore.check();
+  await block.check();
+  revision = R2;
+  remaining = null;
+  tested = 1;
+  await start.click();
+  await expect(block).not.toBeChecked();
+  await expect(ignore).not.toBeChecked();
+  await expect(dialog.getByText("stale preview", { exact: true })).toBeVisible();
+  expect(requests).toEqual([
+    {
+      budget_bytes: 100_000_000,
+      allow_block: true,
+      ignore_download_limit: true,
+      revision: R1,
+    },
+  ]);
+
+  await budget.fill("100");
+  await expect(dialog.getByText(/1 connection at depth 4/)).toBeVisible();
+  await expect(dialog.getByText(/48 connections at depth 4/)).toHaveCount(0);
 });

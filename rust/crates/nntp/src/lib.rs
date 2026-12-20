@@ -33,12 +33,15 @@ pub use bandwidth::Bandwidth;
 pub use client::{
     BodySink, CheckSlot, Client, ImportChecks, Lease, Provider, RepairKey, RepairLookup,
 };
-pub use connection::{Connection, ConnectionStats, Endpoint, Phase, Progress, Timing, TlsMode};
+pub use connection::{
+    Connection, ConnectionStats, Endpoint, Phase, Progress, QUIT_MAX_BYTES,
+    SETUP_ATTEMPT_MAX_BYTES, Silence, Timing, TlsMode,
+};
 pub use connections::Connections;
 pub use downloads::{Demand, Downloads, Lane};
 pub use pool::{
-    Pool, PoolConfig, PoolConnectError, PoolConnectErrorKind, PrewarmReport, QuitReport,
-    ShutdownReport,
+    DiagnosticReply, Pool, PoolConfig, PoolConnectError, PoolConnectErrorKind, PrewarmReport,
+    QuitReport, ReplyMeter, ShutdownReport, TrackedRequest,
 };
 pub use stats::{
     LATENCY_BUCKETS, PauseKind, Paused, ProviderStats, Rescue, Workload, WorkloadStats,

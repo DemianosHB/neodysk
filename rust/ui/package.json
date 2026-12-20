@@ -10,7 +10,7 @@
     "lint": "oxlint src tests e2e",
     "test:e2e": "playwright test",
     "screenshots": "playwright test -c playwright.screenshots.config.ts",
-    "test": "node --test tests/format.test.ts tests/delivery.test.ts tests/action-batch.test.ts tests/indexer.test.ts tests/path-map.test.ts tests/setup.test.ts tests/recommendations.test.ts tests/playbacks.test.ts tests/import-report.test.ts tests/repair-bucket.test.ts tests/par2-bucket.test.ts tests/sessions.test.ts && node --test --experimental-loader ./tests/resolve-ts.mjs tests/i18n.test.ts tests/recovery.test.ts tests/watchdog.test.ts tests/settings-nav.test.ts",
+    "test": "node --test tests/format.test.ts tests/speed-test.test.ts tests/delivery.test.ts tests/action-batch.test.ts tests/indexer.test.ts tests/path-map.test.ts tests/setup.test.ts tests/recommendations.test.ts tests/playbacks.test.ts tests/import-report.test.ts tests/repair-bucket.test.ts tests/par2-bucket.test.ts tests/sessions.test.ts && node --test --experimental-loader ./tests/resolve-ts.mjs tests/i18n.test.ts tests/recovery.test.ts tests/watchdog.test.ts tests/settings-nav.test.ts",
     "api": "cargo run -q -p infinidysk -- openapi > openapi.json && npx -y -p typescript@5.9.3 -p openapi-typescript@7.13.0 openapi-typescript openapi.json -o src/api/schema.d.ts && rm openapi.json"
   },
   "dependencies": {

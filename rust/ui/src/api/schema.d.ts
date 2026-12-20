@@ -2075,6 +2075,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/provider-tests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Stops only test job `id`. */
+        delete: operations["delete_provider_test"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/provider-usage": {
         parameters: {
             query?: never;
@@ -4913,10 +4930,16 @@ export interface components {
          */
         ItemHealth: "unchecked" | "healthy" | "degraded" | "suspect" | "repairing" | "hidden" | "action_needed" | "ignored";
         Job: {
+            /** Format: int64 */
+            budget_bytes?: number | null;
             /** Format: uuid */
             id: string;
+            ignore_download_limit: boolean;
             kind: components["schemas"]["Kind"];
+            /** Format: int32 */
+            limit_mb_per_s?: number | null;
             providers: components["schemas"]["Run"][];
+            route?: components["schemas"]["Route"] | null;
             state: components["schemas"]["RunState"];
         };
         /** @enum {string} */
@@ -5085,6 +5108,13 @@ export interface components {
             state: components["schemas"]["ConversionState"];
             target?: components["schemas"]["ImportStrategy"] | null;
         };
+        LimitEvidence: {
+            kind: components["schemas"]["LimitKind"];
+            reason?: string | null;
+            stage?: string | null;
+        };
+        /** @enum {string} */
+        LimitKind: "none" | "explicit" | "suspected";
         LinkRequest: {
             /** @description Tree path, e.g. `/content/<category>/<job>/<file>`. */
             path: string;
@@ -7045,7 +7075,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a28fd3-f8e5-7208-b706-2db690d5afe8
+             * @default 01a2936c-ec8c-725e-93a3-3785ee67ecaf
              */
             id: string;
             /**
@@ -8054,36 +8084,44 @@ export interface components {
          * @enum {string}
          */
         RollbackDatabase: "previous_sqlite" | "cutover" | "undo";
+        /** @enum {string} */
+        Route: "direct" | "socks5";
         /** @description One provider's part of a job. */
         Run: {
-            /** @description Whether `recommended_depth` was saved. */
             applied: boolean;
-            /** @description Auto-tune connections: one measurement per port/security/connections combo tried. */
             combos: components["schemas"]["Combo"][];
-            /** @description Connections the test opens. */
+            configured_connections?: number | null;
             connections: number;
             /** Format: int32 */
             current_depth: number;
-            /** @description Connections used by the pipeline-depth sweep, once that sweep starts. */
             depth_connections?: number | null;
-            /** @description Auto-tune: one sample per pipeline depth tried, in order. */
-            depths: components["schemas"]["Sample"][];
+            depths: components["schemas"]["TuneSample"][];
             error?: string | null;
+            failure?: components["schemas"]["TestProblem"] | null;
+            limit_evidence?: components["schemas"]["LimitEvidence"] | null;
             name: string;
-            /** @description What the test is doing now. */
+            peak_open_connections?: number | null;
             phase: string;
             /** Format: uuid */
             provider_id: string;
+            /** Format: int64 */
+            received_bytes: number;
             recommended?: components["schemas"]["Recommended"] | null;
             /** Format: int32 */
             recommended_depth?: number | null;
+            reserved_connections?: number | null;
             sample?: components["schemas"]["Sample"] | null;
+            saved: boolean;
+            stage?: components["schemas"]["TestPhase"] | null;
             state: components["schemas"]["RunState"];
+            sustained_connections?: number | null;
+            tested_connections?: number | null;
+            warnings: components["schemas"]["TestWarning"][];
         };
         /** @enum {string} */
         RunOutcome: "finished" | "held" | "stopped" | "cancelled" | "interrupted";
         /** @enum {string} */
-        RunState: "pending" | "running" | "done" | "failed" | "cancelled";
+        RunState: "pending" | "running" | "stopping" | "done" | "failed" | "cancelled";
         /** @enum {string} */
         RunTrigger: "manual" | "window" | "review";
         /** @description An S3-compatible bucket (`s3`, `minio`, `backblaze`, …) reached with `SigV4`. */
@@ -8173,32 +8211,34 @@ export interface components {
              */
             url: string;
         };
-        /** @description NNTP data received in a timed run: a warm-up, then the measured window. */
+        /** @description Progress and verified result of a speed measurement. */
         Sample: {
             articles: number;
-            /**
-             * Format: int64
-             * @description NNTP bytes received since the first request, warm-up included; they count against
-             *     the quota.
-             */
+            body?: components["schemas"]["TestPercentiles"] | null;
+            /** Format: int64 */
             bytes: number;
+            /** Format: int64 */
+            decoded_bytes: number;
             depth: number;
-            /**
-             * Format: int64
-             * @description Planned length of the run, warm-up included.
-             */
-            duration_ms: number;
             /** Format: int64 */
             elapsed_ms: number;
-            failed: number;
-            /**
-             * Format: double
-             * @description Decimal MB per second of NNTP data received during the measured window; since
-             *     the start while warming up.
-             */
-            mb_per_s: number;
-            /** @description Still warming up; `mb_per_s` is then the rate since the start. */
+            /** Format: int64 */
+            longest_silence_ms?: number | null;
+            /** Format: double */
+            mb_per_s?: number | null;
+            /** Format: int64 */
+            repeats: number;
+            seconds_mb_per_s: number[];
+            stalls: number;
+            status_wait?: components["schemas"]["TestPercentiles"] | null;
             warming: boolean;
+            /** Format: int64 */
+            warmup_ms: number;
+            window_articles: number;
+            /** Format: int64 */
+            window_bytes: number;
+            /** Format: int64 */
+            window_ms: number;
         };
         /**
          * @description What an import makes a media server scan (#801).
@@ -8876,16 +8916,89 @@ export interface components {
             reason: components["schemas"]["SkipReason"];
         };
         Speed: {
+            /** Format: int64 */
+            at: number;
+            configured_connections?: number | null;
+            corpus_seed?: string | null;
+            depth?: number | null;
+            ignore_download_limit?: boolean | null;
+            limit_evidence?: components["schemas"]["LimitKind"] | null;
+            /** Format: int32 */
+            limit_mb_per_s?: number | null;
+            /** Format: double */
+            mb_per_s: number;
+            peak_open_connections?: number | null;
+            /** Format: int64 */
+            repeats?: number | null;
+            reserved_connections?: number | null;
+            route?: components["schemas"]["Route"] | null;
+            sustained_connections?: number | null;
+            tested_connections?: number | null;
+        };
+        /** @description What a speed test of one saved provider would run under, computed when asked. */
+        SpeedTestPreview: {
+            /** @description This entry or a likely sibling has a block quota, so a start needs `allow_block`. */
+            block_consent_required: boolean;
+            /** @description Requests in flight per tested connection. */
+            depth: number;
             /**
              * Format: int64
-             * @description Unix milliseconds.
+             * @description Likely bytes a speed test uses, from the latest speed on the same route; `null`
+             *     when no comparable speed exists.
              */
-            at: number;
+            estimate_bytes?: number | null;
             /**
-             * Format: double
-             * @description Decimal MB per second of NNTP data received during the measured window.
+             * Format: int64
+             * @description Upper bound on the budget a test needs before it sends any BODY: one full
+             *     pipeline for the saved connections (minus the playback reserve) and depth, one
+             *     more article per tested connection, plus closing the sockets (or opening and
+             *     closing them, whichever is larger). The runner refuses a budget below its own
+             *     version of this floor. A full-capacity test needs room above this for the
+             *     12-second download.
              */
-            mb_per_s: number;
+            in_flight_bytes: number;
+            /**
+             * Format: int32
+             * @description The download limit a test runs under unless the start ignores it; `null` for no
+             *     limit.
+             */
+            limit_mb_per_s?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes left before the tightest quota of this entry and its likely siblings; `null`
+             *     when none has a quota. Other clients' use of the account is unknown.
+             */
+            remaining_quota_bytes?: number | null;
+            /**
+             * Format: uuid
+             * @description The settings `revision` this preview was computed from. A start sends it back.
+             */
+            revision: string;
+            /** @description How a test would reach the provider now. */
+            route: components["schemas"]["Route"];
+            /**
+             * @description Connections the test sends requests on if every configured connection opens
+             *     (configured connections minus the playback reserve).
+             */
+            tested_connections: number;
+        };
+        /** @description The body of `POST /api/v1/providers/{id}/speed-test`. */
+        SpeedTestRequest: {
+            /** @description Consent to spend a block quota of this provider or a likely sibling. */
+            allow_block?: boolean;
+            /**
+             * Format: int64
+             * @description Most bytes the test may download from this provider, `1..=2^53-1`. It is held to
+             *     the remaining quota.
+             */
+            budget_bytes: number;
+            /** @description Run this one test without the download limit. */
+            ignore_download_limit?: boolean;
+            /**
+             * Format: uuid
+             * @description The `revision` of the preview the user saw.
+             */
+            revision: string;
         };
         SqliteRollback: {
             revision: string;
@@ -8978,6 +9091,22 @@ export interface components {
             seerr_api_key?: string;
             seerr_url?: string;
         };
+        TestPercentiles: {
+            /** Format: double */
+            p50: number;
+            /** Format: double */
+            p90: number;
+            /** Format: double */
+            p99: number;
+        };
+        /** @enum {string} */
+        TestPhase: "preparing" | "waiting" | "opening" | "warming_up" | "measuring" | "cleaning_up";
+        TestProblem: {
+            detail: string;
+            reason: components["schemas"]["TestReason"];
+        };
+        /** @enum {string} */
+        TestReason: "cancelled" | "shutdown" | "settings_changed" | "playback" | "busy" | "time_limit" | "test_nzb" | "connect" | "budget" | "quota" | "article_missing" | "invalid_reply" | "connection_lost" | "incomplete" | "idle_connections" | "no_progress" | "internal";
         TestRequest: {
             id: string;
         };
@@ -8988,7 +9117,9 @@ export interface components {
         };
         TestStatus: {
             job?: components["schemas"]["Job"] | null;
-            /** @description Latest speed test result by provider id. */
+            previews: {
+                [key: string]: components["schemas"]["SpeedTestPreview"];
+            };
             speeds: {
                 [key: string]: components["schemas"]["Speed"];
             };
@@ -9000,6 +9131,8 @@ export interface components {
              */
             requests: number;
         };
+        /** @enum {string} */
+        TestWarning: "reduced_capacity" | "single_connection" | "stalls" | "repeated_articles" | "cleanup_unverified" | "not_stored";
         /**
          * @description One TLS certificate for everything neodysk serves over TLS: the HTTPS web interface and
          *     the NNTP listener. Without `cert_file` and `key_file` neodysk generates and keeps a
@@ -9209,6 +9342,21 @@ export interface components {
             last_success_at?: number | null;
             /** Format: int64 */
             uploaded_bytes: number;
+        };
+        /** @description NNTP data received in a timed tune run. */
+        TuneSample: {
+            articles: number;
+            /** Format: int64 */
+            bytes: number;
+            depth: number;
+            /** Format: int64 */
+            duration_ms: number;
+            /** Format: int64 */
+            elapsed_ms: number;
+            failed: number;
+            /** Format: double */
+            mb_per_s: number;
+            warming: boolean;
         };
         /** @description Concrete performance values: a preset with its overrides applied. */
         Tuning: {
@@ -13868,6 +14016,33 @@ export interface operations {
             };
         };
     };
+    delete_provider_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     get_provider_usage: {
         parameters: {
             query?: never;
@@ -14011,7 +14186,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeedTestRequest"];
+            };
+        };
         responses: {
             202: {
                 headers: {
@@ -14019,6 +14198,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Started"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             404: {
@@ -14029,7 +14216,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description A test is already running */
+            /** @description A test is already running or the preview is stale */
             409: {
                 headers: {
                     [name: string]: unknown;

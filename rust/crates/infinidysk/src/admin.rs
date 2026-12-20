@@ -124,6 +124,7 @@ pub struct Admin {
         provider_test::post_tune_connections,
         provider_test::get_provider_tests,
         provider_test::delete_provider_tests,
+        provider_test::delete_provider_test,
         quota::get_provider_usage,
         quota::post_reset_usage,
         get_queue,
@@ -324,6 +325,13 @@ impl Modify for Security {
     }
 }
 
+fn provider_test_job_route() -> Router<Arc<Admin>> {
+    Router::new().route(
+        "/api/v1/provider-tests/{id}",
+        delete(provider_test::delete_provider_test),
+    )
+}
+
 pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
     let docs = docs::router(&auth, admin.api_docs);
     Router::new()
@@ -370,6 +378,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             "/api/v1/provider-tests",
             get(provider_test::get_provider_tests).delete(provider_test::delete_provider_tests),
         )
+        .merge(provider_test_job_route())
         .route("/api/v1/provider-usage", get(quota::get_provider_usage))
         .route(
             "/api/v1/providers/{id}/usage/reset",
@@ -3507,6 +3516,12 @@ fn trace_coverage(session: &Session, dropped: u64) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_provider_test_job_route_is_registered() {
+        let routes = format!("{:?}", super::provider_test_job_route());
+        assert!(routes.contains("/api/v1/provider-tests/{id}"), "{routes}");
+    }
+
     #[test]
     fn an_open_read_is_never_short() {
         // The same 500 KB of a 2 GB file: a probe once closed, a starting playback while open.

@@ -1609,8 +1609,8 @@ pub struct Live {
     /// Last applied, so saves that leave providers alone keep warm connections.
     providers: Mutex<Vec<config::Provider>>,
     quotas: Arc<Quotas>,
-    bandwidth: Arc<Bandwidth>,
-    connections: Arc<Connections>,
+    pub(crate) bandwidth: Arc<Bandwidth>,
+    pub(crate) connections: Arc<Connections>,
     /// Wakes the cleanup after a retention change.
     cleanup: Arc<Notify>,
     /// What FUSE mounted; changing it needs a restart.
@@ -1946,7 +1946,7 @@ pub(crate) fn providers(
 }
 
 /// BODY requests in flight per connection; a `pipe<N>` experiment overrides it.
-fn pipeline_depth(p: &config::Provider) -> usize {
+pub(crate) fn pipeline_depth(p: &config::Provider) -> usize {
     infinidysk_core::experiments()
         .iter()
         .find_map(|e| e.strip_prefix("pipe")?.parse().ok())
