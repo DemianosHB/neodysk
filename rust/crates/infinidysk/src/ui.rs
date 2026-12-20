@@ -274,9 +274,9 @@ fn accepts_gzip(headers: &HeaderMap) -> bool {
 
 /// The gzipped copy of a file content, made once per content and kept for the life of
 /// the process. The map holds one entry per UI file and URL base, so it stays small.
-// ponytail: gzip only, since `flate2` is already here and every browser takes it. Brotli or
-// zstd would save another ~15% on the entry script; add one with a precompressed build step.
-// (#353)
+// ponytail: gzip only, since `flate2` is already here and every browser takes it. (#353)
+// Brotli or zstd would save another ~15% on the entry script; the upgrade path is a
+// precompressed build step.
 async fn gzip_cached(data: &[u8], hash: [u8; 32]) -> Option<Bytes> {
     static CACHE: LazyLock<Mutex<HashMap<[u8; 32], Option<Bytes>>>> = LazyLock::new(Mutex::default);
     let cached = CACHE
