@@ -181,6 +181,10 @@ export function Overview() {
   return (
     <>
       <PageHeader title={t("overview.title")} />
+      <Imported />
+      <Leftovers />
+      <WriterError error={live.data?.writer_error ?? history.data?.writer_error} />
+      <Attention live={live.data} />
       {!starNoticeDismissed && (
         <Alert className="mb-6">
           <Star className="text-primary" />
@@ -208,10 +212,6 @@ export function Overview() {
           </AlertDescription>
         </Alert>
       )}
-      <Imported />
-      <Leftovers />
-      <WriterError error={live.data?.writer_error ?? history.data?.writer_error} />
-      <Attention live={live.data} />
       <div className="space-y-6">
         {live.isPending ? (
           <Card title={t("overview.now.title")}>
@@ -611,6 +611,19 @@ function Now({ live }: { live: Live }) {
         <Status tone={live.reads.length > 0 ? "success" : "muted"}>
           <span>{t("overview.now.title")}</span>
         </Status>
+      }
+      action={
+        <nav aria-label={t("overview.now.diagnose")} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <span className="text-muted-foreground">{t("overview.now.diagnose")}</span>
+          {[
+            ["/watchdog", t("layout.nav.watchdog")],
+            ["/system#sessions", t("overview.now.sessions")],
+          ].map(([to, label]) => (
+            <Link key={to} to={to!} className="text-foreground relative underline underline-offset-4 after:absolute after:-inset-y-2 after:inset-x-0">
+              {label}
+            </Link>
+          ))}
+        </nav>
       }
     >
       <Tiles

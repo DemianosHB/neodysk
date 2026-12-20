@@ -1918,7 +1918,9 @@
       "warm_other": "{{count, number}} bereit",
       "warm_about": "Info zu bereiten Verbindungen",
       "warm_tip": "Offene Verbindungen, die auf Arbeit warten; eine Wiedergabe nutzt sie ohne neuen Handshake.",
-      "open_files": "Offene Dateien"
+      "open_files": "Offene Dateien",
+      "diagnose": "Wiedergabe analysieren:",
+      "sessions": "Sitzungen"
     },
     "reads": {
       "all_sessions": "Alle Sitzungen",

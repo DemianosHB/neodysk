@@ -2023,7 +2023,9 @@
       "warm_other": "{{count, number}} chaudes",
       "warm_about": "À propos des connexions chaudes",
       "warm_tip": "Connexions ouvertes en attente de travail ; une lecture les réutilise sans nouvelle négociation.",
-      "open_files": "Fichiers ouverts"
+      "open_files": "Fichiers ouverts",
+      "diagnose": "Diagnostiquer la lecture :",
+      "sessions": "Sessions"
     },
     "reads": {
       "all_sessions": "Toutes les sessions",
