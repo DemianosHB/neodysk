@@ -23,6 +23,19 @@ async function authenticator(page: Page) {
 
 const account = (page: Page) => page.getByRole("button", { name: `${ADMIN.username}, theme and language` });
 
+/**
+ * Signs in with a passkey. After a sign-out the gate swaps the page for the sign-in form on
+ * every auth answer, and a swap remounts the form and clears the field, so the fill is
+ * retried until it sticks: the button stays disabled while the name is empty.
+ */
+async function usePasskey(page: Page, username: string): Promise<void> {
+  await expect(async () => {
+    await page.getByLabel("Username").fill(username);
+    await expect(page.getByRole("button", { name: "Use a passkey" })).toBeEnabled();
+  }).toPass({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Use a passkey" }).click();
+}
+
 test("adds a passkey, signs in with it instead of a password, and removing it ends the sessions", async ({ page, stack }) => {
   await authenticator(page);
   const origin = viaLocalhost(stack.url);
@@ -49,8 +62,7 @@ test("adds a passkey, signs in with it instead of a password, and removing it en
   // Sign out, then sign in with the passkey alone.
   await account(page).click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
-  await page.getByLabel("Username").fill(ADMIN.username);
-  await page.getByRole("button", { name: "Use a passkey" }).click();
+  await usePasskey(page, ADMIN.username);
   await expect(account(page)).toBeVisible();
 
   // Removing it works, and a sign-in with a passkey then fails.
@@ -60,8 +72,7 @@ test("adds a passkey, signs in with it instead of a password, and removing it en
   await expect(page.getByRole("list", { name: "Passkeys" })).toHaveCount(0);
   await account(page).click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
-  await page.getByLabel("Username").fill(ADMIN.username);
-  await page.getByRole("button", { name: "Use a passkey" }).click();
+  await usePasskey(page, ADMIN.username);
   await expect(page.getByText("The passkey was not accepted.")).toBeVisible();
 });
 

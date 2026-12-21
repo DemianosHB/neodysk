@@ -1,4 +1,4 @@
-import { expect, test } from "./fixtures";
+import { api, expect, test } from "./fixtures";
 import { ADMIN, createAdmin, signIn } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
@@ -43,8 +43,8 @@ test("a user account has no Settings page", async ({ page }) => {
   await signIn(page);
   await expect(page.getByRole("button", { name: new RegExp(ADMIN.username) })).toBeVisible();
   const family = { username: "family", password: "family password" };
-  const created = await page.request.post("/api/v1/auth/users", { data: { ...family, role: "user" } });
-  expect(created.status()).toBe(204);
+  const created = await api(page).post("/api/v1/auth/users", { data: { ...family, role: "user" } });
+  expect(created.status).toBe(204);
   await page.getByRole("button", { name: new RegExp(ADMIN.username) }).click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await page.getByLabel("Username").fill(family.username);
@@ -56,6 +56,6 @@ test("a user account has no Settings page", async ({ page }) => {
   // The address leads back home, and the server refuses the write.
   await page.goto("/settings");
   await expect(page).toHaveURL(/overview/);
-  const refused = await page.request.put("/api/v1/settings", { data: {} });
-  expect(refused.status()).toBe(403);
+  const refused = await api(page).put("/api/v1/settings", { data: {} });
+  expect(refused.status).toBe(403);
 });

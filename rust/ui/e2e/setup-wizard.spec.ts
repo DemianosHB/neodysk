@@ -3,7 +3,7 @@
 // saves, an empty profile name, docs links, locked inputs while saving, copy failures.
 
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { api, expect, test } from "./fixtures";
 import { createAdmin, serverSettings } from "./helpers";
 
 const WIKI = "https://github.com/DemianosHB/neodysk/wiki/";
@@ -178,12 +178,12 @@ test("the inputs are locked while a save is in flight", async ({ page }) => {
 
 test("a performance preset clears the overrides it owns", async ({ page }) => {
   await openWizard(page);
-  const before = await page.request.get("/api/v1/settings");
-  const view = (await before.json()) as { revision: string };
-  const patched = await page.request.patch("/api/v1/settings", {
+  const before = await api(page).get("/api/v1/settings");
+  const view = before.json<{ revision: string }>();
+  const patched = await api(page).patch("/api/v1/settings", {
     data: { revision: view.revision, changes: { performance: { read_ahead_mb: 64 } } },
   });
-  expect(patched.ok()).toBe(true);
+  expect(patched.status).toBe(200);
   expect((await serverSettings(page)).performance.read_ahead_mb).toBe(64);
 
   // The wizard loaded its settings before the override; reload so it builds on the current ones.

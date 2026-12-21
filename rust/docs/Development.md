@@ -118,7 +118,7 @@ The linter is [oxlint](https://oxc.rs/docs/guide/usage/linter) rather than ESLin
 
 ### Browser tests (Playwright)
 
-`rust/ui/e2e` drives the real UI against the real server: every test starts its own `infinidysk` binary on a temporary config directory (SQLite, no FUSE mount) and a small static server that serves `ui/dist` and proxies `/api`, so a flow can set up an instance without leaking into the next test. The suites cover the first-run wizard, Settings (providers, persisted and masked settings), sign-in and lockout, and an axe accessibility check of the main pages. The provider connection check is stubbed in the browser, so no test talks to Usenet. PR CI runs them in the `e2e` job and uploads the report, traces and screenshots when a test fails.
+`rust/ui/e2e` drives the real UI against the real server: every test starts its own `infinidysk` binary on an empty folder inside the test's output folder (SQLite, no FUSE mount) and a small static server that serves `ui/dist` and proxies `/api`, so a flow can set up an instance without leaking into the next test. The server's environment is a fixed list — nothing is inherited but `PATH` — with the config, mount, STRM, temp and home folders inside the test folder, FUSE and media analysis off, and its port read from the server's own `listening` log line, so a test cannot get another process's port. A missing binary, or a `ui/dist` older than the UI source, fails with one line. The browser of a test reaches that server and nothing else: a context route stops a request to another origin, and a proxy that leads nowhere catches what a route does not see, a redirect hop (`e2e/guard.ts`, proven by `e2e/guard.spec.ts` with two loopback listeners and no binary). Specs ask the server through `api()`, never `page.request`, which goes through the context's proxy and ends in the sink. The suites cover the first-run wizard, Settings (providers, persisted and masked settings), sign-in and lockout, navigation and layout walks over the page table (`e2e/routes.ts`), and an axe accessibility check of the main pages. The provider connection check is stubbed in the browser, so no test talks to Usenet. PR CI runs them in the `e2e` job and uploads the report, traces and screenshots when a test fails.
 
 ```sh
 cd rust && cargo build -p infinidysk      # the tests start rust/target/debug/infinidysk (INFINIDYSK_BIN overrides)
@@ -126,6 +126,10 @@ cd ui && npm ci && npm run build          # the tests serve ui/dist
 npx playwright install chromium           # once; CHROMIUM_PATH=<chrome binary> uses a browser you already have
 npm run test:e2e                          # add `-- e2e/auth.spec.ts` for one file, `--ui` to debug
 ```
+
+A flaky test fails the run in CI (`failOnFlakyTests`, one retry tells a flaky test from a broken one). A test that cannot be fixed yet goes in quarantine, never retried until green: two annotations, `issue` with the link to its issue and `quarantine-until` with an end date (`YYYY-MM-DD`) at most 14 days away. It is skipped until that date and fails after it. A failed test keeps its folder — trace, screenshots and the server's `server.log` — and CI uploads them; a passing test's folder is removed.
+
+The newer specs name a control by its message ID through `e2e/messages.ts`, which reads the English catalog, so a wording fix changes no test and a renamed key fails with its name.
 
 The screenshots on the docs and the website come from the same harness: `npm run screenshots` (in `rust/ui`, same prerequisites) starts a throw-away instance, fills it with made-up providers and activity, and writes dark-theme PNGs to `site/public/screenshots/`. The docs reference them by their `https://neodysk.stream/screenshots/<name>.png` URL, so they render in the wiki and on the site alike. Regenerate them when a page they show changes visibly, and keep real media or release names out of the made-up data.
 

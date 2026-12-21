@@ -3,7 +3,7 @@
 import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
-import { test } from "../e2e/fixtures";
+import { api, test } from "../e2e/fixtures";
 import { createAdmin } from "../e2e/helpers";
 import { liveReads, overviewPatch } from "./data";
 
@@ -11,9 +11,9 @@ const OUT = fileURLToPath(new URL("../../../site/public/screenshots/", import.me
 mkdirSync(OUT, { recursive: true });
 
 async function patch(page: Page, changes: Record<string, unknown>) {
-  const current = (await (await page.request.get("/api/v1/settings")).json()) as { revision: unknown };
-  const answer = await page.request.patch("/api/v1/settings", { data: { revision: current.revision, changes } });
-  if (!answer.ok()) throw new Error(`settings patch failed: ${answer.status()} ${await answer.text()}`);
+  const current = (await api(page).get("/api/v1/settings")).json<{ revision: unknown }>();
+  const answer = await api(page).patch("/api/v1/settings", { data: { revision: current.revision, changes } });
+  if (answer.status !== 200) throw new Error(`settings patch failed: ${answer.status}`);
 }
 
 const provider = (id: string, name: string, hostname: string, priority: number, connections: number) => ({
@@ -93,12 +93,16 @@ test("settings pages", async ({ page }) => {
     }),
   );
   // A day of made-up activity for the overview: the real answer with the numbers swapped.
+  // `route.fetch()` would go through the context's proxy and end in the sink, so the real
+  // answer comes through `api()`, which asks the test's own server directly.
   await page.route("**/api/v1/overview**", async (route) => {
-    const real = (await (await route.fetch()).json()) as Record<string, unknown>;
+    const url = new URL(route.request().url());
+    const real = (await api(page).get(`${url.pathname}${url.search}`)).json<Record<string, unknown>>();
     await route.fulfill({ json: { ...real, ...overviewPatch(real as never) } });
   });
   await page.route("**/api/v1/live**", async (route) => {
-    const real = (await (await route.fetch()).json()) as Record<string, unknown>;
+    const url = new URL(route.request().url());
+    const real = (await api(page).get(`${url.pathname}${url.search}`)).json<Record<string, unknown>>();
     await route.fulfill({ json: { ...real, read_bps: 50e6, fetch_bps: 61e6, reads: liveReads() } });
   });
   // The live stream would overwrite the made-up first paint with the idle instance.
