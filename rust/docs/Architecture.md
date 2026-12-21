@@ -25,6 +25,12 @@ The streaming engine keeps a window of segments in flight ahead of the reader. S
 
 The fork's read-ahead PAR2 repair (`readahead.rs`) widens the window on top of this ramp by the measured delivery rate × its window, capped by the in-flight article budget.
 
+## First open after an import
+
+The importer already holds each file's decoded layout, so it hands it to the VFS metadata cache when the import commits. The first open then needs no database read or decode. The entry is tagged with the blob epoch from before the commit: a health check or repair that rewrites the layout in the same moment makes the handed-over copy unreachable.
+
+The in-memory article cache keeps half of its budget for recently added articles, so a library scan does not push out the articles of a fresh import. Small caches (below about 128 estimated articles) keep the earlier split, because the split also caps the largest article the cache admits.
+
 ## Runtime model
 
 The process primary Tokio runtime is single-threaded (`current_thread`) and acts as shard 0 of the NNTP I/O runtime (`crates/nntp/src/io_runtime.rs`, #1042): provider socket I/O, TLS decryption, yEnc decoding and the stream reader stay on one cache-hot thread under normal load, with no cross-runtime hops. When every shard sustains ≥90% busy for a full second, dedicated `nntp-io-1..K` overflow shards (each its own `current_thread` runtime on its own OS thread, capped at `(cpus / 2).clamp(1, 4)`) spawn lazily and live sockets migrate between replies without dropping TLS state, buffered bytes or request order; below 25% busy, new connections consolidate back to shard 0. Blocking work (SQLite, PAR2 verify/repair, disk cache, Argon2, NZB parsing, DNS) runs on `spawn_blocking` or dedicated OS threads across the remaining cores.
