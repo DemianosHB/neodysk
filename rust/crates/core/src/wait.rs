@@ -1,7 +1,7 @@
 //! Always-on state of reads in progress: what each one waits on right now, so a stall
 //! can be explained while it lasts. Fed by the same steps as traces; atomics only.
 
-use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 #[cfg(not(turmoil))]
@@ -11,7 +11,7 @@ use serde::Serialize;
 #[cfg(turmoil)]
 use tokio::time::Instant;
 
-use crate::trace::{Outcome, Step};
+use crate::trace::{Outcome, Reason, Step};
 
 /// Monotonic nanoseconds since the first call; never 0, which stands for "never".
 #[must_use]
@@ -126,6 +126,9 @@ const PACING: u64 = u64::MAX;
 /// What one segment fetch waits on now. Hedges keep none, so they never hide it.
 pub struct Wait {
     stage: AtomicU8,
+    /// The reader checks this after fetch completion to decide whether to retry.
+    /// A later provider miss can leave a prior transfer timeout in place.
+    transfer_timeout: AtomicBool,
     since: AtomicU64,
     /// When its connection last made progress in this stage: a byte arrived, or the
     /// download limit let it go on. [`PACING`] while the limit holds it; 0 for never.
@@ -142,6 +145,7 @@ impl Default for Wait {
     fn default() -> Self {
         Self {
             stage: AtomicU8::new(Stage::Budget as u8),
+            transfer_timeout: AtomicBool::new(false),
             since: AtomicU64::new(now_ns()),
             progress: AtomicU64::new(0),
             provider: AtomicU16::new(NONE16),
@@ -173,6 +177,15 @@ impl Wait {
             Step::Joined { flight } => self.flight.store(flight, Ordering::Relaxed),
             Step::Queued | Step::Budgeted | Step::Bypassed | Step::DiskRead => {}
         }
+        // Capture the phase of the timeout itself before Done resets the stage.
+        if let Step::Done {
+            outcome: Outcome::NotRetrieved(Reason::Timeout),
+            ..
+        } = step
+            && self.stage.load(Ordering::Relaxed) == Stage::Transfer as u8
+        {
+            self.transfer_timeout.store(true, Ordering::Relaxed);
+        }
         // Progress counts within a stage only; a new stage starts quiet at `since`.
         self.progress.store(0, Ordering::Relaxed);
         self.since.store(now_ns(), Ordering::Relaxed);
@@ -200,6 +213,13 @@ impl Wait {
     /// This fetch waits on `leader`'s instead of its own.
     pub fn follow(&self, leader: Arc<Self>) {
         let _ = self.follow.set(leader);
+    }
+
+    /// Whether this fetch or the one it joined timed out while receiving a body.
+    #[must_use]
+    pub fn transfer_timed_out(&self) -> bool {
+        let from = self.follow.get().map_or(self, |leader| &**leader);
+        from.transfer_timeout.load(Ordering::Relaxed)
     }
 
     #[must_use]

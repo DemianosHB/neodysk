@@ -450,12 +450,18 @@ impl Lease {
 /// A segment's bytes, their budget lease, and whether they are filler.
 type Fetched = (Bytes, Option<Held>, bool);
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "`waited`, `timeout_retried`, `hedged` and `silent` each track one independent fetch state"
+)]
 struct Fetch {
     /// Also yields how long the request itself took, for the hedge threshold.
     task: JoinHandle<io::Result<(Fetched, Duration)>>,
     started: Instant,
     /// The reader has needed this fetch as its head.
     waited: bool,
+    /// This segment already used its one retry after a final-article transfer timeout.
+    timeout_retried: bool,
     /// Bytes of a fetch the reader was already waiting on when it started, served
     /// before the whole article is in.
     partial: Option<Partial>,
@@ -1294,6 +1300,7 @@ impl SegmentReader {
                     }),
                     started: Instant::now(),
                     waited: false,
+                    timeout_retried: false,
                     partial: None,
                     urgent: None,
                     demand: Demand::read_ahead(),
@@ -1346,7 +1353,7 @@ impl SegmentReader {
             // Bodies stream in once armed below, so a segment is readable before it
             // fully arrives; strict and whole-article reads never stream.
             let (progress, partial) =
-                self.partial_fetch(false, Arc::clone(&demand), self.watch.clone());
+                self.partial_fetch(false, Arc::clone(&demand), self.watch.clone(), None);
             self.pending.push_back(Fetch {
                 task: tokio::spawn(async move {
                     // Waiting for publication must not hold memory needed to drain other readers.
@@ -1388,6 +1395,7 @@ impl SegmentReader {
                 }),
                 started: Instant::now(),
                 waited: false,
+                timeout_retried: false,
                 partial,
                 urgent,
                 demand,
@@ -1728,13 +1736,26 @@ impl SegmentReader {
     /// The progress channel and [`Partial`] of a fetch that streams its body in, or
     /// `(None, None)` for a reader that serves only whole verified articles or fails on
     /// anything not exactly as posted. `armed` starts the stream at once.
+    /// Partial-body progress channel for a fetch, or `(None, None)` when this reader
+    /// serves only whole verified articles. On a retry after bytes were already served,
+    /// streaming stops and the prior partial state stays for the divergence check, also
+    /// when the reader switched to whole articles after serving them.
     fn partial_fetch(
         &self,
         armed: bool,
         demand: Arc<Demand>,
         watch: Option<Arc<Watch>>,
+        previous: Option<Partial>,
     ) -> (Option<Progress>, Option<Partial>) {
-        if self.strict || self.delivery == ArticleDelivery::Whole {
+        if self.strict {
+            return (None, None);
+        }
+        if let Some(mut old) = previous.filter(|p| !p.served.is_empty()) {
+            // Compare the replacement with every byte already delivered before serving more.
+            old.stopped = true;
+            return (None, Some(old));
+        }
+        if self.delivery == ArticleDelivery::Whole {
             return (None, None);
         }
         let wanted = Arc::new(AtomicBool::new(armed));
@@ -1755,9 +1776,10 @@ impl SegmentReader {
         (Some(progress), Some(partial))
     }
 
-    /// Replaces the head fetch with a new one that streams in and skips the budget, as a
-    /// fetch the reader waits on may.
-    fn refetch_head(&mut self) {
+    /// Replaces the head fetch with a new one that skips the budget, as a fetch the
+    /// reader waits on may. A retry after bytes were already served streams nothing
+    /// new: the prior partial state stays for the divergence check.
+    fn refetch_head(&mut self, previous: Option<Partial>, timeout_retried: bool) {
         let (client, layout, cache, hole, index, cap) = (
             Arc::clone(&self.client),
             Arc::clone(&self.layout),
@@ -1770,7 +1792,8 @@ impl SegmentReader {
         let probe = self.probe(index, wait.clone(), false);
         probe.step(Step::Queued);
         // The reader is blocked on this refetch from the start (#386).
-        let (progress, partial) = self.partial_fetch(true, Demand::blocking(), self.watch.clone());
+        let (progress, partial) =
+            self.partial_fetch(true, Demand::blocking(), self.watch.clone(), previous);
         let task = tokio::spawn(async move {
             probe.step(Step::Bypassed);
             let connection = connection_permit(cap.as_ref()).await;
@@ -1804,15 +1827,12 @@ impl SegmentReader {
         if let Some(hedge) = head.hedge.take() {
             hedge.abort();
         }
-        let carried = head.partial.take().map_or_else(VecDeque::new, |p| p.chunks);
         *head = Fetch {
             task,
             started: Instant::now(),
             waited: true,
-            partial: partial.map(|partial| Partial {
-                chunks: carried,
-                ..partial
-            }),
+            timeout_retried,
+            partial,
             urgent: None,
             demand: Demand::blocking(),
             wait,
@@ -1861,15 +1881,32 @@ impl SegmentReader {
         if let Poll::Ready(result) = Pin::new(&mut head.task).poll(cx) {
             // The window's first head answered before a race could help.
             self.cold = None;
-            // Read-ahead that failed while nobody waited gets one fetch on demand.
-            if first
-                && !self.strict
+            if !self.strict
                 && let Ok(Err(error)) = &result
                 && is_transient(error)
             {
-                self.refetch_head();
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
+                // No later completion can expose a trickle at the range end. Retry a
+                // transfer timeout once, even if a seek has yet to reach its first byte.
+                // refetch_head keeps any served ranges for the divergence check.
+                let tail_timeout = self.head + 1 == self.end
+                    && matches!(provider_error(error), Some(Error::Timeout))
+                    && head.wait.as_ref().is_some_and(|w| w.transfer_timed_out());
+                // A replacement's second transfer timeout reaches the caller. Only the
+                // timeout retry counts toward that limit, so an earlier demand retry
+                // (after `Closed`) still leaves it for the replacement.
+                let retry = if tail_timeout {
+                    !head.timeout_retried || first
+                } else {
+                    // Also retry failed read-ahead on demand.
+                    first
+                };
+                if retry {
+                    let timeout_retried = head.timeout_retried || tail_timeout;
+                    let previous = head.partial.take();
+                    self.refetch_head(previous, timeout_retried);
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
             }
             let mut head = self.pending.pop_front().expect("front was just polled");
             // Out of the head's way: its fetch already answered.
@@ -2266,22 +2303,27 @@ fn elapsed_ns(at: Instant) -> u64 {
     u64::try_from(at.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// A failure another request may not repeat: a dropped or stalled connection, no
-/// provider free in time, or every provider over its download quota.
-fn is_transient(error: &io::Error) -> bool {
+/// The provider error an io error wraps, when it has one.
+fn provider_error(error: &io::Error) -> Option<&Error> {
     error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<Arc<Error>>())
-        .is_some_and(|error| {
-            matches!(
-                **error,
-                Error::Closed
-                    | Error::Io(_)
-                    | Error::Timeout
-                    | Error::Unavailable
-                    | Error::QuotaExhausted
-            )
-        })
+        .map(AsRef::as_ref)
+}
+
+/// A failure another request may not repeat: a dropped or stalled connection, no
+/// provider free in time, or every provider over its download quota.
+fn is_transient(error: &io::Error) -> bool {
+    provider_error(error).is_some_and(|error| {
+        matches!(
+            *error,
+            Error::Closed
+                | Error::Io(_)
+                | Error::Timeout
+                | Error::Unavailable
+                | Error::QuotaExhausted
+        )
+    })
 }
 
 /// Where [`fetch`] gets a body.
@@ -2898,5 +2940,37 @@ mod tests {
         assert_eq!(m2ts[..4], [0; 4]);
         assert_eq!(m2ts[4..8], TS_NULL_HEADER);
         assert_eq!(m2ts[196..200], TS_NULL_HEADER);
+    }
+
+    #[test]
+    fn a_retry_after_switching_to_whole_articles_keeps_served_ranges() {
+        let layout = Arc::new(Layout::new(vec![Segment {
+            message_id: "whole@test".into(),
+            size: 3,
+            expect: None,
+            trusted: true,
+        }]));
+        let reader = SegmentReader::new(Arc::new(Client::new([])), layout, 1).with_whole_articles();
+        let partial = |served: Vec<std::ops::Range<usize>>| {
+            let (_tx, rx) = mpsc::unbounded_channel();
+            Partial {
+                rx,
+                chunks: VecDeque::new(),
+                wanted: Arc::new(AtomicBool::new(false)),
+                served,
+                stopped: false,
+            }
+        };
+        let served: Vec<std::ops::Range<usize>> = std::iter::once(0..2).collect();
+        let (progress, kept) =
+            reader.partial_fetch(true, Demand::blocking(), None, Some(partial(served)));
+        assert!(progress.is_none(), "whole articles stream nothing new");
+        let kept = kept.expect("served ranges stay for the divergence check");
+        assert!(kept.stopped);
+        assert_eq!(kept.served.len(), 1);
+        assert_eq!(kept.served[0], 0..2);
+        let (progress, kept) =
+            reader.partial_fetch(true, Demand::blocking(), None, Some(partial(Vec::new())));
+        assert!(progress.is_none() && kept.is_none());
     }
 }
