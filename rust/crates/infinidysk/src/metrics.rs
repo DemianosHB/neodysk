@@ -1286,9 +1286,8 @@ impl Metrics {
             // case publish busy time, so this sample holds the lag and the busy time of
             // that stall. A stall can also start while this task waits to run again; when
             // that wait took one probe period (250 ms) or longer, it yields once more.
-            // On the multi-thread scheduler this helps less: a free worker can run the
-            // probe anyway, and a stall in either wait can still put the lag in the next
-            // sample.
+            // Not certain: a shorter stall in the first wait, a stall in the second wait,
+            // or a multi-thread scheduler can still put the lag in the next sample.
             let yielded = Instant::now();
             tokio::task::yield_now().await;
             if yielded.elapsed() >= runtime::PROBE_EVERY {
@@ -1741,7 +1740,7 @@ impl Metrics {
                 reason = "a timer ran 1 s or more late",
                 "the server could not run ready work on time; playback may stutter. The cause \
                  can be CPU overload or throttling, memory pressure, or a task that blocked \
-                 a runtime thread"
+                 the runtime thread"
             );
         }
         watch_stalls(
