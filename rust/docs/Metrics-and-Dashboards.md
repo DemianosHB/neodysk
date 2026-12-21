@@ -120,6 +120,16 @@ The `process_*` and `allocator_*` series come from a once-a-minute blocking read
 without a readable cgroup v2 as well. They overlap: never add them together or to the
 `memory_*` series.
 
+### Runtime
+
+| Series | Type | Labels | Meaning |
+|---|---|---|---|
+| `infinidysk_runtime_workers` | gauge | — | Worker threads of the primary Tokio runtime, one per core |
+| `infinidysk_runtime_alive_tasks` | gauge | — | Async tasks of the primary runtime, spawned and not finished |
+| `infinidysk_runtime_global_queue_depth` | gauge | — | Ready tasks in the shared injection queue; tasks woken on a worker itself are not counted |
+| `infinidysk_runtime_worker_busy_seconds_total` | counter | `worker` | Wall time each worker spent running tasks; time off the CPU in the middle of that work counts, so CPU throttling reads as busy |
+| `infinidysk_runtime_scheduler_lag_seconds` | histogram | — | How late a task woken by a 250 ms timer ran, with `_bucket`, `_sum`, `_count`. High: a task blocked a runtime thread, many ready tasks ran ahead of it, or the process was short of CPU. On the multi-thread scheduler a free worker can run the timer task, so the lag can read low while another worker is blocked |
+
 ## Grafana queries and alert rules
 
 Provider error rate (alert when it climbs):
@@ -171,6 +181,16 @@ Hedge activity (how often slow segments get raced, and how often the race wins):
 
 ```promql
 sum by (result) (rate(infinidysk_hedge_failovers_total[5m]))
+```
+
+Scheduler lag (the server itself could not run ready work on time; distinguishes "playback
+waits on Usenet" from "Tokio cannot run the work"):
+
+```promql
+histogram_quantile(0.95, sum by (le) (rate(infinidysk_runtime_scheduler_lag_seconds_bucket[5m])))
+
+# Alert: scheduler lag above 1 s for 5 minutes
+histogram_quantile(0.95, sum by (le) (rate(infinidysk_runtime_scheduler_lag_seconds_bucket[5m]))) > 1
 ```
 
 Disk cache fill (only while the disk tier runs):

@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 use tracing::{info, warn};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -38,6 +39,7 @@ use uuid::Uuid;
 use crate::admin::{Admin, Fail};
 
 mod idle_trim;
+mod runtime;
 pub(crate) mod unread;
 use idle_trim::{IdleTrim, ReleaseOutcome, TRIM_OVERHEAD_THRESHOLD, TrimRecord};
 use unread::Unread;
@@ -105,6 +107,8 @@ pub struct Metrics {
     live: watch::Sender<Arc<LiveView>>,
     /// External reads for remove unread downloads, fed by every sample.
     pub(crate) unread: Arc<Unread>,
+    /// The scheduler-lag probe, run by [`run`](Self::run).
+    probe: Arc<runtime::Probe>,
 }
 
 /// The hot-path series, snapshotted at every sample so `/metrics` reads them without
@@ -197,6 +201,8 @@ struct Sampled {
     trims: VecDeque<TrimRecord>,
     /// The hot-path series for `/metrics`, from this sample.
     hot: HotPath,
+    /// Tokio runtime load per sample.
+    runtime: runtime::Tracker,
 }
 
 #[derive(Clone, Default)]
@@ -1077,6 +1083,7 @@ impl Metrics {
             cgroup: Cgroup::find(),
             state: Mutex::default(),
             live: watch::channel(Arc::default()).0,
+            probe: Arc::default(),
         }
     }
 
@@ -1158,6 +1165,11 @@ impl Metrics {
             notes: RESOURCE_NOTES,
             samples: state.resources.iter().copied().collect(),
         }
+    }
+
+    /// Tokio runtime load of the last 10 minutes, for support packs.
+    pub(crate) fn runtime_history(&self) -> runtime::RuntimeHistory {
+        self.state().runtime.history()
     }
 
     /// Refreshes the once-a-minute memory evidence, with the cgroup's swap path when there
@@ -1249,6 +1261,12 @@ impl Metrics {
     /// Opens the store, then samples every 2 s and writes each finished minute until
     /// `cancel`, then writes the rest and closes the store.
     pub async fn run(&self, cancel: CancellationToken) {
+        // First, so startup is covered; it ends with `run`.
+        let probe = Arc::clone(&self.probe);
+        let _probe = AbortOnDropHandle::new(tokio::spawn({
+            let cancel = cancel.clone();
+            async move { probe.run(cancel).await }
+        }));
         self.open().await;
         let mut tick = tokio::time::interval(SAMPLE_EVERY);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -1262,6 +1280,20 @@ impl Metrics {
                 _ = tick.tick() => {}
             }
             self.refresh_slow(Instant::now()).await;
+            // After a stall this task can run before the probe: their timers fired in one
+            // turn with this one first, or this task was already queued behind the task
+            // that stalled. The yield lets Tokio run the probe first, and in the second
+            // case publish busy time, so this sample holds the lag and the busy time of
+            // that stall. A stall can also start while this task waits to run again; when
+            // that wait took one probe period (250 ms) or longer, it yields once more.
+            // On the multi-thread scheduler this helps less: a free worker can run the
+            // probe anyway, and a stall in either wait can still put the lag in the next
+            // sample.
+            let yielded = Instant::now();
+            tokio::task::yield_now().await;
+            if yielded.elapsed() >= runtime::PROBE_EVERY {
+                tokio::task::yield_now().await;
+            }
             if let Some(sampled_at) = self.sample(idle_trim.as_mut()) {
                 let outcome =
                     idle_trim::release(sampled_at, cancel.clone(), TRIM_OVERHEAD_THRESHOLD).await;
@@ -1398,6 +1430,7 @@ impl Metrics {
                 let status = Path::new("/proc/self/status");
                 Ok((usec, r, cgroup.read_slow(status, last, now)))
             });
+        let runtime = runtime::read();
 
         let mut guard = self.state();
         let state = &mut *guard;
@@ -1690,12 +1723,34 @@ impl Metrics {
             congestion_threshold: k.congestion_threshold,
             waiting: k.waiting(),
         });
+        let runtime = runtime.map(|r| state.runtime.sample(&r, self.probe.take_max(), at, now));
+        // Any read of this sample counts, open or ended since the last one: a player may
+        // give up on a stalled read, and a read that opened just before the stall must not
+        // be missed. So a read that opened just after the stall counts too.
+        if let Some(r) = &runtime
+            && state.runtime.overloaded(r, reads.len() + ended.len(), now)
+        {
+            warn!(
+                scheduler_lag_ms = r.scheduler_lag_max_ms,
+                workers = r.workers,
+                workers_busy_percent = r.workers_busy_percent,
+                global_queue_depth = r.global_queue_depth,
+                alive_tasks = r.alive_tasks,
+                open_reads = reads.len(),
+                ended_reads = ended.len(),
+                reason = "a timer ran 1 s or more late",
+                "the server could not run ready work on time; playback may stutter. The cause \
+                 can be CPU overload or throttling, memory pressure, or a task that blocked \
+                 a runtime thread"
+            );
+        }
         watch_stalls(
             state,
             &reads,
             &live_providers,
             fuse.as_ref(),
             budget_waiters,
+            runtime.as_ref(),
             now,
         );
         let (maintenance, maintenance_started) = self
@@ -2338,6 +2393,7 @@ impl Metrics {
                 trims: infinidysk_allocator::SUPPORTED.then_some((trim_count, trim_released_bytes)),
             },
         );
+        runtime::write_prometheus(&mut out, runtime::read().as_ref(), &self.probe);
         out
     }
 }
@@ -3159,14 +3215,15 @@ fn stall_reason(r: &LiveRead) -> &'static str {
     }
 }
 
-/// Logs reads without data for [`STALL_WARN_MS`] once per episode, and FUSE requests
-/// the kernel holds back for as long.
+/// Logs reads without data for [`STALL_WARN_MS`] once per episode, with the runtime load
+/// of the sample, and FUSE requests the kernel holds back for as long.
 fn watch_stalls(
     state: &mut Sampled,
     reads: &[LiveRead],
     providers: &[LiveProvider],
     fuse: Option<&LiveFuse>,
     budget_waiters: usize,
+    runtime: Option<&runtime::RuntimeSample>,
     now: Instant,
 ) {
     let kernel_waiting = fuse.and_then(|f| f.waiting);
@@ -3201,6 +3258,8 @@ fn watch_stalls(
             pending = r.pending.len(),
             pending_stage = oldest.map(|p| p.stage),
             kernel_waiting,
+            scheduler_lag_ms = runtime.and_then(|s| s.scheduler_lag_max_ms),
+            workers_busy_percent = runtime.and_then(|s| s.workers_busy_percent),
             reason = stall_reason(r),
             "read stalled"
         );

@@ -28,6 +28,13 @@ the segment and metadata caches, transparent-hugepage state, thread names by cou
 recent idle trims. On Linux glibc it also carries `status/malloc-info.xml`, the raw per-arena
 allocator report.
 
+For a "the server itself was too slow" question, the pack carries `status/runtime.json`: the
+load of the primary Tokio runtime over the last 10 minutes, one sample per 2 s — the busy
+share of its workers, the task count, the shared queue depth and how late a 250 ms timer
+task ran (the scheduler lag). Its `notes` field says what each number can miss. The same
+numbers are in Prometheus as the `infinidysk_runtime_*` series, and a scheduler lag of 1 s
+or more during playback logs one warning.
+
 > [!CAUTION]
 > **Never post provider passwords, API keys, cookies, tokens or signed URLs** — not in issues, logs, screenshots or support packs. Redact them first. Release names are not needed either; describe the file generically (e.g. "stored RAR5 episode").
 >
