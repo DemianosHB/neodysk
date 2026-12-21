@@ -136,10 +136,16 @@ jobs:
   test:
     # The macOS leg stays dropped: the product ships as a Linux image only
     # (see rust/AGENTS.md) and upstream's own CI covers macOS.
+    # The suite is split into 3 shards (nextest --partition count:SHARD/3): each shard
+    # builds all test binaries but runs only its third, so wall-clock is max(shard) not the sum.
     needs: paths
     if: needs.paths.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,9 +169,9 @@ jobs:
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest
-      - name: cargo nextest run --workspace
+      - name: cargo nextest run --workspace (shard ${{ matrix.shard }}/3)
         working-directory: rust
-        run: cargo nextest run --workspace --locked
+        run: cargo nextest run --workspace --locked --partition count:${{ matrix.shard }}/3
 
   test-postgres:
     # Runs in parallel with the test job, so the PR wall-clock counts
@@ -244,6 +250,60 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           manifest-path: rust/Cargo.toml
+
+  e2e:
+    # Browser tests of the setup wizard, Settings, sign-in and accessibility against the real
+    # binary (rust/ui/e2e). Same gate as `ui`: UI or Rust changes. The debug build restores the
+    # `test` cache that rust-ci-cache.yml writes on pushes to `rust`.
+    needs: paths
+    if: needs.paths.outputs.ui_changed == 'true' || needs.paths.outputs.rust_changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: rust/ui/package-lock.json
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rustup-
+      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          shared-key: test
+          add-job-id-key: false
+          save-if: false
+      - name: Build the UI
+        working-directory: rust/ui
+        run: npm ci && npm run build
+      - name: Build the server
+        working-directory: rust
+        run: cargo build -p infinidysk --locked
+      - name: Install the browser
+        working-directory: rust/ui
+        run: npx playwright install --with-deps chromium
+      - name: Run the browser tests
+        working-directory: rust/ui
+        run: npm run test:e2e
+      - name: Upload the report, traces and screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            rust/ui/playwright-report
+            rust/ui/test-results
+          retention-days: 7
 
   ui:
     # The UI checks used to share a job with `cargo build --release`, which took

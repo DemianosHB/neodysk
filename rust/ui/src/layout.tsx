@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { entryName, withBase } from "./base";
 import { Component, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
@@ -14,6 +15,7 @@ import {
   HardDrive,
   Languages,
   Lightbulb,
+  ListChecks,
   ListOrdered,
   type LucideIcon,
   LogOut,
@@ -21,6 +23,7 @@ import {
   Monitor,
   Moon,
   RefreshCw,
+  Rss,
   Search,
   Settings,
   ShieldAlert,
@@ -51,23 +54,37 @@ import { browserLanguage, languages, type MessageKey, setLanguage, storedLanguag
 import { LibraryBanner } from "./library";
 import { liveRefresh } from "./live";
 import { MaintenanceNow } from "./maintenance";
-import { useRecommendations } from "./settings";
+import { openFindings, useRecommendations } from "./settings";
 import { setTheme, type Theme, useTheme } from "./theme";
-import { Loading } from "./ui";
+import { InfoTip, Loading } from "./ui";
 
-const pages: { to: string; label: MessageKey; icon: LucideIcon }[] = [
-  { to: "/overview", label: "layout.nav.overview", icon: Gauge },
-  { to: "/queue", label: "layout.nav.queue", icon: ListOrdered },
-  { to: "/explorer", label: "layout.nav.explorer", icon: FolderTree },
-  { to: "/health", label: "layout.nav.health", icon: Activity },
-  { to: "/stats", label: "layout.nav.stats", icon: ChartColumn },
-  { to: "/watchtower", label: "layout.nav.watchtower", icon: Telescope },
-  { to: "/watchdog", label: "layout.nav.watchdog", icon: ShieldAlert },
-  { to: "/search", label: "layout.nav.search", icon: Search },
-  { to: "/system", label: "layout.nav.system", icon: Terminal },
-  { to: "/recommendations", label: "layout.nav.recommendations", icon: Lightbulb },
-  { to: "/settings", label: "layout.nav.settings", icon: Settings },
+
+/** The sidebar groups, in the order they are shown. Each page names its group, so the menu derives from this one list. */
+const navGroups = ["operate", "automate", "diagnose", "more"] as const;
+type NavGroup = (typeof navGroups)[number];
+
+const pages: { to: string; label: MessageKey; icon: LucideIcon; group: NavGroup }[] = [
+  { to: "/overview", label: "layout.nav.overview", icon: Gauge, group: "operate" },
+  { to: "/queue", label: "layout.nav.queue", icon: ListOrdered, group: "operate" },
+  { to: "/explorer", label: "layout.nav.explorer", icon: FolderTree, group: "operate" },
+  { to: "/watchtower", label: "layout.nav.watchtower", icon: Telescope, group: "automate" },
+  { to: "/feeds", label: "layout.nav.feeds", icon: Rss, group: "automate" },
+  { to: "/watchlists", label: "layout.nav.watchlists", icon: ListChecks, group: "automate" },
+  { to: "/health", label: "layout.nav.library_health", icon: Activity, group: "diagnose" },
+  { to: "/watchdog", label: "layout.nav.watchdog", icon: ShieldAlert, group: "diagnose" },
+  { to: "/stats", label: "layout.nav.stats", icon: ChartColumn, group: "diagnose" },
+  { to: "/system", label: "layout.nav.system", icon: Terminal, group: "diagnose" },
+  { to: "/search", label: "layout.nav.search", icon: Search, group: "more" },
+  { to: "/recommendations", label: "layout.nav.recommendations", icon: Lightbulb, group: "more" },
+  { to: "/settings", label: "layout.nav.settings", icon: Settings, group: "more" },
 ];
+
+const groupLabels: Record<NavGroup, MessageKey> = {
+  operate: "layout.nav_group.operate",
+  automate: "layout.nav_group.automate",
+  diagnose: "layout.nav_group.diagnose",
+  more: "layout.nav_group.more",
+};
 
 /** Refetches whatever the server says changed. */
 function useLiveUpdates() {
@@ -77,7 +94,7 @@ function useLiveUpdates() {
     let retry: number | undefined;
     const refresh = liveRefresh(client);
     const connect = () => {
-      source = new EventSource("/api/v1/events");
+      source = new EventSource(withBase("/api/v1/events"));
       for (const name of ["queue", "history", "health", "resync"]) {
         source.addEventListener(name, () => refresh.change(name));
       }
@@ -104,7 +121,7 @@ function useLiveUpdates() {
 }
 
 /** The fingerprinted entry script this tab loaded; it changes with every UI build. */
-const running = document.querySelector('script[type="module"][src^="/assets/index-"][src$=".js"]')?.getAttribute("src") ?? null;
+const running = entryName(document.querySelector('script[type="module"][src*="assets/index-"][src$=".js"]')?.getAttribute("src") ?? "") || null;
 
 /** The build this tab last reloaded to reach, so a reload that lands on the old page again is not repeated. */
 const RELOADED_FOR = "infinidysk.reloaded-for";
@@ -119,7 +136,7 @@ function useNewBuild() {
     refetchInterval: 5 * 60_000,
     refetchOnWindowFocus: true,
   }).data?.ui_entry;
-  if (served == null || running == null || served === running) {
+  if (served == null || running == null || entryName(served) === running) {
     if (served != null) sessionStorage.removeItem(RELOADED_FOR);
     return { stale: false, stuck: false };
   }
@@ -164,7 +181,7 @@ export function NewBuild() {
 function Brand() {
   return (
     <div className="flex items-center gap-2 font-medium">
-      <img src="/logo.svg" alt="" className="size-6" />
+      <img src={withBase("/logo.svg")} alt="" className="size-6" />
       <Wordmark />
     </div>
   );
@@ -181,18 +198,24 @@ function Version() {
       to="/system"
       className={cn(
         "hover:bg-sidebar-accent/60 flex items-center gap-2.5 rounded-md border px-2 py-1.5",
-        status.update ? "border-warning" : "border-transparent",
+        // Light `warning` is below 3:1 on the sidebar; `warning-text` passes in both themes.
+        status.update ? "border-warning-text" : "border-transparent",
       )}
     >
       <HardDrive className="text-muted-foreground size-4 shrink-0" />
       <span className="min-w-0 flex-1">
         {/* The product name is the same in every language. i18next-instrument-ignore-next-line */}
-        <span className="block text-xs font-medium">neodysk</span>
+        <span className="block text-xs font-medium">neodysk</span>{" "}
         <span className="text-muted-foreground block truncate font-mono text-xs" title={label}>
           {label}
         </span>
+        {status.update && (
+          <span className="text-warning-text flex items-center gap-1 text-xs font-medium">
+            <CircleArrowUp className="size-3.5 shrink-0" />
+            {t("layout.version.update_available")}
+          </span>
+        )}
       </span>
-      {status.update && <CircleArrowUp className="text-warning size-4 shrink-0" />}
       {/* Where the link goes, for a screen reader: the visible text names only the version. */}
       <span className="sr-only">{t("layout.nav.system")}</span>
     </Link>
@@ -216,21 +239,29 @@ function Now() {
   return (
     <>
       {live.maintenance && <MaintenanceNow live={live.maintenance} />}
-      <Link
-        to="/overview"
-        className="hover:bg-sidebar-accent/60 grid grid-cols-[1fr_auto] gap-x-2 gap-y-0.5 rounded-md px-2 py-1.5 text-xs"
-      >
-        <span className="text-muted-foreground flex items-center gap-1.5">
-          <span className={cn("size-2 rounded-full", reads > 0 ? "bg-success" : "bg-muted-foreground/50")} />
-          {t("layout.now.files_open", { count: reads })}
+      {/* A value that does not fit beside its label moves under it whole, so no phrase breaks. */}
+      <Link to="/overview" className="hover:bg-sidebar-accent/60 block space-y-0.5 rounded-md px-2 py-1.5 text-xs">
+        <span className="flex flex-wrap items-baseline gap-x-2">
+          <span className="text-muted-foreground flex items-center gap-1.5 whitespace-nowrap">
+            <span className={cn("size-2 shrink-0 rounded-full", reads > 0 ? "bg-success" : "bg-muted-foreground/50")} />
+            {t("layout.now.files_open", { count: reads })}
+          </span>
+          <span className="ml-auto whitespace-nowrap tabular-nums">{rate(live.read_bps)}</span>
         </span>
-        <span className="text-right tabular-nums">{rate(live.read_bps)}</span>
-        <span className="text-muted-foreground pl-3">{t("layout.now.connections")}</span>
-        <span className="text-right tabular-nums">
-          {num(busy)} / {num(max)}
-          {warm > 0 && <span className="text-muted-foreground"> · {t("layout.now.warm", { count: warm })}</span>}
+        <span className="flex flex-wrap items-baseline gap-x-2">
+          <span className="text-muted-foreground pl-3 whitespace-nowrap">{t("layout.now.connections")}</span>
+          <span className="ml-auto whitespace-nowrap tabular-nums">
+            {num(busy)} / {num(max)}
+            {warm > 0 && <span className="text-muted-foreground"> · {t("layout.now.warm", { count: warm })}</span>}
+          </span>
         </span>
       </Link>
+      {warm > 0 && (
+        <div className="text-muted-foreground flex items-center gap-1 px-2 pb-1 pl-5 text-xs">
+          <span>{t("layout.now.warm_label")}</span>
+          <InfoTip label={t("overview.now.warm_about")}>{t("overview.now.warm_tip")}</InfoTip>
+        </div>
+      )}
     </>
   );
 }
@@ -238,8 +269,29 @@ function Now() {
 function Account() {
   const { t, i18n } = useTranslation();
   const client = useQueryClient();
-  const user = useAuth().data?.user;
-  const name = user ?? t("layout.account.auth_off");
+  const auth = useAuth();
+  const user = auth.data?.user;
+  // Without a user, this client needs no sign-in: either sign-in is off, or `local` mode exempts this network.
+  // The auth status does not say which, so the label reads the saved mode.
+  const mode = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => body(api.GET("/api/v1/settings")),
+    enabled: auth.isSuccess && user == null,
+  }).data?.settings.auth.mode;
+  const name =
+    user ??
+    (mode === "disabled"
+      ? t("layout.account.auth_off")
+      : mode === "local"
+        ? t("layout.account.local_no_sign_in")
+        : t("layout.account.no_sign_in"));
+  const menuName = user
+    ? t("layout.account.menu", { name: user })
+    : mode === "disabled"
+      ? t("layout.account.menu_auth_off")
+      : mode === "local"
+        ? t("layout.account.menu_local_no_sign_in")
+        : t("layout.account.menu_no_sign_in");
   // A language name is not a message: each language is named in its own language. While the UI follows the browser,
   // name the language shown: a catalog that failed to load leaves English.
   const browserTag = storedLanguage() ? browserLanguage() : (i18n.resolvedLanguage ?? "en");
@@ -255,18 +307,21 @@ function Account() {
         <button
           type="button"
           // The visible name alone ("Authentication off") does not say the theme and language are in here.
-          // A user name is not a message, so it may go into one; "Authentication off" gets a whole message.
-          aria-label={user ? t("layout.account.menu", { name: user }) : t("layout.account.menu_auth_off")}
+          // A user name is not a message, so it may go into one; each sign-in state gets a whole message.
+          aria-label={menuName}
           className="hover:bg-sidebar-accent/60 aria-expanded:bg-sidebar-accent/60 flex h-8 w-full items-center gap-2 rounded-md px-2 font-medium transition-colors"
         >
           <span
             aria-hidden
+            // The initial is drawn by CSS: as text it would count as visible text that the accessible name
+            // ("admin, theme and language") does not start with.
+            data-initial={user ? user[0] : undefined}
             className={cn(
               "grid size-5 shrink-0 place-items-center rounded-full text-[0.65rem] font-medium uppercase",
-              user ? "bg-primary/15 text-primary" : "bg-foreground/10 text-muted-foreground",
+              user ? "bg-primary/15 text-primary before:content-[attr(data-initial)]" : "bg-foreground/10 text-muted-foreground",
             )}
           >
-            {user ? user[0] : <User className="size-3.5" />}
+            {!user && <User className="size-3.5" />}
           </span>
           <span className="truncate">{name}</span>
           <ChevronsUpDown aria-hidden className="text-muted-foreground ml-auto size-4 shrink-0" />
@@ -329,7 +384,7 @@ function useNavCounts(): Record<string, NavCount[]> {
     queryFn: () => body(api.GET("/api/v1/arr/status")),
     refetchInterval: 30_000,
   }).data;
-  const recommendations = useRecommendations().data ?? [];
+  const recommendations = openFindings(useRecommendations().data ?? []);
   const actionNeeded = summary?.states.find((s) => s.state === "action_needed")?.files ?? 0;
   const arrIssues = arr?.instances.reduce((n, i) => n + i.queue_issues.filter((issue) => issue.kind === "download").length, 0) ?? 0;
   const queueCounts: NavCount[] = [];
@@ -349,42 +404,54 @@ function useNavCounts(): Record<string, NavCount[]> {
 export function Nav() {
   const { t } = useTranslation();
   const counts = useNavCounts();
+  // A `user` account cannot open Settings, so its entry is left out.
+  const hidden = useAuth().data?.role === "user" ? "/settings" : "";
   return (
-    <nav aria-label={t("layout.main_nav")} className="flex flex-col gap-0.5">
-      {pages.map(({ to, label, icon: Icon }) => (
-        <NavLink
-          key={to}
-          to={to}
-          className={({ isActive }) =>
-            cn(
-              "flex h-8 items-center gap-2.5 rounded-md px-2 transition-colors",
-              isActive
-                ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
-            )
-          }
-        >
-          {({ isActive }) => (
-            <>
-              <Icon className={cn("size-4", isActive && "text-primary")} />
-              <span className="flex-1">{t(label)}</span>
-              {counts[to]?.map((c) => (
-                <span key={c.label} className="contents">
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "min-w-5 rounded-full px-1.5 text-center text-xs leading-5 tabular-nums",
-                      c.warning ? "bg-warning/10 text-warning-text" : "bg-foreground/10 text-muted-foreground",
-                    )}
-                  >
-                    {num(c.count)}
-                  </span>
-                  <span className="sr-only">, {c.label}</span>
-                </span>
-              ))}
-            </>
-          )}
-        </NavLink>
+    <nav aria-label={t("layout.main_nav")} className="flex flex-col gap-3">
+      {navGroups.map((group) => (
+        <div key={group} role="group" aria-labelledby={`nav-group-${group}`} className="flex flex-col gap-0.5">
+          <div id={`nav-group-${group}`} className="text-muted-foreground px-2 pb-0.5 text-xs font-medium">
+            {t(groupLabels[group])}
+          </div>
+          {pages.map(({ to, label, icon: Icon, group: pageGroup }) => {
+            if (to === hidden || pageGroup !== group) return null;
+            return (
+              <NavLink
+                key={to}
+                to={to}
+                className={({ isActive }) =>
+                  cn(
+                    "flex h-8 items-center gap-2.5 rounded-md px-2 transition-colors",
+                    isActive
+                      ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                      : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
+                  )
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <Icon className={cn("size-4", isActive && "text-primary")} />
+                    <span className="flex-1">{t(label)}</span>
+                    {counts[to]?.map((c) => (
+                      <span key={c.label} className="contents">
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "min-w-5 rounded-full px-1.5 text-center text-xs leading-5 tabular-nums",
+                            c.warning ? "bg-warning/10 text-warning-text" : "bg-foreground/10 text-muted-foreground",
+                          )}
+                        >
+                          {num(c.count)}
+                        </span>
+                        <span className="sr-only">, {c.label}</span>
+                      </span>
+                    ))}
+                  </>
+                )}
+              </NavLink>
+            );
+          })}
+        </div>
       ))}
     </nav>
   );
@@ -436,13 +503,27 @@ export function Layout() {
   const [openAt, setOpenAt] = useState<string>();
   const open = openAt === location.key;
   const menuLabel = open ? t("layout.menu.close") : t("layout.menu.open");
+  const menuButton = useRef<HTMLButtonElement>(null);
   useLiveUpdates();
+  // Escape closes the menu and returns focus to its button. A menu or tooltip open inside it closes first: Radix
+  // marks the Escape it handled as default-prevented.
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      setOpenAt(undefined);
+      menuButton.current?.focus();
+    };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [open]);
 
   return (
     <div className="flex min-h-screen">
       <a
         href="#main"
-        className="bg-background focus-visible:ring-ring/50 sr-only z-50 rounded-md border px-3 py-2 text-sm font-medium focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:left-2 focus-visible:ring-3"
+        // `not-sr-only` resets the padding, so the focused state sets it again. The focus outline is the base one.
+        className="bg-background sr-only z-50 rounded-md border px-3 py-2 text-sm font-medium focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:left-2 focus-visible:px-3 focus-visible:py-2"
       >
         {t("layout.skip_to_content")}
       </a>
@@ -461,9 +542,12 @@ export function Layout() {
             <Brand />
             <Tooltip>
               <TooltipTrigger asChild>
+                {/* 36px, with a 44px hit area for touch. */}
                 <Button
+                  ref={menuButton}
                   variant="ghost"
-                  size="icon-sm"
+                  size="icon-lg"
+                  className="relative -mr-1 after:absolute after:-inset-1"
                   aria-label={menuLabel}
                   aria-expanded={open}
                   aria-controls="menu"

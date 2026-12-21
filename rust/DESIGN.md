@@ -264,7 +264,7 @@ The palette is the one already implemented in the app; keep it. It comes from th
 | Divider | `border` | Every 1px divider (`border`, `border-b`, `divide-y` default to it) |
 | Control outline | `input` | Inputs, selects, tag inputs, outline toggles, switch off-track |
 | Accent | `primary` | Main action, links, selection, in-progress state, health checks series |
-| Focus | `ring` | Focus rings (`ring-ring/50`, `outline-ring/50`) |
+| Focus | `ring` | Focus rings (`border-ring` with `ring-ring/50`; the base `outline-ring`) |
 | Status | `success`, `warning`, `destructive`; `success-text`, `warning-text` | Healthy or completed; degraded or needs a look; failed, blocking or destructive. The `-text` pair is for status-colored text |
 | Data | `chart-playback`, `chart-imports`, `stall-*`, backbone hues | Chart series and categories (Data palettes) |
 | Shell | `sidebar`, `sidebar-foreground`, `sidebar-accent`, `sidebar-accent-foreground`, `sidebar-primary`, `sidebar-border`, `sidebar-ring` | Sidebar and mobile top bar |
@@ -321,6 +321,10 @@ Stall causes on trace timelines (`causes` in `pages/traces.tsx`):
 | Other | `stall-other` | `oklch(0.6 0 0)` |
 
 Backbone lanes in the provider priority editor (`pages/providers.tsx`): `oklch(0.66 0.15 h)` with `h = round(20 + i × 360 / n)`, where `i` is the backbone's position in the provider catalog and `n` the number of backbones in it, so a backbone keeps its color across visits.
+
+Rescue reasons in Stats (`pages/stats.tsx`): one color per reason on every window (`not_found` warning, `timeout` destructive, `corrupt` chart-imports, `network` primary, any other muted); the sort order only orders the legend. Provider miss counts are neutral: they include health checks, which miss by design.
+
+The logs list (`pages/system.tsx`) sets one timestamp width for all rows, the longest in characters, so the level and message columns line up.
 
 - Stall and backbone colors are the same in both themes. On light cards several sit below 3:1, so they never carry meaning alone: each comes with a label or legend.
 
@@ -431,9 +435,10 @@ Pick the width by content, not by page type (Supabase).
 ### Settings
 
 - Grid `md:grid-cols-[12rem_1fr] md:gap-10`; 24px gap when stacked.
-- Side nav: groups (Platform, Automation, System) with meta-label headings (`px-2 pb-1`) and 20px between groups; items `h-8 rounded-md px-2`, active `bg-accent text-accent-foreground font-medium`, inactive `text-muted-foreground hover:bg-accent/60 hover:text-foreground`. Below `md` it becomes a full-width `Select` with the same groups.
+- Side nav: groups (Platform, Automation, Playback & streaming, Extras, System) with meta-label headings (`px-2 pb-1`) and 20px between groups; items `h-8 rounded-md px-2`, active `bg-accent text-accent-foreground font-medium`, inactive `text-muted-foreground hover:bg-accent/60 hover:text-foreground`. Below `md` it becomes a full-width `Select` with the same groups.
 - Each category renders a `Section`: header (`section-title` and description, `border-b pb-5 mb-6`), then its groups (`space-y-6`). A group is a `SettingsPanel`: an optional meta-label title, then a `bg-card` bordered panel with one field per row, rows split by 1px dividers and padded 16px. Short controls (inputs, selects, sliders) sit beside their label (`Field layout="row"`); long ones (lists, tag inputs, option cards, paths with previews) sit below it. Forms › Saving covers the save bar.
 - The parent stays compact (Supabase): the page header says "Settings" in one line; each category carries its own descriptive header.
+- Code layout: `ui/src/pages/settings/index.tsx` owns the draft, the save and discard logic, the restart banner and the leave-page guard, and shares them through `useSettingsForm()` (`form.tsx`). Each category is one component in its own file (`webdav.tsx`, `network.tsx`, …) that reads the draft and `patch()` from that hook; a new category adds its slug to `model.ts`, its component to the folder and one line to `index.tsx`. Keep every file in the folder under about 500 lines.
 
 ### Where actions go
 
@@ -525,9 +530,9 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 | Pagination | `Pagination` | `Pager` (`PAGE` = 50 rows); `pageWithin` moves to the last page when the current one empties |
 | Row selection | Data table row selection | `SelectionBar`, `PageCheckbox` (`ui/src/ui.tsx`), `Checkbox` per row; the page keeps the selected ids in a `Set` (Health › Needs action) |
 | Segmented control | `ToggleGroup` (segmented) | `ToggleGroup type="single"` |
-| Copy and reveal a value | Data Input | `SecretField` (`pages/settings.tsx`) |
+| Copy and reveal a value | Data Input | `SecretField` (`components/secret-field.tsx`) |
 | Repeated values | `SingleValueFieldArray`, `MultiSelect` | `TextList` (`ui.tsx`), `TagInput` (`components/ui/tag-input.tsx`) |
-| Navigation | `Sidebar`, `InnerSideMenu` | `Nav` (`layout.tsx`), `CategoryNav` (`pages/settings.tsx`) |
+| Navigation | `Sidebar`, `InnerSideMenu` | `Nav` (`layout.tsx`), `CategoryNav` (`pages/settings/nav.tsx`) |
 | Skip link | `SkipToContent` | The first child of the shell (`layout.tsx`) |
 | Browser title | Page titles | `useTitle`; `PageHeader` sets it from `title` or `tab` (`ui/src/ui.tsx`) |
 | Formatting | — | `bytes`, `ago`, `stamp`, `day`, `duration` (`ui/src/format.ts`) |
@@ -586,6 +591,7 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 
 - Segmented control (Supabase Toggle Group › Segmented): never empty (ignore deselection), filters get an explicit "All", `aria-label` names the axis. One look app-wide: `variant="outline"`, selected item `bg-primary/15 text-primary`. Swapping whole panels is navigation or tabs; persisted settings use a switch or option cards.
 - Option cards: `bg-card rounded-lg border p-3 text-left`, title `font-medium`, blurb `text-xs text-muted-foreground`, selected `border-primary ring-1 ring-primary`, hover `bg-accent/60`. One Tab stop with arrow keys between options (Accessibility).
+- `Switch`: the off track (`input`) is 1.4:1 on a light card, so the off thumb carries the 3:1: `muted-foreground` in light, `foreground` in dark. `Slider`: a `muted` track with an inset `ring-muted-foreground/80` (3:1 on cards in both themes) that the `primary` range covers.
 
 ### Panels and cards
 
@@ -604,7 +610,7 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 
 (Supabase: [Badge](https://supabase.com/design-system/docs/components/badge), Status Codes)
 
-- `Status`: an 8px dot and a label (`gap-2`, no wrap), toned per Colors › Status. Extra detail follows a middle dot in muted text ("Failed · Replacement requested", `CheckStatus`). In table state columns pass `compact`: below `sm` the label drops to `text-xs` with a tighter gap but always shows, and the column head goes `sr-only`.
+- `Status`: an 8px dot and a label (`gap-2`, no wrap), toned per Colors › Status. Extra detail follows a middle dot in muted text ("Failed · Replacement requested", `CheckStatus`). `CheckStatus` passes `wrap`, so the detail wraps under the label in narrow columns instead of widening them; its tables are `table-fixed`. In table state columns pass `compact`: below `sm` the label drops to `text-xs` with a tighter gap but always shows, and the column head goes `sr-only`. A column that is only a dot wide on phones also passes `dot`: below `sm` only the dot shows and the label stays `sr-only`, so the row must show the state in words elsewhere.
 - `Badge` (`h-5 rounded-full text-xs font-medium`): static qualifiers of one or two words (Set by environment, Dry run, Backup, Custom, Removed). `outline` for neutral qualifiers, `secondary` for quiet categories, `destructive` for blocking problems (Quota used up). Badges stand out by design, so use them sparingly; never restyle them at the call site (case, radius, size) and never use them for live state (that is `Status`).
 - Nav counters: `min-w-5 rounded-full px-1.5 text-xs leading-5 tabular-nums`; neutral `bg-foreground/10 text-muted-foreground`, needs action `bg-warning/10 text-warning-text` (`/15` drops below 4.5:1 on the active nav row). The pill is `aria-hidden` and `sr-only` text inside the link states the meaning ("Health, 3 need action"); an `aria-label` on a plain `span` is not announced.
 
@@ -620,7 +626,7 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 ### Tooltips
 
 - Tooltip: inverted (`bg-foreground text-background`), `text-xs`, `rounded-md px-3 py-1.5 max-w-xs`, no delay.
-- `InfoTip`: an `Info` icon (`size-3.5 text-muted-foreground`) with an enlarged hit area that opens on hover, focus and tap. Content: one sentence that explains why (Copywriting).
+- `InfoTip`: an `Info` icon (`size-3.5 text-muted-foreground`) with an enlarged hit area that opens on hover, focus and tap. Content: one sentence that explains why (Copywriting). Beside a field label it goes in the `aside` of `Field` or `Toggle`, never inside the `<Label>`, so its name does not join the control's name.
 - Icon-only buttons carry a tooltip with the same text as their `aria-label`.
 - `title` attributes only repeat what is visible (a full timestamp, the full value of a truncated name). Anything users need must be reachable by keyboard and touch.
 
@@ -633,6 +639,8 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 ### Dialogs
 
 - `Dialog`: `bg-popover rounded-xl ring-1 ring-foreground/10 p-4`, close button top right. Header: title and description. Footer: `border-t bg-muted/50`, buttons right-aligned with the primary last; stacked below `sm` with the primary on top.
+- Dialogs, alert dialogs and sheets return focus on close to the element that had it when they opened, or to the menu trigger when that element was a menu item (`useReturnFocus` in the primitives).
+- Dialog content is one `minmax(0,1fr)` grid column, so long unbroken text wraps instead of widening the dialog.
 - Widths: `sm:max-w-sm` (default, confirmations); `sm:max-w-md` or `sm:max-w-lg` (short forms); `sm:max-w-2xl` or `sm:max-w-3xl` (previews, reports, lists); `sm:max-w-5xl` (player). The body scrolls within `100dvh - 2rem`.
 - Which dialog to use: UI Patterns › Modality.
 
@@ -671,6 +679,7 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 | Generate key | `KeyRound` | Error | `CircleAlert` |
 | Test connection | `PlugZap` | Pending | `Loader2` (spinning) |
 | Speed test | `Gauge` | Drag handle | `GripVertical` |
+| Mark all as seen | `CheckCheck` | | |
 
 ### Provider priority editor
 
@@ -678,10 +687,14 @@ The signature control of the Providers settings (`AGENTS.md`: cascade routing is
 
 - Levels stack top to bottom ("Primary", "Fallback 1", …) with an "Articles still missing" arrow between them; providers in one level form a pool.
 - Rows move between levels by drag and drop (`GripVertical` handle, whose tooltip carries the drag hint) and by keyboard; a new level can be added at the end.
+- The row's actions menu offers the same moves without dragging (level above, level below, a new level) for touch and assistive technology; a save in flight disables dragging and the moves, and focus returns to the row's menu button afterwards. Drag announcements name the provider and level ("Moved X to Fallback 2"). A connection status carries its meaning in an `InfoTip`, which opens on tap and focus.
 - Row actions are Speed test and Edit plus an overflow menu (Reset usage when the provider has a quota, then Remove with confirmation); backbone lanes on the right show providers that share a backbone. A disabled provider shows an outline `Disabled` badge on a muted row.
 - Each enabled row shows its connection `Status` after the name (Connected, Not connected yet, Paused, Can't connect, Login rejected), with the time to the next try after a middle dot, and the reason in `text-destructive text-xs` under the address when it can't connect or the login was rejected. Under the reason, an outline `xs` "Retry login" button tries a login now; it changes no settings. The backbone badge marks its lane color with a short vertical bar, never a dot, so it does not read as status.
 - The provider sheet has Test connection under the password. Adding a provider or changing its login checks the login first; a failure stays in the sheet with "Add anyway" / "Save anyway".
-- Auto-tune and Speed test open a dialog that explains what runs and the quota it uses before anything starts.
+- Auto-tune and Speed test open a dialog that explains what runs and the quota it uses before anything starts. Auto-tune keeps its combo/depth charts and Apply recommendation.
+- Speed test reads a fresh preview before Start: route, download limit, remaining quota, estimated download, tested connections, depth and the upper-bound in-flight reserve. The budget is decimal MB with its exact byte count; spending a block quota is an initially unchecked choice, while ignoring the download limit is unavailable — the test measures on the production workers, whose connections carry the shared limit — so the choice shows disabled with its reason as the hint. A new settings revision clears those choices and requires a new preview.
+- Start follows only the returned job ID through 2 seconds of warm-up and 10 seconds of measurement. Playback, prewarm or a new VFS read preempts the test immediately: its sockets drain within a five-second handover bound, are cut, and the dialog stops with the playback reason. The dialog shows budget use, live progress, connection counts, warnings and why no rate was stored. Stop keeps the dialog open; closing stops only the viewed job, including a job whose Start answer is still in flight.
+- A speed is stored only after a complete measured window, every reserved reply is reconciled and cleanup is verified. The provider row keeps the earlier speed otherwise and shows the route, depth, connection coverage, limit and repeats of a stored measurement.
 
 ## UI Patterns
 
@@ -790,7 +803,7 @@ Modals interrupt, so use them sparingly: to confirm, to collect input an action 
 
 - Repeat the verb: the title and confirm button echo the button that opened the dialog (Remove → "Remove this provider?" → Remove).
 - Keep it simple: no subtitles or extra callouts unless needed.
-- `AlertDialog`: clicking outside does nothing; Escape and Cancel back out; the description is one paragraph without lists or inputs (otherwise use `Dialog`). Destructive confirms use `variant="destructive"`; Cancel is always there.
+- `AlertDialog`: clicking outside does nothing; Escape and Cancel back out; the description is one paragraph without lists or inputs (otherwise use `Dialog`). Destructive confirms use `variant="destructive"`; a confirmation that deletes nothing (back up, compact) uses the default variant (`ConfirmButton confirmVariant="default"`). Cancel is always there.
 - When the action can fail and the user should retry from the dialog, keep it open with a pending confirm button and show the error inside (Supabase async Alert Dialog). Otherwise close it and report with a toast.
 - Forms in dialogs follow Forms › Forms in dialogs.
 - Don't stack modals, except a confirmation over the form that opened it. Use the smallest width that fits (Components › Dialogs).
@@ -799,12 +812,13 @@ Modals interrupt, so use them sparingly: to confirm, to collect input an action 
 
 (Supabase: [Navigation](https://supabase.com/design-system/docs/ui-patterns/navigation), [Skip to Content](https://supabase.com/design-system/docs/fragments/skip-to-content))
 
-- Primary nav: the sidebar lists the pages in a fixed order (Overview, Queue, Explorer, Health, Stats, Watchtower, Watchdog, Search, System, Recommendations, Settings), icon and label, one route each. Overview answers "is it working right now" (what needs attention, live reads, recent activity); Stats holds the per-provider, per-workload and per-app breakdowns. Active `bg-sidebar-accent text-sidebar-accent-foreground` with a `text-primary` icon; inactive `text-sidebar-foreground/80`, hover `bg-sidebar-accent/60`. Page names are title case and one or two words.
-- Counters beside nav items show work waiting for the user (jobs in the queue, files that need action, open recommendations). An item can carry a neutral and a needs-action counter side by side (Queue: jobs, then downloads that need you in the Arr).
+- Primary nav: the sidebar lists the pages in four labelled groups, derived from one list in `layout.tsx` where each page names its group: Operate (Overview, Queue, Explorer), Automate (Watchtower, Feeds, Watchlists), Diagnose (Library health, Watchdog, Stats, System) and More (Search, Recommendations, Settings). Each group is a `role="group"` named by its small heading, and the desktop sidebar and the phone menu render the same groups (all open, no collapsing, so the active page is always visible). Icon and label, one route each; a new page picks a group instead of being appended. Overview answers "is it working right now" (what needs attention, live reads, recent activity); Stats holds the per-provider, per-workload and per-app breakdowns. Active `bg-sidebar-accent text-sidebar-accent-foreground` with a `text-primary` icon; inactive `text-sidebar-foreground/80`, hover `bg-sidebar-accent/60`. Page names are title case and one or two words.
+- Counters beside nav items show work waiting for the user (jobs in the queue, files that need action, open recommendations; a passing first-run check is not counted). An item can carry a neutral and a needs-action counter side by side (Queue: jobs, then downloads that need you in the Arr).
 - Recommendations is a page, not a panel: the findings never cover the settings. The Settings header carries an `outline sm` button to it with the number of open findings, and the page itself lists one row per finding (severity, translated rule text, Enable) in a `SettingsPanel`, with `Empty` when nothing is open.
 - Overview opens with a needs-attention list when something does (files that need action, downloads that need you in an Arr, providers with an open circuit, a paused queue, the mount down): one row per problem with a `Status` and a link to where it is fixed. It renders nothing when all is well.
 - Overview activity plots average download speed per bucket as bars stacked by workload, Playback at the bottom. The header shows what was downloaded and served, each with its fastest 2 s rate; the legend above the plot gives each workload's total and toggles it. Errors draw in a lane under the bars.
-- The live status block (files open, read rate, connections) links to Overview; the version block links to System, which holds the version card and the support pack, and turns `warning` when an update is available. The link has no `aria-label`: its name is the text it shows, plus an `sr-only` "System".
+- The live status block (files open, read rate, connections) links to Overview; when connections are warm, a line under it names them with an `InfoTip` that explains the term (open connections waiting for work), so the number is not left unexplained; the version block links to System, which holds the version card and the support pack, and turns `warning` when an update is available. The link has no `aria-label`: its name is the text it shows, plus an `sr-only` "System".
+- Settings navigation has one search box above the category list (the sidebar from `md`, the category select below it). It filters on the title, description and group name in the shown language and in English, ignoring case and accents, and every word must match. Enter opens the first match, Escape or the clear button empties the box, a `role="status"` line says how many matched or that none did, and choosing a category clears the search so the full list shows the open one. Playback & streaming holds what happens while a stream plays or fails (Playback, Preflight, Stall failover, Repairs); Repairs is there because its read-ahead window repairs the stream in front of the player.
 - Sub-navigation changes the URL (Supabase NavMenu): settings categories are `/settings/:category`; search and filters worth sharing live in the query string (`/explorer?search=`). Segmented controls only switch view state.
 - Detail routes start with a back link (Layout › Page anatomy).
 - Browser titles (Supabase page titles): most specific first, separated by ` | `, ending in `infinidysk`: `Queue | infinidysk`, `Providers | Settings | infinidysk`, `<file name> | Trace | System | infinidysk`. Set them in one shared helper, never ad hoc.
@@ -870,7 +884,7 @@ Sign-in, first-run setup and the upgrade-failed screen sit outside the app shell
 - One full-width primary action ("Sign in", "Create account", "Retry the import"); its pending label matches the verb ("Signing in…").
 - With SSO set up, the sign-in card offers **Sign in with SSO**, a link to `/auth/oidc/login`. Under the password form it is an `outline` full-width button below an "or" divider; without the password form it is the primary action. An SSO failure shows in the card like any other failed sign-in.
 - The title stays the same across states; loading, error and success render inside the same card.
-- Field errors under the field; a failed submission below the action with the input kept, focus returned to the field to fix, and API errors rewritten as "what failed, then the fix"; a blocked state as an `Alert` in the card.
+- Field errors under the field; a failed submission below the action with the input kept, focus returned to the field to fix, and API errors rewritten as "what failed, then the fix"; a blocked state as an `Alert` in the card. A sign-in lockout — a `429` whose `Retry-After` is over one second — counts the wait down in that alert and keeps the submit disabled until it ends; a one-second refusal keeps the server's message, and screen readers get the first value once, not every tick.
 - Username fields turn off autocapitalize, autocorrect and spellcheck; usernames are case-sensitive.
 - The addon configure page (`/adapters/addon/<token>/configure`, which Stremio opens while installing an addon) uses the same shape: mark, title, one `max-w-sm` card holding a radio list of the search profiles (name, with the indexers or "all enabled indexers" as its caption), one full-width primary action ("Save choice"), a success `Alert` after saving and an `outline` action that copies the addon URL. It needs no sign-in — the token in its URL is the credential — and it never shows the rest of the app.
 
@@ -884,7 +898,7 @@ The optional API browser at `/api/v1/docs` is Scalar's own page, not part of thi
 - Queued work is pending, not success. Show its state and reason, decoded provider bytes, saved bytes, verified scope and duration. Announce updates in a polite status region; keep focus in place.
 - Reconstruction also shows completed provider reads and missing results, so missing articles remain visible progress when no body bytes arrive. Counts include repeated reads and cached misses; they are not a completion percentage or unique-article total.
 - Disable duplicate requests while pending. Offer cancellation with an accurate “Cancellation requested” response; accepted publication may still finish.
-- PAR2 status lives in Health, not Overview. Health lists pending jobs and the latest twenty results, with saved repair storage use. Each job identifies its file or source set, phase/reason, attempts, retry time, live provider/saved bytes and elapsed time. Allow cancellation from this list. Poll only while jobs are pending. Hide the list when the experiment is disabled and no jobs exist; otherwise link to Settings → Experiments to enable it.
+- PAR2 status lives in Health, not Overview. Health lists pending jobs and the latest twenty results, with saved repair storage use. Each job identifies its file or source set, phase/reason, attempts, retry time, live provider/saved bytes and elapsed time. Allow cancellation from this list. Poll while a job or its FUSE refresh is pending. A saved repair waiting for refresh cannot be cancelled or requested again from the file actions. When repair cleanup pauses to protect an unreadable rollback database, show a warning `Alert` (`TriangleAlert` in `text-warning-text`) naming the affected saved database path, the server reason in `font-mono text-xs` (`lang="en"`), and how to resolve it without automatic deletion, linking to Settings → Database or Settings → Backups only when that screen manages the copy. Hide the list when the experiment is disabled and no jobs or cleanup pause exist; otherwise link to Settings → Experiments to enable it.
 - PAR2 limits are policy, not settings, and there is no library-wide scan; scheduled health checks cover the library.
 - Reuse existing outline buttons, confirmation dialogs and settings experiments. Actions and status rows wrap on mobile. Keep unknown per-job progress indeterminate; do not invent a percentage.
 
@@ -921,8 +935,8 @@ Voice: direct (say what it does), action-oriented (what happens, not what we bui
   - **Unowned** (no Arr imported it) and **unlinked** (no symlink or STRM file points to it and it's no longer in the download history). Never "orphan".
   - **Sign in**, **Sign out** in the UI; "login" only in code and routes.
 - Numbers and units:
-  - Decimal units: KB, MB, GB and TB are 10³ to 10¹² bytes; rates in MB/s; never MiB, GiB or Mbit (`AGENTS.md`). A space before the unit ("1.4 TB", "63 MB/s"), none before % ("80%").
-  - Format with `ui/src/format.ts`, the one place that decides the locale: `num()` counts, with digit grouping ("1,234 files"); `fixed()` a measured value before a unit, without grouping ("1234.5 s"); `bytes()` sizes, `ago()` relative times, `stamp()` full timestamps (tooltips), `day()` dates, `duration()` durations. Never call `toFixed`, `toLocaleString` or `Intl` in a page. A text with a count is a plural message, never an appended "s" ("1 file open", "3 files open"; see Translations).
+  - Decimal units: KB, MB, GB and TB are 10³ to 10¹² bytes; rates in MB/s; never MiB, GiB or Mbit (`AGENTS.md`). A space before the unit ("1.4 TB", "63 MB/s"), none before % ("80%"). Rounding moves up a unit before it can print 1000 of the smaller one, and values from 100 up drop a trailing decimal ("999 KB", "1.0 MB", "100 MB").
+  - Format with `ui/src/format.ts`, the one place that decides the locale: `num()` counts, with digit grouping ("1,234 files"); `fixed()` a measured value before a unit, without grouping ("1234.5 s"); `bytes()` sizes, `typedBytes()` exact decimal size input, `ago()` relative times, `stamp()` full timestamps (tooltips), `day()` dates, `duration()` durations. Never call `toFixed`, `toLocaleString` or `Intl` in a page. A text with a count is a plural message, never an appended "s" ("1 file open", "3 files open"; see Translations).
   - Missing value "–" (en dash); truncation and pending labels "…" (one character); join details with " · "; curly quotes (“ ” ’).
 - Never write media titles in examples, placeholders, fixtures or docs (use `<release-name>`), and never name competing projects (`AGENTS.md`).
 - UI text is a message in the English catalog, not a string in the component (Translations).
@@ -957,22 +971,24 @@ English is the source. Its text lives in one catalog, `ui/src/locales/en/transla
 **Changing English text**
 
 - A wording fix keeps the key.
-- A changed fact, number, action or consequence gets a new key, and the old key goes. Every other language then shows the new English text until someone translates it. When in doubt, use a new key: English text on a translated page is safe, a stale translation of what gets deleted is not.
+- A changed fact, number, action or consequence gets a new key, and the old key goes from every catalog. German and French get the new text in the same PR; every other language shows the new English text until someone translates it. When in doubt, use a new key: English text on a translated page is safe, a stale translation of what gets deleted is not.
 - A rename that keeps the meaning: `npx i18next-cli rename-key <old> <new>`.
 
 **Other languages**
 
-- A feature never waits for a translation. A missing or empty translation shows the English text, for each message and for each plural form on its own.
-- A feature PR adds, changes and removes keys in the English catalog only. It never touches the catalog of another language. Translations come in their own PRs, read by a person fluent in the language.
+- A feature PR that adds, changes or removes keys on a screen that is already translated does the same in the German (`de`) and French (`fr`) catalogs (`AGENTS.md`). A key whose English meaning changes gets a new ID there too (Changing English text), so no language keeps a stale text. A person fluent in the language reads the change where `.github/CODEOWNERS` lists one; the PR says when nobody has.
+- Every other language never holds a feature up: its translations come in their own PRs, read by a person fluent in the language. A missing or empty translation shows the English text, for each message and for each plural form on its own.
 - The language is the user's stored choice, else the first browser language the UI ships (`languages` in `ui/src/i18n.ts`), else English. A change of language reloads the page.
 - The choice is the Language radio group in the account menu, below Theme. "Same as the browser" comes first, with the `Languages` icon, names the language it gives in its own language ("Same as the browser (Deutsch)"), and removes the stored choice. Then each language, named in its own language ("English", "Deutsch"): a language name is not a message, and its item carries the `lang` attribute of that language. The choice is stored in this browser only (`localStorage` key `language`), like the theme. There is no Settings page for it. `cimode` stays a console-only option.
 - No country flags, in the picker or anywhere else. A flag means a country, not a language, and the UI uses lucide icons and palette colors only.
-- Numbers follow the language shown: a catalog that fails to load leaves English text and English numbers. `ui/src/i18n.ts` calls `setLocale()` in `ui/src/format.ts` before the app renders. English keeps counts and dates in the browser's locale and sizes with a decimal point. Another language uses one tag for counts, dates and sizes: the first browser language with the same base language (`de-CH` for a Swiss browser), else the language's own tag. A typed decimal value is read with `typedNumber()`, so it takes the same separator the page shows.
-- To add a language: write `ui/src/locales/<tag>/translation.json` on the current English keys, add `{ tag, name }` to `languages` in `ui/src/i18n.ts` (the name in the language itself), and find a person fluent in the language to review it and later translation PRs. That reviewer is listed in `.github/CODEOWNERS` for the language's folder. `locales` in `ui/i18next.config.ts` stays `["en"]`: CI checks the English catalog only, because a feature never waits for a translation.
+- Numbers follow the language shown: a catalog that fails to load leaves English text and English numbers. `ui/src/i18n.ts` calls `setLocale()` in `ui/src/format.ts` before the app renders. English keeps counts and dates in the browser's locale and sizes with a decimal point. Another language uses one tag for counts, dates and sizes: the first browser language with the same base language (`de-CH` for a Swiss browser), else the language's own tag. A typed decimal value is read with `typedNumber()`, so it takes the same separator the page shows; an exact byte budget uses `typedBytes()` and rejects fractions of a byte and values beyond JavaScript's safe integer.
+- To add a language: write `ui/src/locales/<tag>/translation.json` on the current English keys, add `{ tag, name }` to `allLanguages` in `ui/src/i18n.ts` (the name in the language itself), and find a person fluent in the language to review it and later translation PRs. That reviewer is listed in `.github/CODEOWNERS` for the language's folder. `locales` in `ui/i18next.config.ts` stays `["en"]`: CI checks the English catalog only; `npm run i18n:status` shows what German and French still lack.
+- A language ships only when its catalog is at least `MIN_COVERAGE` (90 %) complete: the build computes the per-language coverage (`virtual:language-coverage` in `vite.config.ts`, same numbers as `npm run i18n:status`) and `languages` in `ui/src/i18n.ts` filters by it, so a half-done catalog can be merged without appearing in the picker or matching the browser language. Below 100 %, the missing keys fall back to English per message.
 - Left-to-right languages only: the layout uses physical sides.
 
 **Checks**
 
+- `npm run i18n:status` prints per-language coverage against the English catalog and the missing keys, so a translation PR knows what is left.
 - `tsc` (part of `npm run build`) fails on a key that is not in the English catalog.
 - `npm run i18n` runs in CI after the build and writes nothing. `i18next-cli extract --ci --dry-run` fails when code uses a key the catalog lacks, when the catalog holds a key no code uses, and when the keys are not sorted. `i18next-cli lint` fails on text outside the catalog in the converted files, and on a `t()` call whose values do not match the placeholders. Text that is right as it is (the product name, a technical placeholder) takes the comment `i18next-instrument-ignore-next-line`, with the reason.
 - `npx i18next-cli extract` without the flags sorts the catalog and removes unused keys. It also adds a key the catalog lacks, with the ID as its text, so read its diff.
@@ -987,7 +1003,7 @@ Before shipping: every interactive element is keyboard-focusable; unavailable ac
 **Focus**
 
 - Native elements first (`button`, `a href`, inputs). `tabIndex={0}` only on custom interactive elements, with Enter and Space handlers.
-- One focus style, tinted by `ring`: controls use the primitives' `focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50`; everything else inherits `outline-ring/50` from the base layer. Variants never change the focus color.
+- One focus style, tinted by `ring`: controls use the primitives' `focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50`; everything else inherits the base layer's `:focus-visible` outline (2px full-strength `ring`, 2px offset). `ring-ring/50` alone is 2.2:1, so a custom ring also needs `border-ring` or the base outline. Variants never change the focus color.
 - `:focus-visible`, not `:focus`. Never `outline-none` or `outline-hidden` without a visible replacement.
 - Interactive table rows use an inset outline (`focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring`), never `ring-*`: box-shadow doesn't reliably paint on `<tr>`, notably in Safari.
 - Don't animate focus indicators; prefer `transition-colors` to `transition-all` on custom focusable elements.
@@ -1037,12 +1053,21 @@ Before shipping: every interactive element is keyboard-focusable; unavailable ac
 | Dialog footer (`sm`) | Stacked, primary on top | One row, right-aligned |
 | Metric tiles (`sm`, `lg`) | 2 columns | 3–6 columns |
 | Tables (`sm` to `2xl`) | Tertiary columns hidden | All columns |
+| Diagnostic logs (`xl`, Watchdog) | Card list, every fact wraps, Details disclosure | Table with every column and a Details row |
 
 - Page headers and toolbars wrap (`flex-wrap`); search inputs grow to fill the row.
 - No page-level horizontal scrolling; wide content scrolls inside its panel.
 - Dialogs: full width minus 32px, at most `100dvh - 2rem` tall, body scrolls.
 - No hover-only affordances: row actions stay visible; tooltips that carry information open on tap (`InfoTip`).
+- A log whose rows exist to diagnose a failure (Watchdog) hides no column on a phone, and groups the rows of one cause (the attempts of one click) under a header that says how it ended. The header (`bg-muted/50`) holds a `Status` (a success dot for "Winner selected", muted for "No winner"), a count line from one plural message, the age and the requested release (`break-all`). Below `xl` the attempts are a `divide-y` card list under it: the attempt number, the outcome and age, the labelled candidate, the server's reason in `text-destructive` with `lang="en"`, and a wrapping line of labelled secondary facts. A **Details** button (`aria-expanded`, `aria-controls`) opens a `dl` with every value whole, including the absolute time. From `xl` each group is a `TableBody` with the header as a full-width row; the disclosure there is an `IconButton` that opens a full-width row below. Truncated table cells keep marks such as "winner" outside the truncated text.
+- Log controls sit in one wrapping row above the legend: a filter is a `Switch` with its `Label`; pausing a live refresh is a `Toggle` with one label ("Pause refresh") whose `aria-pressed` carries the state, next to a `role="status"` line in words ("Refresh paused", "Refreshing automatically"). A paused view does not reload in the background, not on focus or reconnect either; resuming reloads at once. A filter keeps a group whole, so the outcome the user needs is not cut out. A legend that explains the terms of a list goes above the list, in `text-xs text-muted-foreground`, and claims no more than the API records.
+- A list of playbacks (System › Sessions) follows the same split: below `xl` a `divide-y` list with one `li` per playback. Its header (`bg-muted/50`) holds the file name through `ReleaseName` and `displayName` (wrapping with `wrap-anywhere`), a `Badge` for the delivery, the client on one clamped line (`line-clamp-1`; FUSE callers through `Client`), and a muted count line ("2 opens · 1 probe", "open", stalls). Under it every read and probe is a line with a text **Details** button (`aria-expanded`, `aria-controls`); a probe carries `ProbeBadge` and its `InfoTip`. The full path and client string, which are never shown in full on the card, are in that disclosure. From `xl` the same rows are a table with an icon disclosure. No parser shortens a user agent: the card clamps it and the details hold the whole string.
+- A section other pages link to has an `id`, `tabIndex={-1}`, `scroll-mt-16` (under the sticky top bar) and `outline-none`, and calls `useHashTarget(id)`: it scrolls and focuses on a direct load and on every in-app navigation to the hash, and keeps aligning while sections above it load, until the user scrolls or touches.
+- Library health (`/health`) puts what needs a decision first: the Needs action section (`id="health-attention"`, linked from Overview) comes right after the disabled notice and before the summary, and renders nothing when the list is empty. The page description and the Direct play text say that playback problems belong to Watchdog and System › Sessions and link to both.
+- Overview shows operational warnings (import report, leftovers, writer error, Attention) before the dismissible GitHub star notice, and the Now card carries labelled links to Watchdog and System › Sessions.
 - Only the shell and the settings save bar are sticky.
+- Shell: Escape closes the mobile menu and returns focus to its button (a 44px hit area). A new version shows a visible "Update available" line under the sidebar version link, not only a colour. The account label says "No sign-in needed" when sign-in is off. Status-block values wrap whole instead of truncating.
+- Player and traces: a failed stream shows the HTTP status and the server's own reason, with a hint to reopen the player; each waterfall row is a button with an accessible name; stat values wrap.
 
 ## Do's and Don'ts
 

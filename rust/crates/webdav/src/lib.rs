@@ -7,8 +7,12 @@
 //! `<name>.rclonelink` files whose body is the link target.
 
 mod body;
+mod decypharr;
+pub use decypharr::DecypharrStreams;
 
+use infinidysk_db::{IpBlockPolicy, IpBlocker};
 use std::fmt::Write as _;
+use std::future::Future as _;
 use std::io::SeekFrom;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
@@ -25,20 +29,24 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
-use futures_util::{Stream, TryStreamExt as _, stream};
+use futures_util::{Stream, stream};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use infinidysk_core::secret::same;
 use infinidysk_core::throttle::SharedThrottle;
 use infinidysk_core::wait::{age, now_ns};
 use infinidysk_queue::{Queue, Submission, service};
-use infinidysk_vfs::{Delivery, Kind, Node, Origin, Removal, Session, Sessions, Vfs};
+use infinidysk_vfs::{
+    Delivery, Kind, Node, Origin, Removal, Session, Sessions, Vfs, admit_altmount_use,
+};
+
+pub use infinidysk_vfs::ALTMOUNT_RETIRED_BIT;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use quick_xml::escape::escape;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-pub use ipnet::IpNet;
+pub use infinidysk_core::proxy::{IpNet, client_ip, forwarded, parse_proxy};
 
 const LINK_SUFFIX: &str = ".rclonelink";
 const LINKS: &str = "/completed-symlinks";
@@ -55,9 +63,6 @@ const RETRY_AFTER: HeaderValue = HeaderValue::from_static("5");
 /// The `403` body of a refused write, so a client sees why it was refused.
 const READ_ONLY: &str = "This WebDAV share is read-only; writes are refused.";
 const ALLOW: &str = "OPTIONS, GET, HEAD, PROPFIND, PUT, DELETE";
-/// Longer `X-Forwarded-For` headers are ignored as malformed.
-const MAX_FORWARDED_BYTES: usize = 4096;
-const MAX_FORWARDED_HOPS: usize = 32;
 /// Characters of a user agent kept in read history.
 const MAX_USER_AGENT: usize = 200;
 /// Unreserved characters (RFC 3986) and `/` stay literal in hrefs.
@@ -67,10 +72,15 @@ const PATH: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
+pub use infinidysk_core::password::{HASH_PREFIX, hash_bytes, hash_password, is_hashed};
+
 /// One Basic credential.
 pub struct Credential {
     pub user: String,
+    /// The password, or [`hash_password`]'s output for it (env-set passwords stay plain).
     pub password: String,
+    /// The install key of a hashed `password`; unused for a plain one.
+    pub hash_key: String,
 }
 
 /// The credentials accepted on the router.
@@ -111,6 +121,9 @@ pub struct WebDav {
     /// Wrong Basic-auth passwords per client address. Its own instance, so a client with a
     /// stale password cannot lock the admin out of the web UI. Free while nothing is locked.
     pub login_throttle: SharedThrottle,
+    /// The persistent block list, shared with the web login (#828): the second line after
+    /// `login_throttle`, checked before any credential is looked at.
+    pub ip_blocker: Arc<IpBlocker>,
 }
 
 /// A write the read-only share refused; the binary turns it into a notification.
@@ -129,6 +142,8 @@ pub type EventHook = Arc<dyn Fn(WriteRejected) + Send + Sync>;
 /// request served so the route can retire once nothing uses it.
 #[derive(Clone, Debug)]
 pub struct AltmountStrm {
+    /// Signed Decypharr stream links; when set, the altmount download key route is off.
+    pub decypharr: Option<Arc<DecypharrStreams>>,
     /// Lowercase hex of `sha256(download_key)`, one per imported altmount API key.
     pub key_hashes: Vec<String>,
     pub uses: Arc<AtomicU64>,
@@ -151,16 +166,8 @@ pub struct Access {
     pub altmount_strm: Option<AltmountStrm>,
     /// Peers whose `X-Forwarded-For` names the client in read history.
     pub trusted_proxies: Vec<IpNet>,
-}
-
-/// A trusted proxy entry: a CIDR range or a single address.
-pub fn parse_proxy(entry: &str) -> Option<IpNet> {
-    let entry = entry.trim();
-    entry
-        .parse::<IpNet>()
-        .map(|net| net.trunc())
-        .ok()
-        .or_else(|| entry.parse::<IpAddr>().ok().map(IpNet::from))
+    /// When failed Basic-auth attempts block the client address (`auth.ip_block`).
+    pub ip_block: IpBlockPolicy,
 }
 
 /// A `token` for `/view/<path>` alone, valid until `expires` (Unix seconds).
@@ -261,7 +268,88 @@ fn strm_allowed(access: &Access, path: &str, got: &str) -> bool {
     false
 }
 
+/// Lock-free shutdown signal for `WebDAV`, `/view` and legacy STRM playback streams.
+///
+/// Hot-path checks read a single atomic boolean with no mutex contention; pending opens,
+/// seeks, fence waits and chunk reads wake asynchronously via [`tokio::sync::Notify`].
+#[derive(Clone, Default)]
+pub struct Shutdown {
+    stopped: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl Shutdown {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Marks shutdown active and wakes every pending open, read or stream wait.
+    pub fn trigger(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    /// Whether shutdown has been triggered (single atomic load, no lock).
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    /// Resolves once [`trigger`](Self::trigger) has been called.
+    pub async fn wait(&self) {
+        if self.is_stopped() {
+            return;
+        }
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.is_stopped() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+/// Response extension set on a `GET` whose body streams a tracked playback read (an item
+/// file under `/content`, `/.ids` or an imported legacy path). Layers use it to tell playback
+/// apart from small fixed bodies such as a queued NZB or a shutdown `503`.
+#[derive(Clone, Copy, Debug)]
+pub struct PlaybackBody;
+
+/// Runs a `GET` path lookup, or gives up with `None` once shutdown starts, so a pending
+/// database lookup cannot hold a playback request past the drain. `HEAD` always finishes.
+async fn unless_stopped<T>(
+    shutdown: &Shutdown,
+    head: bool,
+    lookup: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    if head {
+        return Some(lookup.await);
+    }
+    tokio::select! {
+        biased;
+        () = shutdown.wait() => None,
+        found = lookup => Some(found),
+    }
+}
+
+#[derive(Clone)]
+struct RouterState {
+    dav: Arc<WebDav>,
+    shutdown: Shutdown,
+}
+
 impl WebDav {
+    fn signed_stream(&self, uri: &Uri) -> Option<(AltmountStrm, ImportedTarget)> {
+        if !uri.path().contains("/stream/") {
+            return None;
+        }
+        let strm = self.access().altmount_strm.clone()?;
+        let item = strm.decypharr.as_ref()?.resolve(uri)?;
+        Some((strm, ImportedTarget::Item(item)))
+    }
+
     fn access(&self) -> RwLockReadGuard<'_, Access> {
         self.access.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -320,6 +408,12 @@ impl WebDav {
 }
 
 pub fn router(state: Arc<WebDav>) -> Router {
+    router_with_shutdown(state, Shutdown::new())
+}
+
+/// Like [`router`], ending active playback streams and refusing new ones once `shutdown`
+/// is triggered.
+pub fn router_with_shutdown(state: Arc<WebDav>, shutdown: Shutdown) -> Router {
     Router::new()
         .route("/view/{*path}", axum::routing::get(view).head(view))
         .route(
@@ -327,7 +421,10 @@ pub fn router(state: Arc<WebDav>) -> Router {
             axum::routing::get(altmount_stream).head(altmount_stream),
         )
         .fallback(dav)
-        .with_state(state)
+        .with_state(RouterState {
+            dav: state,
+            shutdown,
+        })
 }
 
 #[derive(Deserialize)]
@@ -341,13 +438,17 @@ struct ViewQuery {
 }
 
 async fn view(
-    State(dav): State<Arc<WebDav>>,
+    State(state): State<RouterState>,
     Query(query): Query<ViewQuery>,
     method: Method,
     headers: HeaderMap,
     extensions: Extensions,
     uri: Uri,
 ) -> Response {
+    let dav = &state.dav;
+    if let Some((strm, target)) = dav.signed_stream(&uri) {
+        return serve_imported(state, method, &headers, &extensions, strm, target).await;
+    }
     let Some(path) = decode(uri.path()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -376,9 +477,13 @@ async fn view(
         .player
         .filter(|p| p.len() <= 64 && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     let client = client(&headers, peer(&extensions), &dav.access().trusted_proxies);
-    match resolve(&dav.vfs, path).await {
+    let head = method == Method::HEAD;
+    let Some(resolved) = unless_stopped(&state.shutdown, head, resolve(&dav.vfs, path)).await
+    else {
+        return shutting_down_response();
+    };
+    match resolved {
         Ok(Some(node)) => {
-            let head = method == Method::HEAD;
             let origin = Origin {
                 delivery: Delivery::WebDav,
                 client,
@@ -392,6 +497,7 @@ async fn view(
                 origin,
                 dav.idle_timeout(),
                 dav.subtitle_grace(),
+                &state.shutdown,
             )
             .await
         }
@@ -400,30 +506,64 @@ async fn view(
     }
 }
 
+/// The verifier stored for an altmount STRM `download_key`: its SHA-256, lowercase hex.
+#[must_use]
+pub fn altmount_download_key_verifier(download_key: &str) -> String {
+    hex(&Sha256::digest(download_key.as_bytes()))
+}
+
+/// Whether `download_key` matches one of the stored altmount STRM verifiers
+/// (`sha256(download_key)`, lowercase hex). Folds over every stored hash: the comparison time
+/// must not depend on which one matched.
+#[must_use]
+pub fn verify_altmount_download_key(key_hashes: &[String], download_key: &str) -> bool {
+    let hashed = altmount_download_key_verifier(download_key);
+    key_hashes.iter().fold(false, |ok, want| {
+        ok | same(want.as_bytes(), hashed.as_bytes())
+    })
+}
+
+/// The `download_key` and the candidate `path` values of an altmount `/api/files/stream`
+/// query, best candidate first (see [`path_candidates`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AltmountStream {
+    pub download_key: Option<String>,
+    pub paths: Vec<String>,
+}
+
+/// Parses the query of an altmount `/api/files/stream` URL, for callers that read a STRM
+/// body instead of serving the request.
+#[must_use]
+pub fn parse_altmount_stream(query: &str) -> AltmountStream {
+    let params = parse_altmount_stream_query(query);
+    AltmountStream {
+        download_key: params.download_key,
+        paths: params.raw_path.map_or_default(path_candidates),
+    }
+}
+
 /// Serves altmount's `/api/files/stream?path=<path>&download_key=<sha256>` STRM URLs while
 /// `upgrade.altmount_strm` is on, and answers 404 while it is off.
 async fn altmount_stream(
-    State(dav): State<Arc<WebDav>>,
+    State(state): State<RouterState>,
     method: Method,
     headers: HeaderMap,
     extensions: Extensions,
     uri: Uri,
 ) -> Response {
-    let (strm, trusted) = {
-        let access = dav.access();
-        (access.altmount_strm.clone(), access.trusted_proxies.clone())
-    };
+    let dav = &state.dav;
+    let strm = dav.access().altmount_strm.clone();
     let Some(strm) = strm else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if strm.decypharr.is_some() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let params = parse_altmount_stream_query(uri.query().unwrap_or(""));
-    // Fold over every stored hash: the comparison time must not depend on which one matched.
-    let allowed = params.download_key.as_deref().is_some_and(|got| {
-        let hashed = hex(&Sha256::digest(got.as_bytes()));
-        strm.key_hashes.iter().fold(false, |ok, want| {
-            ok | same(want.as_bytes(), hashed.as_bytes())
-        })
-    });
+    let allowed = params
+        .download_key
+        .as_deref()
+        .is_some_and(|got| verify_altmount_download_key(&strm.key_hashes, got));
     if !allowed {
         return StatusCode::UNAUTHORIZED.into_response();
     }
@@ -431,34 +571,75 @@ async fn altmount_stream(
     if paths.is_empty() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let mut resolved = None;
-    for candidate in &paths {
-        match dav.vfs.lookup_legacy_stream(candidate).await {
-            Ok(Some(node)) => {
-                resolved = Some(node);
-                break;
+    serve_imported(
+        state,
+        method,
+        &headers,
+        &extensions,
+        strm,
+        ImportedTarget::Paths(paths),
+    )
+    .await
+}
+
+/// What an imported stream link resolves to: altmount's virtual paths, or the one item a
+/// signed Decypharr identity is bound to.
+enum ImportedTarget {
+    Paths(Vec<String>),
+    Item(infinidysk_core::ItemId),
+}
+
+/// Serves an imported STRM target with ranges and HEAD, counting the use of the route.
+async fn serve_imported(
+    state: RouterState,
+    method: Method,
+    headers: &HeaderMap,
+    extensions: &Extensions,
+    strm: AltmountStrm,
+    target: ImportedTarget,
+) -> Response {
+    let dav = &state.dav;
+    let trusted = dav.access().trusted_proxies.clone();
+    let head = method == Method::HEAD;
+    let lookup = async {
+        match target {
+            ImportedTarget::Item(item) => resolve(&dav.vfs, &format!("/{}", item.ids_path())).await,
+            ImportedTarget::Paths(paths) => {
+                for candidate in &paths {
+                    if let Some(node) = dav.vfs.lookup_legacy_stream(candidate).await? {
+                        return Ok(Some(node));
+                    }
+                }
+                Ok(None)
             }
-            Ok(None) => {}
-            Err(error) => return failed(&error),
         }
-    }
-    let Some(node) = resolved else {
-        return StatusCode::NOT_FOUND.into_response();
     };
-    strm.uses.fetch_add(1, Ordering::Relaxed);
+    let Some(resolved) = unless_stopped(&state.shutdown, head, lookup).await else {
+        return shutting_down_response();
+    };
+    let node = match resolved {
+        Ok(Some(node)) => node,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(error) => return failed(&error),
+    };
+    // A retired route answers like one that is off, also for a request that was in flight.
+    if !admit_altmount_use(&strm.uses) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let origin = Origin {
         delivery: Delivery::WebDav,
-        client: client(&headers, peer(&extensions), &trusted),
+        client: client(headers, peer(extensions), &trusted),
         player: None,
     };
     get(
         &dav.vfs,
         &node,
-        &headers,
-        method == Method::HEAD,
+        headers,
+        head,
         origin,
         dav.idle_timeout(),
         dav.subtitle_grace(),
+        &state.shutdown,
     )
     .await
 }
@@ -535,16 +716,34 @@ fn decode_form(value: &str) -> Option<String> {
     }
 }
 
-async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
+async fn dav(State(state): State<RouterState>, request: Request) -> Response {
+    let dav = &state.dav;
+    if matches!(*request.method(), Method::GET | Method::HEAD)
+        && let Some((strm, target)) = dav.signed_stream(request.uri())
+    {
+        let (method, headers, extensions) = (
+            request.method().clone(),
+            request.headers().clone(),
+            request.extensions().clone(),
+        );
+        return serve_imported(state, method, &headers, &extensions, strm, target).await;
+    }
     let throttled = matches!(dav.access().auth, Auth::Basic(_));
-    let throttle_ip = || {
-        let peer = peer(request.extensions()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-        throttle_key(
-            client_ip(request.headers(), peer, &dav.access().trusted_proxies).unwrap_or(peer),
-        )
-    };
+    // The closure borrows the headers, not the request, whose body is not `Sync`: it lives
+    // across the await that saves a block.
+    let headers = request.headers();
+    let peer_ip = peer(request.extensions()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    let real_ip = || client_ip(headers, peer_ip, &dav.access().trusted_proxies).unwrap_or(peer_ip);
+    let throttle_ip = || throttle_key(real_ip());
     // A locked-out client is refused before its credentials are looked at, so the answer
     // does not tell whether a guess was right.
+    if throttled && let Some(wait) = dav.ip_blocker.check(throttle_ip()) {
+        tracing::debug!(
+            client = %throttle_ip(), retry_after = wait.as_secs(), surface = "webdav",
+            "blocked address refused"
+        );
+        return too_many(wait);
+    }
     if throttled && let Some(wait) = dav.login_throttle.check(throttle_ip, Instant::now()) {
         // The lockout itself was logged once when it started; a client retrying with the
         // wrong password must not flood the log.
@@ -558,6 +757,22 @@ async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
         // A request without credentials is the normal Basic challenge, not a wrong guess.
         if throttled && request.headers().contains_key(header::AUTHORIZATION) {
             let ip = throttle_ip();
+            let user = basic_credentials(headers).map_or_else(String::new, |(user, _)| {
+                String::from_utf8_lossy(&user).into_owned()
+            });
+            let real = real_ip();
+            let policy = dav.access().ip_block;
+            if let Err(error) = infinidysk_db::ip_blocks::record_failure(
+                &dav.ip_blocker,
+                real,
+                &user,
+                "webdav",
+                policy,
+            )
+            .await
+            {
+                tracing::warn!(reason = %error, "could not save an address block");
+            }
             if let Some(wait) = dav.login_throttle.failure(ip, Instant::now()) {
                 tracing::warn!(
                     client = %ip, retry_after = wait.as_secs(), surface = "webdav",
@@ -573,6 +788,7 @@ async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
     };
     if throttled {
         dav.login_throttle.success(throttle_ip);
+        dav.ip_blocker.success(throttle_ip());
     }
     let Some(path) = decode(request.uri().path()) else {
         return StatusCode::BAD_REQUEST.into_response();
@@ -606,13 +822,24 @@ async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
             (HeaderName::from_static("ms-author-via"), "DAV"),
         ],)
             .into_response()),
-        "PROPFIND" => propfind(&dav, &path, request.headers()).await,
+        "PROPFIND" => {
+            let base = request
+                .extensions()
+                .get::<infinidysk_core::url::UrlBase>()
+                .map_or("", |b| b.0.as_str());
+            propfind(dav, &path, base, request.headers()).await
+        }
         "GET" | "HEAD" => {
             let head = method == Method::HEAD;
             let headers = request.headers();
             let peer = peer(request.extensions());
             let client = client(headers, peer, &dav.access().trusted_proxies);
-            match resolve(&dav.vfs, &path).await {
+            let Some(resolved) =
+                unless_stopped(&state.shutdown, head, resolve(&dav.vfs, &path)).await
+            else {
+                return shutting_down_response();
+            };
+            match resolved {
                 Ok(Some(node)) => Ok(get(
                     &dav.vfs,
                     &node,
@@ -625,6 +852,7 @@ async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
                     },
                     dav.idle_timeout(),
                     dav.subtitle_grace(),
+                    &state.shutdown,
                 )
                 .await),
                 Ok(None) => Ok(StatusCode::NOT_FOUND.into_response()),
@@ -638,7 +866,7 @@ async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
                 peer(request.extensions()),
                 &dav.access().trusted_proxies,
             );
-            delete(&dav, &path, &client).await
+            delete(dav, &path, &client).await
         }
         "MKCOL" => match resolve(&dav.vfs, &path).await {
             Ok(Some(_)) => Ok(StatusCode::METHOD_NOT_ALLOWED.into_response()),
@@ -682,55 +910,6 @@ fn client(headers: &HeaderMap, peer: Option<IpAddr>, trusted: &[IpNet]) -> Strin
     }
 }
 
-/// The client's address, or `None` when it cannot be trusted: an untrusted peer sent
-/// proxy headers, or a trusted proxy sent them without a valid `X-Forwarded-For`.
-pub fn client_ip(headers: &HeaderMap, peer: IpAddr, trusted: &[IpNet]) -> Option<IpAddr> {
-    let peer = peer.to_canonical();
-    let proxied = ["x-forwarded-for", "forwarded", "x-real-ip"]
-        .iter()
-        .any(|h| headers.contains_key(*h));
-    if !proxied {
-        return Some(peer);
-    }
-    if trusted.iter().any(|net| net.contains(&peer)) {
-        return forwarded(headers, peer, trusted);
-    }
-    None
-}
-
-/// The client a trusted `peer` forwarded for: the rightmost `X-Forwarded-For` hop that is
-/// not itself a trusted proxy. `None` when the peer is untrusted or the header is missing
-/// or malformed.
-fn forwarded(headers: &HeaderMap, peer: IpAddr, trusted: &[IpNet]) -> Option<IpAddr> {
-    let is_trusted = |ip: &IpAddr| trusted.iter().any(|net| net.contains(ip));
-    if !is_trusted(&peer) {
-        return None;
-    }
-    let mut hops = Vec::new();
-    let mut bytes = 0;
-    for value in &headers.get_all("x-forwarded-for") {
-        let value = value.to_str().ok()?;
-        bytes += value.len();
-        if bytes > MAX_FORWARDED_BYTES {
-            return None;
-        }
-        for hop in value.split(',') {
-            hops.push(hop.trim().parse::<IpAddr>().ok()?.to_canonical());
-            if hops.len() > MAX_FORWARDED_HOPS {
-                return None;
-            }
-        }
-    }
-    let mut client = None;
-    for hop in hops.into_iter().rev() {
-        client = Some(hop);
-        if !is_trusted(&hop) {
-            break;
-        }
-    }
-    client
-}
-
 /// The address failed logins are counted under: IPv6 clients by their /64 network, since
 /// one host usually holds a whole /64 and could otherwise rotate through it.
 fn throttle_key(ip: IpAddr) -> IpAddr {
@@ -759,7 +938,18 @@ fn read_only() -> Response {
         .into_response()
 }
 
+fn shutting_down_response() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, RETRY_AFTER)],
+    )
+        .into_response()
+}
+
 fn failed(error: &infinidysk_vfs::Error) -> Response {
+    if matches!(error, infinidysk_vfs::Error::ShuttingDown) {
+        return shutting_down_response();
+    }
     tracing::warn!(reason = %error, "webdav request failed");
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
@@ -797,7 +987,13 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(Vec<u8>, Vec<u8>)> {
 /// Whether `credential` matches, both parts compared in full so timing does not reveal
 /// which one was wrong.
 fn matches(credential: &Credential, user: &[u8], password: &[u8]) -> bool {
-    same(user, credential.user.as_bytes()) & same(password, credential.password.as_bytes())
+    let password_ok = if is_hashed(&credential.password) {
+        let given = hash_bytes(&credential.hash_key, password);
+        same(given.as_bytes(), credential.password.as_bytes())
+    } else {
+        same(password, credential.password.as_bytes())
+    };
+    same(user, credential.user.as_bytes()) & password_ok
 }
 
 fn decode(path: &str) -> Option<String> {
@@ -846,6 +1042,7 @@ fn display_name(node: &Node) -> String {
 async fn propfind(
     dav: &WebDav,
     path: &str,
+    base: &str,
     headers: &HeaderMap,
 ) -> Result<Response, infinidysk_vfs::Error> {
     let vfs = &dav.vfs;
@@ -882,7 +1079,8 @@ async fn propfind(
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">",
     );
-    let href = encode(path);
+    // Clients resolve hrefs against the host, so they carry the URL base the app is below.
+    let href = format!("{base}{}", encode(path));
     response(&mut xml, &href, &node);
     if children {
         let mut pending = vec![(href, node)];
@@ -974,7 +1172,9 @@ fn http_date(ms: i64) -> String {
 }
 
 /// One satisfiable `bytes` range as `start..end`; `Err` when unsatisfiable. Anything
-/// else (missing, malformed, several ranges) serves the whole file.
+/// else (missing, malformed, several ranges) serves the whole file. Several ranges are a
+/// decision, not an oversight: RFC 9110 §14.2 lets a server ignore a multi-range request and
+/// answer `200 OK` with the full body, and no media player asks for a multipart response (#729).
 ///
 /// # Errors
 ///
@@ -1024,7 +1224,79 @@ pub fn range(headers: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>, ()> {
     Ok(Some(parsed))
 }
 
+/// Wraps a streaming response body so shutdown interrupts it promptly without rebuilding
+/// a cancellation future on every chunk.
+struct ShutdownStream<S> {
+    inner: Option<Pin<Box<S>>>,
+    shutdown: Shutdown,
+    /// Armed lazily on the first `Poll::Pending` chunk and reused for the stream lifetime.
+    wait: Option<Pin<Box<tokio::sync::futures::OwnedNotified>>>,
+}
+
+impl<S> ShutdownStream<S> {
+    fn new(stream: S, shutdown: Shutdown) -> Self {
+        Self {
+            inner: Some(Box::pin(stream)),
+            shutdown,
+            wait: None,
+        }
+    }
+
+    fn abort(&mut self) -> Poll<Option<std::io::Result<bytes::Bytes>>> {
+        // Release the reader, session guard, read lease and read-ahead budget immediately,
+        // even before hyper drops the Body.
+        self.inner = None;
+        self.wait = None;
+        Poll::Ready(Some(Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "server shutting down",
+        ))))
+    }
+}
+
+impl<S> Stream for ShutdownStream<S>
+where
+    S: Stream<Item = std::io::Result<bytes::Bytes>>,
+{
+    type Item = std::io::Result<bytes::Bytes>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        let Some(inner) = this.inner.as_mut() else {
+            return Poll::Ready(None);
+        };
+        if this.shutdown.is_stopped() {
+            return this.abort();
+        }
+        match inner.as_mut().poll_next(cx) {
+            Poll::Ready(Some(Ok(data))) => Poll::Ready(Some(Ok(data))),
+            Poll::Ready(Some(Err(error))) => {
+                tracing::warn!(reason = %error, "webdav read failed mid-stream");
+                this.inner = None;
+                this.wait = None;
+                Poll::Ready(Some(Err(error)))
+            }
+            Poll::Ready(None) => {
+                this.inner = None;
+                this.wait = None;
+                Poll::Ready(None)
+            }
+            Poll::Pending => {
+                let wait = this.wait.get_or_insert_with(|| {
+                    Box::pin(Arc::clone(&this.shutdown.notify).notified_owned())
+                });
+                wait.as_mut().enable();
+                if this.shutdown.is_stopped() || wait.as_mut().poll(cx).is_ready() {
+                    return this.abort();
+                }
+                Poll::Pending
+            }
+        }
+    }
+}
+
 #[allow(clippy::significant_drop_tightening)] // False positive: the reader moves into the body.
+#[allow(clippy::too_many_arguments)] // One request: the open, its limits and the shutdown signal.
 async fn get(
     vfs: &Vfs,
     node: &Node,
@@ -1033,10 +1305,20 @@ async fn get(
     origin: Origin,
     idle_timeout: Option<Duration>,
     grace: Option<Duration>,
+    shutdown: &Shutdown,
 ) -> Response {
     if node.kind() == Kind::Dir {
         return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, ALLOW)]).into_response();
     }
+    // Only item files and virtual subtitles open a tracked read. Other files (a queued
+    // NZB, the readme, a completed symlink target) are small memory bodies that keep the
+    // normal HTTP drain, so shutdown neither refuses nor ends them.
+    let playback = matches!(
+        node,
+        Node::Item(_) | Node::IdFile(_) | Node::LegacyFile(_) | Node::Subtitle(_)
+    );
+    let never = Shutdown::new();
+    let shutdown = if playback { shutdown } else { &never };
     let size = node.size_opt();
     let mut out = HeaderMap::new();
     let name = display_name(node);
@@ -1078,17 +1360,30 @@ async fn get(
             }
         },
     };
-    let mut reader = match vfs.open(node, origin).await {
-        Ok(Some(reader)) => reader,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(error) => return failed(&error),
+    if shutdown.is_stopped() {
+        return shutting_down_response();
+    }
+    let mut reader = tokio::select! {
+        biased;
+        () = shutdown.wait() => return shutting_down_response(),
+        opened = vfs.open(node, origin) => match opened {
+            Ok(Some(reader)) => reader,
+            Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+            Err(error) => return failed(&error),
+        },
     };
     reader.set_end(end);
-    if start > 0
-        && let Err(error) = reader.seek(SeekFrom::Start(start)).await
-    {
-        tracing::warn!(reason = %error, "webdav seek failed");
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    if start > 0 {
+        tokio::select! {
+            biased;
+            () = shutdown.wait() => return shutting_down_response(),
+            seeked = reader.seek(SeekFrom::Start(start)) => {
+                if let Err(error) = seeked {
+                    tracing::warn!(reason = %error, "webdav seek failed");
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+            }
+        }
     }
     if end != u64::MAX {
         out.insert(header::CONTENT_LENGTH, HeaderValue::from(end - start));
@@ -1112,20 +1407,23 @@ async fn get(
     // `Retry-After`, so a media server fails cleanly instead of timing out on silence
     // (#473). The extraction runs on its own: the retry is a cache hit or a live stream.
     let first = match size {
-        Some(_) => match body::chunk(&mut reader, fence.as_ref(), &pool).await {
-            Ok(first) => first,
-            Err(error) => {
-                tracing::warn!(reason = %error, "webdav read failed before the response started");
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    [(header::RETRY_AFTER, RETRY_AFTER)],
-                )
-                    .into_response();
-            }
+        Some(_) => tokio::select! {
+            biased;
+            () = shutdown.wait() => return shutting_down_response(),
+            chunk = body::chunk(&mut reader, fence.as_ref(), &pool) => match chunk {
+                Ok(first) => first,
+                Err(error) => {
+                    tracing::warn!(
+                        reason = %error,
+                        "webdav read failed before the response started"
+                    );
+                    return shutting_down_response();
+                }
+            },
         },
         None => match tokio::time::timeout(
             grace.unwrap_or(Duration::ZERO),
-            first_chunk(&mut reader, fence.as_ref(), &pool),
+            first_chunk(&mut reader, fence.as_ref(), &pool, shutdown),
         )
         .await
         {
@@ -1160,15 +1458,17 @@ async fn get(
             };
             Ok::<_, std::io::Error>(next.map(|data| (data, (reader, fence, None, pool))))
         },
-    )
-    .inspect_err(|error| {
-        tracing::warn!(reason = %error, "webdav read failed mid-stream");
-    });
+    );
+    let chunks = ShutdownStream::new(chunks, shutdown.clone());
     // A shared extraction keeps running whether or not this client consumes it, so an
     // idle subtitle response pins no provider read (#473); sized reads keep the guard.
     let limit = if size.is_none() { None } else { idle_timeout };
     let body = idle_guarded_body(chunks, session, vfs.sessions(), limit);
-    (status, out, body).into_response()
+    let mut response = (status, out, body).into_response();
+    if playback {
+        response.extensions_mut().insert(PlaybackBody);
+    }
+    response
 }
 
 /// The first body chunk of `reader`, for the grace window around it.
@@ -1176,8 +1476,16 @@ async fn first_chunk<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut R,
     fence: Option<&infinidysk_vfs::ReadFence>,
     pool: &Arc<Mutex<Vec<bytes::BytesMut>>>,
+    shutdown: &Shutdown,
 ) -> std::io::Result<Option<Bytes>> {
-    body::chunk(reader, fence, pool).await
+    tokio::select! {
+        biased;
+        () = shutdown.wait() => Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "server shutting down",
+        )),
+        chunk = body::chunk(reader, fence, pool) => chunk,
+    }
 }
 
 /// Wraps a streamed response body so a client that stops consuming it for `limit` is cut
@@ -1421,6 +1729,86 @@ pub fn content_type(name: &str) -> &'static str {
 mod tests {
     use super::*;
 
+    fn basic(user: &str, password: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        let token = STANDARD.encode(format!("{user}:{password}"));
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Basic {token}")).unwrap(),
+        );
+        headers
+    }
+
+    fn auth(password: String, hash_key: &str) -> Auth {
+        Auth::Basic(Basic {
+            admin: Credential {
+                user: "user".to_owned(),
+                password,
+                hash_key: hash_key.to_owned(),
+            },
+            read_only: None,
+        })
+    }
+
+    #[test]
+    fn a_hashed_password_hides_the_password_and_depends_on_the_key() {
+        let stored = hash_password("key-a", "s3cret-pass");
+        assert!(is_hashed(&stored));
+        assert!(!stored.contains("s3cret-pass"));
+        assert_eq!(stored, hash_password("key-a", "s3cret-pass"));
+        assert_ne!(stored, hash_password("key-b", "s3cret-pass"));
+        assert_ne!(stored, hash_password("key-a", "s3cret-pasS"));
+        assert!(!is_hashed("s3cret-pass"));
+        assert!(
+            !is_hashed("hmac-sha256:abc"),
+            "a prefix alone is a password"
+        );
+    }
+
+    #[test]
+    fn a_hashed_credential_accepts_only_the_original_password() {
+        let hashed = auth(hash_password("key-a", "s3cret-pass"), "key-a");
+        assert_eq!(
+            authorized(&hashed, &basic("user", "s3cret-pass")),
+            Some(Clearance::Admin)
+        );
+        assert_eq!(authorized(&hashed, &basic("user", "wrong")), None);
+        assert_eq!(authorized(&hashed, &basic("other", "s3cret-pass")), None);
+        // Sending the stored hash itself is not a way in.
+        let stored = hash_password("key-a", "s3cret-pass");
+        assert_eq!(authorized(&hashed, &basic("user", &stored)), None);
+        // A hash made with another key never matches.
+        let wrong_key = auth(hash_password("key-b", "s3cret-pass"), "key-a");
+        assert_eq!(authorized(&wrong_key, &basic("user", "s3cret-pass")), None);
+    }
+
+    #[test]
+    fn invalid_utf8_is_not_folded_into_a_replacement_character() {
+        // Lossy decoding would turn the byte 0xff into U+FFFD and let it match this password.
+        let hashed = auth(hash_password("key-a", "ab\u{fffd}"), "key-a");
+        let token = STANDARD.encode(b"user:ab\xff");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Basic {token}")).unwrap(),
+        );
+        assert_eq!(authorized(&hashed, &headers), None);
+        assert_eq!(
+            authorized(&hashed, &basic("user", "ab\u{fffd}")),
+            Some(Clearance::Admin)
+        );
+    }
+
+    #[test]
+    fn a_plain_credential_still_matches_for_env_set_passwords() {
+        let auth = auth("from-env".to_owned(), "");
+        assert_eq!(
+            authorized(&auth, &basic("user", "from-env")),
+            Some(Clearance::Admin)
+        );
+        assert_eq!(authorized(&auth, &basic("user", "nope")), None);
+    }
+
     #[test]
     fn throttle_keys_group_ipv6_by_64_and_keep_ipv4() {
         let key = |s: &str| throttle_key(s.parse().unwrap());
@@ -1428,6 +1816,39 @@ mod tests {
         assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
         assert_eq!(key("203.0.113.7").to_string(), "203.0.113.7");
         assert_eq!(key("::ffff:203.0.113.7").to_string(), "203.0.113.7");
+    }
+
+    #[test]
+    fn a_download_key_matches_any_stored_verifier_and_nothing_else() {
+        let key = "download-key";
+        let verifier = hex(&Sha256::digest(key.as_bytes()));
+        let other = hex(&Sha256::digest(b"other"));
+        assert!(verify_altmount_download_key(
+            &[other.clone(), verifier.clone()],
+            key
+        ));
+        assert!(!verify_altmount_download_key(&[other], key));
+        // The stored verifier is not a key, and nothing stored accepts nothing.
+        assert!(!verify_altmount_download_key(
+            &[verifier],
+            &verifier_of(key)
+        ));
+        assert!(!verify_altmount_download_key(&[], key));
+    }
+
+    fn verifier_of(key: &str) -> String {
+        hex(&Sha256::digest(key.as_bytes()))
+    }
+
+    #[test]
+    fn a_stream_query_parses_to_its_key_and_candidate_paths() {
+        let parsed = parse_altmount_stream("path=/tv/a%20b+c&download_key=K");
+        assert_eq!(parsed.download_key.as_deref(), Some("K"));
+        // The literal text comes first, then the form-decoded one.
+        assert_eq!(parsed.paths, ["/tv/a b+c", "/tv/a b c"]);
+        let none = parse_altmount_stream("download_key=K");
+        assert_eq!(none.download_key.as_deref(), Some("K"));
+        assert_eq!(none.paths, Vec::<String>::new());
     }
 
     #[test]
@@ -1475,8 +1896,6 @@ mod tests {
             .iter()
             .filter_map(|p| parse_proxy(p))
             .collect();
-        assert_eq!(parse_proxy("10.1.2.3/8"), parse_proxy("10.0.0.0/8"));
-        assert_eq!(parse_proxy("nope"), None);
         let ip = |s: &str| Some(s.parse::<IpAddr>().unwrap());
         let label = |agent: &str, forwarded: &[&'static str], peer: Option<IpAddr>| {
             let mut h = HeaderMap::new();
@@ -1517,20 +1936,5 @@ mod tests {
         for bad in ["", "198.51.100.7:80", "unknown, 198.51.100.7"] {
             assert_eq!(label("", &[bad], ip("10.0.0.2")), "10.0.0.2", "{bad:?}");
         }
-        let long = "1.1.1.1,".repeat(MAX_FORWARDED_HOPS) + "1.1.1.1";
-        let mut h = HeaderMap::new();
-        h.insert("x-forwarded-for", HeaderValue::from_str(&long).unwrap());
-        assert_eq!(forwarded(&h, "10.0.0.2".parse().unwrap(), &trusted), None);
-
-        let peer: IpAddr = "127.0.0.1".parse().unwrap();
-        assert_eq!(client_ip(&HeaderMap::new(), peer, &trusted), Some(peer));
-        let mut h = HeaderMap::new();
-        h.insert("x-real-ip", HeaderValue::from_static("127.0.0.1"));
-        assert_eq!(client_ip(&h, peer, &trusted), None, "untrusted proxy");
-        let proxy = "10.0.0.2".parse().unwrap();
-        assert_eq!(client_ip(&HeaderMap::new(), proxy, &trusted), Some(proxy));
-        assert_eq!(client_ip(&h, proxy, &trusted), None, "no X-Forwarded-For");
-        h.insert("x-forwarded-for", HeaderValue::from_static("192.168.1.5"));
-        assert_eq!(client_ip(&h, proxy, &trusted), ip("192.168.1.5"));
     }
 }

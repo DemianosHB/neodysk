@@ -4,7 +4,7 @@ name: Rust bench smoke
 # loopback NNTP server stands in for one. The scheduled run keeps the benchmark
 # compiling and its deterministic checks (byte match, BODY counts, permit restore)
 # green, and stores the JSON reports as artifacts. The published 2.x-vs-1.x
-# comparison table lives in rust/docs/performance.md and is refreshed per release
+# comparison table lives in rust/docs/Performance.md and is refreshed per release
 # by a PR, not by this workflow.
 on:
   schedule:

@@ -14,6 +14,13 @@ the wiki by [`.github/workflows/rust-wiki-sync.yml`](.github/workflows/rust-wiki
 on merge to `rust` — update them by editing the file under `rust/docs/` in the PR,
 never directly in the wiki UI.
 
+The public website under [`site/`](site/) must be checked the same way in every PR.
+Its `/docs/` pages are generated from `rust/docs/`, so those follow the wiki edits, but
+the hand-written pages in `site/src/pages/` (home, how it works, compare, switching,
+neodysk vs infinidysk) and its config are not. Check whether the change makes any of
+them stale and update them **in the same PR**. Say in the PR body which site pages you
+checked, or that none are affected.
+
 Every PR body carries a "Release note (plain language)" section (see
 [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md));
 [`.github/workflows/rust-release-notes.yml`](.github/workflows/rust-release-notes.yml)

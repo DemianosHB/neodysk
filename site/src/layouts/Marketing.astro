@@ -1,0 +1,77 @@
+---
+import { getRelativeLocaleUrl } from "astro:i18n";
+import Seo from "../components/Seo.astro";
+import { defaultLocale, siteLocales } from "../locales";
+import "../styles/marketing.css";
+
+interface Props {
+  title: string;
+  description: string;
+  // Full canonical path including the locale prefix ("/de/how-it-works/").
+  path: string;
+  jsonLd?: object;
+}
+const { title, description, path, jsonLd } = Astro.props;
+const locale = Astro.currentLocale ?? defaultLocale;
+const locales: readonly string[] = siteLocales;
+// The locale-independent path, for nav links and hreflang alternates.
+const slug = locale === "en" ? path : path.replace(new RegExp(`^/${locale}`), "") || "/";
+const nav = [
+  { href: "/how-it-works/", en: "How it works", de: "So funktioniert es", fr: "Fonctionnement" },
+  { href: "/compare/", en: "Compare", de: "Vergleich", fr: "Comparaison" },
+  { href: "/neodysk-vs-infinidysk/", en: "vs infinidysk", de: "vs infinidysk", fr: "vs infinidysk" },
+  { href: "/switching/", en: "Switching", de: "Umstieg", fr: "Migration" },
+  { href: "/docs/", en: "Docs", de: "Doku", fr: "Docs" },
+] as const;
+const navLabel = (item: (typeof nav)[number]) => (item as Record<string, string>)[locale] ?? item.en;
+---
+<!doctype html>
+<html lang={locale}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#070e1c" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <Seo title={title} description={description} path={path} slug={slug} jsonLd={jsonLd} />
+    <script is:inline data-goatcounter="https://demianoshb.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+  </head>
+  <body>
+    <header class="site">
+      <div class="wrap">
+        <a class="brand" href={getRelativeLocaleUrl(locale, "/")}><img src="/favicon.svg" alt="" width="28" height="28" />neodysk</a>
+        <nav aria-label="Main">
+          {nav.map((item) => (
+            <a href={getRelativeLocaleUrl(locale, item.href)}>{navLabel(item)}</a>
+          ))}
+          <a href="https://github.com/DemianosHB/neodysk">GitHub</a>
+          <span class="langs" aria-label={locale === "de" ? "Sprache" : locale === "fr" ? "Langue" : "Language"}>
+            {locales.map((l) => (
+              <a href={getRelativeLocaleUrl(l, slug)} lang={l} aria-current={l === locale ? "page" : undefined}>{l.toUpperCase()}</a>
+            ))}
+          </span>
+        </nav>
+      </div>
+    </header>
+    <main><slot /></main>
+    <footer class="site">
+      <div class="wrap">
+        <div>
+          <strong style="color:var(--white)">neodysk</strong><br />
+          {locale === "de" ? (
+            <>Ein Fork von <a href="https://github.com/infinidysk/infinidysk">infinidysk</a>, MIT-lizenziert.<br />Besuche werden mit <a href="https://www.goatcounter.com/">GoatCounter</a> gezählt: keine Cookies, keine personenbezogenen Daten.</>
+          ) : locale === "fr" ? (
+            <>Un fork d'<a href="https://github.com/infinidysk/infinidysk">infinidysk</a>, sous licence MIT.<br />Les visites sont comptées avec <a href="https://www.goatcounter.com/">GoatCounter</a> : pas de cookies, pas de données personnelles.</>
+          ) : (
+            <>A fork of <a href="https://github.com/infinidysk/infinidysk">infinidysk</a>, MIT licensed.<br />Visits are counted with <a href="https://www.goatcounter.com/">GoatCounter</a>: no cookies, no personal data.</>
+          )}
+        </div>
+        <ul>
+          <li><a href={getRelativeLocaleUrl(locale, "/docs/")}>{locale === "de" ? "Dokumentation" : locale === "fr" ? "Documentation" : "Documentation"}</a></li>
+          <li><a href="https://github.com/DemianosHB/neodysk">GitHub</a></li>
+          <li><a href="https://github.com/DemianosHB/neodysk/blob/rust/LICENSE">License</a></li>
+          <li><a href={getRelativeLocaleUrl(locale, "/docs/security-and-responsible-use/")}>{locale === "de" ? "Verantwortungsvoller Umgang" : locale === "fr" ? "Utilisation responsable" : "Responsible use"}</a></li>
+        </ul>
+      </div>
+    </footer>
+  </body>
+</html>

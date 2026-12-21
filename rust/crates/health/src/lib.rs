@@ -21,10 +21,10 @@ use futures_util::future::BoxFuture;
 use infinidysk_arr as arr;
 use infinidysk_core::{BlobId, FileMeta, ItemId, JobId, blob, gate::BenchmarkGate, media};
 use infinidysk_db::{
-    Blocklisted, CheckVerdict, Db, Defect, Finish, FirstCheck, Guarded, HealthCheck, HealthResult,
-    HealthState, HealthStatus, Item, MediaProbe, ProbeAttempt, ProbeOutcome, Recheck, Repair,
-    Structural, UserAction, now_ms,
-    replacements::{Admission, REPLACEMENT_LIMIT, REPLACEMENT_WINDOW_MS},
+    Blocklisted, CheckVerdict, Db, Defect, Finish, FirstCheck, Guarded, HealthCheck,
+    HealthMetadata, HealthResult, HealthState, HealthStatus, Item, MediaProbe, ProbeAttempt,
+    ProbeOutcome, Recheck, Repair, Structural, UserAction, now_ms,
+    replacements::{Admission, REPLACEMENT_LIMIT, REPLACEMENT_WINDOW_MS, RepairStep},
 };
 use infinidysk_nntp::{Articles, Client};
 use tokio::sync::{Notify, OwnedRwLockReadGuard, watch};
@@ -57,13 +57,12 @@ const ARR_RETRY_MS: i64 = HOUR_MS;
 /// Retry delay for a repair held back by the shared search limit.
 const SEARCH_WAIT_MS: i64 = infinidysk_db::SEARCH_WINDOW_MS;
 const REPAIR_BUDGET: i16 = 3;
+const BUDGET_SPENT: &str = "repeated replacements brought no working copy";
 const REJECT_FOR_MS: i64 = 14 * DAY_MS;
 const REJECT_IDS: usize = 200;
 /// Identical `action_needed` results before checks go weekly.
 const ACTION_NEEDED_SETTLE: i64 = 3;
 const RETENTION_MS: i64 = 30 * DAY_MS;
-/// Tries at recording playback's holes while other writes of the same metadata win.
-const REPORT_ATTEMPTS: u32 = 4;
 /// Rounds of saving holes from a fresh read when every write of a round lost to a newer
 /// metadata write.
 const REPORT_ROUNDS: u32 = 2;
@@ -161,14 +160,28 @@ pub type Analyzer = Arc<dyn Fn(Item) -> BoxFuture<'static, Analysis> + Send + Sy
 /// stored metadata JSON.
 pub type Sidecar = Arc<dyn Fn(Item, String) -> BoxFuture<'static, ()> + Send + Sync>;
 
+/// Whether a verified client protects a category during health checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CategoryMatch {
+    Owned,
+    Other,
+    /// Discovery or a settings update is in progress, or discovery can retry.
+    Pending,
+    /// A permanent discovery failure spends the normal repair budget.
+    Failed(String),
+}
+
+type CategoryOwner = Box<dyn Fn(&Arr, &str) -> CategoryMatch + Send + Sync>;
+
 pub struct Health {
+    category_owner: CategoryOwner,
     db: Db,
     client: Arc<Client>,
     arr: watch::Receiver<Vec<Arr>>,
     settings: watch::Receiver<Settings>,
     importing: Gate,
     streaming: Arc<dyn Fn() -> bool + Send + Sync>,
-    in_use: Box<dyn Fn(ItemId) -> bool + Send + Sync>,
+    repair_delay: Box<dyn Fn(ItemId, bool) -> Option<Duration> + Send + Sync>,
     analyzer: Option<Analyzer>,
     sidecar: Option<Sidecar>,
     /// Outbound event callback (user notifications); `None` sends nothing.
@@ -227,7 +240,11 @@ impl Health {
         arr: watch::Receiver<Vec<Arr>>,
         settings: watch::Receiver<Settings>,
     ) -> Result<Self, Error> {
+        #[allow(clippy::disallowed_methods)]
+        // The Arr API client is built once, for configured Arr hosts that are usually on the LAN (#630).
         let http = reqwest::Client::builder()
+            // The S3 client turns on reqwest's HTTP/2; this one stays on HTTP/1.1.
+            .http1_only()
             .timeout(Duration::from_secs(30))
             .build()?;
         Ok(Self {
@@ -235,9 +252,10 @@ impl Health {
             client,
             arr,
             settings,
+            category_owner: Box::new(|_, _| CategoryMatch::Other),
             importing: Box::new(|| false),
             streaming: Arc::new(|| false),
-            in_use: Box::new(|_| false),
+            repair_delay: Box::new(|_, _| None),
             analyzer: None,
             sidecar: None,
             events: Mutex::new(None),
@@ -259,6 +277,16 @@ impl Health {
         self
     }
 
+    /// Checks whether a verified client uses the given category folder.
+    #[must_use]
+    pub fn with_category_owner(
+        mut self,
+        lookup: impl Fn(&Arr, &str) -> CategoryMatch + Send + Sync + 'static,
+    ) -> Self {
+        self.category_owner = Box::new(lookup);
+        self
+    }
+
     /// Pauses health work while `importing` and lowers probe concurrency while
     /// `streaming`.
     #[must_use]
@@ -276,10 +304,14 @@ impl Health {
         (self.streaming)()
     }
 
-    /// Holds back the repair of a file while `in_use` says it is open.
+    /// Rechecks open handles and recent reads before each destructive action. The second
+    /// argument lets an explicit request skip the startup grace.
     #[must_use]
-    pub fn with_in_use(mut self, in_use: impl Fn(ItemId) -> bool + Send + Sync + 'static) -> Self {
-        self.in_use = Box::new(in_use);
+    pub fn with_repair_delay(
+        mut self,
+        delay: impl Fn(ItemId, bool) -> Option<Duration> + Send + Sync + 'static,
+    ) -> Self {
+        self.repair_delay = Box::new(delay);
         self
     }
 
@@ -627,12 +659,7 @@ impl Health {
             .map(|info| (item, info)))
     }
 
-    /// Records segments playback found `missing` or `corrupt` (flat indices across parts)
-    /// as the first confirmed miss of `id`, and checks it next.
-    ///
-    /// The holes are merged into the metadata and never replace a newer write of it. If
-    /// other writes win every attempt, the miss still counts without them: the check may
-    /// then not probe those segments, and the next playback reports them again.
+    /// Record playback damage and request a BODY recheck in the same write.
     pub async fn report(
         &self,
         id: ItemId,
@@ -656,37 +683,10 @@ impl Health {
         if !saved {
             tracing::warn!(item = %item.id, path = %item.path, reason = "its stored metadata kept changing", "could not record the segments playback found damaged");
         }
-        // Read after the holes are saved, which a check may have delayed.
-        let Some((_, mut status)) = self.db.health(id).await? else {
-            return Ok(());
-        };
-        if matches!(
-            status.state,
-            HealthState::Unchecked | HealthState::Healthy | HealthState::Degraded
-        ) {
-            status.state = HealthState::Suspect;
-            status.suspect_since = Some(now_ms());
-            self.db.set_health(id, &status, Recheck::None).await?;
-        }
-        if status.state == HealthState::Suspect {
-            // A file suspect only for its container now has its first article miss.
-            let probe = self.db.media_probe(id).await?;
-            if probe.structural_hold {
-                self.db
-                    .set_structural(id, probe.defect.as_ref(), false)
-                    .await?;
-                status.suspect_since = Some(now_ms());
-                self.db.set_health(id, &status, Recheck::None).await?;
-            }
-            self.db.request_recheck(id, Recheck::Playback).await?;
-            self.wake.notify_one();
-        }
+        self.wake.notify_one();
         Ok(())
     }
 
-    /// Adds holes to the metadata `read` from `item`, writing only over the bytes they
-    /// were added to and reading again when another write got there first. `false` when
-    /// every attempt lost.
     async fn save_holes(
         &self,
         item: &Item,
@@ -694,24 +694,31 @@ impl Health {
         missing: &[usize],
         corrupt: &[usize],
     ) -> Result<bool, Error> {
-        for attempt in 1..=REPORT_ATTEMPTS {
-            let Some((blob_id, generation, mut meta)) = read else {
+        while let Some((id, generation, mut meta)) = read {
+            let changed = check::mark(&mut meta, missing, corrupt)
+                .then(|| blob::encode_meta(&meta))
+                .transpose()?;
+            let observed = HealthMetadata {
+                id,
+                generation,
+                changed: changed.as_deref(),
+            };
+            if self.db.report_playback(item.id, Some(observed)).await? {
+                return Ok(true);
+            }
+            // A check or another report got there first. Only merge flat indices
+            // into the same article layout. The VFS lease excludes publication.
+            let Some((current, _)) = self.db.health(item.id).await? else {
                 return Ok(true);
             };
-            if !check::mark(&mut meta, missing, corrupt)
-                || self
-                    .db
-                    .update_blob_if(blob_id, generation, &blob::encode_meta(&meta)?)
-                    .await?
-            {
-                return Ok(true);
-            }
-            // A failed read after the last lost write must not skip the caller's fallback.
-            if attempt == REPORT_ATTEMPTS {
+            read = self.meta_generation(&current).await?;
+            if read.as_ref().is_none_or(|(new_id, _, new)| {
+                *new_id != id || structure::source(new) != structure::source(&meta)
+            }) {
                 break;
             }
-            read = self.meta_generation(item).await?;
         }
+        self.db.report_playback(item.id, None).await?;
         Ok(false)
     }
 
@@ -754,11 +761,12 @@ impl Health {
         let (outcome, changed, head) = self
             .released(writing, check::run(&client, &mut meta, &item.name, &opts))
             .await;
-        // Only this item's metadata and published repairs change what the check read.
-        // Without PAR2 nothing publishes, and the hole write below stays conditional.
-        if self.par2
-            && (self.db.item_meta_generation(item.id).await? != Some((blob_id, generation))
-                || self.db.repair_epoch() != repair_epoch)
+        // Publication can change a patch without changing the metadata blob. A newer
+        // write of the blob, such as a playback report, makes this check stale: skip the
+        // container walk. The step's write still rejects a write that lands after this.
+        // The epoch is read after the query, so an eviction during it is seen.
+        if self.db.item_meta_generation(item.id).await? != Some((blob_id, generation))
+            || self.db.repair_epoch() != repair_epoch
         {
             return Ok(());
         }
@@ -772,27 +780,17 @@ impl Health {
                 return Ok(());
             }
         }
-        // The check's own hole write is part of its observation; any other write is not.
-        // It applies only to the bytes this check read, so a newer write is left in place
-        // and the next step checks again.
-        let generation = if changed {
-            if !self
-                .db
-                .update_blob_if(blob_id, generation, &blob::encode_meta(&meta)?)
-                .await?
-            {
-                return Ok(());
-            }
-            generation + 1
-        } else {
-            generation
-        };
+        let changed = changed.then(|| blob::encode_meta(&meta)).transpose()?;
+        let metadata = Some(HealthMetadata {
+            id: blob_id,
+            generation,
+            changed: changed.as_deref(),
+        });
         let probe = self.db.media_probe(item.id).await?;
         let mut pending = Recheck::None;
         // The conclusive result, kept and reported to the files this one replaced in the
         // step's write.
         let mut kept = None;
-        let mut passed = false;
         let mut history = None;
         // The container evidence the step leaves, written with its state.
         let mut structural = None;
@@ -801,43 +799,23 @@ impl Health {
             last_check: Some(now),
             ..status
         };
-        let streak = {
-            let mut map = self
-                .inconclusive
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if matches!(outcome, Outcome::Inconclusive(_)) {
-                let n = map.entry(item.id).or_default();
-                *n += 1;
-                *n
-            } else {
-                map.remove(&item.id);
-                0
-            }
-        };
-        match outcome {
-            Outcome::Inconclusive(error) => {
-                self.count(INCONCLUSIVE);
-                if streak == INCONCLUSIVE_WARN {
-                    tracing::warn!(path = %item.path, reason = %error, "cannot confirm file availability; retrying every 30 minutes");
-                } else {
-                    tracing::debug!(path = %item.path, reason = %error, "health check inconclusive");
-                }
+        let counter = match &outcome {
+            Outcome::Inconclusive(_) => {
                 next.next_check = Some(now + INCONCLUSIVE_RECHECK_MS);
                 // A request stays until a check answers it, even with routine checks off.
                 if status.recheck != Recheck::None {
                     pending = Recheck::Deferred;
                 }
+                INCONCLUSIVE
             }
             Outcome::Missing(message) => {
-                self.count(UNHEALTHY);
                 // The second miss counts only 15 minutes after the first; `None` predates
                 // the record and is old enough.
                 let confirm_at = status.suspect_since.unwrap_or(0) + SUSPECT_RECHECK_MS;
                 let message = match status.state {
                     HealthState::ActionNeeded => {
                         next.next_check = Some(now + self.action_needed_interval(item).await?);
-                        Some(message)
+                        Some(message.clone())
                     }
                     HealthState::Suspect if !probe.structural_hold && now < confirm_at => {
                         tracing::debug!(path = %item.path, "miss confirmed too soon after the first; confirming again later");
@@ -860,7 +838,6 @@ impl Health {
                                 hold: false,
                             });
                         }
-                        tracing::warn!(path = %item.path, reason = %message, "file has missing articles; re-checking in 15 minutes");
                         next.state = HealthState::Suspect;
                         next.suspect_since = Some(now);
                         next.next_check = Some(now + SUSPECT_RECHECK_MS);
@@ -870,15 +847,13 @@ impl Health {
                 // Written with the state, so a superseded step publishes no message.
                 history =
                     message.map(|m| history_row(item, HealthResult::Missing, Repair::None, &m));
+                UNHEALTHY
             }
             Outcome::Healthy | Outcome::Degraded(_) => {
                 let found = self
                     .released(writing, structure::walk(&client, &meta, &item.name, head))
                     .await;
-                if self.par2
-                    && (self.db.item_meta_generation(item.id).await? != Some((blob_id, generation))
-                        || self.db.repair_epoch() != repair_epoch)
-                {
+                if self.db.repair_epoch() != repair_epoch {
                     return Ok(());
                 }
                 let source = structure::source(&meta);
@@ -903,71 +878,133 @@ impl Health {
                     .structural(item, status, &mut next, verdict, now)
                     .await?
                 {
-                    let finish = Finish {
-                        check: decided.check.as_ref(),
-                        verdict: decided.verdict.map(check_verdict),
-                        structural: decided.structural,
-                        ..Finish::default()
-                    };
-                    self.finish(item, &next, status.recheck, Recheck::None, finish)
-                        .await?;
-                    return Ok(());
-                }
-                self.count(HEALTHY);
-                let (state, result, message) = match outcome {
-                    Outcome::Degraded(m) => (HealthState::Degraded, HealthResult::Degraded, m),
-                    _ => (HealthState::Healthy, HealthResult::Healthy, String::new()),
-                };
-                next.state = state;
-                next.repair_attempts = 0;
-                next.next_check = Some(cadence(item.release_date.unwrap_or(item.created_at), now));
-                // Pending work absorbs new damage. A job that found the release whole or
-                // repaired it before this check began cannot have covered what it found.
-                if state == HealthState::Degraded && self.par2 && settings.auto_repair {
-                    let owner = infinidysk_db::repair::Owner::Item(item.id);
-                    let requested = match self.db.par2_result(owner, false).await? {
-                        Some(job) if matches!(job.state, 2 | 3) && job.updated_at < started => {
-                            self.db.retry_par2(job.claim(), now).await.map(drop)
-                        }
-                        Some(_) => Ok(()),
-                        None if status.recheck == Recheck::Playback => {
-                            self.db.request_par2_streaming(owner, now).await.map(drop)
-                        }
-                        None => self.db.request_par2(owner, false, now).await.map(drop),
-                    };
-                    match requested {
-                        Ok(()) => {}
-                        Err(infinidysk_db::Error::RepairQueueFull) => {
-                            next.next_check = Some(now + MINUTE_MS);
-                            pending = Recheck::Deferred;
-                        }
-                        Err(error) => return Err(error.into()),
+                    structural = decided.structural;
+                    history = decided.check;
+                    kept = decided.verdict;
+                    if structural.is_some() {
+                        UNHEALTHY
+                    } else {
+                        INCONCLUSIVE
                     }
-                }
-                history = Some(history_row(item, result, Repair::None, &message));
-                kept = Some(result);
-                passed = true;
-                if settings.media_probe
-                    && self.analyzer.is_some()
-                    && media::is_analyzable(&item.name)
-                    && wants_analysis(&probe, item.release_date.unwrap_or(item.created_at), now)
-                {
-                    self.db.request_media_probe(item.id, now).await?;
+                } else {
+                    let (state, result, message) = match &outcome {
+                        Outcome::Degraded(m) => {
+                            (HealthState::Degraded, HealthResult::Degraded, m.as_str())
+                        }
+                        _ => (HealthState::Healthy, HealthResult::Healthy, ""),
+                    };
+                    next.state = state;
+                    next.repair_attempts = 0;
+                    next.hidden_until = None;
+                    next.next_check =
+                        Some(cadence(item.release_date.unwrap_or(item.created_at), now));
+                    history = Some(history_row(item, result, Repair::None, message));
+                    kept = Some(result);
+                    HEALTHY
                 }
             }
-        }
+        };
         // A file that passes needs no repair, so the repair it had (none was asked for
         // since this check read the file) has ended.
+        let passed = matches!(kept, Some(HealthResult::Healthy | HealthResult::Degraded));
+        let wants_par2 = kept == Some(HealthResult::Degraded)
+            && self.par2
+            && settings.auto_repair
+            && item.nzb_blob.is_some();
+        // Analysis commits with the verdict. PAR2 admission follows it, so keep a
+        // retry until admission succeeds even with routine checks off.
+        let routine = next.next_check;
+        if wants_par2 {
+            pending = Recheck::Deferred;
+            // The retry is due soon, so a restart before the work is queued does not
+            // wait for the routine check. The routine date returns once it is queued.
+            // Timed from now, not from before the container walk, so it is not due
+            // already when it is written.
+            next.next_check = Some(now_ms() + MINUTE_MS);
+        }
         let finish = Finish {
+            metadata,
+            analyze: passed
+                && settings.media_probe
+                && self.analyzer.is_some()
+                && media::is_analyzable(&item.name)
+                && wants_analysis(&probe, item.release_date.unwrap_or(item.created_at), now),
             check: history.as_ref(),
             ends_repair: passed,
             verdict: kept.map(check_verdict),
-            replaced: None,
             structural,
+            ..Finish::default()
         };
-        self.finish(item, &next, status.recheck, pending, finish)
-            .await?;
+        if !self
+            .finish(item, &next, status.recheck, pending, finish)
+            .await?
+        {
+            return Ok(());
+        }
+        self.count(counter);
+        self.log_check(item, &outcome, next.state, history.as_ref());
+        if wants_par2 {
+            let owner = infinidysk_db::repair::Owner::Item(item.id);
+            let check = infinidysk_db::repair_jobs::DegradedCheck {
+                started,
+                repair_request: status.repair_request,
+                metadata: (blob_id, generation + i64::from(changed.is_some())),
+            };
+            let streaming = status.recheck == Recheck::Playback;
+            let (date, retry) = match self
+                .db
+                .queue_repair(owner, now, Some(check), streaming)
+                .await
+            {
+                Ok(Some(_)) => (routine, Recheck::None),
+                // The source or check changed. Leave its retry or newer wake-up intact.
+                Ok(None) => return Ok(()),
+                Err(infinidysk_db::Error::RepairQueueFull) => {
+                    (Some(now_ms() + MINUTE_MS), Recheck::Deferred)
+                }
+                Err(error) => return Err(error.into()),
+            };
+            // Restore only the schedule so a newer report or eviction stays due.
+            self.db
+                .reschedule_health(item.id, &next, date, retry)
+                .await?;
+        }
         Ok(())
+    }
+
+    /// Only committed checks contribute to the warning streak.
+    fn log_check(
+        &self,
+        item: &Item,
+        outcome: &Outcome,
+        state: HealthState,
+        history: Option<&HealthCheck>,
+    ) {
+        let streak = {
+            let mut map = self
+                .inconclusive
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if matches!(outcome, Outcome::Inconclusive(_)) {
+                let n = map.entry(item.id).or_default();
+                *n += 1;
+                *n
+            } else {
+                map.remove(&item.id);
+                0
+            }
+        };
+        if let Outcome::Inconclusive(error) = outcome {
+            if streak == INCONCLUSIVE_WARN {
+                tracing::warn!(path = %item.path, reason = %error, "cannot confirm file availability; retrying every 30 minutes");
+            } else {
+                tracing::debug!(path = %item.path, reason = %error, "health check inconclusive");
+            }
+        } else if state == HealthState::Suspect
+            && let Some(reason) = history.and_then(|h| h.message.as_deref())
+        {
+            tracing::warn!(path = %item.path, reason, "file needs a confirming health check");
+        }
     }
 
     /// Stores a step's result `next` with what `finish` names unless the user asked for a
@@ -981,14 +1018,17 @@ impl Health {
         next: &HealthStatus,
         handled: Recheck,
         pending: Recheck,
-        finish: Finish<'_>,
+        mut finish: Finish<'_>,
     ) -> Result<bool, Error> {
+        finish.from_repair = item.health_state == HealthState::Repairing;
         let written = self
             .db
-            .finish_health(item.id, next, handled, pending, finish)
+            .finish_health_unless_playing(item.id, next, handled, pending, finish, || {
+                self.playback_retry(item, *next)
+            })
             .await?;
         if !written {
-            tracing::debug!(path = %item.path, "a repair was requested during the step; it runs next");
+            tracing::debug!(path = %item.path, "newer work superseded this health step");
         }
         Ok(written)
     }
@@ -1064,6 +1104,28 @@ impl Health {
 
     /// One step of §7.1 for a `repairing` file. `status` may be older than a reset of the
     /// file, so its blocklist marker is never written back; see [`Db::set_blocklisted`].
+    /// When playback lets `item` be repaired again, or `None` when it may go ahead now.
+    fn playback_retry(&self, item: &Item, status: HealthStatus) -> Option<i64> {
+        let delay = (self.repair_delay)(item.id, status.manual_repair)?;
+        let ms = i64::try_from(delay.as_millis()).unwrap_or(i64::MAX).max(1);
+        Some(now_ms().saturating_add(ms))
+    }
+
+    /// Leaves the file as it is and tries again at `until`. A newer repair request stays
+    /// due, so the postponement never swallows it.
+    async fn defer_repair(
+        &self,
+        item: &Item,
+        status: HealthStatus,
+        until: i64,
+    ) -> Result<(), Error> {
+        tracing::debug!(path = %item.path, reason = "playback hold", retry_at = until, "repair waits");
+        self.db
+            .postpone_health(item.id, until, status.repair_request)
+            .await?;
+        Ok(())
+    }
+
     async fn repair(
         &self,
         item: &Item,
@@ -1074,77 +1136,32 @@ impl Health {
         if !settings.auto_repair {
             return self.give_up(item, status, "automatic repair is off").await;
         }
-        if !self.par2 && status.repair_attempts >= REPAIR_BUDGET {
-            let reason = "repeated replacements brought no working copy";
-            return self.give_up(item, status, reason).await;
+        let exhausted = status.repair_attempts >= REPAIR_BUDGET;
+        if !self.par2 && exhausted && status.hidden_until.is_none() {
+            return self.give_up(item, status, BUDGET_SPENT).await;
         }
         let now = now_ms();
-        if (self.in_use)(item.id) {
-            tracing::debug!(path = %item.path, "file is open; repair waits");
-            let next = HealthStatus {
-                next_check: Some(now + SUSPECT_RECHECK_MS),
-                ..status
-            };
-            self.wait(item, &next, status.recheck).await?;
-            return Ok(());
+        // PAR2 repair keeps the file in place, so only the destructive paths wait.
+        if !self.par2
+            && let Some(until) = self.playback_retry(item, status)
+        {
+            return self.defer_repair(item, status, until).await;
         }
         if self.db.item_remap_pending(item.id).await? {
             let reason = "its Arr is rescanning a converted library file";
             return self.retry(item, status, reason, true).await;
         }
-        let lookup = if status.repair_attempts >= REPAIR_BUDGET {
-            Lookup::Unrepairable("repeated replacements brought no working copy".to_owned())
-        } else {
-            self.released(writing, self.owner(item)).await?
-        };
-        if self.par2 && matches!(lookup, Lookup::Unowned(_) | Lookup::Unrepairable(_)) {
-            let owner = infinidysk_db::repair::Owner::Item(item.id);
-            let result = self.db.par2_result(owner, false).await?;
-            let pending = match result {
-                Some(job) if job.pending() => true,
-                Some(job)
-                    if matches!(job.state, 2 | 3 | 5 | 6)
-                        && status.last_check.unwrap_or(0) <= job.updated_at =>
-                {
-                    let next = HealthStatus {
-                        state: HealthState::Unchecked,
-                        next_check: Some(now),
-                        ..status
-                    };
-                    let finish = Finish::default();
-                    self.finish(item, &next, status.recheck, Recheck::User, finish)
-                        .await?;
-                    return Ok(());
-                }
-                // A loss confirmed after a success is new damage; failures and cancels stand.
-                Some(job) if matches!(job.state, 2 | 3) => {
-                    match self.db.retry_par2(job.claim(), now).await {
-                        Ok(_) | Err(infinidysk_db::Error::RepairQueueFull) => true,
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-                Some(_) => false,
-                None => {
-                    let request = if status.recheck == Recheck::Playback {
-                        self.db.request_par2_streaming(owner, now).await
-                    } else {
-                        self.db.request_par2(owner, false, now).await
-                    };
-                    match request {
-                        Ok(job) => job.is_some(),
-                        Err(infinidysk_db::Error::RepairQueueFull) => true,
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-            };
-            if pending {
-                let next = HealthStatus {
-                    next_check: Some(now + MINUTE_MS),
-                    ..status
-                };
-                self.wait(item, &next, status.recheck).await?;
-                return Ok(());
-            }
+        // An accepted replacement can still be in the queue after playback
+        // confirms the damage. Only a new request needs room in the budget.
+        if exhausted && status.hidden_until.is_none() {
+            return self.budget_spent(item, status).await;
+        }
+        let lookup = self.released(writing, self.owner(item)).await?;
+        // The owner lookup can take a while, and PAR2 above may have been the first choice.
+        if !matches!(lookup, Lookup::Unowned(_) | Lookup::Unrepairable(_))
+            && let Some(until) = self.playback_retry(item, status)
+        {
+            return self.defer_repair(item, status, until).await;
         }
         let (arr, owner, job, job_name) = match lookup {
             Lookup::Found {
@@ -1153,27 +1170,46 @@ impl Health {
                 job,
                 job_name,
             } => (arr, owner, job, job_name),
+            Lookup::Failed { message, transient } => {
+                if exhausted && !transient {
+                    return self.budget_spent(item, status).await;
+                }
+                return self.retry(item, status, &message, transient).await;
+            }
+            _ if exhausted => return self.budget_spent(item, status).await,
+            Lookup::Unowned(_) | Lookup::Unrepairable(_) if self.try_par2(item, status).await? => {
+                return Ok(());
+            }
             Lookup::Unowned(reason) => {
                 return match settings.unowned_action {
                     UnownedAction::Delete => {
-                        tracing::warn!(path = %item.path, reason = %reason, "deleted a broken file no Arr can replace");
-                        self.record(
+                        if let Some(until) = self.playback_retry(item, status) {
+                            return self.defer_repair(item, status, until).await;
+                        }
+                        let check = history_row(
                             item,
                             HealthResult::Missing,
                             Repair::Deleted,
                             &format!("{reason}; deleted"),
-                        )
-                        .await?;
-                        Ok(self.db.delete_item(item.id).await?)
+                        );
+                        // The history row and the delete commit together, after a last
+                        // look at playback and at the repair request this verdict read.
+                        if self
+                            .db
+                            .delete_after_check(&check, status.repair_request, || {
+                                self.playback_retry(item, status)
+                            })
+                            .await?
+                        {
+                            tracing::warn!(path = %item.path, reason = %reason, "deleted a broken file no Arr can replace");
+                        }
+                        Ok(())
                     }
                     UnownedAction::ActionNeeded => self.give_up(item, status, &reason).await,
                 };
             }
             Lookup::Unrepairable(reason) => {
                 return self.give_up(item, status, &reason).await;
-            }
-            Lookup::Failed { message, transient } => {
-                return self.retry(item, status, &message, transient).await;
             }
         };
         let (kind, ids) = owner.searches();
@@ -1183,6 +1219,9 @@ impl Health {
             .and_then(|b| (b.arr == arr.id).then_some(b.since));
         // A file the Arr already replaced asks for nothing and counts against no limit.
         if owner.replaced() {
+            if status.hidden_until.is_some() {
+                return self.resume_wait(item, status).await;
+            }
             // An unread history leaves the attempt waiting; the hourly look reads it again.
             let attempt = self
                 .end_grab_wait(item, &arr, &owner, writing)
@@ -1197,11 +1236,20 @@ impl Health {
         }
         // A fallback whose search may not have reached the Arr is finished on the attempt
         // that paid for it; it is not a new replacement.
-        if let Some(attempt) = self.db.pending_fallback(item.id, arr.id).await? {
+        if !exhausted && let Some(attempt) = self.db.pending_fallback(item.id, arr.id).await? {
             let finished = self
-                .finish_fallback(item, &arr, &owner, job_id.as_deref(), attempt, writing)
+                .finish_fallback(
+                    item,
+                    status,
+                    &arr,
+                    &owner,
+                    job_id.as_deref(),
+                    attempt,
+                    writing,
+                )
                 .await?;
             return match finished {
+                Fallback::Deferred(until) => self.defer_repair(item, status, until).await,
                 Fallback::Sent(attempt) => {
                     self.hide(item, status, &arr, &job_name, Some(attempt), now_ms())
                         .await
@@ -1230,6 +1278,7 @@ impl Health {
                 .await?;
                 let next = match replacement.underway().await? {
                     Some(underway) => Next::Underway(underway),
+                    None if exhausted || status.hidden_until.is_some() => Next::Resume,
                     None => Next::Ask(replacement.plan(resume).await?),
                 };
                 Ok::<_, arr::Error>((replacement, next))
@@ -1237,17 +1286,44 @@ impl Health {
             .await;
         let (replacement, plan) = match checked {
             Ok((replacement, Next::Ask(plan))) => (replacement, plan),
+            // Only an accepted wait gets here. Its download left the queue,
+            // so the hidden look checks whether it failed and searches on the same attempt.
+            Ok((_, Next::Resume)) => return self.resume_wait(item, status).await,
             Ok((_, Next::Underway(underway))) => {
                 let download = match &underway {
                     arr::Underway::Queued { download } => download.as_deref(),
                     arr::Underway::Imported => None,
                 };
+                if let Some(until) = status.hidden_until
+                    && let Some(attempt) = self
+                        .db
+                        .queued_replacement(
+                            item.id,
+                            arr.id,
+                            kind,
+                            until.saturating_sub(HIDDEN_WAIT_MS),
+                            download,
+                        )
+                        .await?
+                {
+                    self.resume_wait(item, status).await?;
+                    return self.report_linked(attempt).await;
+                }
+                if exhausted {
+                    return self.budget_spent(item, status).await;
+                }
+                if let Some(until) = self.playback_retry(item, status) {
+                    return self.defer_repair(item, status, until).await;
+                }
                 let attempt = self.awaiting(item, &arr, kind, ids, download, now).await?;
                 self.hide(item, status, &arr, &job_name, Some(attempt), now)
                     .await?;
                 return self.report_linked(attempt).await;
             }
             Err(error) => {
+                if exhausted && !error.is_transient() {
+                    return self.budget_spent(item, status).await;
+                }
                 let message = format!("{}: {error}", arr.name);
                 return self
                     .retry(item, status, &message, error.is_transient())
@@ -1258,24 +1334,28 @@ impl Health {
         // search, so the shared search limit applies in the same decision. A resumed
         // blocklist sends nothing until its wait ends without a grab, so it is admitted
         // only then: media the file newly covers is charged only by a call that covers it.
-        let attempt = if matches!(plan, arr::Plan::Resume { .. }) {
-            None
+        let defer = || self.playback_retry(item, status);
+        let (attempt, mut unsent) = if matches!(plan, arr::Plan::Resume { .. }) {
+            (None, None)
         } else {
-            let (now, path, id) = (now_ms(), &item.path, item.id);
             // The Arr's own search after the blocklist may grab a replacement. Until the
             // wait tells which download that is, no import links the attempt, so the
             // wait starts with the admission.
-            let admission = if matches!(plan, arr::Plan::Blocklist { since: Some(_), .. }) {
-                self.db
-                    .begin_waiting_replacement(id, path, arr.id, kind, ids, now)
-                    .await?
+            let step = if matches!(plan, arr::Plan::Blocklist { since: Some(_), .. }) {
+                RepairStep::Wait
             } else {
-                self.db
-                    .begin_replacement(id, path, arr.id, kind, ids, true, now)
-                    .await?
+                RepairStep::Replace(None)
             };
+            let admission = self
+                .db
+                .admit_repair(item, arr.id, kind, ids, step, defer)
+                .await?;
             match admission {
-                Admission::Allowed { attempt, .. } => Some(attempt),
+                Admission::Allowed {
+                    attempt,
+                    reservation,
+                    ..
+                } => (Some(attempt), reservation),
                 limited => return self.limited(item, status, &arr, limited).await,
             }
         };
@@ -1284,7 +1364,15 @@ impl Health {
         let mut ended = Ok(());
         let asked: Result<Asked, arr::Error> = self
             .released(writing, async {
+                if let Some(until) = defer() {
+                    return Ok(Asked::Deferred(until));
+                }
                 let since = replacement.blocklist(plan).await?;
+                // A blocklist itself triggers a search. Even if playback stops the
+                // delete that follows, the Arr has already used this slot.
+                if matches!(plan, arr::Plan::Blocklist { .. }) {
+                    unsent = None;
+                }
                 if since != resume {
                     // Stored before the wait, so a restart during it does not blocklist again.
                     // The permit is held for this write only. A publish or patch eviction
@@ -1301,21 +1389,31 @@ impl Health {
                 if let Some(grabbed) = replacement.grabbed(since).await? {
                     return Ok(Asked::Grabbed(grabbed));
                 }
+                if since.is_some()
+                    && let Some(until) = defer()
+                {
+                    return Ok(Asked::Deferred(until));
+                }
                 let attempt = if let Some(attempt) = attempt {
                     attempt
                 } else {
                     // The delete is the resumed repair's first call; the permit is held for
                     // its admission only.
                     let _writing = self.db.write_permit().await;
-                    let now = now_ms();
                     admitted = self
                         .db
-                        .begin_replacement(item.id, &item.path, arr.id, kind, ids, true, now)
+                        .admit_repair(item, arr.id, kind, ids, RepairStep::Replace(None), defer)
                         .await
                         .map(Some);
-                    let Ok(Some(Admission::Allowed { attempt, .. })) = admitted else {
+                    let Ok(Some(Admission::Allowed {
+                        attempt,
+                        reservation,
+                        ..
+                    })) = admitted
+                    else {
                         return Ok(Asked::Stopped);
                     };
+                    unsent = reservation;
                     attempt
                 };
                 if since.is_some() {
@@ -1328,7 +1426,23 @@ impl Health {
                         return Ok(Asked::Stopped);
                     }
                 }
-                replacement.delete_and_search().await?;
+                if let Some(until) = defer() {
+                    // A blocklist with no grab wait has no `since` marker. Resume at the
+                    // delete instead of sending the blocklist again.
+                    if matches!(plan, arr::Plan::Blocklist { since: None, .. }) {
+                        let _writing = self.db.write_permit().await;
+                        ended = self.db.start_fallback(attempt, now_ms()).await;
+                    }
+                    return Ok(Asked::Deferred(until));
+                }
+                replacement.delete().await?;
+                if let Some(until) = defer() {
+                    // The delete reached the Arr. Its search still belongs to this attempt.
+                    let _writing = self.db.write_permit().await;
+                    ended = self.db.start_fallback(attempt, now_ms()).await;
+                    return Ok(Asked::Deferred(until));
+                }
+                replacement.search().await?;
                 Ok(Asked::Deleted(attempt))
             })
             .await;
@@ -1365,12 +1479,91 @@ impl Health {
                 self.hide(item, status, &arr, &job_name, Some(attempt), now)
                     .await
             }
+            Asked::Deferred(until) => {
+                if let Some(reservation) = unsent {
+                    self.db.release_unsent_search(reservation).await?;
+                }
+                self.defer_repair(item, status, until).await
+            }
             Asked::Stopped => match admitted {
                 Some(limited) => self.limited(item, status, &arr, limited).await,
                 // Only a failed write stops without an admission; returned above.
                 None => Ok(()),
             },
         }
+    }
+
+    /// The Arr already accepted this request. Keep its deadline, charge and history.
+    async fn resume_wait(&self, item: &Item, status: HealthStatus) -> Result<(), Error> {
+        let next = HealthStatus {
+            state: HealthState::Hidden,
+            next_check: Some(now_ms()),
+            ..status
+        };
+        self.wait(item, &next, status.recheck).await
+    }
+
+    async fn budget_spent(&self, item: &Item, status: HealthStatus) -> Result<(), Error> {
+        if self.try_par2(item, status).await? {
+            return Ok(());
+        }
+        self.give_up(item, status, BUDGET_SPENT).await
+    }
+
+    /// Whether the PAR2 fallback scheduled another step for the file.
+    async fn try_par2(&self, item: &Item, status: HealthStatus) -> Result<bool, Error> {
+        if !self.par2 {
+            return Ok(false);
+        }
+        let now = now_ms();
+        let owner = infinidysk_db::repair::Owner::Item(item.id);
+        let result = self.db.par2_result(owner, false).await?;
+        let pending = match result {
+            Some(job) if job.pending() => true,
+            Some(job)
+                if matches!(job.state, 2 | 3 | 5 | 6)
+                    && status.last_check.unwrap_or(0) <= job.updated_at =>
+            {
+                let next = HealthStatus {
+                    state: HealthState::Unchecked,
+                    next_check: Some(now),
+                    ..status
+                };
+                let finish = Finish::default();
+                self.finish(item, &next, status.recheck, Recheck::User, finish)
+                    .await?;
+                return Ok(true);
+            }
+            // A loss confirmed after a success is new damage; failures and cancels stand.
+            Some(job) if matches!(job.state, 2 | 3) => {
+                match self.db.retry_par2(job.claim(), now).await {
+                    Ok(_) | Err(infinidysk_db::Error::RepairQueueFull) => true,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Some(_) => false,
+            None => {
+                let request = if status.recheck == Recheck::Playback {
+                    self.db.request_par2_streaming(owner, now).await
+                } else {
+                    self.db.request_par2(owner, false, now).await
+                };
+                match request {
+                    Ok(job) => job.is_some(),
+                    Err(infinidysk_db::Error::RepairQueueFull) => true,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        };
+        if pending {
+            let next = HealthStatus {
+                next_check: Some(now + MINUTE_MS),
+                ..status
+            };
+            self.wait(item, &next, status.recheck).await?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Ends a repair step that a limit stopped: `action_needed` at the replacement limit,
@@ -1384,6 +1577,7 @@ impl Health {
     ) -> Result<(), Error> {
         match admission {
             Admission::Allowed { .. } => Ok(()),
+            Admission::Deferred { until } => self.defer_repair(item, status, until).await,
             Admission::Capped { until } => self.give_up(item, status, &capped(until)).await,
             Admission::SearchLimited => self.search_limited(item, arr, status).await,
         }
@@ -1411,9 +1605,11 @@ impl Health {
     /// charged, as any continued attempt does. Every read, the session's included, is done
     /// before anything is charged, so a failed read costs no slot, and nothing is charged
     /// while the Arr already searches the media or has a replacement queued.
+    #[allow(clippy::too_many_arguments)] // The owner and its pending attempt share the playback guard.
     async fn finish_fallback(
         &self,
         item: &Item,
+        status: HealthStatus,
         arr: &Arr,
         owner: &arr::Owner,
         job: Option<&str>,
@@ -1430,32 +1626,65 @@ impl Health {
             Err(error) => return Ok(Fallback::Failed(error)),
         };
         let (kind, ids) = owner.searches();
-        let now = now_ms();
-        let attempt = if owner.holds_file() {
-            let (path, id) = (&item.path, item.id);
-            match self
-                .db
-                .charge_replacement(attempt, id, path, arr.id, kind, ids, true, now)
-                .await?
-            {
-                Admission::Allowed { attempt, .. } => attempt,
-                Admission::Capped { until } => return Ok(Fallback::Capped(until)),
-                Admission::SearchLimited => return Ok(Fallback::SearchLimited),
-            }
-        } else if self.db.reserve_searches(arr.id, kind, ids, now).await? {
-            attempt
+        let defer = || self.playback_retry(item, status);
+        let step = if owner.holds_file() {
+            RepairStep::Replace(Some(attempt))
         } else {
-            return Ok(Fallback::SearchLimited);
+            RepairStep::Search(attempt)
         };
-        let sent = async {
-            pending.delete().await?;
-            pending.search().await
+        let admission = self
+            .db
+            .admit_repair(item, arr.id, kind, ids, step, defer)
+            .await?;
+        let sent = self
+            .send_fallback(writing, &pending, admission, defer)
+            .await?;
+        if matches!(sent, Fallback::Sent(_)) {
+            tracing::info!(path = %item.path, arr = %arr.name, "finished a fallback search that had not reached the Arr");
+        }
+        Ok(sent)
+    }
+
+    /// A hold leaves a new or resumed fallback pending, and returns only its search
+    /// reservation. On resume the Arr tells us whether the file is already gone.
+    async fn send_fallback(
+        &self,
+        writing: &mut Writing,
+        pending: &arr::FailedReplacement<'_>,
+        admission: Admission,
+        defer: impl Fn() -> Option<i64>,
+    ) -> Result<Fallback, Error> {
+        let (attempt, reservation) = match admission {
+            Admission::Allowed {
+                attempt,
+                reservation,
+                ..
+            } => (attempt, reservation),
+            Admission::Deferred { until } => return Ok(Fallback::Deferred(until)),
+            Admission::Capped { until } => return Ok(Fallback::Capped(until)),
+            Admission::SearchLimited => return Ok(Fallback::SearchLimited),
         };
-        Ok(match self.released(writing, sent).await {
-            Ok(()) => {
-                tracing::info!(path = %item.path, arr = %arr.name, "finished a fallback search that had not reached the Arr");
-                Fallback::Sent(attempt)
+        let sent = self
+            .released(writing, async {
+                if let Some(until) = defer() {
+                    return Ok(Some(until));
+                }
+                pending.delete().await?;
+                if let Some(until) = defer() {
+                    return Ok(Some(until));
+                }
+                pending.search().await?;
+                Ok(None)
+            })
+            .await;
+        Ok(match sent {
+            Ok(Some(until)) => {
+                if let Some(reservation) = reservation {
+                    self.db.release_unsent_search(reservation).await?;
+                }
+                Fallback::Deferred(until)
             }
+            Ok(None) => Fallback::Sent(attempt),
             Err(error) => Fallback::Failed(error),
         })
     }
@@ -1497,9 +1726,10 @@ impl Health {
     /// which the Arr calls before this can outlast: the request keeps its state and due
     /// time, and its repair runs next. That repair finds what this step left at the Arr
     /// (a queued or imported replacement, a deleted file) and goes on from there;
-    /// `attempt` stays unfinished for it, as after a restart. The history row commits
-    /// with the state, so it is written once, and the release is remembered once however
-    /// often it is rejected ([`Db::reject_release`]).
+    /// `attempt` stays unfinished for it, as after a restart. If playback took over
+    /// after a patch reset, the attempt and its history still commit once and
+    /// the file stays visible for the recheck. The release is remembered once
+    /// however often it is rejected ([`Db::reject_release`]).
     async fn hide(
         &self,
         item: &Item,
@@ -1535,9 +1765,9 @@ impl Health {
             .await?
         {
             self.count(REPAIRED);
-            tracing::info!(path = %item.path, arr = %arr.name, "replacement requested; hiding the file");
+            tracing::info!(path = %item.path, arr = %arr.name, "replacement requested");
         } else {
-            tracing::info!(path = %item.path, arr = %arr.name, "a repair was requested while the Arr was asked for a replacement; it runs next");
+            tracing::debug!(path = %item.path, arr = %arr.name, "newer health work superseded the replacement request");
         }
         Ok(())
     }
@@ -1710,6 +1940,7 @@ impl Health {
         };
         match (again, lookup) {
             (Again::Searched, _) => return Ok(()),
+            (Again::Deferred(until), _) => next.next_check = Some(until),
             (_, Lookup::Found { arr, owner, .. }) if owner.replaced() => {
                 // A file imported while the attempt still waited for the Arr's grab is
                 // linked now, so its outcome is known. A history the Arr could not give
@@ -1801,7 +2032,11 @@ impl Health {
             return Ok(Again::No);
         };
         let pending = self.db.pending_fallback(item.id, arr.id).await?;
-        if (self.in_use)(item.id) || self.db.item_remap_pending(item.id).await? {
+        let defer = || self.playback_retry(item, status);
+        if let Some(until) = defer() {
+            return Ok(Again::Deferred(until));
+        }
+        if self.db.item_remap_pending(item.id).await? {
             return Ok(if pending.is_some() {
                 Again::Pending
             } else {
@@ -1811,9 +2046,10 @@ impl Health {
         let job = job.map(|j| j.to_string());
         if let Some(attempt) = pending {
             let finished = self
-                .finish_fallback(item, arr, owner, job.as_deref(), attempt, writing)
+                .finish_fallback(item, status, arr, owner, job.as_deref(), attempt, writing)
                 .await?;
             return match finished {
+                Fallback::Deferred(until) => Ok(Again::Deferred(until)),
                 Fallback::Sent(attempt) => {
                     self.searched_again(item, status, arr, attempt).await?;
                     Ok(Again::Searched)
@@ -1849,7 +2085,6 @@ impl Health {
                 return Ok(Again::retry(&error));
             }
         };
-        let now = now_ms();
         let (kind, ids) = owner.searches();
         // Deleting is destructive. It continues the attempt that hid the file, which
         // charged nothing when the Arr had queued that replacement by itself; media the
@@ -1857,42 +2092,36 @@ impl Health {
         // user's unused grant.
         let requested = hidden_until.saturating_sub(HIDDEN_WAIT_MS);
         // The search limit is part of the same decision.
-        let (path, id) = (&item.path, item.id);
-        let admission = match self.db.hiding_replacement(id, arr.id, requested).await? {
-            Some(attempt) => {
-                self.db
-                    .charge_replacement(attempt, id, path, arr.id, kind, ids, true, now)
-                    .await?
-            }
-            None => {
-                self.db
-                    .begin_replacement(id, path, arr.id, kind, ids, true, now)
-                    .await?
-            }
-        };
-        let attempt = match admission {
-            Admission::Allowed { attempt, .. } => attempt,
-            Admission::Capped { .. } => {
-                tracing::info!(path = %item.path, arr = %arr.name, "replacement limit reached; not searching again");
-                return Ok(Again::No);
-            }
-            Admission::SearchLimited => {
-                tracing::info!(path = %item.path, arr = %arr.name, "search limit reached; searching again waits");
-                return Ok(Again::No);
-            }
-        };
+        let prior = self
+            .db
+            .hiding_replacement(item.id, arr.id, requested)
+            .await?;
+        let admission = self
+            .db
+            .admit_repair(item, arr.id, kind, ids, RepairStep::Fallback(prior), defer)
+            .await?;
         // Both limits admitted it: the fallback starts before its first call, and stays
         // pending until its search reached the Arr. A delete that went through before the
         // search failed is then not mistaken for a new replacement.
-        self.db.start_fallback(attempt, now).await?;
-        let sent = async {
-            failed.delete().await?;
-            failed.search().await
+        let attempt = match self
+            .send_fallback(writing, &failed, admission, defer)
+            .await?
+        {
+            Fallback::Sent(attempt) => attempt,
+            Fallback::Deferred(until) => return Ok(Again::Deferred(until)),
+            Fallback::Capped(_) => {
+                tracing::info!(path = %item.path, arr = %arr.name, "replacement limit reached; not searching again");
+                return Ok(Again::No);
+            }
+            Fallback::SearchLimited => {
+                tracing::info!(path = %item.path, arr = %arr.name, "search limit reached; searching again waits");
+                return Ok(Again::No);
+            }
+            Fallback::Failed(error) => {
+                tracing::warn!(path = %item.path, arr = %arr.name, reason = %error, "could not search again after a failed replacement");
+                return Ok(Again::retry(&error));
+            }
         };
-        if let Err(error) = self.released(writing, sent).await {
-            tracing::warn!(path = %item.path, arr = %arr.name, reason = %error, "could not search again after a failed replacement");
-            return Ok(Again::retry(&error));
-        }
         tracing::info!(path = %item.path, arr = %arr.name, "replacement failed; deleted the file in the Arr and searching again");
         self.searched_again(item, status, arr, attempt).await?;
         Ok(Again::Searched)
@@ -1968,11 +2197,6 @@ impl Health {
                 a.name
             ))
         });
-        if instances.is_empty() {
-            return Ok(unrepairable.unwrap_or_else(|| {
-                Lookup::Unowned("no Arr instance is configured to replace it".to_owned())
-            }));
-        }
         let dir_name = job_dir.rsplit('/').next().unwrap_or_default();
         // Instances whose webhook told us they own it go first.
         instances.sort_by_key(|a| !recorded.contains(&a.id));
@@ -2022,6 +2246,14 @@ impl Health {
         if let Some(unrepairable) = unrepairable {
             return Ok(unrepairable);
         }
+        if let Some(result) = self.category_fallback(item) {
+            return Ok(result);
+        }
+        if self.arr.borrow().is_empty() {
+            return Ok(Lookup::Unowned(
+                "no Arr instance is configured to replace it".to_owned(),
+            ));
+        }
         if stamped.is_none() && recorded_jobs.is_empty() {
             // The owner backfill may still adopt it.
             let backfilled = self.db.config().await?;
@@ -2038,6 +2270,37 @@ impl Health {
         Ok(Lookup::Unowned(
             "no Arr instance imported this file".to_owned(),
         ))
+    }
+
+    /// Protect a download before its webhook or when the library is not mounted.
+    /// This fallback never records an import.
+    fn category_fallback(&self, item: &Item) -> Option<Lookup> {
+        let folder = item.path.strip_prefix("/content/")?.split_once('/')?.0;
+        let mut failure = None;
+        for arr in self.arr.borrow().iter().filter(|a| a.profile.link_only()) {
+            match (self.category_owner)(arr, folder) {
+                CategoryMatch::Owned => {
+                    return Some(Lookup::Unrepairable(format!(
+                        "{} uses this category but cannot be asked for a replacement",
+                        arr.name
+                    )));
+                }
+                CategoryMatch::Other => {}
+                CategoryMatch::Pending => {
+                    failure.get_or_insert_with(|| Lookup::Failed {
+                        message: format!("waiting to check {} category ownership", arr.name),
+                        transient: true,
+                    });
+                }
+                CategoryMatch::Failed(reason) => {
+                    failure = Some(Lookup::Failed {
+                        message: format!("{} discovery failed: {reason}", arr.name),
+                        transient: false,
+                    });
+                }
+            }
+        }
+        failure
     }
 
     /// Remembers the release so the queue refuses it if the Arr grabs it again.
@@ -2190,12 +2453,16 @@ impl GrabWait {
 /// What a repair does after its reads: ask the Arr as planned, or wait for the
 /// replacement it already has.
 enum Next {
+    /// The Arr has no replacement queued for the accepted wait; the hidden look goes on.
+    Resume,
     Ask(arr::Plan),
     Underway(arr::Underway),
 }
 
 /// How a repair's calls after its admission ended.
 enum Asked {
+    /// Playback started again before the next call; try later.
+    Deferred(i64),
     /// The Arr's own search grabbed or queued a replacement.
     Grabbed(arr::Grabbed),
     /// The file was deleted in the Arr and searched, as this attempt.
@@ -2206,6 +2473,8 @@ enum Asked {
 
 /// What [`Health::search_again`] did for a hidden file.
 enum Again {
+    /// Playback started again before the next call; try later.
+    Deferred(i64),
     /// It searched again, and wrote the file's state.
     Searched,
     /// It could not tell or could not finish, and looks again in an hour: the Arr was
@@ -2231,6 +2500,8 @@ impl Again {
 
 /// How [`Health::finish_fallback`] ended.
 enum Fallback {
+    /// Playback started again before the next call; try later.
+    Deferred(i64),
     /// The search reached the Arr, or the Arr already searches; as this attempt.
     Sent(uuid::Uuid),
     /// Its delete needed room past the replacement limit; allowed from this time on.
@@ -2262,14 +2533,16 @@ async fn report_replacement(db: &Db, successor: &Item, result: HealthResult) -> 
     Ok(())
 }
 
-/// The history message of replacement `path`'s check outcome `result`.
+/// The history message of replacement `path`'s check outcome `result`. The verdict comes
+/// before the path, so a row cut to its width still shows it. Rows written before this
+/// order keep their old text.
 fn replacement_message(path: &str, result: HealthResult) -> String {
     let outcome = match result {
         HealthResult::Healthy => "passed its sampled health check",
         HealthResult::Degraded => "passed its sampled health check with playable damage",
         _ => "failed its health check",
     };
-    format!("The replacement {path} {outcome}")
+    format!("Replacement {outcome}: {path}")
 }
 
 /// Conclusive check result `result`, to keep and report with the step's write.
@@ -2516,7 +2789,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_playback_report_keeps_holes_a_check_saved_after_the_report_read() {
+    async fn concurrent_playback_reports_merge_only_on_the_same_layout() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
         let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
         let mut item = Item::child(&content, "a.mkv", ItemKind::NzbFile).unwrap();
@@ -2545,27 +2818,37 @@ mod tests {
         let health = Health::new(db.clone(), Arc::new(Client::new([])), arr, settings).unwrap();
 
         let report_read = health.meta_generation(&item).await.unwrap();
-        // A check saves its own hole between the report's read and its write.
-        let (_, generation, mut checked) = health.meta_generation(&item).await.unwrap().unwrap();
-        assert!(check::mark(&mut checked, &[0], &[]));
-        let checked = blob::encode_meta(&checked).unwrap();
-        assert!(
-            db.update_blob_if(blob_id, generation, &checked)
-                .await
-                .unwrap()
-        );
-        assert!(
-            health
-                .save_holes(&item, report_read, &[1], &[2])
-                .await
-                .unwrap()
-        );
+        // Both reports read the same version. One commits before the other.
+        health.report(item.id, &[0], &[]).await.unwrap();
+        health
+            .save_holes(&item, report_read, &[1], &[2])
+            .await
+            .unwrap();
 
         let (_, _, FileMeta::Nzb(saved)) = health.meta_generation(&item).await.unwrap().unwrap()
         else {
-            panic!("a plain file")
+            panic!("plain file")
         };
         assert_eq!(saved.segments.missing, [0, 1]);
         assert_eq!(saved.segments.corrupt, [2]);
+
+        let old = health.meta_generation(&item).await.unwrap();
+        let FileMeta::Nzb(mut replacement) = meta else {
+            panic!("plain file")
+        };
+        replacement.segments.items[1].id = "different@loopback".into();
+        let bytes = blob::encode_meta(&FileMeta::Nzb(replacement)).unwrap();
+        db.update_blob(blob_id, &bytes).await.unwrap();
+        let (_, mut status) = db.health(item.id).await.unwrap().unwrap();
+        status.state = HealthState::Healthy;
+        db.set_health(item.id, &status, Recheck::Playback)
+            .await
+            .unwrap();
+        health.save_holes(&item, old, &[2], &[]).await.unwrap();
+        assert_eq!(db.blob(blob_id).await.unwrap().unwrap(), bytes);
+        let (_, pending) = db.health(item.id).await.unwrap().unwrap();
+        assert_eq!(pending.state, HealthState::Healthy);
+        assert_eq!(pending.suspect_since, None);
+        assert_eq!(pending.recheck, Recheck::Playback);
     }
 }

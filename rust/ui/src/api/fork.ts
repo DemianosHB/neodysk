@@ -2,6 +2,8 @@
 // prowlarr). These routes are API-key/session gated like v1's `BaseApiController` and
 // are not part of the generated OpenAPI document, so they are called with plain fetch.
 
+import { withBase } from "../base";
+
 export class ForkError extends Error {
   constructor(
     readonly status: number,
@@ -13,7 +15,7 @@ export class ForkError extends Error {
 }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(withBase(path), {
     credentials: "same-origin",
     ...init,
     headers: { ...(typeof init?.body === "string" ? { "content-type": "application/json" } : {}), ...init?.headers },
@@ -176,6 +178,8 @@ export function wardenSourcesImport(doc: unknown): Promise<{ status: boolean; er
 // --- Watchdog (`/api/get-watchdog-entries`, `/api/clear-watchdog-entries`) ---
 
 export type WatchdogEntry = {
+  /** The row id of the attempt: unique and stable, the key of an attempt. */
+  attemptId: number;
   clickId: string;
   attemptedAtUnix: number;
   contentType: string;
@@ -366,12 +370,16 @@ export type ForkDoc = {
     user_agent: string;
     search_user_agent: string;
     resolvers_enabled: boolean;
+    result_cache_seconds: number;
   };
   preflight: {
     mode: string;
     maxAttempts: number;
     ttlSeconds: number;
     indexerMaxWaitSeconds: number;
+    parallelChecks: number;
+    streamWaitMs: number;
+    streamDeadlineMs: number;
   };
   play: {
     streamMode: string;
@@ -380,8 +388,10 @@ export type ForkDoc = {
     totalBudgetSeconds: number;
     archiveInspectTimeoutSeconds: number;
     archiveInspectTimeoutSecondsPerGb: number;
+    nzbFetchTimeoutSeconds: number;
     hedgeDelaySeconds: number;
     maxCandidates: number;
+    maxConnectionsPerStream: number;
     maxAttempts: number;
     preferSubtitles: boolean;
     watchdogEnabled: boolean;

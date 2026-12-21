@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, SeekFrom};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime};
@@ -13,6 +13,7 @@ pub use infinidysk_core::trace::ReadStage;
 use infinidysk_core::trace::{Event, Reply, Trace};
 use infinidysk_core::wait::{Watch, age, now_ns};
 use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
+use tokio::sync::watch;
 
 use crate::Reader;
 
@@ -25,6 +26,12 @@ pub(crate) type ReaderSlot = Arc<Mutex<Option<Reader>>>;
 const KEPT_TRACES: usize = 20;
 /// Finished reads kept for [`Sessions::take_ended`] before the oldest are dropped.
 const KEPT_ENDED: usize = 10_000;
+/// Finished reads kept for the sessions panel and the direct-play summary.
+const KEPT_RECENT: usize = 100;
+/// Finished reads older than this drop out of the recent list.
+const RECENT_AGE: Duration = Duration::from_hours(24);
+/// Keep a player that closes its file between ranges safe from automatic repair.
+const READ_HOLD: Duration = Duration::from_mins(15);
 /// Shorter waits for data are covered by a player's buffer, not stalls.
 const MIN_STALL: Duration = Duration::from_secs(1);
 /// Shorter pauses between a reader's requests are not traced as idle.
@@ -98,11 +105,16 @@ pub struct Session {
     /// Opened by [`Vfs::open_adhoc`](crate::Vfs::open_adhoc): a file streamed straight
     /// from its NZB, never imported, so no listing and no health check covers it (#519).
     adhoc: bool,
+    /// What a direct-play read streams, as its play link names it; set once by the
+    /// caller that opened it.
+    label: OnceLock<String>,
     served: AtomicU64,
     pos: AtomicU64,
     /// Nanoseconds the first read that returned bytes waited in the stream: from its
     /// first pending poll to its bytes. `u64::MAX` before it.
     first_byte_ns: AtomicU64,
+    /// [`now_ns`] stamp of the last read that returned bytes; 0 for none yet.
+    last_served_ns: AtomicU64,
     stall_ns: AtomicU64,
     stalls: AtomicU64,
     seeks: AtomicU64,
@@ -111,6 +123,12 @@ pub struct Session {
     /// [`now_ns`] stamps: since when a read waits for data, and when one last returned.
     waiting_since: AtomicU64,
     last_read: AtomicU64,
+    /// Woken when something a watcher of this session polls for changes: it closes, a read
+    /// starts or stops waiting, it seeks, or it has served [`Self::served_mark`] bytes.
+    /// One permit is kept, so a change between two awaits is not lost. One watcher owns it.
+    events: tokio::sync::Notify,
+    /// The served-byte count that wakes [`Self::changed`]; `u64::MAX` for none.
+    served_mark: AtomicU64,
     /// FUSE reads not answered yet.
     requests: Mutex<Vec<Listed>>,
     /// The FUSE file handle, once the open replied.
@@ -147,6 +165,16 @@ impl Session {
     /// Whether this read streams a file that is not in the tree (#519).
     pub fn is_adhoc(&self) -> bool {
         self.adhoc
+    }
+
+    /// What this read streams, as its play link named it, once the opener said so.
+    pub fn label(&self) -> Option<&str> {
+        self.label.get().map(String::as_str)
+    }
+
+    /// Names what this read streams. The first name stays; later ones are ignored.
+    pub fn set_label(&self, label: &str) {
+        let _ = self.label.set(label.to_owned());
     }
 
     /// Bytes returned to the reader.
@@ -198,6 +226,12 @@ impl Session {
             .reader_slot
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(slot);
+        // Closed before the reader arrived (a read opened during shutdown): the stream
+        // ends at once. `close` sets `closed_at` before it takes the reader, so one of the
+        // two always sees the other.
+        if self.closed_at.get().is_some() {
+            drop(self.take_reader());
+        }
     }
 
     /// Takes the reader out of the shared slot, when still there.
@@ -208,6 +242,24 @@ impl Session {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         slot.and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take())
+    }
+
+    /// Resolves when the session closed, a read began or stopped waiting, it seeked, or it
+    /// reached the byte count of [`notify_when_served`](Self::notify_when_served). The
+    /// watcher of a session sleeps on this instead of polling the counters above. It may
+    /// resolve with nothing new (a permit kept from an earlier change), so the caller
+    /// re-reads what it cares about. Meant for one watcher per session.
+    pub async fn changed(&self) {
+        self.events.notified().await;
+    }
+
+    /// Wakes [`changed`](Self::changed) once the session has served `bytes`, at once when
+    /// it already has.
+    pub fn notify_when_served(&self, bytes: u64) {
+        self.served_mark.store(bytes, Ordering::Relaxed);
+        if self.served() >= bytes {
+            self.events.notify_one();
+        }
     }
 
     /// How long the current read has waited for data.
@@ -421,16 +473,34 @@ impl FuseOps {
     pub const KEPT: usize = KEPT_OPS;
 }
 
-#[derive(Default)]
 pub struct Sessions {
     next: AtomicU64,
     /// Bytes served since start, indexed like [`Delivery::ALL`].
     served: [AtomicU64; 3],
     /// A tracing window was set, so metadata calls take the lock to be noted.
     traced: AtomicBool,
+    /// Deliveries whose reads open already closed, one bit each, indexed like
+    /// [`Delivery::ALL`]. Set by [`close_for_shutdown`](Self::close_for_shutdown).
+    closing: AtomicU8,
     /// Fired when an external read is worth persisting again.
     read_hook: RwLock<Option<ReadHook>>,
+    /// Fires on every tracked read start; a provider test watches it to preempt.
+    started: watch::Sender<()>,
     inner: Mutex<Inner>,
+}
+
+impl Default for Sessions {
+    fn default() -> Self {
+        Self {
+            next: AtomicU64::default(),
+            served: Default::default(),
+            traced: AtomicBool::default(),
+            closing: AtomicU8::default(),
+            read_hook: RwLock::default(),
+            started: watch::Sender::new(()),
+            inner: Mutex::default(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -440,10 +510,63 @@ struct Inner {
     finished: VecDeque<Arc<Session>>,
     /// Every finished read since the last [`Sessions::take_ended`].
     ended: VecDeque<Arc<Session>>,
+    /// Set during final shutdown accounting; refuses any new tracked read.
+    sealed: bool,
+    /// Finished reads for display, newest last, with the instant each one closed. Unlike
+    /// `ended` nothing drains it, so the recorder's drain never empties the panel.
+    recent: VecDeque<(Instant, Arc<Session>)>,
+    playback: Playback,
     tracing: Option<Tracing>,
     ops: FuseOps,
     /// Metadata calls without a reply, by request id: op, inode, arrival.
     pending: HashMap<u64, (&'static str, u64, Instant)>,
+}
+
+/// Only the last positive read of an item matters here. The display lists above can be
+/// drained or evicted, so repair never reads them.
+struct Playback {
+    started: Instant,
+    swept: Instant,
+    recent: HashMap<ItemId, Instant>,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        let now = Instant::now();
+        Self {
+            started: now,
+            swept: now,
+            recent: HashMap::new(),
+        }
+    }
+}
+
+impl Playback {
+    fn prune(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.swept) >= READ_HOLD {
+            self.recent
+                .retain(|_, at| now.saturating_duration_since(*at) < READ_HOLD);
+            self.swept = now;
+        }
+    }
+}
+
+impl Inner {
+    /// Drops the reads that closed `RECENT_AGE` or longer before `now`.
+    fn prune_recent(&mut self, now: Instant) {
+        while self
+            .recent
+            .front()
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= RECENT_AGE)
+        {
+            self.recent.pop_front();
+        }
+    }
+
+    /// The finished reads still kept for display.
+    fn recent_reads(&self) -> impl Iterator<Item = &Arc<Session>> {
+        self.recent.iter().map(|(_, s)| s)
+    }
 }
 
 impl Sessions {
@@ -461,9 +584,46 @@ impl Sessions {
         self.lock().ended.drain(..).collect()
     }
 
+    /// Stops any future tracked read from starting and returns whether none is still open.
+    /// Runs under the same lock as registration and `Guard::drop`, so `true` proves every
+    /// tracked read has already moved into [`take_ended`](Self::take_ended) and none can follow.
+    pub fn seal_and_check_empty(&self) -> bool {
+        let mut inner = self.lock();
+        inner.sealed = true;
+        inner.open.is_empty()
+    }
+
     /// Whether a read of one of `ids` is open, or finished and not yet taken by
     /// [`take_ended`](Self::take_ended); also `true` while that list is full, since it may
     /// have dropped one. Takes nothing.
+    /// Time until Health may try a destructive action on `item`, or `None` when it may
+    /// go ahead. An open handle and a read that returned bytes within [`READ_HOLD`] both
+    /// protect the file, because a player may close it between two ranges. A file nobody
+    /// read since startup waits out the same hold from the start, so a restart never
+    /// races a player that is about to reconnect. A `manual` request skips that grace.
+    #[must_use]
+    pub fn repair_delay(&self, item: ItemId, manual: bool) -> Option<Duration> {
+        self.repair_delay_at(item, manual, Instant::now())
+    }
+
+    fn repair_delay_at(&self, item: ItemId, manual: bool, now: Instant) -> Option<Duration> {
+        let mut inner = self.lock();
+        if inner.open.iter().any(|s| s.item == item) {
+            return Some(READ_HOLD);
+        }
+        let playback = &mut inner.playback;
+        playback.prune(now);
+        let since = playback
+            .recent
+            .get(&item)
+            .copied()
+            .or_else(|| (!manual).then_some(playback.started))?;
+        drop(inner);
+        READ_HOLD
+            .checked_sub(now.saturating_duration_since(since))
+            .filter(|d| !d.is_zero())
+    }
+
     pub fn has_unread_activity(&self, ids: &HashSet<ItemId>) -> bool {
         let inner = self.lock();
         inner.ended.len() >= KEPT_ENDED
@@ -597,6 +757,27 @@ impl Sessions {
         self.lock().ops.clone()
     }
 
+    /// Whether any file session is open, without copying the session list.
+    pub fn has_open(&self) -> bool {
+        !self.lock().open.is_empty()
+    }
+
+    /// A watch that fires when the next tracked read starts, taken only while no read is
+    /// open. The check and the subscription run under the registry lock, so no start can
+    /// slip between them; `send_replace` marks every start, even one already closed
+    /// again before the receiver polls. `None` while a read is open or the registry is
+    /// sealed for shutdown. The watch only notifies; it blocks no new read.
+    pub fn watch_while_idle(&self) -> Option<watch::Receiver<()>> {
+        let inner = self.lock();
+        if inner.sealed || !inner.open.is_empty() {
+            return None;
+        }
+        // Subscribed under the same lock as the check, so no start slips between them.
+        let watch = self.started.subscribe();
+        drop(inner);
+        Some(watch)
+    }
+
     pub fn open(&self) -> Vec<Arc<Session>> {
         self.lock().open.clone()
     }
@@ -609,6 +790,7 @@ impl Sessions {
         if session.closed_at.set(SystemTime::now()).is_err() {
             return;
         }
+        session.events.notify_one();
         // Tear the reader down now: a reaped body may never be polled again, and the
         // read-ahead its reader holds would keep the shared article budget pinned.
         drop(session.take_reader());
@@ -618,6 +800,21 @@ impl Sessions {
             inner.ended.pop_front();
         }
         inner.ended.push_back(Arc::clone(session));
+        let now = Instant::now();
+        // Two handles can close in reverse read order, so keep the latest read.
+        if let Some(since) = age(session.last_served_ns.load(Ordering::Relaxed))
+            && since < READ_HOLD
+            && let Some(at) = now.checked_sub(since)
+        {
+            inner.playback.prune(now);
+            let last = inner.playback.recent.entry(session.item).or_insert(at);
+            *last = (*last).max(at);
+        }
+        inner.prune_recent(now);
+        if inner.recent.len() == KEPT_RECENT {
+            inner.recent.pop_front();
+        }
+        inner.recent.push_back((now, Arc::clone(session)));
         if let Some(trace) = &session.trace {
             trace.record(Event::End {
                 bytes: session.served(),
@@ -627,6 +824,27 @@ impl Sessions {
             }
             inner.finished.push_back(Arc::clone(session));
         }
+    }
+
+    /// Closes every open read of `deliveries` and closes later ones as they open, for a
+    /// graceful stop: a streaming response never ends on its own, so the server could not
+    /// drain it. A closed read hands its final byte count to the recorder like any other
+    /// and its next poll reads EOF. Returns how many reads it closed.
+    pub fn close_for_shutdown(&self, deliveries: &[Delivery]) -> usize {
+        let mask = deliveries.iter().fold(0, |m, d| m | 1 << (*d as u8));
+        self.closing.fetch_or(mask, Ordering::SeqCst);
+        let open: Vec<_> = self
+            .lock()
+            .open
+            .iter()
+            .filter(|s| mask & (1 << (s.delivery as u8)) != 0)
+            .cloned()
+            .collect();
+        // `close` takes the lock itself and drops the reader: never with `inner` held.
+        for session in &open {
+            self.close(session);
+        }
+        open.len()
     }
 
     /// Traced reads, open and finished, newest first.
@@ -653,46 +871,56 @@ impl Sessions {
             .cloned()
     }
 
-    /// Open reads plus recently finished reads, newest first, without draining the
-    /// finished list the way [`take_ended`](Self::take_ended) does.
+    /// Open reads plus the newest finished reads of the last 24 hours (at most 100),
+    /// newest first. The finished part is its own list, so the recorder's
+    /// [`take_ended`](Self::take_ended) does not empty it.
     pub fn list(&self) -> Vec<Arc<Session>> {
-        let inner = self.lock();
-        newest(inner.open.iter().chain(&inner.ended))
+        self.list_at(Instant::now())
+    }
+
+    fn list_at(&self, now: Instant) -> Vec<Arc<Session>> {
+        let mut inner = self.lock();
+        inner.prune_recent(now);
+        newest(inner.open.iter().chain(inner.recent_reads()))
     }
 
     /// Direct-play reads — open ones and recently finished ones, newest first. They
     /// stream files that were never imported, so this is the only place they are listed
     /// besides [`list`](Self::list) (#519).
     pub fn adhoc(&self) -> Vec<Arc<Session>> {
-        let inner = self.lock();
+        let mut inner = self.lock();
+        inner.prune_recent(Instant::now());
         newest(
             inner
                 .open
                 .iter()
-                .chain(&inner.ended)
+                .chain(inner.recent_reads())
                 .filter(|s| s.is_adhoc()),
         )
     }
 
     /// Finds a read by id among open, traced-finished and recently finished reads.
     pub fn find(&self, id: u64) -> Option<Arc<Session>> {
-        let inner = self.lock();
+        let mut inner = self.lock();
+        inner.prune_recent(Instant::now());
         inner
             .open
             .iter()
             .chain(&inner.finished)
-            .chain(&inner.ended)
+            .chain(inner.recent_reads())
             .find(|s| s.id == id)
             .cloned()
     }
 
+    /// `None` once [`seal_and_check_empty`](Self::seal_and_check_empty) has run: the
+    /// server is shutting down and no new tracked read may begin.
     pub(crate) fn start(
         self: &Arc<Self>,
         item: ItemId,
         path: String,
         size: u64,
         origin: Origin,
-    ) -> Guard {
+    ) -> Option<Guard> {
         self.start_inner(item, path, size, origin, false)
     }
 
@@ -704,7 +932,7 @@ impl Sessions {
         path: String,
         size: u64,
         origin: Origin,
-    ) -> Guard {
+    ) -> Option<Guard> {
         self.start_inner(item, path, size, origin, true)
     }
 
@@ -715,8 +943,17 @@ impl Sessions {
         size: u64,
         origin: Origin,
         adhoc: bool,
-    ) -> Guard {
-        let trace = self.tracing().map(|t| Arc::new(Trace::new(t.capacity)));
+    ) -> Option<Guard> {
+        // One lock for the seal check and the registration, so a read cannot slip in after
+        // `seal_and_check_empty` reported the registry empty.
+        let mut inner = self.lock();
+        if inner.sealed {
+            return None;
+        }
+        let trace = inner
+            .tracing
+            .filter(|t| t.until > Instant::now())
+            .map(|t| Arc::new(Trace::new(t.capacity)));
         if let Some(trace) = &trace {
             trace.record(Event::Open { size });
         }
@@ -731,9 +968,11 @@ impl Sessions {
             size,
             trace,
             adhoc,
+            label: OnceLock::new(),
             served: AtomicU64::new(0),
             pos: AtomicU64::new(0),
             first_byte_ns: AtomicU64::new(u64::MAX),
+            last_served_ns: AtomicU64::new(0),
             stall_ns: AtomicU64::new(0),
             stalls: AtomicU64::new(0),
             seeks: AtomicU64::new(0),
@@ -741,15 +980,26 @@ impl Sessions {
             watch: Arc::default(),
             waiting_since: AtomicU64::new(0),
             last_read: AtomicU64::new(0),
+            events: tokio::sync::Notify::new(),
+            served_mark: AtomicU64::new(u64::MAX),
             requests: Mutex::default(),
             handle: OnceLock::new(),
             reader_slot: Mutex::default(),
         });
-        self.lock().open.push(Arc::clone(&session));
-        Guard {
+        inner.open.push(Arc::clone(&session));
+        // Under the same lock as the registration, so a watch taken while idle cannot
+        // miss this start.
+        self.started.send_replace(());
+        drop(inner);
+        // A request that arrives after the sweep (a pipelined one on a kept-alive
+        // connection) must not open a stream that never ends.
+        if self.closing.load(Ordering::SeqCst) & (1 << (session.delivery as u8)) != 0 {
+            self.close(&session);
+        }
+        Some(Guard {
             session,
             sessions: Arc::clone(self),
-        }
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -866,6 +1116,7 @@ impl AsyncRead for Handle {
             Poll::Pending => {
                 if this.waiting.is_none() {
                     session.waiting_since.store(now_ns(), Ordering::Relaxed);
+                    session.events.notify_one();
                 }
                 this.waiting.get_or_insert(now);
             }
@@ -879,13 +1130,21 @@ impl AsyncRead for Handle {
                 {
                     hook(session.item);
                 }
-                session.served.fetch_add(n, Ordering::Relaxed);
+                let before_served = session.served.fetch_add(n, Ordering::Relaxed);
+                if before_served < session.served_mark.load(Ordering::Relaxed)
+                    && before_served + n >= session.served_mark.load(Ordering::Relaxed)
+                {
+                    session.events.notify_one();
+                }
                 session.pos.fetch_add(n, Ordering::Relaxed);
                 guard.sessions.served[session.delivery as usize].fetch_add(n, Ordering::Relaxed);
                 let waited = this
                     .waiting
                     .take()
                     .map(|at| now.saturating_duration_since(at));
+                if waited.is_some() {
+                    session.events.notify_one();
+                }
                 if n > 0 && session.first_byte_ns.load(Ordering::Relaxed) == u64::MAX {
                     let ns = waited.unwrap_or_default().as_nanos();
                     session
@@ -897,13 +1156,16 @@ impl AsyncRead for Handle {
                     session.stalls.fetch_add(1, Ordering::Relaxed);
                 }
                 if n > 0 {
+                    session.last_served_ns.store(now_ns(), Ordering::Relaxed);
                     this.seeked = false;
                 }
                 this.returned = Some(now);
             }
             Poll::Ready(Err(_)) => {
                 session.waiting_since.store(0, Ordering::Relaxed);
-                this.waiting = None;
+                if this.waiting.take().is_some() {
+                    session.events.notify_one();
+                }
             }
         }
         result
@@ -938,6 +1200,7 @@ impl AsyncSeek for Handle {
             let from = session.pos.swap(*to, Ordering::Relaxed);
             if from != *to {
                 session.seeks.fetch_add(1, Ordering::Relaxed);
+                session.events.notify_one();
                 // A seek is the reader's request, not a pause.
                 this.returned = None;
                 this.seeked = true;
@@ -972,7 +1235,9 @@ mod tests {
             client: "test".into(),
             player: None,
         };
-        let guard = sessions.start(ItemId::new(), "/f".into(), 8, origin);
+        let guard = sessions
+            .start(ItemId::new(), "/f".into(), 8, origin)
+            .expect("session open");
         let mut handle = Handle::new(Reader::Memory(Cursor::new(vec![0; 8])), Some(guard));
         let session = Arc::clone(handle.session().unwrap());
         handle.read_exact(&mut [0; 1]).await.unwrap();
@@ -993,7 +1258,9 @@ mod tests {
             client: "test".into(),
             player: None,
         };
-        let guard = sessions.start(ItemId::new(), "/f".into(), 8, origin);
+        let guard = sessions
+            .start(ItemId::new(), "/f".into(), 8, origin)
+            .expect("session open");
         let mut handle = Handle::new(Reader::Memory(Cursor::new(vec![0; 8])), Some(guard));
         let session = Arc::clone(handle.session().unwrap());
         handle.read_exact(&mut [0; 1]).await.unwrap();
@@ -1007,6 +1274,113 @@ mod tests {
         assert_eq!(handle.read(&mut buf).await.unwrap(), 0);
     }
 
+    #[tokio::test]
+    async fn close_for_shutdown_ends_http_reads_and_refuses_new_ones() {
+        let sessions = Arc::new(Sessions::default());
+        let open = |delivery: Delivery| {
+            let origin = Origin {
+                delivery,
+                client: "player".into(),
+                player: None,
+            };
+            let guard = sessions
+                .start(ItemId::new(), "/f".into(), 8, origin)
+                .expect("session open");
+            Handle::new(Reader::Memory(Cursor::new(vec![0; 8])), Some(guard))
+        };
+        let mut dav = open(Delivery::WebDav);
+        let mut play = open(Delivery::Play);
+        let mut fuse = open(Delivery::Fuse);
+        dav.read_exact(&mut [0; 3]).await.unwrap();
+
+        let closed = sessions.close_for_shutdown(&[Delivery::WebDav, Delivery::Play]);
+        assert_eq!(closed, 2);
+        let still_open = sessions.open();
+        assert_eq!(still_open.len(), 1, "the FUSE read stays open");
+        assert_eq!(still_open[0].delivery, Delivery::Fuse);
+
+        let mut buf = [0u8; 8];
+        assert_eq!(dav.read(&mut buf).await.unwrap(), 0, "the stream ends");
+        assert_eq!(play.read(&mut buf).await.unwrap(), 0);
+        assert_eq!(fuse.read(&mut buf).await.unwrap(), 8, "FUSE is untouched");
+
+        // The recorder gets the bytes served before the close.
+        let ended = sessions.take_ended();
+        assert_eq!(ended.len(), 2);
+        let served: Vec<_> = ended.iter().map(|s| s.served()).collect();
+        assert!(served.contains(&3) && served.contains(&0), "{served:?}");
+
+        // A read opened after the sweep is born closed; FUSE still opens normally.
+        let mut late = open(Delivery::WebDav);
+        assert!(late.session().unwrap().closed_at().is_some());
+        assert_eq!(late.read(&mut buf).await.unwrap(), 0);
+        let late_fuse = open(Delivery::Fuse);
+        assert!(late_fuse.session().unwrap().closed_at().is_none());
+        assert_eq!(sessions.close_for_shutdown(&[Delivery::WebDav]), 0);
+    }
+
+    /// What a session watcher sleeps on (#727): a change resolves `changed()` without a timer.
+    #[tokio::test]
+    async fn changed_wakes_on_close_seek_and_the_served_mark() {
+        use std::time::Duration;
+        use tokio::io::AsyncSeekExt;
+        let sessions = Arc::new(Sessions::default());
+        let origin = Origin {
+            delivery: Delivery::Play,
+            client: "player".into(),
+            player: None,
+        };
+        let guard = sessions
+            .start(ItemId::new(), "/f".into(), 64, origin)
+            .expect("session open");
+        let session = Arc::clone(&guard.session);
+        let mut handle = Handle::new(Reader::Memory(Cursor::new(vec![0; 64])), Some(guard));
+        let woken = |session: &Arc<Session>| {
+            let session = Arc::clone(session);
+            async move {
+                tokio::time::timeout(Duration::from_secs(2), session.changed())
+                    .await
+                    .is_ok()
+            }
+        };
+        let quiet = |session: &Arc<Session>| {
+            let session = Arc::clone(session);
+            async move {
+                tokio::time::timeout(Duration::from_millis(100), session.changed())
+                    .await
+                    .is_err()
+            }
+        };
+
+        // Reads that cross no mark and wait for nothing wake nobody.
+        session.notify_when_served(40);
+        handle.read_exact(&mut [0; 8]).await.unwrap();
+        assert!(
+            quiet(&session).await,
+            "a read below the mark is not an event"
+        );
+
+        // The read that reaches the mark wakes the watcher.
+        handle.read_exact(&mut [0; 40]).await.unwrap();
+        assert!(
+            woken(&session).await,
+            "reaching the served mark is an event"
+        );
+
+        // A mark the session already passed wakes at once.
+        session.notify_when_served(10);
+        assert!(woken(&session).await);
+
+        // A seek is an event.
+        assert!(quiet(&session).await);
+        handle.seek(SeekFrom::Start(0)).await.unwrap();
+        assert!(woken(&session).await, "a seek is an event");
+
+        // So is the close, and it keeps its permit for a watcher that was busy.
+        sessions.close(&session);
+        assert!(woken(&session).await, "closing is an event");
+    }
+
     #[test]
     fn list_and_find_cover_open_and_recently_finished_reads() {
         let sessions = Arc::new(Sessions::default());
@@ -1015,9 +1389,13 @@ mod tests {
             client: "player".into(),
             player: None,
         };
-        let open_guard = sessions.start(ItemId::new(), "/a".into(), 8, origin.clone());
+        let open_guard = sessions
+            .start(ItemId::new(), "/a".into(), 8, origin.clone())
+            .expect("session open");
         let open_id = open_guard.session.id;
-        let finished = sessions.start(ItemId::new(), "/b".into(), 8, origin);
+        let finished = sessions
+            .start(ItemId::new(), "/b".into(), 8, origin)
+            .expect("session open");
         let finished_id = finished.session.id;
         drop(finished); // Guard::drop closes the session into `ended`.
 
@@ -1034,6 +1412,81 @@ mod tests {
         assert!(sessions.find(finished_id).is_some());
         assert!(sessions.find(999_999).is_none());
         assert_eq!(sessions.take_ended().len(), 1, "take_ended still works");
+
+        // The recorder's drain does not empty the panel's list, and a second drain gets
+        // nothing: the recorder sees each finished read exactly once.
+        assert_eq!(sessions.list().len(), 2, "list outlives take_ended");
+        assert!(
+            sessions.find(finished_id).is_some(),
+            "find outlives take_ended"
+        );
+        assert!(sessions.take_ended().is_empty());
+    }
+
+    fn finish_reads(sessions: &Arc<Sessions>, count: usize) -> Vec<u64> {
+        let origin = Origin {
+            delivery: Delivery::WebDav,
+            client: "player".into(),
+            player: None,
+        };
+        (0..count)
+            .map(|i| {
+                let guard = sessions
+                    .start(ItemId::new(), format!("/f{i}"), 8, origin.clone())
+                    .expect("session open");
+                guard.session.id
+            })
+            .collect()
+    }
+
+    #[test]
+    fn recent_keeps_the_newest_reads_while_the_recorder_gets_all() {
+        let sessions = Arc::new(Sessions::default());
+        let ids = finish_reads(&sessions, KEPT_RECENT + 1);
+
+        let listed: Vec<u64> = sessions.list().iter().map(|s| s.id).collect();
+        assert_eq!(listed.len(), KEPT_RECENT);
+        assert_eq!(listed[0], ids[KEPT_RECENT], "newest first");
+        assert!(!listed.contains(&ids[0]), "the oldest read was pushed out");
+        assert!(sessions.find(ids[0]).is_none());
+        assert_eq!(sessions.take_ended().len(), KEPT_RECENT + 1);
+    }
+
+    #[test]
+    fn recent_drops_reads_older_than_the_age_cap() {
+        let sessions = Arc::new(Sessions::default());
+        finish_reads(&sessions, 2);
+        let now = Instant::now();
+
+        assert_eq!(sessions.list_at(now).len(), 2);
+        let almost = now + RECENT_AGE.saturating_sub(Duration::from_secs(60));
+        assert_eq!(sessions.list_at(almost).len(), 2, "still inside 24 h");
+        let later = now + RECENT_AGE + Duration::from_secs(60);
+        assert!(
+            sessions.list_at(later).is_empty(),
+            "past 24 h they drop out"
+        );
+        assert_eq!(
+            sessions.take_ended().len(),
+            2,
+            "the recorder is not affected"
+        );
+    }
+
+    #[test]
+    fn unread_activity_does_not_depend_on_the_recent_list() {
+        let sessions = Arc::new(Sessions::default());
+        let guard = traced_session(&sessions);
+        let ids = HashSet::from([guard.session.item]);
+        drop(guard);
+        assert!(sessions.has_unread_activity(&ids));
+
+        sessions.take_ended();
+        assert_eq!(sessions.list().len(), 1, "still shown in the panel");
+        assert!(
+            !sessions.has_unread_activity(&ids),
+            "a drained read no longer counts, even while the panel keeps it"
+        );
     }
 
     fn traced_session(sessions: &Arc<Sessions>) -> Guard {
@@ -1046,7 +1499,9 @@ mod tests {
             client: "test".into(),
             player: None,
         };
-        sessions.start(ItemId::new(), "/f".into(), 8, origin)
+        sessions
+            .start(ItemId::new(), "/f".into(), 8, origin)
+            .expect("session open")
     }
 
     #[test]
@@ -1148,15 +1603,21 @@ mod tests {
             client: "player".into(),
             player: None,
         };
-        let library = sessions.start(
-            ItemId::new(),
-            "/content/movies/a/a.mkv".into(),
-            8,
-            origin.clone(),
-        );
-        let open = sessions.start_adhoc(ItemId::new(), "/adhoc/a.mkv".into(), 8, origin.clone());
+        let library = sessions
+            .start(
+                ItemId::new(),
+                "/content/movies/a/a.mkv".into(),
+                8,
+                origin.clone(),
+            )
+            .expect("session open");
+        let open = sessions
+            .start_adhoc(ItemId::new(), "/adhoc/a.mkv".into(), 8, origin.clone())
+            .expect("session open");
         let open_id = open.session.id;
-        let finished = sessions.start_adhoc(ItemId::new(), "/adhoc/b.mkv".into(), 8, origin);
+        let finished = sessions
+            .start_adhoc(ItemId::new(), "/adhoc/b.mkv".into(), 8, origin)
+            .expect("session open");
         let finished_id = finished.session.id;
         drop(finished);
 
@@ -1167,5 +1628,154 @@ mod tests {
         assert!(adhoc.iter().all(|s| s.is_adhoc()));
         assert_eq!(sessions.list().len(), 3, "the library read is still a read");
         drop(library);
+    }
+
+    #[test]
+    fn seal_and_check_empty_rejects_future_opens_and_reports_active_reads() {
+        let sessions = Arc::new(Sessions::default());
+        let origin = |delivery| Origin {
+            delivery,
+            client: "test".into(),
+            player: None,
+        };
+        let dav = sessions
+            .start(ItemId::new(), "/dav".into(), 8, origin(Delivery::WebDav))
+            .expect("dav open before seal");
+        let fuse = sessions
+            .start(ItemId::new(), "/fuse".into(), 8, origin(Delivery::Fuse))
+            .expect("fuse open before seal");
+
+        assert!(
+            !sessions.seal_and_check_empty(),
+            "open sessions keep the check false"
+        );
+        assert!(
+            sessions
+                .start(
+                    ItemId::new(),
+                    "/late-dav".into(),
+                    8,
+                    origin(Delivery::WebDav)
+                )
+                .is_none(),
+            "WebDAV opens are refused after sealing"
+        );
+        assert!(
+            sessions
+                .start(
+                    ItemId::new(),
+                    "/late-fuse".into(),
+                    8,
+                    origin(Delivery::Fuse)
+                )
+                .is_none(),
+            "FUSE opens are refused after sealing"
+        );
+
+        drop(dav);
+        assert!(!sessions.seal_and_check_empty(), "FUSE read is still open");
+        drop(fuse);
+        assert!(
+            sessions.seal_and_check_empty(),
+            "all tracked reads closed and registry stays sealed"
+        );
+        assert_eq!(sessions.take_ended().len(), 2);
+        assert!(
+            sessions
+                .start(ItemId::new(), "/after".into(), 8, origin(Delivery::WebDav))
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn watch_while_idle_refuses_open_reads_or_sees_the_next_start() {
+        let sessions = Arc::new(Sessions::default());
+        let origin = |delivery| Origin {
+            delivery,
+            client: "test".into(),
+            player: None,
+        };
+        let open = sessions
+            .start(ItemId::new(), "/open".into(), 8, origin(Delivery::WebDav))
+            .expect("session open");
+        assert!(
+            sessions.watch_while_idle().is_none(),
+            "an open read refuses the watch"
+        );
+        drop(open);
+
+        let mut watch = sessions
+            .watch_while_idle()
+            .expect("the idle registry watches");
+        assert!(!watch.has_changed().unwrap(), "no start has happened yet");
+
+        // A read that opens and closes again before the receiver polls still fires.
+        let brief = sessions
+            .start(ItemId::new(), "/brief".into(), 8, origin(Delivery::WebDav))
+            .expect("session open");
+        drop(brief);
+        assert!(watch.has_changed().unwrap(), "the start is not lost");
+        watch.changed().await.unwrap();
+
+        // A fresh watch sees no past start.
+        let fresh = sessions.watch_while_idle().expect("idle again");
+        assert!(!fresh.has_changed().unwrap());
+
+        assert!(sessions.seal_and_check_empty());
+        assert!(
+            sessions.watch_while_idle().is_none(),
+            "a sealed registry refuses the watch"
+        );
+        drop(fresh);
+    }
+
+    #[tokio::test]
+    async fn repair_waits_from_the_latest_bytes_across_range_closes() {
+        let sessions = Arc::new(Sessions::default());
+        let item = ItemId::new();
+        let start = sessions.lock().playback.started;
+        let delay = |at| sessions.repair_delay_at(item, false, at);
+        assert_eq!(delay(start), Some(READ_HOLD), "startup grace");
+        assert_eq!(sessions.repair_delay_at(item, true, start), None);
+        let open = |delivery| {
+            let origin = Origin {
+                delivery,
+                client: String::new(),
+                player: None,
+            };
+            let guard = sessions.start(item, "/f".into(), 2, origin).unwrap();
+            Handle::new(Reader::Memory(Cursor::new(vec![1, 2])), Some(guard))
+        };
+        let mut first = open(Delivery::WebDav);
+        assert_eq!(first.read_u8().await.unwrap(), 1);
+        let mut second = open(Delivery::Fuse);
+        second.seek(SeekFrom::Start(1)).await.unwrap();
+        assert_eq!(second.read_u8().await.unwrap(), 2);
+        assert_eq!(second.read(&mut [0]).await.unwrap(), 0);
+        // An open handle protects the file for the whole hold.
+        assert_eq!(delay(Instant::now() + READ_HOLD * 2), Some(READ_HOLD));
+        drop(second);
+        drop(first);
+        // A drained dashboard history changes nothing: the hold comes from the last read.
+        for _ in 0..=KEPT_ENDED {
+            drop(sessions.start(
+                ItemId::new(),
+                "/x".into(),
+                1,
+                Origin {
+                    delivery: Delivery::Fuse,
+                    client: String::new(),
+                    player: None,
+                },
+            ));
+        }
+        assert!(sessions.take_ended().iter().all(|s| s.item != item));
+        let now = Instant::now();
+        let left = delay(now).expect("still held after the close");
+        assert!(left <= READ_HOLD && left > READ_HOLD / 2, "{left:?}");
+        assert!(sessions.repair_delay_at(item, true, now).is_some());
+        assert_eq!(delay(now + READ_HOLD), None);
+        assert_eq!(delay(now + READ_HOLD * 2), None);
+        assert!(sessions.lock().playback.recent.is_empty());
     }
 }

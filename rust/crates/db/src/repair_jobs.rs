@@ -81,6 +81,46 @@ macro_rules! stale_coverage {
     () => { "verify_only = FALSE AND state IN (2, 3) AND (EXISTS (SELECT i.id, i.meta_blob, m.generation FROM items i JOIN blobs m ON m.id = i.meta_blob WHERE i.nzb_blob = repair_jobs.nzb_blob AND i.kind <> 1 EXCEPT SELECT c.item_id, c.meta_blob, c.generation FROM repair_coverage c WHERE c.job_id = repair_jobs.id) OR EXISTS (SELECT c.item_id, c.meta_blob, c.generation FROM repair_coverage c WHERE c.job_id = repair_jobs.id EXCEPT SELECT i.id, i.meta_blob, m.generation FROM items i JOIN blobs m ON m.id = i.meta_blob WHERE i.nzb_blob = repair_jobs.nzb_blob AND i.kind <> 1))" };
 }
 
+/// Ends the wait of every import parked on repair `$job` of NZB `$nzb` in `$tx`, which
+/// just settled or cancelled the job. Imports wait only on repairs, so an availability
+/// check wakes none. Evaluates to the number of imports woken.
+/// PostgreSQL callers run READ COMMITTED and have already updated the repair row, which
+/// waited for any park still holding its share lock, so the update reads what the park
+/// wrote. The queue rows are locked in ID order first, as bulk queue writes lock them,
+/// so a wake that touches several imports cannot deadlock with them.
+macro_rules! wake_imports {
+    ($postgres:expr, $tx:ident, $nzb:expr, $job:expr) => {{
+        if $postgres {
+            sqlx::query("SELECT id FROM queue WHERE nzb_blob = $1 ORDER BY id FOR UPDATE")
+                .bind($nzb)
+                .execute(&mut *$tx)
+                .await?;
+        }
+        sqlx::query(
+            "UPDATE queue SET retry_at = NULL, waiting_par2_job = NULL \
+             WHERE nzb_blob = $1 AND waiting_par2_job = $2",
+        )
+        .bind($nzb)
+        .bind($job)
+        .execute(&mut *$tx)
+        .await?
+        .rows_affected()
+    }};
+}
+
+/// Runs first in a PostgreSQL transaction that wakes imports; see `wake_imports!`.
+const READ_COMMITTED: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
+
+/// The accepted check and the metadata generation it left on disk.
+#[derive(Clone, Copy, Debug)]
+pub struct DegradedCheck {
+    pub started: i64,
+    pub repair_request: i64,
+    pub metadata: (BlobId, i64),
+}
+
+const RETRY: &str = "UPDATE repair_jobs SET state = 0, claim_generation = claim_generation + 1, attempts = 0, outcome = 0, reason = '', next_at = $2, updated_at = $2, verified_bytes = 0, duration_ms = 0, transferred_bytes = 0, stored_bytes = 0, started_at = NULL, scan_at = NULL, repair_on_failure = FALSE, checked_articles = 0, total_articles = 0, completed_requests = 0, missing_requests = 0 WHERE id = $1 AND claim_generation = $3 AND state IN (2, 3)";
+
 impl Db {
     pub async fn update_par2_requests(
         &self,
@@ -96,8 +136,8 @@ impl Db {
         Ok(())
     }
 
-    /// Playback preemption or shutdown: defer the job to `now` and return the claimed
-    /// attempt in the same statement, so neither is saved without the other.
+    /// Defer the job and refund its claimed attempt in one statement.
+    #[allow(clippy::too_many_arguments)] // Persist both byte counters and the actual stop and retry times.
     pub async fn yield_par2(
         &self,
         claim: Claim,
@@ -106,6 +146,7 @@ impl Db {
         transferred: i64,
         stored: i64,
         now: i64,
+        retry_at: i64,
     ) -> Result<(), Error> {
         self.settle_par2(
             claim,
@@ -114,7 +155,7 @@ impl Db {
             transferred,
             stored,
             now,
-            Some(now),
+            Some(retry_at),
             0,
             claimed_attempt,
         )
@@ -235,11 +276,28 @@ impl Db {
 
     /// All pending work, followed by the twenty most recent results.
     pub async fn par2_jobs(&self) -> Result<Vec<Job>, Error> {
-        Ok(
-            on!(self, pool => sqlx::query_as(concat!("SELECT ", columns!(),
-            ", (SELECT path FROM items WHERE id = repair_jobs.item_id OR (repair_jobs.item_id IS NULL AND nzb_blob = repair_jobs.nzb_blob AND kind <> 1) ORDER BY id LIMIT 1) AS file_path FROM repair_jobs WHERE state IN (0, 1, 4) OR id IN (SELECT id FROM repair_jobs WHERE state NOT IN (0, 1, 4) ORDER BY updated_at DESC, id LIMIT 20) ORDER BY CASE WHEN state = 1 THEN 0 WHEN state IN (0, 4) THEN 1 ELSE 2 END, updated_at DESC, id"))
-            .fetch_all(pool).await?),
-        )
+        self.par2_jobs_with_refresh(&[]).await
+    }
+
+    pub async fn par2_jobs_with_refresh(&self, refreshing: &[BlobId]) -> Result<Vec<Job>, Error> {
+        Ok(on!(self, pool => {
+            let mut sql = sqlx::QueryBuilder::new(
+                "WITH pending AS (SELECT id FROM repair_jobs WHERE state IN (0, 1, 4)"
+            );
+            if !refreshing.is_empty() {
+                sql.push(" OR (verify_only = FALSE AND nzb_blob IN (");
+                let mut ids = sql.separated(", ");
+                for id in refreshing {
+                    ids.push_bind(id.0);
+                }
+                sql.push("))");
+            }
+            sql.push(concat!(") SELECT ", columns!(),
+                ", (SELECT path FROM items WHERE id = repair_jobs.item_id OR (repair_jobs.item_id IS NULL AND nzb_blob = repair_jobs.nzb_blob AND kind <> 1) ORDER BY id LIMIT 1) AS file_path FROM repair_jobs ",
+                "WHERE id IN (SELECT id FROM pending) OR id IN (SELECT id FROM repair_jobs WHERE id NOT IN (SELECT id FROM pending) ORDER BY updated_at DESC, id LIMIT 20) ",
+                "ORDER BY CASE WHEN state = 1 THEN 0 WHEN id IN (SELECT id FROM pending) THEN 1 ELSE 2 END, updated_at DESC, id"));
+            sql.build_query_as().fetch_all(pool).await?
+        }))
     }
 
     pub async fn par2_counts(&self) -> Result<Vec<(i16, i64, i64, i64)>, Error> {
@@ -302,14 +360,46 @@ impl Db {
         )
     }
 
+    pub async fn par2_is_verification(&self, id: Uuid) -> Result<bool, Error> {
+        Ok(
+            on!(self, pool => sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM repair_jobs WHERE id = $1 AND verify_only = TRUE)")
+            .bind(id).fetch_one(pool).await?),
+        )
+    }
+
     pub async fn cancel_par2(&self, id: Uuid, now: i64) -> Result<(), Error> {
-        on!(self, pool => {
+        self.cancel_unpublished_par2(id, now, None).await
+    }
+
+    pub async fn cancel_unpublished_par2(
+        &self,
+        id: Uuid,
+        now: i64,
+        published: Option<Claim>,
+    ) -> Result<(), Error> {
+        let protected = published
+            .filter(|claim| claim.id == id)
+            .map_or(-1, |claim| claim.generation);
+        let postgres = matches!(self.pool, Pool::Postgres(_));
+        let woken = on!(self, pool => {
             let mut tx = pool.begin_with(self.begin_write()).await?;
-            let source: Option<Option<Uuid>> = sqlx::query_scalar("UPDATE repair_jobs SET state = 6, reason = 'cancelled', updated_at = $2 WHERE id = $1 AND state IN (0, 1, 4) RETURNING nzb_blob")
-                .bind(id).bind(now).fetch_optional(&mut *tx).await?;
-            if let Some(Some(source)) = source { release_nzb!(self, tx, source); }
+            if postgres {
+                sqlx::query(READ_COMMITTED).execute(&mut *tx).await?;
+            }
+            let source: Option<Option<Uuid>> = sqlx::query_scalar("UPDATE repair_jobs SET state = 6, reason = 'cancelled', updated_at = $2 WHERE id = $1 AND state IN (0, 1, 4) AND (state <> 1 OR claim_generation <> $3) RETURNING nzb_blob")
+                .bind(id).bind(now).bind(protected).fetch_optional(&mut *tx).await?;
+            let mut woken = 0;
+            if let Some(Some(source)) = source {
+                // A cancelled repair ends the wait now, even before its worker stops.
+                woken = wake_imports!(postgres, tx, source, id);
+                release_nzb!(self, tx, source);
+            }
             tx.commit().await?;
+            woken
         });
+        if woken > 0 {
+            self.notify(crate::Change::Queue);
+        }
         Ok(())
     }
 
@@ -334,6 +424,14 @@ impl Db {
         let ids: Vec<Uuid> = on!(self, pool => sqlx::query_scalar("SELECT id FROM items WHERE kind <> 1 AND meta_blob IS NOT NULL AND (id > $1 OR $1 IS NULL) AND id <= $2 AND created_at <= $3 ORDER BY id LIMIT 16")
             .bind(after.map(|id| id.0)).bind(boundary.0).bind(before).fetch_all(pool).await?);
         Ok(ids.into_iter().map(ItemId).collect())
+    }
+
+    /// Optional collection yields to running work and work ready for admission.
+    /// A deferred job waiting for the next retry does not block the whole window.
+    pub async fn par2_due(&self, now: i64) -> Result<bool, Error> {
+        Ok(on!(self, pool => sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM repair_jobs WHERE state = 1 OR (state IN (0, 4) AND next_at <= $1))"
+        ).bind(now).fetch_one(pool).await?))
     }
 
     pub async fn par2_pending(&self) -> Result<i64, Error> {
@@ -374,7 +472,7 @@ impl Db {
             if !state.is_some_and(|s| matches!(s, 2 | 3 | 5 | 6)) { tx.rollback().await?; return Ok(()) }
             let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM repair_jobs WHERE state IN (0, 1, 4)")
                 .fetch_one(&mut *tx).await?;
-            if count >= QUEUE_CAPACITY { tx.rollback().await?; return Err(Error::RepairQueueFull); }
+            if count >= QUEUE_CAPACITY { let _ = tx.rollback().await; return Err(Error::RepairQueueFull); }
             sqlx::query("UPDATE repair_jobs SET state = 0, claim_generation = claim_generation + 1, attempts = 0, outcome = 0, reason = '', next_at = $2, updated_at = $2, verified_bytes = 0, duration_ms = 0, transferred_bytes = 0, stored_bytes = 0, started_at = NULL, scan_at = $3, repair_on_failure = $4, checked_articles = 0, total_articles = 0, completed_requests = 0, missing_requests = 0 WHERE id = $1 AND state IN (2, 3, 5, 6)")
                 .bind(id).bind(now).bind(scan_at).bind(repair).execute(&mut *tx).await?;
             tx.commit().await?;
@@ -396,24 +494,24 @@ impl Db {
             }
             let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM repair_jobs WHERE state IN (0, 1, 4)")
                 .fetch_one(&mut *tx).await?;
-            if count >= QUEUE_CAPACITY { tx.rollback().await?; return Err(Error::RepairQueueFull); }
-            let retried = sqlx::query("UPDATE repair_jobs SET state = 0, claim_generation = claim_generation + 1, attempts = 0, outcome = 0, reason = '', next_at = $2, updated_at = $2, verified_bytes = 0, duration_ms = 0, transferred_bytes = 0, stored_bytes = 0, started_at = NULL, scan_at = NULL, repair_on_failure = FALSE, checked_articles = 0, total_articles = 0, completed_requests = 0, missing_requests = 0 WHERE id = $1 AND claim_generation = $3 AND state IN (2, 3)")
+            if count >= QUEUE_CAPACITY { let _ = tx.rollback().await; return Err(Error::RepairQueueFull); }
+            let retried = sqlx::query(RETRY)
                 .bind(claim.id).bind(now).bind(claim.generation).execute(&mut *tx).await?.rows_affected() == 1;
             tx.commit().await?;
+            if retried {
+                self.notify(crate::Change::Health);
+            }
             Ok(retried)
         })
     }
 
-    /// Recheck availability through committed repairs and retry parked imports.
+    /// Recheck availability through committed repairs. Imports waiting for the repair
+    /// wake when its result is saved, not here.
     pub async fn wake_par2(&self, nzb: BlobId, now: i64) -> Result<(), Error> {
-        on!(self, pool => {
-            let mut tx = pool.begin_with(self.begin_write()).await?;
-            sqlx::query("UPDATE items SET next_health_check = $2 WHERE nzb_blob = $1 AND kind <> 1")
-                .bind(nzb.0).bind(now).execute(&mut *tx).await?;
-            sqlx::query("UPDATE queue SET retry_at = $2 WHERE nzb_blob = $1")
-                .bind(nzb.0).bind(now).execute(&mut *tx).await?;
-            tx.commit().await?;
-        });
+        on!(self, pool => sqlx::query("UPDATE items SET next_health_check = $2, \
+                     repair_request = repair_request + CASE WHEN health_state IN (0, 1, 2, 3, 6) \
+                     THEN 1 ELSE 0 END WHERE nzb_blob = $1 AND kind <> 1")
+            .bind(nzb.0).bind(now).execute(pool).await?.rows_affected());
         Ok(())
     }
     /// Acknowledgement follows COMMIT. Repeated requests share completed results too.
@@ -423,7 +521,7 @@ impl Db {
         verify: bool,
         now: i64,
     ) -> Result<Option<Uuid>, Error> {
-        self.request_par2_as(owner, verify, false, now).await
+        self.request_par2_as(owner, verify, false, None, now).await
     }
 
     /// A repair an active stream triggered: it may jump pending health-check repair
@@ -433,7 +531,19 @@ impl Db {
         owner: Owner,
         now: i64,
     ) -> Result<Option<Uuid>, Error> {
-        self.request_par2_as(owner, false, true, now).await
+        self.request_par2_as(owner, false, true, None, now).await
+    }
+
+    /// A check queues or retries a repair only while its verdict is still current.
+    pub async fn queue_repair(
+        &self,
+        owner: Owner,
+        now: i64,
+        check: Option<DegradedCheck>,
+        from_streaming: bool,
+    ) -> Result<Option<Uuid>, Error> {
+        self.request_par2_as(owner, false, from_streaming, check, now)
+            .await
     }
 
     async fn request_par2_as(
@@ -441,6 +551,7 @@ impl Db {
         owner: Owner,
         verify: bool,
         from_streaming: bool,
+        check: Option<DegradedCheck>,
         now: i64,
     ) -> Result<Option<Uuid>, Error> {
         if verify {
@@ -469,15 +580,30 @@ impl Db {
                 tx.rollback().await?;
                 return Ok(None);
             };
+            // The owner and both blobs are locked through the enqueue.
+            if let Some(check) = check {
+                let Owner::Item(item) = owner else {
+                    tx.rollback().await?;
+                    return Ok(None);
+                };
+                let revision: i64 = sqlx::query_scalar("SELECT repair_request FROM items WHERE id = $1")
+                    .bind(item.0).fetch_one(&mut *tx).await?;
+                if revision != check.repair_request || source.metadata != Some(check.metadata) {
+                    tx.rollback().await?;
+                    return Ok(None);
+                }
+            }
             let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM repair_jobs WHERE state IN (0, 1, 4)")
                 .fetch_one(&mut *tx).await?;
             let existing: Option<Uuid> = sqlx::query_scalar(
                 "SELECT id FROM repair_jobs WHERE nzb_blob = $1 AND generation = $2 AND verify_only = $3")
                 .bind(source.nzb().0).bind(source.generation()).bind(verify).fetch_optional(&mut *tx).await?;
             if let Some(id) = existing {
-                let stale: bool = sqlx::query_scalar(concat!("SELECT EXISTS(SELECT 1 FROM repair_jobs WHERE id = $1 AND ", stale_coverage!(), ")"))
-                    .bind(id).fetch_one(&mut *tx).await?;
-                if !stale {
+                let retry: Option<i64> = sqlx::query_scalar(concat!(
+                    "SELECT claim_generation FROM repair_jobs WHERE id = $1 AND (",
+                    stale_coverage!(), " OR (state IN (2, 3) AND updated_at < $2))"))
+                    .bind(id).bind(check.map(|c| c.started)).fetch_optional(&mut *tx).await?;
+                let Some(generation) = retry else {
                     // A pending health-check repair becomes a streaming one when playback
                     // reports damage for the same release.
                     if from_streaming {
@@ -489,15 +615,14 @@ impl Db {
                         tx.rollback().await?;
                     }
                     return Ok(Some(id));
-                }
-                if count >= QUEUE_CAPACITY { return Err(Error::RepairQueueFull); }
-                sqlx::query("UPDATE repair_jobs SET state = 0, attempts = 0, updated_at = $2, next_at = $2, reason = '', outcome = 0, duration_ms = 0, transferred_bytes = 0, stored_bytes = 0, verified_bytes = 0, completed_requests = 0, missing_requests = 0 WHERE id = $1")
-                    .bind(id).bind(now).execute(&mut *tx).await?;
+                };
+                if count >= QUEUE_CAPACITY { let _ = tx.rollback().await; return Err(Error::RepairQueueFull); }
+                sqlx::query(RETRY).bind(id).bind(now).bind(generation).execute(&mut *tx).await?;
                 tx.commit().await?;
                 self.notify(crate::Change::Health);
                 return Ok(Some(id));
             }
-            if count >= QUEUE_CAPACITY { tx.rollback().await?; return Err(Error::RepairQueueFull); }
+            if count >= QUEUE_CAPACITY { let _ = tx.rollback().await; return Err(Error::RepairQueueFull); }
             let id = Uuid::new_v4();
             sqlx::query("INSERT INTO repair_jobs (id, nzb_blob, generation, verify_only, from_streaming, next_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $6)")
                 .bind(id).bind(source.nzb().0).bind(source.generation()).bind(verify).bind(from_streaming).bind(now)
@@ -568,19 +693,32 @@ impl Db {
         {
             return Err(Error::RepairBounds("job result"));
         }
-        on!(self, pool => {
+        let postgres = matches!(self.pool, Pool::Postgres(_));
+        let woken = on!(self, pool => {
             let mut tx = pool.begin_with(self.begin_write()).await?;
+            if postgres {
+                sqlx::query(READ_COMMITTED).execute(&mut *tx).await?;
+            }
             let result: Option<(i16, Option<Uuid>)> = sqlx::query_as("UPDATE repair_jobs SET attempts = CASE WHEN state = 1 AND attempts = $10 AND attempts > 0 THEN attempts - 1 ELSE attempts END, state = CASE WHEN state = 6 THEN 6 ELSE $2 END, reason = CASE WHEN state = 6 THEN reason ELSE $3 END, outcome = CASE WHEN state = 6 THEN outcome ELSE $9 END, transferred_bytes = $4, stored_bytes = $5, updated_at = $6, next_at = $7, duration_ms = duration_ms + CASE WHEN started_at IS NULL OR started_at > $6 THEN 0 ELSE $6 - started_at END, started_at = NULL WHERE id = $1 AND claim_generation = $8 AND (state = 1 OR (state = 6 AND started_at IS NOT NULL)) RETURNING state, nzb_blob")
                 .bind(claim.id).bind(state).bind(reason).bind(transferred).bind(stored).bind(now).bind(retry.unwrap_or(now))
                 .bind(claim.generation).bind(outcome).bind(refund).fetch_optional(&mut *tx).await?;
+            let mut woken = 0;
             if let Some((state, Some(source))) = result && state != 4 {
                 let stale = matches!(state, 2 | 3) && sqlx::query(concat!("UPDATE repair_jobs SET state = 4, next_at = $2, reason = 'File metadata changed during verification', attempts = attempts - 1 WHERE id = $1 AND ", stale_coverage!()))
                     .bind(claim.id).bind(now).execute(&mut *tx).await?.rows_affected() != 0;
-                if !stale { release_nzb!(self, tx, source); }
+                if !stale {
+                    // The result is final: imports waiting for this repair continue now.
+                    woken = wake_imports!(postgres, tx, source, claim.id);
+                    release_nzb!(self, tx, source);
+                }
             }
             tx.commit().await?;
+            woken
         });
         self.notify(crate::Change::Health);
+        if woken > 0 {
+            self.notify(crate::Change::Queue);
+        }
         Ok(())
     }
 
@@ -660,7 +798,7 @@ impl Db {
                 return Ok(Some(id));
             }
             let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM repair_jobs WHERE state IN (0, 1, 4)").fetch_one(&mut *tx).await?;
-            if count >= QUEUE_CAPACITY { tx.rollback().await?; return Err(Error::RepairQueueFull); }
+            if count >= QUEUE_CAPACITY { let _ = tx.rollback().await; return Err(Error::RepairQueueFull); }
             let id = Uuid::new_v4();
             sqlx::query("INSERT INTO repair_jobs (id, nzb_blob, item_id, meta_blob, meta_generation, generation, verify_only, next_at, updated_at, scan_at, repair_on_failure) VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $7, $8, $9)")
                 .bind(id).bind(nzb).bind(item.0).bind(meta).bind(meta_generation).bind(generation).bind(now).bind(scan_at).bind(repair).execute(&mut *tx).await?;

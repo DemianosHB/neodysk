@@ -10,6 +10,12 @@ const WINDOW: Duration = Duration::from_secs(90);
 /// in-flight request at the same moment.
 const COALESCE: Duration = Duration::from_secs(2);
 const TRIP_FAILURES: u32 = 3;
+/// Hedge rescues of one provider within [`STALL_WINDOW`] that open its circuit. A hedge
+/// win is normal now and then; this many in a row is a provider that only keeps up
+/// because a second source races it (#738).
+const TRIP_STALLS: u32 = 5;
+/// The rescues counted towards a stall trip must fall within this window.
+const STALL_WINDOW: Duration = Duration::from_secs(120);
 const INITIAL_COOLDOWN: Duration = Duration::from_secs(60);
 const MAX_COOLDOWN: Duration = Duration::from_secs(300);
 
@@ -75,6 +81,12 @@ impl Breaker {
             probe,
             done: AtomicBool::new(false),
         })))
+    }
+
+    /// Notes that a hedge beat a fetch stalled on this provider. `true` when the
+    /// repetition trips the circuit. Only a closed circuit counts.
+    pub(crate) fn stall(&self) -> bool {
+        self.lock().stall(Instant::now())
     }
 
     /// Closes the circuit and restarts the cooldown ladder: a connection to the
@@ -146,6 +158,10 @@ struct State {
     probing: bool,
     probe_token: u64,
     next_cooldown: Duration,
+    /// Hedge rescues in the current [`STALL_WINDOW`]. Deliberately not cleared by a
+    /// success: a chronically stalling provider still delivers most segments cleanly.
+    stalls: u32,
+    stall_window_start: Option<Instant>,
 }
 
 impl State {
@@ -158,6 +174,8 @@ impl State {
             probing: false,
             probe_token: 0,
             next_cooldown,
+            stalls: 0,
+            stall_window_start: None,
         }
     }
 
@@ -180,10 +198,22 @@ impl State {
             return false;
         }
         self.probing = false;
+        let stalls = (self.stalls, self.stall_window_start);
         match outcome {
-            Outcome::Success => *self = Self::closed(INITIAL_COOLDOWN),
+            Outcome::Success => {
+                *self = Self::closed(INITIAL_COOLDOWN);
+                // Only a probe, which closed an open circuit, starts the stall count over.
+                if !probe {
+                    (self.stalls, self.stall_window_start) = stalls;
+                }
+            }
             // A clean answer proves liveness but keeps the cooldown ladder.
-            Outcome::Miss => *self = Self::closed(self.next_cooldown),
+            Outcome::Miss => {
+                *self = Self::closed(self.next_cooldown);
+                if !probe {
+                    (self.stalls, self.stall_window_start) = stalls;
+                }
+            }
             Outcome::Fatal => return self.trip(now),
             Outcome::Failure if probe => return self.trip(now),
             Outcome::Failure => {
@@ -208,6 +238,22 @@ impl State {
             }
         }
         false
+    }
+
+    /// `true` when this rescue trips the breaker.
+    fn stall(&mut self, now: Instant) -> bool {
+        if self.open_until.is_some() {
+            return false;
+        }
+        if self
+            .stall_window_start
+            .is_none_or(|start| now.duration_since(start) > STALL_WINDOW)
+        {
+            self.stalls = 0;
+            self.stall_window_start = Some(now);
+        }
+        self.stalls += 1;
+        self.stalls >= TRIP_STALLS && self.trip(now)
     }
 
     fn trip(&mut self, now: Instant) -> bool {
@@ -253,6 +299,72 @@ mod tests {
         state.record(Outcome::Success, true, at(432));
         state.record(Outcome::Fatal, false, at(433));
         assert_eq!(state.admit(false, at(433 + 60)), Some(true));
+    }
+
+    #[test]
+    fn the_fifth_rescue_within_the_window_trips() {
+        let t0 = Instant::now();
+        let at = |secs| t0 + Duration::from_secs(secs);
+        let mut state = State::closed(INITIAL_COOLDOWN);
+        for secs in [0, 10, 20, 30] {
+            assert!(!state.stall(at(secs)));
+        }
+        assert!(state.stall(at(40)));
+        assert_eq!(state.admit(false, at(41)), None);
+        assert_eq!(
+            state.admit(false, at(40 + 60)),
+            Some(true),
+            "first cooldown"
+        );
+        // Open: further rescues change nothing.
+        assert!(!state.stall(at(42)));
+    }
+
+    #[test]
+    fn rescues_outside_the_window_start_over() {
+        let t0 = Instant::now();
+        let at = |secs| t0 + Duration::from_secs(secs);
+        let mut state = State::closed(INITIAL_COOLDOWN);
+        for secs in [0, 1, 2, 3] {
+            assert!(!state.stall(at(secs)));
+        }
+        // The window opened at 0 s ran out: this one is the first of a new window.
+        for secs in [130, 131, 132, 133] {
+            assert!(!state.stall(at(secs)));
+        }
+        assert!(state.stall(at(134)));
+    }
+
+    #[test]
+    fn successes_and_misses_do_not_clear_the_rescues() {
+        let t0 = Instant::now();
+        let at = |secs| t0 + Duration::from_secs(secs);
+        let mut state = State::closed(INITIAL_COOLDOWN);
+        for secs in [0, 1, 2] {
+            assert!(!state.stall(at(secs)));
+            state.record(Outcome::Success, false, at(secs));
+            state.record(Outcome::Miss, false, at(secs));
+        }
+        assert!(!state.stall(at(3)));
+        assert!(state.stall(at(4)));
+    }
+
+    #[test]
+    fn a_successful_probe_closes_the_stall_trip_and_resets_the_ladder() {
+        let t0 = Instant::now();
+        let at = |secs| t0 + Duration::from_secs(secs);
+        let mut state = State::closed(INITIAL_COOLDOWN);
+        for secs in 0..4 {
+            assert!(!state.stall(at(secs)));
+        }
+        assert!(state.stall(at(4)));
+        assert_eq!(state.admit(false, at(64)), Some(true));
+        state.record(Outcome::Success, true, at(65));
+        assert_eq!(state.admit(false, at(66)), Some(false), "closed again");
+        // The count started over: four more rescues do not trip.
+        for secs in 70..74 {
+            assert!(!state.stall(at(secs)));
+        }
     }
 
     #[test]

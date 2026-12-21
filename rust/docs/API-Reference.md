@@ -6,8 +6,11 @@ neodysk serves three HTTP surfaces on port `3000`, plus the adapter routes. The 
 
 - **UI session** — what the web UI uses (login, `Secure` cookies).
 - **Admin API key** — `Authorization: Bearer <key>` or `X-Api-Key`; shown under Settings → Automation. Full access; treat it like a password.
+- For monitoring clients such as Home Assistant, `GET /api/v1/monitoring` is a small payload with a stable, versioned shape: [Monitoring API](Monitoring-API).
 - **SABnzbd API key** — what Arr apps use; also accepted as `?apikey=` or `X-Api-Key` on the adapter routes.
 - **Profile tokens** — the secret inside the addon and adapter URLs (`/adapters/…`). Treat them like passwords ([Accounts and access](Accounts-and-Access)).
+
+An unknown path under `/api/v1` never reaches `WebDAV`: without credentials it answers a JSON `401` (`{"error":"not signed in"}`), with admin credentials a JSON `404` (`{"error":"not found"}`), for every HTTP method. Neither answer carries a `WWW-Authenticate` challenge.
 
 ## Download client (SABnzbd-compatible)
 
@@ -18,34 +21,43 @@ neodysk serves three HTTP surfaces on port `3000`, plus the adapter routes. The 
 
 `mode=addfile` and `POST /api/v1/queue` take one NZB, a gzip or bzip2 one, or a ZIP, RAR or 7z archive holding NZBs: every `.nzb` member becomes its own job, named after the member, and the answer carries one entry per queued job (`nzo_ids` for the SAB route, `ids` for the admin route). A member that does not parse is recorded as failed in the history and listed separately in the admin answer's `rejected`, never among the queued `ids`. An upload that stops part-way after queuing some NZBs keeps those ids in the answer and carries the reason in the admin answer's `error` (and in the SAB answer's `error` beside its `nzo_ids`); one NZB that health asked an Arr to replace answers its id, as before archives were accepted.
 
-`mode=server_stats` answers bytes per provider for today, the last 7 and the last 30 UTC days
-from the metrics history, and `mode=warnings` the newest health, repair, import and provider events
+`mode=server_stats` answers bytes per provider for today, this week (from Monday) and this month,
+counted like SABnzbd in the server's local time (`TZ`; a container without it runs in UTC), with
+an all-time `total` and per-day bytes and article counts for the last 30 days, all from the
+metrics history, and `mode=warnings` the newest health, repair, import and provider events
 (see [Notifications](Notifications)). Set `INFINIDYSK_API_DOCS=true` and open `/api/v1/docs` for
 the field-by-field reference of every mode.
 
-See [Connect Arr apps](Connect‐Arr‐Apps).
+See [Connect Arr apps](Connect-Arr-Apps).
 
 ## Admin JSON API (`/api/v1/…`)
 
 | Group | Routes |
 |---|---|
 | Status & system | `/status`, `/overview`, `/restart`, `/support-pack`, `/release-notes`, `/openapi.json`, `/events`, `/live`, `/catalog` |
-| Auth & users | `/auth`, `/auth/login`, `/auth/logout`, `/auth/password`, `/auth/setup`, `/auth/users`, `/auth/users/{username}` |
-| Settings | `/settings` (GET/PATCH), `/settings/recommendations`, `/settings/keys/{name}` |
-| Files & pinning | `/files`, `/files/{id}`, `/files/{id}/pin` (POST/DELETE), `/files/{id}/analyze`, `/files/{id}/check`, `/files/{id}/verify`, `/files/{id}/repair`, `/files/{id}/par2`, `/files/{id}/removal`, `/files/{id}/reads`, `/files/{id}/nzb` |
-| Queue & history | `/queue`, `/queue/{id}`, `/queue/from-url`, `/queue/paused`, `/queue/{id}/paused`, `/queue/{id}/nzb`, `/history`, `/history/{id}`, `/history/{id}/retry`, `/history/{id}/nzb` |
-| Health | `/health`, `/health/summary`, `/health/action-needed`, `/health/action-needed/ids`, `/health/rejected`, `/health/par2`, `/health/par2-jobs/{id}`, `/health/schedule`, `/health/scan` (GET/POST/DELETE) |
-| Library & links | `/library`, `/library/preview`, `/library/check`, `/library/confirm`, `/library/cancel`, `/library/keys/revoke`, `/library/legacy/stop`, `/links` |
+| Auth & users | `/auth`, `/auth/login`, `/auth/login/passkey/start`, `/auth/login/passkey/finish`, `/auth/login/totp`, `/auth/logout`, `/auth/passkeys`, `/auth/passkeys/register/start`, `/auth/passkeys/register/finish`, `/auth/passkeys/{id}`, `/auth/password`, `/auth/setup`, `/auth/totp`, `/auth/totp/setup`, `/auth/totp/confirm`, `/auth/users`, `/auth/users/{username}`, `/auth/users/{username}/totp`, `/security/ip-blocks`, `/security/ip-blocks/{address}` |
+| Settings | `/settings` (GET/PATCH), `/settings/recommendations` (GET, optional `?severity=warning` or `info`), `/settings/recommendations/ignore`, `/settings/recommendations/unignore`, `/settings/keys/{name}` |
+| Files & pinning | `/files`, `/files/{id}`, `/files/{id}/pin` (POST/DELETE), `/files/{id}/pin-folder` (POST/DELETE), `/files/{id}/analyze`, `/files/{id}/check`, `/files/{id}/verify`, `/files/{id}/repair`, `/files/{id}/par2` (jobs, plus where the file's repaired articles are kept: on disk, in the bucket or both), `/files/{id}/removal`, `/files/{id}/reads`, `/files/{id}/nzb` |
+| Queue & history | `/queue`, `/queue/{id}`, `/queue/from-url`, `/queue/paused`, `/queue/forward-deletes`, `/queue/{id}/paused`, `/queue/{id}/nzb`, `/history`, `/history/plays`, `/history/{id}`, `/history/{id}/retry`, `/history/{id}/nzb` |
+| Health | `/health`, `/health/summary`, `/health/action-needed`, `/health/action-needed/ids`, `/health/rejected`, `/health/par2` (jobs, local repair storage, referenced bucket storage), `/health/par2/bucket` (status), `/health/par2/bucket/uploads` (pause or resume), `/health/par2/bucket/check` (connection test; needs the `par2-bucket` experiment), `/health/par2/bucket/estimate` (what uploads, detaching and backups would move, from the local catalog alone; works without the experiment), `/health/par2/bucket/detach` (POST; brings repairs kept only in the bucket back to disk, then unbinds it; `expand_repairs=true` lets local storage grow past its normal size; objects in the bucket are never deleted), `/health/par2-jobs/{id}`, `/health/schedule`, `/health/scan` (GET/POST/DELETE) |
+| Library & links | `/library`, `/library/preview`, `/library/check`, `/library/confirm`, `/library/cancel`, `/library/keys/revoke`, `/library/legacy/stop`, `/library/altmount/paths/stop`, `/library/altmount/strm/stop`, `/library/decypharr/paths/stop` (POST; stops accepting imported Decypharr symlinks and retires their rollback mappings), `/library/decypharr/strm/stop` (POST; stops accepting signed Decypharr STRM links), `/links` |
 | Arr | `/arr/status`, `/arr/test`, `/arr/discover`, `/arr/reconcile`, `/arr/reconcile/{instance}/{at}`, `/arr/reconcile/{instance}/{at}/confirm`, `/arr/queue/remove-unimportable` |
-| Providers | `/providers/status`, `/providers/check`, `/providers/{id}/speed-test`, `/providers/{id}/tune-connections`, `/providers/{id}/retry`, `/providers/{id}/usage/reset`, `/providers/tune-pipeline`, `/provider-tests`, `/provider-usage` |
-| Backups & database | `/backups`, `/backups/{name}`, `/backups/{name}/file`, `/backups/{name}/restore`, `/backups/{name}/verify`, `/backups/upload`, `/backups/undo`, `/backups/last-restore`, `/backups/legacy`, `/database`, `/database/check`, `/database/cutover`, `/database/migration` |
+| Providers | `/providers/status`, `/providers/check`, `/providers/{id}/speed-test`, `/providers/{id}/tune-connections`, `/providers/{id}/retry`, `/providers/{id}/usage/reset`, `/providers/tune-pipeline`, `/provider-tests`, `/provider-tests/{id}`, `/provider-usage` |
+| Backups & database | `/backups`, `/backups/{name}`, `/backups/{name}/file`, `/backups/{name}/restore`, `/backups/{name}/verify`, `/backups/upload`, `/backups/remote/test` (POST; uploads and removes a probe file using the saved off-site settings), `/backups/undo`, `/backups/last-restore`, `/backups/legacy`, `/database`, `/database/check`, `/database/cutover`, `/database/migration`, `/database/rollback/{revision}` (DELETE) |
 | Maintenance | `/maintenance`, `/maintenance/{job}/run`, `/maintenance/cancel`, `/maintenance/{job}/report`, `/maintenance/{job}/report/confirm`, `/maintenance/{job}/report/search` |
-| Notifications | `/notifications`, `/notifications/test` |
-| Sessions, traces, reads | `/sessions`, `/sessions/{id}`, `/traces`, `/traces/{id}`, `/traces/{id}/export`, `/reads`, `/tracing`, `/logs`, `/performance` |
+| HTTPS certificate | `/tls`, `/tls/certificate` |
+| Indexer feeds | `/feeds`, `/feeds/matches`, `/feeds/{guid}/enqueue` |
+| Watchlists | `/watchlists`, `/watchlists/test` (POST), `/watchlists/seerr-users` (POST), `/watchlists/{id}/run`, `/watchlists/{id}/items`, `/watchlists/{id}/retry`, `/watchlists/{id}/decline` (POST), `/watchlists/{id}/connect` (POST, DELETE), `/watchlists/{id}/connect/poll`; `/watchlists/{id}/hook` (Overseerr/Jellyseerr webhook, token instead of the admin key) |
+| Addon access tokens | `/addon/tokens` (GET list, POST create; the secret is returned once), `/addon/tokens/{id}/revoke`, `/addon/tokens/{id}` (DELETE) |
+| NNTP tokens | `/nntp/tokens`, `/nntp/tokens/{id}`, `/nntp/tokens/{id}/revoke` |
+| Notifications | `/notifications`, `/notifications/test`, `/notifications/media-servers/test` |
+| Sessions, traces, reads | `/sessions`, `/sessions/{id}`, `/cold-starts`, `/traces`, `/traces/{id}`, `/traces/{id}/export`, `/reads`, `/tracing`, `/logs`, `/performance` |
 | NZB tools | `/nzb/preview`, `/nzb/inspect` |
 | Upgrade (1.x import) | `/upgrade/status`, `/upgrade/report`, `/upgrade/report/seen`, `/upgrade/retry`, `/upgrade/leftovers`, `/upgrade/leftovers/scan`, `/upgrade/leftovers/dismiss` |
 
 (All prefixed with `/api/v1`.)
+
+`POST /providers/{id}/speed-test` takes a JSON body with `budget_bytes` and the `revision` of the preview returned by `GET /provider-tests`; `allow_block` and `ignore_download_limit` are optional and default to false. Because the test measures on the production workers, whose connections carry the shared download limiter, `ignore_download_limit: true` is refused with a budget error. `DELETE /provider-tests/{id}` stops only that job, while `DELETE /provider-tests` stops the current one.
 
 `GET /health/summary` answers `{ "states": [...], "adhoc": {...} }`: library files per health
 state, plus the direct-play reads, which are not library files and so have no health state of
@@ -75,7 +87,7 @@ their own ([Direct play and failover](Direct-play-and-failover) → Health and v
 | `/adapters/addon/{token}/failover_order` | The failover order of the installation |
 | `/adapters/newznab/{token}/api` | Newznab adapter for Prowlarr |
 
-See [Stremio addons](Stremio‐Addons) for the behavior behind them.
+See [Stremio addons](Stremio-Addons) for the behavior behind them.
 
 ## Metrics
 

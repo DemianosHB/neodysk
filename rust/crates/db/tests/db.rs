@@ -1,9 +1,10 @@
 use infinidysk_core::{BlobId, ItemId, ItemKind, JobId};
 use infinidysk_db::{
     ArrOwner, CheckVerdict, Db, Defect, Error, FileQuery, FileSort, Finish, FirstCheck, Handoff,
-    HealthCheck, HealthFilter, HealthResult, HealthState, HealthStatus, HistoryEntry, HistoryQuery,
-    Item, JobStatus, ListingChange, MediaProbe, OwnedFile, ProbeAttempt, ProbeOutcome, QueueEntry,
-    Recheck, Repair, SubtreeStats, UnownedDelete, UserAction,
+    HealthCheck, HealthFilter, HealthMetadata, HealthResult, HealthState, HealthStatus,
+    HistoryEntry, HistoryQuery, Item, JobStatus, ListingChange, MediaProbe, OwnedFile,
+    ProbeAttempt, ProbeOutcome, QueueEntry, Recheck, Rejection, Repair, SubtreeStats,
+    UnownedDelete, UserAction,
 };
 
 /// Exercises the tree, blob and config paths that must behave the same on both backends.
@@ -362,8 +363,35 @@ async fn exercise(db: &Db) {
         .await
         .expect("reject");
     media_probes(db, &other, &file).await;
-    assert!(db.is_rejected("rel", &[], 10).await.expect("query"));
-    assert!(db.is_rejected("other", &["c@d"], 10).await.expect("query"));
+    assert_eq!(
+        db.rejection("rel", &[], 10).await.expect("query"),
+        Rejection::Name
+    );
+    assert_eq!(
+        db.rejection("other", &["c@d"], 10).await.expect("query"),
+        Rejection::Articles
+    );
+    assert_eq!(
+        db.rejection("rel", &["c@d"], 10).await.expect("query"),
+        Rejection::Articles,
+        "an article match wins over a name match"
+    );
+    assert_eq!(
+        db.rejection("other", &["x@y"], 10).await.expect("query"),
+        Rejection::None
+    );
+    // Past the first batch of compared ids, a late article match still counts.
+    let early: Vec<String> = (0..1200).map(|i| format!("early-{i}@x")).collect();
+    let mut late: Vec<&str> = early.iter().map(String::as_str).collect();
+    assert_eq!(
+        db.rejection("other", &late, 10).await.expect("query"),
+        Rejection::None
+    );
+    late.push("c@d");
+    assert_eq!(
+        db.rejection("other", &late, 10).await.expect("query"),
+        Rejection::Articles
+    );
     let listed = db.rejected_releases(10).await.expect("query");
     assert_eq!(
         listed
@@ -380,11 +408,15 @@ async fn exercise(db: &Db) {
     db.reject_release("rel", &["a@b", "e@f"], 10, 50)
         .await
         .expect("reject");
-    assert!(db.is_rejected("other", &["e@f"], 10).await.expect("query"));
+    assert_eq!(
+        db.rejection("other", &["e@f"], 10).await.expect("query"),
+        Rejection::Articles
+    );
     assert_eq!(db.rejected_releases(10).await.expect("query"), listed);
     assert_eq!(db.rejected_releases(50).await.expect("query"), []);
-    assert!(
-        !db.is_rejected("rel", &["a@b"], 50).await.expect("query"),
+    assert_eq!(
+        db.rejection("rel", &["a@b"], 50).await.expect("query"),
+        Rejection::None,
         "expired"
     );
     // Rejected again after it expired, the name is a new rejection: the ids of the
@@ -392,13 +424,20 @@ async fn exercise(db: &Db) {
     db.reject_release("rel", &["g@h"], 50, 90)
         .await
         .expect("reject");
-    assert!(db.is_rejected("other", &["g@h"], 60).await.expect("query"));
-    assert!(
-        !db.is_rejected("other", &["a@b"], 60).await.expect("query"),
+    assert_eq!(
+        db.rejection("other", &["g@h"], 60).await.expect("query"),
+        Rejection::Articles
+    );
+    assert_eq!(
+        db.rejection("other", &["a@b"], 60).await.expect("query"),
+        Rejection::None,
         "an expired id is not rejected again"
     );
     db.prune_rejected_releases(90).await.expect("prune");
-    assert!(!db.is_rejected("other", &["c@d"], 0).await.expect("query"));
+    assert_eq!(
+        db.rejection("other", &["c@d"], 0).await.expect("query"),
+        Rejection::None
+    );
     assert_eq!(
         db.subtree_stats(dir.id).await.expect("query"),
         SubtreeStats {
@@ -506,6 +545,7 @@ async fn exercise(db: &Db) {
         nzb_blob: Some(job.nzb_blob),
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     let handoff = Handoff {
         path: "/strm/tv/job/a.strm".into(),
@@ -608,6 +648,7 @@ async fn exercise(db: &Db) {
             .expect("reserve")
     );
     replacement_cap(db, arr).await;
+    deferred_admission(db).await;
     replacement_charges(db).await;
     repair_requests(db).await;
     replacement_links(db).await;
@@ -696,6 +737,24 @@ async fn exercise(db: &Db) {
         history_ids(db, at_cutoff_ids).await,
         (vec![stored_failure], 1)
     );
+    // Marking finished jobs as seen hides both completions and failures at or before the cutoff.
+    let seen = HistoryQuery {
+        finished_after: Some(history.created_at),
+        ..at_cutoff
+    };
+    assert_eq!(history_ids(db, seen).await, (vec![], 0));
+    let unseen = HistoryQuery {
+        finished_after: Some(history.created_at - 1),
+        ..at_cutoff
+    };
+    let (rows, total) = history_ids(db, unseen).await;
+    assert_eq!(total, 3);
+    assert!(rows.contains(&stored_failure));
+    let unseen_recent = HistoryQuery {
+        finished_after: Some(history.created_at - 1),
+        ..recent
+    };
+    assert_eq!(history_ids(db, unseen_recent).await, (both.clone(), 2));
     assert_eq!(
         db.delete_history(&[stored_failure]).await.expect("delete"),
         1
@@ -783,6 +842,7 @@ async fn exercise(db: &Db) {
         item: ep.id,
         file_id: None,
         path: "/tv/S/g.mkv".into(),
+        remap_pending: false,
     };
     assert_eq!(
         db.owners(a).await.expect("query"),
@@ -817,6 +877,7 @@ async fn exercise(db: &Db) {
         item: ep.id,
         file_id: Some(9),
         path: "/tv/x.mkv".into(),
+        remap_pending: false,
     };
     assert_eq!(
         db.owners(a).await.expect("query"),
@@ -854,6 +915,7 @@ async fn exercise(db: &Db) {
         item: re.id,
         file_id: Some(11),
         path: "/tv/f.mkv".into(),
+        remap_pending: false,
     };
     db.record_owner(a, re.id, owner.file_id, &owner.path, None)
         .await
@@ -866,6 +928,7 @@ async fn exercise(db: &Db) {
         item: re.id,
         file_id: None,
         path: "/tv2/f.mkv".into(),
+        remap_pending: false,
     };
     db.record_owner(b, re.id, owner.file_id, &owner.path, None)
         .await
@@ -910,6 +973,7 @@ async fn exercise(db: &Db) {
         nzb_blob: Some(job_nzb),
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(
         &client_history,
@@ -927,6 +991,7 @@ async fn exercise(db: &Db) {
         item: owned.id,
         file_id: Some(12),
         path: "/tv/owned.mkv".into(),
+        remap_pending: false,
     };
     db.record_owner(a, owned.id, owner.file_id, &owner.path, None)
         .await
@@ -1107,6 +1172,7 @@ async fn exercise(db: &Db) {
     unlinked(db).await;
     unread_jobs(db).await;
     first_checks(db).await;
+    playback_reports_leave_files_that_take_none_alone(db).await;
     files_that_need_action(db).await;
     guarded_writes_for_files_that_need_action(db).await;
     user_requests_for_files_that_need_action(db).await;
@@ -1169,6 +1235,7 @@ async fn listing_changes_follow_committed_writes(db: &Db) {
         nzb_blob: Some(job.nzb_blob),
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     assert!(
         db.finish_job(
@@ -1301,6 +1368,7 @@ async fn replacement_cap(db: &Db, arr: uuid::Uuid) {
             attempt: first,
             new: false,
             granted: false,
+            reservation: None,
         },
         "an unfinished attempt is used again, not counted twice"
     );
@@ -1358,6 +1426,7 @@ async fn replacement_cap(db: &Db, arr: uuid::Uuid) {
             attempt: unfinished,
             new: false,
             granted: false,
+            reservation: None,
         },
         "another Arr's newer attempt does not hide this one's"
     );
@@ -1391,6 +1460,7 @@ async fn replacement_cap(db: &Db, arr: uuid::Uuid) {
         attempt: grant,
         new: false,
         granted: true,
+        reservation: None,
     } = begin(granted, &[1], 23 + W).await.expect("begin")
     else {
         panic!("the grant is used");
@@ -1899,6 +1969,119 @@ async fn requested_file(db: &Db, name: &str, arr: uuid::Uuid, at: i64) -> Item {
     file
 }
 
+/// The first check passes. A reader returns while the transaction is
+/// reserving the search, before any Arr call has been dispatched.
+async fn deferred_admission(db: &Db) {
+    use infinidysk_db::replacements::{Admission, RepairStep};
+    let now = infinidysk_db::now_ms();
+    let arr = uuid::Uuid::now_v7();
+    let file = requested_file(db, "held.mkv", arr, now).await;
+    assert!(db.request_repair(file.id, now).await.expect("grant"));
+    for step in [
+        RepairStep::Wait,
+        RepairStep::Fallback(None),
+        RepairStep::Search(uuid::Uuid::now_v7()),
+    ] {
+        let checked = std::cell::Cell::new(false);
+        let result = db
+            .admit_repair(&file, arr, "episode", &[31], step, || {
+                checked.replace(true).then_some(123)
+            })
+            .await
+            .expect("admission");
+        assert_eq!(result, Admission::Deferred { until: 123 });
+        assert!(
+            db.health(file.id)
+                .await
+                .expect("read")
+                .expect("file")
+                .1
+                .manual_repair
+        );
+        assert_eq!(
+            db.pending_fallback(file.id, arr).await.expect("fallback"),
+            None
+        );
+        assert_eq!(
+            db.waiting_replacement(file.id, arr).await.expect("wait"),
+            None
+        );
+    }
+    // A paused blocklist gives back every slot in its pack. A search by
+    // another caller and the resumed search must each keep their own slots.
+    let ids = &[31, 32];
+    let admit = |step| db.admit_repair(&file, arr, "episode", ids, step, || None);
+    let Admission::Allowed {
+        attempt,
+        reservation: Some(held),
+        ..
+    } = admit(RepairStep::Wait).await.expect("wait")
+    else {
+        panic!("the wait has room");
+    };
+    assert_eq!(
+        db.waiting_replacement(file.id, arr)
+            .await
+            .expect("waiting attempt"),
+        Some(attempt)
+    );
+    assert!(
+        db.reserve_searches(arr, "episode", ids, now)
+            .await
+            .expect("other search")
+    );
+    db.release_unsent_search(held).await.expect("release wait");
+    // The grab has disappeared from history. A direct search must end the
+    // abandoned wait so the file it brings can report its health.
+    let Admission::Allowed {
+        attempt: continued, ..
+    } = admit(RepairStep::Replace(None)).await.expect("resume")
+    else {
+        panic!("the same attempt has room");
+    };
+    assert_eq!(continued, attempt);
+    assert_eq!(
+        db.waiting_replacement(file.id, arr)
+            .await
+            .expect("ended wait"),
+        None
+    );
+    db.release_unsent_search(held)
+        .await
+        .expect("already released");
+    for &id in ids {
+        assert!(
+            db.reserve_searches(arr, "episode", &[id], now)
+                .await
+                .expect("last slot")
+        );
+        assert!(
+            !db.reserve_searches(arr, "episode", &[id], now)
+                .await
+                .expect("limit")
+        );
+    }
+    let imported = ItemId::new();
+    db.link_replacement(
+        arr,
+        "episode",
+        ids,
+        &[],
+        imported,
+        infinidysk_db::now_ms() + 1,
+        "new",
+    )
+    .await
+    .expect("import");
+    assert_eq!(
+        db.replacement_successor(attempt)
+            .await
+            .expect("linked file"),
+        Some(imported)
+    );
+    db.delete_item(file.id).await.expect("delete");
+}
+
 /// A health step writes its result only while no repair request arrived since it read
 /// the file. A result that ends the repair retires its grant and closes its attempt, whose
 /// charge still counts.
@@ -2305,6 +2488,7 @@ async fn replacement_charges(db: &Db) {
             attempt,
             new: false,
             granted: false,
+            reservation: None,
         }
     );
     db.requested_replacement(attempt, 13 * DAY)
@@ -2728,7 +2912,10 @@ async fn first_checks(db: &Db) {
     db.enqueue(&job, b"nzb").await.expect("enqueue");
     let dir = Item::child(&content, "first", ItemKind::Directory).expect("valid");
     let good = Item::child(&dir, "a.mkv", ItemKind::NzbFile).expect("valid");
-    let broken = Item::child(&dir, "b.mp4", ItemKind::NzbFile).expect("valid");
+    let mut broken = Item::child(&dir, "b.mp4", ItemKind::NzbFile).expect("valid");
+    let meta = BlobId::new();
+    broken.meta_blob = Some(meta);
+    broken.nzb_blob = Some(job.nzb_blob);
     let healthy = FirstCheck {
         status: HealthStatus {
             state: HealthState::Healthy,
@@ -2772,11 +2959,12 @@ async fn first_checks(db: &Db) {
         nzb_blob: Some(job.nzb_blob),
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     let checks = [(good.id, healthy.clone()), (broken.id, suspect.clone())];
     let items = [dir, good.clone(), broken.clone()];
     assert!(
-        db.finish_job(&history, &items, &[], &checks, &[])
+        db.finish_job(&history, &items, &[(meta, b"original")], &checks, &[])
             .await
             .expect("finish")
     );
@@ -2808,6 +2996,220 @@ async fn first_checks(db: &Db) {
     assert_eq!(
         (probe.requested_at, probe.defect, probe.structural_hold),
         (None, Some(defect), true)
+    );
+
+    // A playback miss starts the article confirmation interval even while
+    // a container hold is pending. A late structural check must not undo it.
+    let id = broken.id;
+    let (_, generation) = db
+        .item_meta_generation(id)
+        .await
+        .expect("query")
+        .expect("stored");
+    let observed = HealthMetadata {
+        id: meta,
+        generation,
+        changed: Some(b"hole"),
+    };
+    assert!(
+        db.report_playback(id, Some(observed))
+            .await
+            .expect("report")
+    );
+    let (_, reported) = db.health(id).await.expect("query").expect("stored");
+    assert!(reported.suspect_since.is_some());
+    assert_eq!(reported.recheck, Recheck::Playback);
+    // Even with a matching request revision a stale blob cannot reinstate the hold.
+    let finish = Finish {
+        metadata: Some(HealthMetadata {
+            changed: None,
+            ..observed
+        }),
+        structural: Some(infinidysk_db::Structural {
+            defect: Some(defect),
+            hold: true,
+        }),
+        ..Finish::default()
+    };
+    let saved = db
+        .finish_health(id, &reported, Recheck::Playback, Recheck::None, finish)
+        .await
+        .expect("finish");
+    assert!(!saved);
+    assert!(!db.media_probe(id).await.expect("probe").structural_hold);
+    assert_eq!(
+        db.blob(meta).await.expect("query").expect("stored"),
+        b"hole"
+    );
+
+    // A failed step may defer its own check, never a newer playback request.
+    db.postpone_health(id, 10, suspect.status.repair_request)
+        .await
+        .expect("postpone stale step");
+    let (_, due) = db.health(id).await.expect("query").expect("stored");
+    assert_eq!(due, reported);
+    db.postpone_health(id, 10, reported.repair_request)
+        .await
+        .expect("postpone current step");
+    let (_, deferred) = db.health(id).await.expect("query").expect("stored");
+    assert_eq!(deferred.recheck, Recheck::Deferred);
+    assert_eq!(deferred.next_check, Some(10));
+    // A manual request the failed step leaves unanswered stays as a retry.
+    db.request_recheck(id, Recheck::User)
+        .await
+        .expect("request");
+    db.postpone_health(id, 20, reported.repair_request)
+        .await
+        .expect("postpone manual request");
+    let (_, manual) = db.health(id).await.expect("query").expect("stored");
+    assert_eq!(
+        (manual.recheck, manual.next_check),
+        (Recheck::Deferred, Some(20))
+    );
+    let degraded = HealthStatus {
+        state: HealthState::Degraded,
+        suspect_since: None,
+        ..manual
+    };
+    assert!(
+        db.set_health_recheck(id, &degraded, Recheck::Deferred, Recheck::Deferred)
+            .await
+            .expect("commit degraded verdict")
+    );
+    // A slow enqueue may finish past its deadline. The retry still belongs
+    // to this step until a newer write supersedes it.
+    let retry = infinidysk_db::now_ms() + 60_000;
+    assert!(
+        db.reschedule_health(id, &degraded, Some(retry), Recheck::Deferred)
+            .await
+            .expect("back off after a slow enqueue")
+    );
+    let (_, manual) = db.health(id).await.expect("query").expect("stored");
+
+    // A restored schedule replaces only the retry date its step left. A newer write that
+    // moved the date (an eviction, a wake-up) or the request revision keeps its schedule.
+    for stale in [
+        HealthStatus {
+            next_check: Some(retry - 1),
+            ..manual
+        },
+        HealthStatus {
+            repair_request: manual.repair_request - 1,
+            ..manual
+        },
+        HealthStatus {
+            state: HealthState::Healthy,
+            ..manual
+        },
+    ] {
+        assert!(
+            !db.reschedule_health(id, &stale, Some(99), Recheck::None)
+                .await
+                .expect("reschedule stale step")
+        );
+        assert_eq!(
+            db.health(id).await.expect("query").expect("stored").1,
+            manual
+        );
+    }
+    // Simulate a wake at the exact retry timestamp, even if the scheduler's
+    // clock still reads an earlier time. The state and deadline stay identical.
+    db.wake_par2(job.nzb_blob, retry).await.expect("wake");
+    assert!(
+        !db.reschedule_health(id, &manual, Some(99), Recheck::None)
+            .await
+            .expect("restore after wake")
+    );
+    let (_, woken) = db.health(id).await.expect("query").expect("stored");
+    assert_eq!(
+        (woken.next_check, woken.recheck),
+        (Some(retry), Recheck::Deferred)
+    );
+    assert!(
+        db.reschedule_health(id, &woken, Some(99), Recheck::None)
+            .await
+            .expect("reschedule current step")
+    );
+    let (_, restored) = db.health(id).await.expect("query").expect("stored");
+    assert_eq!(
+        restored,
+        HealthStatus {
+            next_check: Some(99),
+            recheck: Recheck::None,
+            ..woken
+        }
+    );
+}
+
+/// A playback report on a file that takes none — repairing, hidden or ignored — or on an
+/// item that is gone matches no row, and must still count as handled: the caller reads
+/// `false` as "merge and report again", so a `false` here would retry against a file whose
+/// state and layout never change, forever. Only a stale observation is `false`.
+async fn playback_reports_leave_files_that_take_none_alone(db: &Db) {
+    let content = db
+        .item(ItemId::CONTENT)
+        .await
+        .expect("query")
+        .expect("seeded");
+    let dir = Item::child(&content, "reports", ItemKind::Directory).expect("valid");
+    let mut file = Item::child(&dir, "a.mkv", ItemKind::NzbFile).expect("valid");
+    let meta = BlobId::new();
+    file.meta_blob = Some(meta);
+    db.insert(&[dir, file.clone()], &[(meta, b"meta")])
+        .await
+        .expect("insert");
+    assert!(db.request_repair(file.id, 1).await.expect("request repair"));
+    let (_, repairing) = db.health(file.id).await.expect("query").expect("stored");
+    assert_eq!(repairing.state, HealthState::Repairing);
+    for state in [
+        HealthState::Repairing,
+        HealthState::Hidden,
+        HealthState::Ignored,
+    ] {
+        let status = HealthStatus { state, ..repairing };
+        if state != HealthState::Repairing {
+            assert!(
+                db.set_health(file.id, &status, Recheck::None)
+                    .await
+                    .expect("store state")
+            );
+        }
+        let (blob, generation) = db
+            .item_meta_generation(file.id)
+            .await
+            .expect("query")
+            .expect("stored");
+        let observed = HealthMetadata {
+            id: blob,
+            generation,
+            changed: Some(b"hole"),
+        };
+        assert!(
+            db.report_playback(file.id, Some(observed))
+                .await
+                .expect("report"),
+            "{state:?} takes no report and counts as handled"
+        );
+        assert!(
+            db.report_playback(file.id, None).await.expect("report"),
+            "{state:?} takes no report without holes either"
+        );
+        assert_eq!(
+            db.health(file.id).await.expect("query").expect("stored").1,
+            status,
+            "{state:?} keeps its state, its schedule and its request revision"
+        );
+        assert!(
+            !db.report_playback(file.id, Some(observed))
+                .await
+                .expect("report"),
+            "{state:?} reports a stale observation as false"
+        );
+    }
+    db.delete_item(file.id).await.expect("delete");
+    assert!(
+        db.report_playback(file.id, None).await.expect("report"),
+        "a vanished item takes no report and counts as handled"
     );
 }
 
@@ -3289,6 +3691,7 @@ fn unread_entry(id: JobId, dir: ItemId, status: JobStatus, created_at: i64) -> H
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     }
 }
 
@@ -3545,6 +3948,7 @@ async fn unlinked(db: &Db) {
         nzb_blob: Some(kept_nzb),
         storage: None,
         indexer_name: None,
+        external_id: None,
     }])
     .await
     .expect("history");
@@ -3680,6 +4084,35 @@ async fn unlinked(db: &Db) {
     assert_eq!(db.children(cat.id).await.expect("remaining").len(), 2);
     assert_eq!(db.delete_empty_dirs(before).await.expect("second batch"), 1);
     assert_eq!(db.delete_empty_dirs(before).await.expect("finished"), 0);
+}
+
+#[tokio::test]
+async fn every_account_role_round_trips_and_an_unknown_value_is_corrupt() {
+    use infinidysk_db::Role;
+    let path = temp_sqlite();
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect");
+    for (name, role, value) in [("reader", Role::ReadOnly, 1), ("family", Role::User, 2)] {
+        assert_eq!(role as i16, value);
+        assert!(db.create_user(name, "hash", role).await.expect("create"));
+    }
+    let roles: Vec<_> = db
+        .accounts()
+        .await
+        .expect("accounts")
+        .into_iter()
+        .map(|(name, _, role)| (name, role))
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            ("family".to_owned(), Role::User),
+            ("reader".to_owned(), Role::ReadOnly)
+        ]
+    );
+    assert!(matches!(Role::try_from(3), Err(Error::Corrupt(_))));
+    db.close().await;
 }
 
 #[tokio::test]
@@ -3866,6 +4299,7 @@ async fn unicode_names(db: &Db) -> UnicodeNames {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[],
         &[],
@@ -3943,11 +4377,16 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
     db.close().await;
     let pool = sqlx::SqlitePool::connect(&url).await.expect("open");
     sqlx::raw_sql(
-        "DROP TABLE legacy_job_ids; DROP TABLE legacy_paths; \
+        "ALTER TABLE accounts DROP COLUMN totp_secret; ALTER TABLE accounts DROP COLUMN totp_enabled; \
+         ALTER TABLE accounts DROP COLUMN totp_last_step; ALTER TABLE accounts DROP COLUMN totp_recovery; \
+         ALTER TABLE accounts DROP COLUMN totp_epoch; \
+         DROP TABLE repair_bucket_inventory; DROP TABLE repair_bucket_recovery; DROP TABLE repair_bucket_sets; DROP TABLE repair_patch_copies; DROP TABLE repair_bucket; DROP TABLE watchlist_items; DROP TABLE watchlist_sources; DROP TABLE passkeys; DROP TABLE login_devices; DROP TABLE ip_blocks; DROP TABLE addon_tokens; ALTER TABLE watchdog_entries DROP COLUMN client_label; DROP TABLE feed_items; DROP TABLE nntp_tokens; DROP TABLE sab_forward_deletes; DROP TABLE sab_forwards; \
+         ALTER TABLE history DROP COLUMN external_id; \
+         DROP TABLE legacy_job_ids; DROP TABLE legacy_paths; \
          DROP TABLE replacement_reports; DROP TABLE replacement_deleted; \
          DROP TABLE replacement_imports; \
          DROP TABLE replacement_results; DROP TABLE replacement_media; \
-         DROP TABLE replacement_attempts; DROP TABLE unlinked_files; \
+         DROP TABLE replacement_attempts; ALTER TABLE search_reservations DROP COLUMN reservation_id; DROP TABLE unlinked_files; \
          DROP INDEX items_parent_name_folded; DROP INDEX items_unfolded; \
          DROP INDEX history_unfolded; DROP INDEX health_checks_unfolded; \
          ALTER TABLE items DROP COLUMN name_folded; ALTER TABLE items DROP COLUMN path_folded; \
@@ -3957,6 +4396,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
          ALTER TABLE items DROP COLUMN blocklist_arr; \
          ALTER TABLE items DROP COLUMN blocklist_since; \
          ALTER TABLE items DROP COLUMN repair_request; \
+         ALTER TABLE items DROP COLUMN reset_repair_request; \
          DROP INDEX items_pinned; ALTER TABLE items DROP COLUMN pinned; \
          ALTER TABLE accounts DROP COLUMN role; \
          ALTER TABLE items DROP COLUMN last_read_at; \
@@ -3965,6 +4405,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
          ALTER TABLE items DROP COLUMN user_action_at; \
          ALTER TABLE items DROP COLUMN unread_consent; \
          ALTER TABLE queue DROP COLUMN unread_consent; \
+         ALTER TABLE queue DROP COLUMN waiting_par2_job; \
          ALTER TABLE library_files DROP COLUMN wrote_target; \
          DELETE FROM _sqlx_migrations WHERE version >= 23;",
     )
@@ -3984,6 +4425,7 @@ async fn sqlite_storage_round_trips() {
     let url = format!("sqlite:{}", path.display());
     let db = Db::connect(&url).await.expect("connect");
     exercise(&db).await;
+    sab_forwards(&db).await;
     adoption_during_cleanup_keeps_the_item(&db, &url).await;
     let names = unicode_names(&db).await;
     unicode_names_match(&db, &names).await;
@@ -4069,6 +4511,7 @@ async fn postgres_storage_round_trips() {
     let url = format!("{base}/{name}");
     let db = Db::connect(&url).await.expect("connect");
     exercise(&db).await;
+    sab_forwards(&db).await;
     adoption_during_cleanup_keeps_the_item(&db, &url).await;
     let names = unicode_names(&db).await;
     unicode_names_match(&db, &names).await;
@@ -4730,6 +5173,7 @@ async fn indexer_scores_aggregates_history_by_indexer_since_a_cutoff() {
                 nzb_blob: None,
                 storage: None,
                 indexer_name: indexer.map(str::to_owned),
+                external_id: None,
             }
         };
     db.add_history(
@@ -4854,6 +5298,7 @@ async fn queue_play_link_roundtrips_the_content_group_and_item_job() {
         nzb_blob: Some(job.nzb_blob),
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.finish_job(&history, &[dir, file.clone()], &[(meta, b"meta")], &[], &[])
         .await
@@ -4977,6 +5422,7 @@ async fn completed_history_and_the_in_flight_queue_match_a_content_group() {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[],
         &[],
@@ -5025,7 +5471,18 @@ async fn completed_history_and_the_in_flight_queue_match_a_content_group() {
         db.in_flight_queue(&["renamed.nzb".to_owned()], std::slice::from_ref(&key))
             .await
             .expect("in flight"),
-        Some(in_flight.id)
+        Some(infinidysk_db::play::InFlight {
+            id: in_flight.id,
+            same_release: false
+        })
+    );
+    // The same job asked for by its own file name is the same release.
+    assert_eq!(
+        db.in_flight_queue(&["other.nzb".to_owned()], &[])
+            .await
+            .expect("by name")
+            .map(|j| (j.id, j.same_release)),
+        Some((in_flight.id, true))
     );
     assert_eq!(
         db.in_flight_queue(&["renamed.nzb".to_owned()], &[])
@@ -5050,6 +5507,7 @@ async fn completed_history_and_the_in_flight_queue_match_a_content_group() {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     let stale = entry(31);
     let fresh = entry(29);
@@ -5084,4 +5542,551 @@ async fn completed_history_and_the_in_flight_queue_match_a_content_group() {
         db.history_entry(fresh.id).await.expect("query").is_none(),
         "a one-week window takes the 29-day entry too"
     );
+}
+
+fn forwardable(name: &str) -> QueueEntry {
+    QueueEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: format!("{name}.nzb"),
+        job_name: name.into(),
+        category: "tv".into(),
+        priority: 0,
+        post_processing: 3,
+        nzb_blob: BlobId::new(),
+        nzb_size: 3,
+        total_bytes: 100,
+        paused: false,
+        retry_at: None,
+        attempts: 0,
+        stuck_count: 0,
+        last_error: None,
+        content_hash: None,
+        indexer_name: None,
+        content_group_key: None,
+    }
+}
+
+/// Forwarded jobs (#571): the importer leaves them alone, deletes owe the external
+/// SABnzbd a delete in the same transaction, retention cleanup does not.
+async fn sab_forwards(db: &Db) {
+    use infinidysk_db::{DeleteTarget, ForwardState};
+
+    db.set_nzb_retention_days(0);
+    let job = forwardable("forwarded");
+    let plain = forwardable("plain");
+    db.enqueue(&job, b"nzb").await.expect("enqueue");
+    db.enqueue(&plain, b"nzb").await.expect("enqueue");
+    db.retry_job(job.id, 5, "needs a real downloader")
+        .await
+        .expect("retry");
+
+    assert!(
+        db.start_forward(job.id, "compressed", 7)
+            .await
+            .expect("start")
+    );
+    assert!(
+        !db.start_forward(job.id, "again", 8).await.expect("start"),
+        "one forward per job"
+    );
+    assert!(
+        !db.start_forward(JobId::new(), "gone", 8)
+            .await
+            .expect("start"),
+        "a job that is not queued is not forwarded"
+    );
+    let forward = db.forward(job.id).await.expect("forward").expect("row");
+    assert_eq!(
+        (forward.state, forward.reason.as_str(), forward.created_at),
+        (ForwardState::Sending, "compressed", 7)
+    );
+    assert_eq!(forward.external_id, None);
+    let queued = db.queue().await.expect("queue");
+    let entry = queued
+        .iter()
+        .find(|j| j.id == job.id)
+        .expect("still queued");
+    assert_eq!((entry.retry_at, entry.last_error.as_deref()), (None, None));
+    let next: Vec<_> = db
+        .next_jobs(i64::MAX, 10)
+        .await
+        .expect("next")
+        .into_iter()
+        .map(|j| j.id)
+        .collect();
+    assert_eq!(
+        next,
+        [plain.id],
+        "the importer never claims a forwarded job"
+    );
+
+    assert_eq!(db.due_forwards(0).await.expect("due").len(), 1);
+    db.forward_backoff(job.id, "SABnzbd is down", 100)
+        .await
+        .expect("backoff");
+    assert_eq!(db.due_forwards(99).await.expect("due"), []);
+    let held = db.forward(job.id).await.expect("forward").expect("row");
+    assert_eq!(
+        (
+            held.attempts,
+            held.next_attempt_at,
+            held.last_error.as_deref()
+        ),
+        (1, Some(100), Some("SABnzbd is down"))
+    );
+    assert_eq!(db.due_forwards(100).await.expect("due").len(), 1);
+
+    assert!(db.forward_sent(job.id, "nzo_1", 101).await.expect("sent"));
+    db.forward_progress(job.id, "Downloading", Some(250))
+        .await
+        .expect("progress");
+    let sent = db.forward(job.id).await.expect("forward").expect("row");
+    assert_eq!(
+        (
+            sent.state,
+            sent.external_id.as_deref(),
+            sent.external_status.as_deref(),
+            sent.progress_permille,
+            sent.attempts,
+            sent.last_error.as_deref(),
+        ),
+        (
+            ForwardState::Sent,
+            Some("nzo_1"),
+            Some("Downloading"),
+            Some(250),
+            0,
+            None
+        )
+    );
+
+    // Removing the queued job owes the external SABnzbd a delete, with files, in the
+    // same transaction.
+    assert!(db.remove_job(job.id).await.expect("remove"));
+    assert_eq!(db.forward(job.id).await.expect("forward"), None, "cascaded");
+    let owed = db.forward_deletes().await.expect("deletes");
+    assert_eq!(owed.len(), 1);
+    assert_eq!(
+        (
+            owed[0].external_id.as_str(),
+            owed[0].target,
+            owed[0].del_files
+        ),
+        ("nzo_1", DeleteTarget::Queue, true)
+    );
+    db.forward_delete_backoff("nzo_1", "SABnzbd is down", 50)
+        .await
+        .expect("backoff");
+    assert_eq!(db.due_forward_deletes(49).await.expect("due"), []);
+    assert_eq!(db.due_forward_deletes(50).await.expect("due").len(), 1);
+    db.forward_delete_done("nzo_1").await.expect("done");
+    assert_eq!(db.forward_deletes_pending().await.expect("count"), 0);
+
+    // Removing a job that has no nzo_id yet, or that was never forwarded, owes nothing.
+    let unsent = forwardable("unsent");
+    db.enqueue(&unsent, b"nzb").await.expect("enqueue");
+    assert!(
+        db.start_forward(unsent.id, "solid", 9)
+            .await
+            .expect("start")
+    );
+    assert!(db.remove_job(unsent.id).await.expect("remove"));
+    assert!(db.remove_job(plain.id).await.expect("remove"));
+    assert_eq!(db.forward_deletes().await.expect("deletes"), []);
+
+    // A send that finishes after its job was deleted queues the new id for deletion.
+    let late = forwardable("late");
+    db.enqueue(&late, b"nzb").await.expect("enqueue");
+    assert!(db.start_forward(late.id, "solid", 9).await.expect("start"));
+    assert!(db.remove_job(late.id).await.expect("remove"));
+    assert!(
+        !db.forward_sent(late.id, "nzo_late", 11)
+            .await
+            .expect("sent")
+    );
+    let owed = db.forward_deletes().await.expect("deletes");
+    assert_eq!(
+        (
+            owed[0].external_id.as_str(),
+            owed[0].target,
+            owed[0].del_files
+        ),
+        ("nzo_late", DeleteTarget::Queue, true)
+    );
+    db.forward_delete_done("nzo_late").await.expect("done");
+
+    // Finishing a forwarded job moves its nzo_id to history, where deleting the entry owes
+    // a delete with the caller's `del_files`; the retention cleanup owes none.
+    let mut history = Vec::new();
+    for (name, id) in [("kept", "nzo_a"), ("files", "nzo_b"), ("pruned", "nzo_c")] {
+        let job = forwardable(name);
+        db.enqueue(&job, b"nzb").await.expect("enqueue");
+        assert!(db.start_forward(job.id, "solid", 9).await.expect("start"));
+        assert!(db.forward_sent(job.id, id, 10).await.expect("sent"));
+        let entry = HistoryEntry {
+            id: job.id,
+            created_at: 3,
+            file_name: job.file_name.clone(),
+            job_name: job.job_name.clone(),
+            category: job.category.clone(),
+            status: JobStatus::Completed,
+            total_bytes: 100,
+            download_seconds: 0,
+            fail_message: None,
+            download_dir: None,
+            nzb_blob: Some(job.nzb_blob),
+            storage: Some(format!("/done/{name}")),
+            indexer_name: None,
+            external_id: Some(id.into()),
+        };
+        assert!(
+            db.finish_job(&entry, &[], &[], &[], &[])
+                .await
+                .expect("finish"),
+            "the job was queued"
+        );
+        history.push(entry);
+    }
+    assert_eq!(db.forward(history[0].id).await.expect("forward"), None);
+    let stored = db
+        .history_entry(history[0].id)
+        .await
+        .expect("entry")
+        .expect("row");
+    assert_eq!(stored.external_id.as_deref(), Some("nzo_a"));
+    assert_eq!(stored.storage.as_deref(), Some("/done/kept"));
+
+    assert_eq!(
+        db.delete_history(&[history[0].id]).await.expect("delete"),
+        1
+    );
+    assert_eq!(
+        db.delete_history_with(&[history[1].id], Some(true))
+            .await
+            .expect("delete"),
+        1
+    );
+    assert!(db.prune_history(i64::MAX).await.expect("prune") >= 1);
+    assert_eq!(db.history_entry(history[2].id).await.expect("entry"), None);
+    let owed: Vec<_> = db
+        .forward_deletes()
+        .await
+        .expect("deletes")
+        .into_iter()
+        .map(|d| (d.external_id, d.target, d.del_files))
+        .collect();
+    assert_eq!(
+        owed,
+        [
+            ("nzo_a".to_owned(), DeleteTarget::History, false),
+            ("nzo_b".to_owned(), DeleteTarget::History, true),
+        ],
+        "retention cleanup owes nothing"
+    );
+    // A second delete for the same id keeps the stronger `del_files`.
+    db.owe_forward_delete("nzo_a", DeleteTarget::History, true, 20)
+        .await
+        .expect("owe");
+    db.owe_forward_delete("nzo_a", DeleteTarget::History, false, 21)
+        .await
+        .expect("owe");
+    let again = db.forward_deletes().await.expect("deletes");
+    assert!(
+        again
+            .iter()
+            .find(|d| d.external_id == "nzo_a")
+            .expect("row")
+            .del_files
+    );
+    for d in again {
+        db.forward_delete_done(&d.external_id).await.expect("done");
+    }
+}
+
+/// Runs `operation` while another connection holds the SQLite write lock, releases the
+/// lock after half a second and returns the result. The operation has to wait for the lock:
+/// on the old code a transaction that reads first ends within milliseconds with
+/// "database is locked", which the poll catches; a slow runner only delays that.
+async fn while_another_writer_holds_the_lock<T: Send + 'static>(
+    url: &str,
+    operation: impl std::future::Future<Output = T> + Send + 'static,
+) -> T {
+    let raw = sqlx::SqlitePool::connect(url).await.expect("open");
+    let mut tx = raw.begin().await.expect("begin");
+    sqlx::query("INSERT INTO blobs (id, data) VALUES ($1, $2)")
+        .bind(uuid::Uuid::now_v7())
+        .bind(b"x".as_slice())
+        .execute(&mut *tx)
+        .await
+        .expect("write");
+    let running = tokio::spawn(operation);
+    for _ in 0..25 {
+        assert!(
+            !running.is_finished(),
+            "the operation must wait for the writer, not give up"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tx.commit().await.expect("commit");
+    raw.close().await;
+    running.await.expect("join")
+}
+
+/// A transaction that reads before it writes must wait for another writer instead of
+/// failing with `database is locked`: a deferred SQLite transaction cannot upgrade its
+/// read lock while another connection holds the write lock, and the busy timeout does not
+/// apply to that upgrade (#744).
+#[tokio::test]
+async fn a_read_then_write_transaction_waits_for_another_writer() {
+    let path = std::env::temp_dir().join(format!("infinidysk-db-{}.sqlite", ItemId::new()));
+    let url = format!("sqlite:{}", path.display());
+    let db = Db::connect(&url).await.expect("connect");
+    let job = QueueEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: "job.nzb".into(),
+        job_name: "job".into(),
+        category: "tv".into(),
+        priority: 0,
+        post_processing: 3,
+        nzb_blob: BlobId::new(),
+        nzb_size: 3,
+        total_bytes: 5 << 32,
+        paused: true,
+        retry_at: None,
+        attempts: 0,
+        stuck_count: 0,
+        last_error: None,
+        content_hash: None,
+        indexer_name: None,
+        content_group_key: None,
+    };
+    db.enqueue(&job, b"nzb").await.expect("enqueue");
+
+    // `remove_job` reads the forward of the job before it deletes.
+    let removed = while_another_writer_holds_the_lock(&url, {
+        let db = db.clone();
+        async move { db.remove_job(job.id).await }
+    })
+    .await
+    .expect("the removal waits for the writer");
+    assert!(removed, "the job was removed");
+
+    // Importing remote warden sources reads the known URLs before it inserts.
+    let specs = [(
+        "remote".to_owned(),
+        "Remote".to_owned(),
+        Some("https://example.invalid/list.json".to_owned()),
+        "full".to_owned(),
+        12,
+    )];
+    let imported = while_another_writer_holds_the_lock(&url, {
+        let db = db.clone();
+        async move { db.warden_import_remote_sources(&specs).await }
+    })
+    .await
+    .expect("the import waits for the writer");
+    assert_eq!(imported, (1, 0));
+
+    db.close().await;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
+/// A write transaction that finds nothing to change must give the SQLite write lock back
+/// before it returns. A dropped sqlx transaction rolls back only in the background, and
+/// `BEGIN IMMEDIATE` takes the lock at the start, so another writer would see
+/// `database is locked`. The second connection has no busy timeout, so a lock that is
+/// still held fails the test at once.
+#[tokio::test]
+async fn a_write_that_changes_nothing_releases_the_write_lock() {
+    let path = std::env::temp_dir().join(format!("infinidysk-db-{}.sqlite", ItemId::new()));
+    let url = format!("sqlite:{}", path.display());
+    let db = Db::connect(&url).await.expect("connect");
+    db.write_config(&[("present", "1")], &[])
+        .await
+        .expect("seed");
+    let other = sqlx::SqlitePool::connect(&url).await.expect("second pool");
+    let mut other = other.acquire().await.expect("second connection");
+    sqlx::query("PRAGMA busy_timeout = 0")
+        .execute(&mut *other)
+        .await
+        .expect("disable busy timeout");
+
+    for _ in 0..200 {
+        assert!(
+            !db.update_config_entry("missing", |_| Some("v".into()))
+                .await
+                .expect("missing entry")
+        );
+        sqlx::query("BEGIN IMMEDIATE; ROLLBACK;")
+            .execute(&mut *other)
+            .await
+            .expect("write after a missing entry");
+        assert!(
+            !db.update_config_entry("present", |_| None)
+                .await
+                .expect("declined update")
+        );
+        sqlx::query("BEGIN IMMEDIATE; ROLLBACK;")
+            .execute(&mut *other)
+            .await
+            .expect("write after a declined update");
+        assert_eq!(
+            db.delete_item_in_state(ItemId::new(), HealthState::Unchecked)
+                .await
+                .expect("unknown item"),
+            infinidysk_db::Guarded::NotFound
+        );
+        sqlx::query("BEGIN IMMEDIATE; ROLLBACK;")
+            .execute(&mut *other)
+            .await
+            .expect("write after an unknown item");
+    }
+    drop(other);
+    db.close().await;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
+#[tokio::test]
+async fn totp_enrollment_replay_and_recovery_codes_are_claimed_once() {
+    use infinidysk_db::Role;
+    let path = temp_sqlite();
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect");
+    assert!(
+        db.create_user("ann", "hash", Role::User)
+            .await
+            .expect("create")
+    );
+    // Enrollment is pending until confirmed, and a pending secret is not a second factor.
+    assert!(db.totp_start("ann", "SECRET").await.expect("start"));
+    assert_eq!(
+        db.totp_pending("ann").await.expect("pending").as_deref(),
+        Some("SECRET")
+    );
+    assert_eq!(db.totp_secrets().await.expect("secrets").len(), 0);
+    assert!(!db.totp_start("nobody", "X").await.expect("start"));
+    // A different secret cannot confirm.
+    let codes = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+    assert!(
+        !db.totp_enable("ann", "OTHER", &codes, 10)
+            .await
+            .expect("enable")
+    );
+    assert!(
+        db.totp_enable("ann", "SECRET", &codes, 10)
+            .await
+            .expect("enable")
+    );
+    assert_eq!(
+        db.totp_secrets().await.expect("secrets"),
+        [("ann".to_owned(), "SECRET".to_owned())]
+    );
+    assert!(
+        !db.totp_start("ann", "NEW").await.expect("start"),
+        "already on"
+    );
+    // A step is accepted once, and only forward.
+    assert!(!db.totp_use_step("ann", 10).await.expect("step"));
+    assert!(db.totp_use_step("ann", 11).await.expect("step"));
+    assert!(!db.totp_use_step("ann", 11).await.expect("replay"));
+    assert!(!db.totp_use_step("ann", 9).await.expect("older"));
+    assert_eq!(db.totp_last_step("ann").await.expect("last"), 11);
+    // A recovery code is spent by the first writer; the second sees the list changed.
+    let left = vec!["a".to_owned(), "c".to_owned()];
+    assert!(
+        db.totp_spend_recovery("ann", &codes, &left)
+            .await
+            .expect("spend")
+    );
+    assert!(
+        !db.totp_spend_recovery("ann", &codes, &left)
+            .await
+            .expect("race")
+    );
+    assert_eq!(db.totp_recovery("ann").await.expect("recovery"), left);
+    let epochs = |rows: Vec<(String, Option<String>, i64)>| {
+        rows.into_iter().map(|r| (r.1, r.2)).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        epochs(db.totp_accounts().await.expect("accounts")),
+        [(Some("SECRET".to_owned()), 1)]
+    );
+    // Clearing removes everything, so the next enrollment starts clean.
+    assert!(db.totp_clear("ann").await.expect("clear"));
+    assert!(!db.totp_clear("ann").await.expect("clear"));
+    assert_eq!(db.totp_secrets().await.expect("secrets").len(), 0);
+    assert_eq!(db.totp_recovery("ann").await.expect("recovery").len(), 0);
+    assert_eq!(db.totp_last_step("ann").await.expect("last"), 0);
+    // The epoch outlives the secret, so a session from before the enrollment stays dead.
+    assert_eq!(
+        epochs(db.totp_accounts().await.expect("accounts")),
+        [(None, 2)]
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn passkeys_are_stored_per_account_and_removing_one_ends_sessions() {
+    use infinidysk_db::{PasskeyRow, Role};
+    let path = temp_sqlite();
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect");
+    assert!(
+        db.create_user("ann", "hash", Role::User)
+            .await
+            .expect("create")
+    );
+    let row = |id: &str, user: &str, at: i64| PasskeyRow {
+        id: id.to_owned(),
+        username: user.to_owned(),
+        label: format!("key {id}"),
+        credential: "{}".to_owned(),
+        created_at: at,
+        last_used_at: None,
+    };
+    assert!(db.add_passkey(&row("a", "ann", 1)).await.expect("add"));
+    assert!(db.add_passkey(&row("b", "ann", 2)).await.expect("add"));
+    assert!(
+        !db.add_passkey(&row("a", "bob", 3)).await.expect("same id"),
+        "a credential id is unique"
+    );
+    db.passkey_used("a", "{\"counter\":5}", 99)
+        .await
+        .expect("used");
+    let mine = db.passkeys("ann").await.expect("list");
+    assert_eq!(
+        mine.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert_eq!(
+        (mine[0].credential.as_str(), mine[0].last_used_at),
+        ("{\"counter\":5}", Some(99))
+    );
+    // Removing bumps the epoch; a wrong owner removes nothing.
+    assert!(!db.remove_passkey("bob", "a").await.expect("other account"));
+    assert_eq!(db.totp_accounts().await.expect("accounts").len(), 0);
+    assert!(db.remove_passkey("ann", "a").await.expect("remove"));
+    assert_eq!(
+        db.totp_accounts().await.expect("accounts"),
+        [("ann".to_owned(), None, 1)]
+    );
+    assert_eq!(db.clear_passkeys("ann").await.expect("clear"), 1);
+    assert_eq!(
+        db.totp_accounts().await.expect("accounts"),
+        [("ann".to_owned(), None, 2)]
+    );
+    assert_eq!(db.clear_passkeys("ann").await.expect("clear"), 0);
+    // Deleting the account deletes its passkeys.
+    assert!(db.add_passkey(&row("c", "ann", 4)).await.expect("add"));
+    assert!(db.delete_user("ann").await.expect("delete"));
+    assert_eq!(db.passkeys("ann").await.expect("list").len(), 0);
+    db.close().await;
 }

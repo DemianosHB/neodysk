@@ -50,6 +50,18 @@ export function typedNumber(text: string): number {
   return Number.parseFloat(text.replace(decimal, "."));
 }
 
+export function typedBytes(text: string, digits: number): number | undefined {
+  const match = /^(\d*)(?:\.(\d*))?$/.exec(text.trim().replace(decimal, "."));
+  const whole = match?.[1] ?? "";
+  const part = match?.[2] ?? "";
+  if (!match || (whole === "" && part === "") || part.length > digits) return undefined;
+  const unit = 10 ** digits;
+  const units = Number(whole || "0");
+  if (units > Math.floor(Number.MAX_SAFE_INTEGER / unit)) return undefined;
+  const value = units * unit + Number(part.padEnd(digits, "0") || "0");
+  return value <= Number.MAX_SAFE_INTEGER ? value : undefined;
+}
+
 // The no-break spaces some locales group digits with (fr: U+202F, ru and sv: U+00A0); a keyboard types U+0020.
 const spaces = /[\u00a0\u202f]/g;
 
@@ -80,7 +92,11 @@ export function bytes(n: number, compact = false): string {
     n /= 1000;
     i++;
   }
-  return `${fixed(n, i === 0 || (compact && n >= 9.95) ? 0 : 1)} ${units[i]}`;
+  while (n >= 999.5 && i < units.length - 1) {
+    n /= 1000;
+    i++;
+  }
+  return `${fixed(n, i === 0 || n >= 99.95 || (compact && n >= 9.95) ? 0 : 1)} ${units[i]}`;
 }
 
 /** Decimal gigabytes, as providers sell quotas ("12.34 GB", "123.4 GB"). */

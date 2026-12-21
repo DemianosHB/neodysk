@@ -80,6 +80,13 @@ impl Profile {
         }
     }
 
+    /// Imports can be proved only by a library pointer. Neither history nor a
+    /// missing entry in this profile's inventory establishes ownership or removal.
+    #[must_use]
+    pub const fn link_only(self) -> bool {
+        matches!(self, Self::Sportarr)
+    }
+
     /// Health repair can ask it for a replacement.
     // ponytail: Sportarr has no repair; add a `repair::Shape` for it. (#93) Its
     // `/api/v3/history` is Sonarr-shaped but ignores a `downloadId` filter and its import
@@ -112,7 +119,7 @@ pub enum Error {
         expected: &'static str,
         found: String,
     },
-    #[error("its API {0} is newer than this version of infinidysk supports")]
+    #[error("its API {0} is newer than this version of neodysk supports")]
     Unsupported(String),
     /// Its search of the media still ran when repair stopped waiting.
     #[error("its own search for a replacement is still running")]
@@ -547,6 +554,7 @@ fn reason(body: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // Tests talk to loopback servers directly (#630).
 mod tests {
     use serde_json::json;
 

@@ -1,0 +1,42 @@
+---
+import Marketing from "../../layouts/Marketing.astro";
+---
+<Marketing
+  title="Comment fonctionne neodysk : streamer des fichiers Usenet sans téléchargement"
+  description="Comment neodysk transforme Usenet en dossier multimédia virtuel : les Arr demandent, neodysk publie, le serveur lit, ça streame à la lecture."
+  path="/fr/how-it-works/"
+>
+  <section>
+    <div class="wrap prose">
+      <h1>Comment fonctionne <span class="grad">neodysk</span></h1>
+      <p class="lead">Une demande, un dossier et un stream. Aucun fichier n'est jamais téléchargé sur votre disque d'abord.</p>
+
+      <h2 style="margin-top:2.5rem">Le chemin de lecture en quatre étapes</h2>
+      <ol class="steps">
+        <li><strong>Une application Arr demande quelque chose.</strong> Sonarr ou Radarr transmet la demande à neodysk, car neodysk répond à l'API SABnzbd sur le port 3000. Pour l'Arr, c'est un client de téléchargement ordinaire.</li>
+        <li><strong>neodysk publie le fichier.</strong> Il fait apparaître le fichier dans un dossier virtuel, comme un lien symbolique vers un montage ou comme un petit fichier STRM, et indique à l'Arr où le trouver. Seules de petites données de gestion sont stockées.</li>
+        <li><strong>Votre serveur multimédia lit le dossier.</strong> Plex, Jellyfin, Emby et Kodi le lisent comme n'importe quel autre dossier, via le montage FUSE ou WebDAV.</li>
+        <li><strong>Appuyer sur lecture récupère ce qu'il faut.</strong> neodysk ne tire de vos comptes de fournisseurs Usenet que les parties du fichier dont le lecteur a besoin maintenant, les décode et précharge en avance. La lecture démarre sans attendre un téléchargement complet.</li>
+      </ol>
+
+      <h2 style="margin-top:2.5rem">Ce qui le fait fonctionner</h2>
+      <p><strong>Plusieurs fournisseurs.</strong> Les fournisseurs sont essayés par niveaux de priorité. Le niveau suivant n'est essayé qu'après qu'un niveau a manqué un article.</p>
+      <p><strong>Réparation.</strong> Les contrôles d'intégrité trouvent les fichiers endommagés avec le temps, et la réparation PAR2 peut les réparer. La réparation en lecture anticipée fonctionne pendant qu'un fichier streame.</p>
+      <p><strong>Un conteneur.</strong> L'interface web, l'API du client de téléchargement, le montage et WebDAV vivent tous dans un seul binaire Rust.</p>
+
+      <figure class="shot">
+        <img src="/screenshots/settings-providers.png" alt="Paramètres, Fournisseurs : trois fournisseurs Usenet sur deux niveaux de priorité, tous connectés" width="1440" height="900" loading="lazy" />
+        <figcaption>Fournisseurs par niveaux de priorité, avec des serveurs fictifs.</figcaption>
+      </figure>
+
+      <h2 style="margin-top:2.5rem">Ce dont vous avez besoin</h2>
+      <p>neodysk est gratuit et sous licence MIT. Il fonctionne avec vos propres comptes payants : au moins un fournisseur Usenet, et éventuellement un indexeur pour la recherche intégrée. Matériel et coûts sont listés dans <a href="/fr/docs/prerequisites/">Prérequis</a> et <a href="/fr/docs/system-requirements/">Configuration requise</a>.</p>
+
+      <div class="actions">
+        <a class="btn primary" href="/fr/docs/quick-start/">Démarrage rapide</a>
+        <a class="btn" href="/fr/docs/architecture/">L'architecture en détail</a>
+        <a class="btn" href="/fr/compare/">Comparer avec d'autres configurations</a>
+      </div>
+    </div>
+  </section>
+</Marketing>

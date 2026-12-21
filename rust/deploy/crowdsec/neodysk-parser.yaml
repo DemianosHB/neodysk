@@ -1,0 +1,22 @@
+# CrowdSec parser for neodysk (#828). Install as
+# /etc/crowdsec/parsers/s01-parse/neodysk-logs.yaml. The scenario in `neodysk-bf.yaml` is
+# self-contained; no collection is needed.
+#
+# It reads the line neodysk writes for every failed sign-in:
+#   neodysk-auth-fail ip=203.0.113.9 user=ann route=web
+onsuccess: next_stage
+name: local/neodysk-logs
+description: "Parse neodysk failed sign-in lines"
+filter: "evt.Parsed.program == 'neodysk' || evt.Line.Labels.type == 'neodysk'"
+grok:
+  pattern: 'neodysk-auth-fail ip=%{NOTSPACE:source_ip} user=%{NOTSPACE:username} route=%{WORD:route}'
+  apply_on: message
+statics:
+  - meta: log_type
+    value: neodysk_failed_auth
+  - meta: service
+    value: neodysk
+  - meta: source_ip
+    expression: evt.Parsed.source_ip
+  - meta: target_user
+    expression: evt.Parsed.username

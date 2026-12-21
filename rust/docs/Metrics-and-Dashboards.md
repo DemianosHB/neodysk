@@ -9,6 +9,8 @@ authenticate with the admin API key as a bearer token:
 Authorization: Bearer <admin api key>
 ```
 
+For a small JSON status payload with a stable shape (Home Assistant sensors, uptime monitors), see [Monitoring API](Monitoring-API).
+
 The response is Prometheus text format (`text/plain; version=0.0.4`). All series are
 prefixed `infinidysk_`. Counters are since process start; gauges are current values.
 
@@ -75,6 +77,7 @@ substitution (`credentials: ${INFINIDYSK_ADMIN_KEY}`) or a secrets manager.
 | `infinidysk_provider_max_connections` | gauge | `provider` | Connection limit |
 | `infinidysk_provider_circuit_open` | gauge | `provider` | 1 while the circuit breaker is open |
 | `infinidysk_provider_circuit_trips_total` | counter | `provider` | Times the circuit breaker opened |
+| `infinidysk_provider_hedge_rescued_total` | counter | `provider` | Fetches that stalled on this provider and were answered first by a hedge on another one. A provider that keeps climbing here only keeps up because it is raced; five rescues within two minutes open its circuit breaker |
 | `infinidysk_provider_connect_failures_total` | counter | `provider` | Failed connection attempts |
 | `infinidysk_download_permits_free` | gauge | — | Global download permits not in use |
 
@@ -177,7 +180,48 @@ infinidysk_disk_cache_bytes{state="used"}
 infinidysk_disk_cache_bytes{state="pinned"}   # kept on disk via "keep on disk"
 ```
 
+## Recent reads and probes (Overview)
+
+The **Recent reads** table on the Overview page groups the reopens of one playback into one
+row: the same file, delivery and client, at most two minutes apart. Players reopen the file
+on every seek, so one film is not twenty rows.
+
+A **probe** is a short read: it served less than 10 MB, or less than 1 % of a file smaller
+than 1 GB. Players often fetch the container header or index with such a read, sometimes
+with another user agent or over another URL, before the playback starts. The decision is
+made by bytes, never by user agent, so a player that streams a whole file under any name is
+a playback. Remove unread downloads uses the same rule to ignore a read.
+
+A probe joins the playback of the same file that is nearest in time (within two minutes),
+whatever its delivery or client, and shows in the expanded rows with a **probe** label. It
+is not counted in "opens", but its bytes are in the row's **Read** total and its first byte
+counts in the first-byte median, because it is part of the start the player waited for. A
+probe with no playback nearby is its own dimmed row: a player that only probes and never
+plays is what a start problem looks like. The Stats page still counts probes as reads.
+
 ## Read sessions (System → Sessions)
+
+The panel lists the open reads plus the newest 100 finished reads of the last 24 hours.
+They are kept in memory only, so a restart empties the list. The remove-unread recorder
+reads finished reads from its own list, so the panel never competes with it. The direct-play
+summary on the Health page uses the same list.
+
+The list shows ten playbacks per page; use **Previous** and **Next** to move through the rest.
+A playback is the reads of one file by one program, plus the short reads that belong to it.
+The list refreshes every few seconds and stays on the page you are reading.
+
+A short read is shown under its playback with the same **probe** label, dimmed, and keeps
+its own details button. An open read is never a probe: every playback starts small.
+
+On a phone, and on any window narrower than 1280 px, each playback is a card: the file name
+(wrapping), the delivery, the client on one line, how many opens and probes it has, and
+whether a read is still open. Under it, every read and probe is a line with its time,
+bytes and stalls and its own **Details** button. **Details** shows the whole path, the whole
+client string (a long user agent wraps there), the exact time and the counters below.
+Wider windows show a table with a details row per session.
+
+`/system#sessions` opens System at this list and moves the keyboard focus to it. The
+**All sessions** link next to **Recent reads** on Overview goes there.
 
 The sessions panel shows counters of one read, next to a details row per session. They
 come from the read's own trace, not from `/metrics`, and cover that one read only:

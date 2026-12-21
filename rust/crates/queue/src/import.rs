@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures_util::{StreamExt as _, stream};
 use infinidysk_archive::crypt::{Derived, Encryption, Kdf};
-use infinidysk_archive::{Format, rar, sevenzip, zip};
+use infinidysk_archive::{Format, nesting, rar, sevenzip, zip};
 use infinidysk_core::crypt::{BLOCK, Cipher, Crypt};
 use infinidysk_core::trace::{self, Causes, Probe, Trace};
 use infinidysk_core::{
@@ -21,7 +21,7 @@ use infinidysk_core::{
     Segment, Segments, Slice, SlicedFile, media, name::fold, repair::Omitted,
 };
 use infinidysk_db::FirstCheck;
-use infinidysk_nntp::{ArticleFuture, Articles, Body, Client, Expect, Workload};
+use infinidysk_nntp::{ArticleFuture, Articles, Body, Client, Expect, ImportChecks, Workload};
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -36,10 +36,13 @@ pub use inspect::{
     Inspector, Level, Timings,
 };
 
-/// Requests in flight per import, across all its steps.
+/// Requests in flight per import for body reads and verification. Existence `STAT`s
+/// share the client's check window instead (#812).
 const CONCURRENCY: usize = 16;
 /// Futures one [`join_all`] runs at once: enough to keep every request slot busy.
 const WINDOW: usize = 4 * CONCURRENCY;
+/// The bytes PAR2 hashes to identify a file's start.
+const HEAD: usize = 16 << 10;
 const PAR2_MAGIC: &[u8] = b"PAR2\0PKT";
 const PAR2_MAX_BYTES: usize = 32_000_000;
 const PAR2_MAX_ARTICLES: usize = 64;
@@ -114,10 +117,44 @@ pub struct Progress {
     issued: AtomicU64,
     /// Global download slots this attempt's requests hold right now.
     held: Arc<AtomicUsize>,
+    /// Existence checks queued for a slot of the client's check window.
+    waiting: AtomicUsize,
     expected: AtomicU64,
     step: AtomicU8,
     /// Highest percent reported, so the shown value never goes back.
     shown: AtomicU8,
+    /// Article bodies received, and their decoded bytes.
+    bodies: AtomicU64,
+    body_bytes: AtomicU64,
+    /// Volumes whose sizes came from the first and the last article, and those read whole.
+    quick: AtomicU64,
+    measured: [AtomicU64; 3],
+}
+
+/// Why a volume was read whole instead of from its first and last article.
+#[derive(Debug, Clone, Copy)]
+enum Measured {
+    /// The NZB lists an article more than once.
+    Repeated,
+    /// The last article did not confirm the size the first one implies.
+    Tail,
+    /// No size to check the last article against: another offset than 0 or no known length.
+    Geometry,
+}
+
+/// What the planner read of the providers' articles; the summary of an inspection (#957).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reads {
+    /// Article bodies received, and their decoded bytes.
+    pub bodies: u64,
+    pub bytes: u64,
+    /// Volumes laid out from their first and last article.
+    pub quick_volumes: u64,
+    /// Volumes read whole, by why: a repeated article, a last article that did not fit,
+    /// a size that could not be checked.
+    pub measured_repeated: u64,
+    pub measured_tail: u64,
+    pub measured_geometry: u64,
 }
 
 impl Default for Progress {
@@ -127,9 +164,14 @@ impl Default for Progress {
             answered: AtomicU64::new(0),
             issued: AtomicU64::new(0),
             held: Arc::default(),
+            waiting: AtomicUsize::new(0),
             expected: AtomicU64::new(0),
             step: AtomicU8::new(Step::Starting as u8),
             shown: AtomicU8::new(0),
+            bodies: AtomicU64::new(0),
+            body_bytes: AtomicU64::new(0),
+            quick: AtomicU64::new(0),
+            measured: Default::default(),
         }
     }
 }
@@ -145,6 +187,19 @@ pub struct Snapshot {
 }
 
 impl Progress {
+    /// What the planner has read so far.
+    pub fn reads(&self) -> Reads {
+        let at = |i: usize| self.measured[i].load(Ordering::Relaxed);
+        Reads {
+            bodies: self.bodies.load(Ordering::Relaxed),
+            bytes: self.body_bytes.load(Ordering::Relaxed),
+            quick_volumes: self.quick.load(Ordering::Relaxed),
+            measured_repeated: at(Measured::Repeated as usize),
+            measured_tail: at(Measured::Tail as usize),
+            measured_geometry: at(Measured::Geometry as usize),
+        }
+    }
+
     /// Provider requests answered so far.
     pub fn answered(&self) -> u64 {
         self.answered.load(Ordering::Relaxed)
@@ -161,6 +216,18 @@ impl Progress {
     /// slot holds none.
     pub fn held(&self) -> usize {
         self.held.load(Ordering::Relaxed)
+    }
+
+    /// Whether the import only waits for its turn in the check window: some of its checks
+    /// are queued and none is out at a provider, so no answer is due and none is hung.
+    pub fn only_waiting_for_check(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed) > 0 && self.in_flight() == 0
+    }
+
+    /// Counts a body received from a provider.
+    fn count_body(&self, bytes: usize) {
+        self.bodies.fetch_add(1, Ordering::Relaxed);
+        self.body_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
     }
 
     fn request(&self) {
@@ -489,6 +556,7 @@ impl Articles for Job {
                         .provider_body_with(id, self.workload, Some(&probe), None, expect)
                         .await?
                 };
+                self.progress.count_body(body.data.len());
                 Ok(body.data)
             }
             .await;
@@ -583,20 +651,26 @@ async fn plan(
     let Par2Files {
         files: par2,
         limited: par2_limited,
+        parity,
+        split_hashes,
     } = read_par2(job, nzb, &firsts).await?;
     at.par2 = Some(started.elapsed());
     let inputs: Vec<Input> = nzb
         .files
         .iter()
         .zip(firsts)
-        .map(|(file, first)| {
-            let matched = first.as_ref().and_then(|b| {
-                let bytes = file.bytes();
-                let whole_16k = b.data.len() >= 16 << 10 || b.data.len() as u64 == b.file_size;
-                if b.offset != 0 || !whole_16k {
-                    return None;
+        .enumerate()
+        .map(|(i, (file, first))| {
+            let hash_16k = first.as_ref().and_then(|b| {
+                let whole_16k = b.data.len() >= HEAD || b.data.len() as u64 == b.file_size;
+                if b.offset == 0 && whole_16k {
+                    Some(infinidysk_par2::hash_16k(&b.data))
+                } else {
+                    split_hashes.get(&i).copied()
                 }
-                let hash = infinidysk_par2::hash_16k(&b.data);
+            });
+            let matched = first.as_ref().zip(hash_16k).and_then(|(_, hash)| {
+                let bytes = file.bytes();
                 let mut matches = par2.iter().filter(|(_, _, f)| {
                     f.hash_16k == hash && f.length <= bytes && f.length * 100 >= bytes * 95
                 });
@@ -627,6 +701,48 @@ async fn plan(
                 (kind, None) => (kind, None),
                 (kind, Some(b)) => {
                     let detected = infinidysk_archive::detect(&b.data);
+                    // A misnamed or obfuscated PAR2 posting stays out of the library, unless
+                    // a PAR2 index describes this very file (a protected source whose bytes
+                    // merely contain PAR2 packets).
+                    let protected = matched.is_some()
+                        || (parity[i]
+                            && hash_16k.is_some_and(|hash| {
+                                par2.iter().any(|(_, _, f)| {
+                                    f.hash_16k == hash
+                                        && names::classify(&f.name) != Kind::Par2
+                                        && (f.length == b.file_size
+                                            || (file.segments.len() == 1
+                                                && f.length == b.data.len() as u64))
+                                })
+                            }));
+                    let is_par2 = parity[i] && !protected;
+                    let signed_archive =
+                        matches!(detected, Some(Format::Rar4 | Format::Rar5 | Format::Zip));
+                    if is_par2
+                        && !(matches!(kind, Kind::Rar { .. } | Kind::Zip { .. }) && signed_archive)
+                        && matches!(
+                            kind,
+                            Kind::Rar { .. }
+                                | Kind::Zip { .. }
+                                | Kind::SevenZip { volume: 0, .. }
+                                | Kind::Plain
+                        )
+                    {
+                        return Input {
+                            name,
+                            source: if matched.is_some() {
+                                NameSource::Par2
+                            } else {
+                                NameSource::Subject
+                            },
+                            kind: Kind::Par2,
+                            format: None,
+                            ids: file.segments.iter().map(|s| s.id.clone()).collect(),
+                            first,
+                            proof: None,
+                            length_hint: None,
+                        };
+                    }
                     // A volume keeps its kind when its signature confirms it.
                     let keeps = |kind: &Kind, f: Option<Format>| {
                         matches!(
@@ -795,6 +911,9 @@ async fn plan(
             3 => ArchiveType::Zip,
             _ => ArchiveType::Split,
         };
+        let chain = nesting::Chain::default()
+            .enter(&set_path(kind, &[], &name))
+            .map_err(|e| failed(e.to_string()))?;
         let set = job.open_set(archive, 0, &[])?;
         let found = match kind {
             0 => rar_set(job, vols, set, !name.is_empty()).await?,
@@ -808,7 +927,7 @@ async fn plan(
                 split_set(vols, origin)
             }
         };
-        outputs.extend(expand(job, found, 1).await?);
+        outputs.extend(expand(job, found, 1, &chain).await?);
     }
     at.archives = Some(started.elapsed());
     if outputs.is_empty()
@@ -1022,6 +1141,7 @@ async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, 
     job.done(&probe);
     match body {
         Ok(body) => {
+            job.progress.count_body(body.data.len());
             job.received(id, body.data.len())?;
             Ok(Some(body))
         }
@@ -1041,8 +1161,12 @@ async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, 
 }
 
 /// Whether any provider has the article; inconclusive answers are retried.
-async fn stat(job: &Job, id: &str) -> Result<bool, Error> {
+async fn stat(job: &Job, checks: &ImportChecks<'_>, id: &str) -> Result<bool, Error> {
     use infinidysk_nntp::Error as E;
+    // Queued before the probe, so the wait is not a request nor a hung one.
+    let queued = Queued::new(&job.progress.waiting);
+    let turn = checks.acquire().await;
+    drop(queued);
     let probe = Job::slot(&job.progress);
     let mut attempt = 0;
     let found = loop {
@@ -1062,7 +1186,24 @@ async fn stat(job: &Job, id: &str) -> Result<bool, Error> {
         }
     };
     job.done(&probe);
+    drop(turn);
     found
+}
+
+/// A check queued for the window; it leaves the count when it is granted or dropped.
+struct Queued<'a>(&'a AtomicUsize);
+
+impl<'a> Queued<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// What [`read_par2`] found: each described file with its set and slice size, and whether
@@ -1070,6 +1211,11 @@ async fn stat(job: &Job, id: &str) -> Result<bool, Error> {
 struct Par2Files {
     files: Vec<(Option<infinidysk_par2::Id>, u64, infinidysk_par2::File)>,
     limited: bool,
+    /// Entries whose already-fetched first article proves a PAR2 posting, whatever the name.
+    parity: Vec<bool>,
+    /// Prefix hashes of entries whose first article is shorter than [`HEAD`]: the index
+    /// reader already fetched the contiguous bytes that complete the prefix.
+    split_hashes: HashMap<usize, infinidysk_par2::Id>,
 }
 
 /// Files described by every PAR2 index file of the release, with their set's slice size;
@@ -1079,7 +1225,7 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<Body>]) -> Result<Par2
         .filter(|&i| {
             firsts[i]
                 .as_ref()
-                .is_some_and(|b| b.data.starts_with(PAR2_MAGIC))
+                .is_some_and(|b| b.offset == 0 && b.data.starts_with(PAR2_MAGIC))
         })
         .collect();
     candidates.sort_by_key(|&i| {
@@ -1091,6 +1237,8 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<Body>]) -> Result<Par2
     });
     let mut files: Vec<(Option<infinidysk_par2::Id>, u64, infinidysk_par2::File)> = Vec::new();
     let mut limited = false;
+    let mut parity = vec![false; nzb.files.len()];
+    let mut split_hashes = HashMap::new();
     let mut seen: HashMap<_, usize> = HashMap::new();
     let (mut articles, mut bytes) = (0, 0);
     let mut skipped = Vec::new();
@@ -1105,8 +1253,22 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<Body>]) -> Result<Par2
         if let Some(b) = &firsts[i]
             && !reader.push_bounded(&b.data, limit)
         {
+            if names::classify(nzb.files[i].name()) != Kind::Par2 {
+                parity[i] = par2_prefix_set(
+                    &b.data,
+                    nzb.files[i].segments.len() > 1,
+                    b.file_size.max(nzb.files[i].bytes()),
+                )
+                .is_some();
+            }
             continue;
         }
+        let mut segments_read = 1usize;
+        // A source that merely contains PAR2 packets: complete its prefix only from
+        // contiguous bytes the index reader already needs.
+        let mut prefix = firsts[i]
+            .as_ref()
+            .map_or_else(Vec::new, |b| b.data.to_vec());
         for segment in nzb.files[i]
             .segments
             .iter()
@@ -1126,6 +1288,25 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<Body>]) -> Result<Par2
             if !reader.push_bounded(&body.data, limit) {
                 break;
             }
+            if prefix.len() < HEAD && body.offset == prefix.len() as u64 {
+                let take = body.data.len().min(HEAD - prefix.len());
+                prefix.extend_from_slice(&body.data[..take]);
+            }
+            segments_read += 1;
+        }
+        if let Some(b) = &firsts[i] {
+            if segments_read > 1 && (prefix.len() == HEAD || prefix.len() as u64 == b.file_size) {
+                split_hashes.insert(i, infinidysk_par2::hash_16k(&prefix));
+            }
+            let max_size = b.file_size.max(nzb.files[i].bytes());
+            parity[i] = reader.volume_set(0).is_some()
+                || truncated_header_set(
+                    &b.data,
+                    reader.buffered(),
+                    segments_read < nzb.files[i].segments.len(),
+                    max_size,
+                )
+                .is_some();
         }
         bytes += reader.buffered();
         let index = reader.index();
@@ -1161,18 +1342,87 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<Body>]) -> Result<Par2
     // A skipped recovery volume of a set no index described may describe a matching
     // file too; its already buffered header shows the set without a download.
     let known: Vec<_> = files.iter().filter_map(|f| f.0).collect();
-    let unread = skipped.iter().any(|&i| {
-        firsts[i]
-            .as_ref()
-            .and_then(|b| b.data.get(32..48))
-            .is_some_and(|set| !known.iter().any(|known| known[..] == *set))
-    });
+    let mut unread = false;
+    for i in skipped {
+        let Some(b) = firsts[i].as_ref() else {
+            continue;
+        };
+        let set = if names::classify(nzb.files[i].name()) == Kind::Par2 {
+            b.data
+                .get(32..48)
+                .and_then(|set| infinidysk_par2::Id::try_from(set).ok())
+        } else {
+            let set = par2_prefix_set(
+                &b.data,
+                nzb.files[i].segments.len() > 1,
+                b.file_size.max(nzb.files[i].bytes()),
+            );
+            parity[i] = set.is_some();
+            set
+        };
+        if set.is_some_and(|set| !known.contains(&set)) {
+            unread = true;
+        }
+    }
     if unread {
         for file in &mut files {
             file.0 = None;
         }
     }
-    Ok(Par2Files { files, limited })
+    Ok(Par2Files {
+        files,
+        limited,
+        parity,
+        split_hashes,
+    })
+}
+
+/// Recovery set ID proven from an already-fetched PAR2 prefix: a checksum-validated packet
+/// when one fits, or a strict 64-byte PAR2 packet header when unread segments remain.
+fn par2_prefix_set(data: &[u8], has_unread: bool, max_size: u64) -> Option<infinidysk_par2::Id> {
+    let mut probe = infinidysk_par2::Reader::with_recovery_limit(0);
+    probe.push(data);
+    probe
+        .volume_set(0)
+        .or_else(|| truncated_header_set(data, data.len(), has_unread, max_size))
+}
+
+/// Recovery set ID from a PAR2 2.0 packet header at byte 0 whose packet extends past the
+/// `buffered` bytes read so far, fits within `max_size`, and still has unread segments.
+fn truncated_header_set(
+    head: &[u8],
+    buffered: usize,
+    has_unread: bool,
+    max_size: u64,
+) -> Option<infinidysk_par2::Id> {
+    const HEADER: usize = 64;
+    const MAX_PACKET: u64 = 16 << 20;
+    const MAIN: &[u8; 16] = b"PAR 2.0\0Main\0\0\0\0";
+    const FILE_DESC: &[u8; 16] = b"PAR 2.0\0FileDesc";
+    const IFSC: &[u8; 16] = b"PAR 2.0\0IFSC\0\0\0\0";
+    const RECOVERY: &[u8; 16] = b"PAR 2.0\0RecvSlic";
+    const UNICODE_NAME: &[u8; 16] = b"PAR 2.0\0UniFileN";
+    const CREATOR: &[u8; 16] = b"PAR 2.0\0Creator\0";
+
+    if !has_unread || head.len() < HEADER || !head.starts_with(PAR2_MAGIC) {
+        return None;
+    }
+    let len = u64::from_le_bytes(head[8..16].try_into().ok()?);
+    let buffered = u64::try_from(buffered).ok()?;
+    if len < HEADER as u64 || !len.is_multiple_of(4) || len <= buffered || len > max_size {
+        return None;
+    }
+    let kind: &[u8; 16] = head[48..64].try_into().ok()?;
+    let valid_len = match kind {
+        RECOVERY => len >= 72,
+        MAIN => len >= 76 && (len - 76).is_multiple_of(16) && len <= MAX_PACKET,
+        FILE_DESC => (120..=MAX_PACKET).contains(&len),
+        IFSC => len >= 80 && (len - 80).is_multiple_of(20) && len <= MAX_PACKET,
+        UNICODE_NAME => (80..=MAX_PACKET).contains(&len),
+        CREATOR => len <= MAX_PACKET,
+        _ => false,
+    };
+    valid_len.then(|| head[32..48].try_into().ok()).flatten()
 }
 
 fn proof(
@@ -1284,12 +1534,27 @@ async fn layout(
                     {
                         short = gap;
                     }
-                    measure(job, &name, &ids, complete, short).await?
+                    let why = if repeated {
+                        Measured::Repeated
+                    } else {
+                        Measured::Tail
+                    };
+                    measure(job, &name, &ids, complete, short, why).await?
                 }
             }
         }
-        _ => measure(job, &name, &ids, complete, short).await?,
+        _ => {
+            let why = if repeated {
+                Measured::Repeated
+            } else {
+                Measured::Geometry
+            };
+            measure(job, &name, &ids, complete, short, why).await?
+        }
     };
+    if trusted {
+        job.progress.quick.fetch_add(1, Ordering::Relaxed);
+    }
     cached.push((head, first.offset, first.data));
     job.bodies().extend(
         cached
@@ -1339,10 +1604,12 @@ async fn measure(
     ids: &[String],
     complete: impl Fn(u64) -> bool,
     short: bool,
+    why: Measured,
 ) -> Result<Vec<(String, u64)>, Error> {
     if short {
         return Err(lacks(name));
     }
+    job.progress.measured[why as usize].fetch_add(1, Ordering::Relaxed);
     // Where each entry's article decodes to; `None` when no provider has a usable one.
     let bodies = join_all(ids.iter().map(|id| {
         let (job, id) = (Arc::clone(job), id.clone());
@@ -2353,7 +2620,9 @@ async fn sevenzip_set(
                 sevenzip::Method::Lzma(props) if job.stream_compressed => {
                     Some(Codec::Lzma(props.clone()))
                 }
-                sevenzip::Method::Lzma2 if job.stream_compressed => Some(Codec::Lzma2),
+                sevenzip::Method::Lzma2(dict) if job.stream_compressed => {
+                    Some(Codec::Lzma2Dict(*dict))
+                }
                 _ => None,
             },
             _ => None,
@@ -2624,20 +2893,28 @@ fn split_set(vols: Vec<Volume>, origin: Origin) -> Vec<Output> {
     }]
 }
 
-/// Archive levels inside the posted archives that are opened; deeper ones stay files.
-const NESTED_DEPTH: usize = 3;
-
 type Outputs<'a> = Pin<Box<dyn Future<Output = Result<Vec<Output>, Error>> + Send + 'a>>;
 
 /// Archive sets keyed by kind, directory and set name, with numbered volumes and the
 /// format `detect` found in each RAR volume's first bytes.
 type Sets = BTreeMap<(u8, Vec<String>, String), Vec<(u32, Volume, Option<Format>)>>;
 
-/// Replaces stored RAR and 7z archives among `outputs`, found at nesting `level`, with
-/// their members, down to [`NESTED_DEPTH`].
-fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
+/// The chain entry of the archive set `name` in `dir`, of kind `kind`.
+fn set_path(kind: u8, dir: &[String], name: &str) -> String {
+    format!("{kind}:{}/{name}", dir.join("/"))
+}
+
+/// Replaces stored RAR and 7z archives among `outputs`, found at nesting `level` below
+/// the sets in `chain`, with their members, down to [`nesting::MAX_DEPTH`]. A set whose
+/// path is open in `chain` already is a cycle and fails the import.
+fn expand<'a>(
+    job: &'a Arc<Job>,
+    outputs: Vec<Output>,
+    level: usize,
+    chain: &'a nesting::Chain,
+) -> Outputs<'a> {
     Box::pin(async move {
-        if level > NESTED_DEPTH {
+        if chain.depth() >= nesting::MAX_DEPTH {
             job.opaque(&outputs);
             return Ok(outputs);
         }
@@ -2692,6 +2969,9 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
                 (0, _) => ArchiveType::Rar5,
                 _ => ArchiveType::SevenZip,
             };
+            let inner = chain
+                .enter(&set_path(kind, &dir, &name))
+                .map_err(|e| failed(e.to_string()))?;
             let set = job.open_set(archive, level, &dir)?;
             let mut found = match kind {
                 0 => rar_set(job, vols, set, !name.is_empty()).await?,
@@ -2700,7 +2980,7 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
             for o in &mut found {
                 o.path.splice(0..0, dir.iter().cloned());
             }
-            out.extend(expand(job, found, level + 1).await?);
+            out.extend(expand(job, found, level + 1, &inner).await?);
         }
         Ok(out)
     })
@@ -2845,21 +3125,29 @@ async fn stat_all(
     probes: &[usize],
     fatal: &[bool],
 ) -> Result<HashSet<usize>, Error> {
+    // The window, not this import, bounds the `STAT`s; the bodies an omitted key reads
+    // keep the job limit.
+    let checks = job.client.begin_import_checks();
+    let reads = tokio::sync::Semaphore::new(CONCURRENCY);
+    let (checks, reads) = (&checks, &reads);
     // Owned indices: a closure over `&usize` makes the spawned import future fail `Send`.
     let mut pending = stream::iter(probes.iter().copied().enumerate().map(
         |(position, index)| async move {
             let found = match &ids[index] {
-                Checked::Named(id) => stat(job, id).await,
-                Checked::Omitted(key) => match job.omitted(key).await {
-                    Ok(_) => Ok(true),
-                    Err(infinidysk_nntp::Error::NotFound) => Ok(false),
-                    Err(error) => Err(Error::Retry(error)),
-                },
+                Checked::Named(id) => stat(job, checks, id).await,
+                Checked::Omitted(key) => {
+                    let _read = reads.acquire().await;
+                    match job.omitted(key).await {
+                        Ok(_) => Ok(true),
+                        Err(infinidysk_nntp::Error::NotFound) => Ok(false),
+                        Err(error) => Err(Error::Retry(error)),
+                    }
+                }
             };
             (position, index, found)
         },
     ))
-    .buffer_unordered(CONCURRENCY);
+    .buffer_unordered(ImportChecks::MAX);
     let mut missed = HashSet::new();
     let mut inconclusive: Option<(usize, Error)> = None;
     while let Some((position, index, found)) = pending.next().await {
@@ -2929,42 +3217,36 @@ async fn ready(job: &Arc<Job>, outputs: &[Output]) -> Result<(), Error> {
     checks.into_iter().collect()
 }
 
-/// Length of the complete LZMA2 chunks at the front of `buf` (status 0 ends the stream,
-/// 1/2 are uncompressed chunks with a u16 BE size, >= 0x80 are LZMA chunks with an
-/// optional props byte and two u16 BE sizes, packed last).
-fn lzma2_chunks_prefix(buf: &[u8]) -> usize {
-    let mut at = 0;
-    while at < buf.len() {
-        let status = buf[at];
-        if status == 0 {
-            return at + 1;
-        }
-        let (head, data) = if status == 1 || status == 2 {
-            if at + 3 > buf.len() {
-                break;
-            }
-            (
-                3,
-                usize::from(u16::from_be_bytes([buf[at + 1], buf[at + 2]])) + 1,
-            )
-        } else if status >= 0x80 {
-            let props = usize::from((status >> 5) & 0x3 >= 2);
-            let head = 5 + props;
-            if at + head > buf.len() {
-                break;
-            }
-            let packed =
-                usize::from(u16::from_be_bytes([buf[at + head - 2], buf[at + head - 1]])) + 1;
-            (head, packed)
-        } else {
-            break; // invalid status; the decoder reports it
+/// Runs `compressed` through an LZMA decoder into `out` until `out` is full, the stream ends
+/// or the decoder can do no more (a truncated tail, or an error: the head is only a
+/// signature check, so what was decoded is all that counts). Returns the bytes decoded.
+fn lzma_head(
+    compressed: &[u8],
+    out: &mut [u8],
+    mut process: impl FnMut(
+        &[u8],
+        &mut [u8],
+        lzma_rust2::Action,
+    ) -> lzma_rust2::Result<lzma_rust2::StreamResult>,
+) -> usize {
+    let (mut read, mut written) = (0, 0);
+    while written < out.len() {
+        let Ok(step) = process(
+            &compressed[read..],
+            &mut out[written..],
+            lzma_rust2::Action::Run,
+        ) else {
+            break;
         };
-        if at + head + data > buf.len() {
+        read += step.bytes_consumed;
+        written += step.bytes_produced;
+        if (step.bytes_consumed == 0 && step.bytes_produced == 0)
+            || step.status == lzma_rust2::Status::StreamEnd
+        {
             break;
         }
-        at += head + data;
     }
-    at
+    written
 }
 
 /// The first `need` plaintext bytes of a compressed member, for the signature check.
@@ -2977,45 +3259,37 @@ fn decode_head(codec: &Codec, compressed: &[u8], need: usize) -> Result<Vec<u8>,
                 .decompress(compressed, &mut out, flate2::FlushDecompress::None)
                 .map_err(|e| e.to_string())?;
         }
-        Codec::Lzma2 => {
-            use lzma_rs::decompress::raw::Lzma2Decoder;
-            // Feed only whole chunks and terminate them with a synthetic end marker:
-            // the decoder buffers its output and only flushes when the end marker is
-            // reached, so a truncated tail would silently drop the decoded head.
-            let prefix = lzma2_chunks_prefix(compressed);
-            let mut fed = compressed[..prefix].to_vec();
-            fed.push(0);
-            let mut decoder = Lzma2Decoder::new();
-            let mut cursor = std::io::Cursor::new(&fed);
-            // Decode into a fresh sink: a Vec writer appends, it would not fill `out`.
-            let mut decoded = Vec::new();
-            let _ = decoder.decompress(&mut cursor, &mut decoded);
-            let n = need.min(decoded.len());
-            out[..n].copy_from_slice(&decoded[..n]);
+        Codec::Lzma2 | Codec::Lzma2Dict(_) => {
+            // A window of the head's own size is enough: nothing in the first `need` bytes
+            // reaches back further. A truncated tail just ends the head early.
+            let dictionary = match codec {
+                Codec::Lzma2Dict(prop) => infinidysk_core::lzma2_dictionary(*prop),
+                _ => u64::MAX,
+            };
+            let window = u32::try_from(dictionary.min(need as u64)).unwrap_or(u32::MAX);
+            let mut stream = lzma_rust2::Lzma2Stream::new(window);
+            lzma_head(compressed, &mut out, |input, buf, action| {
+                stream.process(input, buf, action)
+            });
         }
         Codec::Lzma(props) => {
-            use lzma_rs::decompress::raw::{LzmaDecoder, LzmaParams, LzmaProperties};
-            let params = props.first().and_then(|&p| {
-                let lc = u32::from(p % 9);
-                let lp = u32::from((p / 9) % 5);
-                let pb = u32::from(p / 45);
-                let dict_size =
-                    u32::from_le_bytes(props.get(1..5).and_then(|b| <[u8; 4]>::try_from(b).ok())?);
-                Some(LzmaParams::new(
-                    LzmaProperties { lc, lp, pb },
-                    dict_size,
-                    Some(u64::try_from(need).unwrap_or(u64::MAX)),
-                ))
-            });
-            let Some(params) = params else {
+            let Some((&lclppb, rest)) = props.split_first() else {
                 return Err("LZMA properties are not 5 bytes".to_owned());
             };
-            let mut decoder = LzmaDecoder::new(params, None).map_err(|e| e.to_string())?;
-            let mut cursor = std::io::Cursor::new(compressed);
-            let mut decoded = Vec::new();
-            let _ = decoder.decompress(&mut cursor, &mut decoded);
-            let n = need.min(decoded.len());
-            out[..n].copy_from_slice(&decoded[..n]);
+            let dict = <[u8; 4]>::try_from(rest)
+                .map(u32::from_le_bytes)
+                .map_err(|_| "LZMA properties are not 5 bytes".to_owned())?;
+            let window = u32::try_from(u64::from(dict).min(need as u64)).unwrap_or(u32::MAX);
+            let mut stream = lzma_rust2::LzmaStream::new_with_props(
+                u64::try_from(need).unwrap_or(u64::MAX),
+                lclppb,
+                window,
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+            lzma_head(compressed, &mut out, |input, buf, action| {
+                stream.process(input, buf, action)
+            });
         }
         // RAR members are checked through the volume reader in `check_ready`.
         Codec::Rar { .. } => return Err("RAR members decode over the whole volume set".to_owned()),
@@ -3141,13 +3415,13 @@ fn require(outputs: &[Output], kinds: &[media::Kind], dropped: Option<Error>) ->
         })
     };
     if kinds.contains(&media::Kind::Video) && outputs.iter().any(disc) {
-        return Err(Error::Unrepairable(
+        return Err(Error::Unsupported(
             "Full disc releases are not supported.".to_owned(),
         ));
     }
     if outputs.is_empty() {
         return Err(
-            dropped.unwrap_or_else(|| Error::Unrepairable("No importable files found.".to_owned()))
+            dropped.unwrap_or_else(|| Error::Unsupported("No importable files found.".to_owned()))
         );
     }
     if kinds.is_empty()
@@ -3569,6 +3843,22 @@ mod tests {
     }
 
     #[test]
+    fn an_import_queued_for_a_check_slot_with_nothing_out_is_only_waiting() {
+        let progress = Progress::default();
+        assert!(!progress.only_waiting_for_check());
+        let queued = Queued::new(&progress.waiting);
+        assert!(progress.only_waiting_for_check());
+        // A request at a provider is due an answer, so the stall watch applies again.
+        progress.request();
+        assert!(!progress.only_waiting_for_check());
+        progress.answer();
+        assert!(progress.only_waiting_for_check());
+        // A check that left the queue, granted or dropped, no longer counts.
+        drop(queued);
+        assert!(!progress.only_waiting_for_check());
+    }
+
+    #[test]
     fn progress_never_goes_back_and_stops_short_of_done() {
         let p = Progress::default();
         p.plan(Step::Headers, 10);
@@ -3663,7 +3953,7 @@ mod tests {
         }];
         assert!(matches!(
             require(&disc, &[media::Kind::Video], dropped()),
-            Err(Error::Unrepairable(_))
+            Err(Error::Unsupported(_))
         ));
         let sidecar = [Output {
             path: ["Release", "Release.srt"].map(str::to_owned).to_vec(),

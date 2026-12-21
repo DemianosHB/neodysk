@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { appOrigin, withBase } from "../base";
 import { Check, Copy, Loader2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -37,13 +38,13 @@ export function AddonConfigure() {
     },
     onError: (error) => toast.error((error as Error).message),
   });
-  const manifest = location.origin + "/adapters/addon/" + token + "/manifest.json";
+  const manifest = appOrigin() + "/adapters/addon/" + token + "/manifest.json";
 
   return (
     <main className="grid min-h-screen place-items-center p-4">
       <div className="w-full max-w-sm space-y-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <img src="/mark.svg" alt="" className="size-12" />
+          <img src={withBase("/mark.svg")} alt="" className="size-12" />
           <div>
             <h1 className="text-xl font-medium tracking-tight">{t("addon_configure.title")}</h1>
             <p className="text-muted-foreground mt-1">{t("addon_configure.description")}</p>

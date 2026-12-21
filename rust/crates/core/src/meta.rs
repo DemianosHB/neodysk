@@ -170,6 +170,15 @@ pub struct ArchiveFile {
     pub plain: u64,
 }
 
+/// The dictionary size in bytes an LZMA2 coder's property byte (0 to 40) declares.
+#[must_use]
+pub fn lzma2_dictionary(prop: u8) -> u64 {
+    if prop >= 40 {
+        return u64::from(u32::MAX);
+    }
+    (2 | u64::from(prop & 1)) << (prop / 2 + 11)
+}
+
 /// How a [`FileMeta::Archive`] member's bytes are compressed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Codec {
@@ -186,6 +195,10 @@ pub enum Codec {
         name: String,
         password: Option<String>,
     },
+    /// 7z LZMA2 with the dictionary-size property byte of its coder (0 to 40), so the
+    /// decoder's window is the archive's, not a guess. Blob version 8 only; members stored
+    /// before it are [`Codec::Lzma2`].
+    Lzma2Dict(u8),
 }
 
 /// A file joined from plaintext slices of separately encrypted members, such as stored

@@ -170,6 +170,163 @@ async fn the_sabnzbd_url_base_answers_like_the_root() {
     assert!(body["queue"].is_object());
 }
 
+/// A queued job the importer gave up on, forwarded to an external SABnzbd.
+async fn forwarded_job(db: &Db, name: &str) -> infinidysk_db::QueueEntry {
+    let job = infinidysk_db::QueueEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: format!("{name}.nzb"),
+        job_name: name.into(),
+        category: "tv".into(),
+        priority: 0,
+        post_processing: 3,
+        nzb_blob: infinidysk_core::BlobId::new(),
+        nzb_size: 3,
+        total_bytes: 1_000_000,
+        paused: false,
+        retry_at: None,
+        attempts: 0,
+        stuck_count: 0,
+        last_error: None,
+        content_hash: None,
+        indexer_name: None,
+        content_group_key: None,
+    };
+    db.enqueue(&job, b"nzb").await.unwrap();
+    assert!(db.start_forward(job.id, "solid archive", 7).await.unwrap());
+    job
+}
+
+#[tokio::test]
+async fn forwarded_jobs_look_like_active_downloads_and_completed_ones_keep_their_storage() {
+    let (app, db) = setup().await;
+    let job = forwarded_job(&db, "forwarded").await;
+
+    // Not at the external SABnzbd yet: queued, never failed.
+    let (_, body) = send(&app, get("mode=queue&apikey=key")).await;
+    let slot = &body["queue"]["slots"][0];
+    assert_eq!(
+        (slot["status"].as_str(), slot["percentage"].as_str()),
+        (Some("Queued"), Some("0"))
+    );
+
+    // Downloading there: 25 %.
+    assert!(db.forward_sent(job.id, "nzo_ext", 8).await.unwrap());
+    db.forward_progress(job.id, "Downloading", Some(250))
+        .await
+        .unwrap();
+    let (_, body) = send(&app, get("mode=queue&apikey=key")).await;
+    let slot = &body["queue"]["slots"][0];
+    assert_eq!(
+        (
+            slot["status"].as_str(),
+            slot["percentage"].as_str(),
+            slot["mb"].as_str(),
+            slot["mbleft"].as_str(),
+        ),
+        (Some("Downloading"), Some("25"), Some("0.95"), Some("0.72"))
+    );
+    let (_, body) = send(&app, get("mode=queue&status=downloading&apikey=key")).await;
+    assert_eq!(body["queue"]["noofslots"], 1);
+
+    // Finished: Completed with the external folder, though no download folder exists.
+    let entry = HistoryEntry {
+        id: job.id,
+        created_at: 9_000,
+        file_name: job.file_name.clone(),
+        job_name: job.job_name.clone(),
+        category: job.category.clone(),
+        status: JobStatus::Completed,
+        total_bytes: job.total_bytes,
+        download_seconds: 3,
+        fail_message: None,
+        download_dir: None,
+        nzb_blob: Some(job.nzb_blob),
+        storage: Some("/mnt/sab/forwarded".into()),
+        indexer_name: None,
+        external_id: Some("nzo_ext".into()),
+    };
+    assert!(db.finish_job(&entry, &[], &[], &[], &[]).await.unwrap());
+    let (_, body) = send(&app, get("mode=history&apikey=key")).await;
+    let slot = &body["history"]["slots"][0];
+    assert_eq!(
+        (
+            slot["status"].as_str(),
+            slot["storage"].as_str(),
+            slot["fail_message"].as_str(),
+        ),
+        (Some("Completed"), Some("/mnt/sab/forwarded"), Some(""))
+    );
+
+    // An Arr that removes the download with its files asks the external SABnzbd to do so.
+    let (code, _) = send(
+        &app,
+        get(&format!(
+            "mode=history&name=delete&value={}&del_files=1&apikey=key",
+            job.id
+        )),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let owed = db.forward_deletes().await.unwrap();
+    assert_eq!(
+        (owed[0].external_id.as_str(), owed[0].del_files),
+        ("nzo_ext", true)
+    );
+    // Without the flag the files stay.
+    db.forward_delete_done("nzo_ext").await.unwrap();
+    let again = forwarded_job(&db, "second").await;
+    assert!(db.forward_sent(again.id, "nzo_two", 8).await.unwrap());
+    let entry = HistoryEntry {
+        id: again.id,
+        external_id: Some("nzo_two".into()),
+        file_name: again.file_name.clone(),
+        job_name: again.job_name.clone(),
+        nzb_blob: Some(again.nzb_blob),
+        ..entry
+    };
+    assert!(db.finish_job(&entry, &[], &[], &[], &[]).await.unwrap());
+    send(
+        &app,
+        get(&format!(
+            "mode=history&name=delete&value={}&apikey=key",
+            again.id
+        )),
+    )
+    .await;
+    let owed = db.forward_deletes().await.unwrap();
+    assert_eq!(
+        (owed[0].external_id.as_str(), owed[0].del_files),
+        ("nzo_two", false)
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_forwarded_queue_job_through_the_api_owes_the_external_delete() {
+    let (app, db) = setup().await;
+    let job = forwarded_job(&db, "forwarded").await;
+    assert!(db.forward_sent(job.id, "nzo_ext", 8).await.unwrap());
+    let (code, _) = send(
+        &app,
+        get(&format!(
+            "mode=queue&name=delete&value={}&apikey=key",
+            job.id
+        )),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(db.queue().await.unwrap().len(), 0);
+    let owed = db.forward_deletes().await.unwrap();
+    assert_eq!(
+        (
+            owed[0].external_id.as_str(),
+            owed[0].target,
+            owed[0].del_files
+        ),
+        ("nzo_ext", infinidysk_db::DeleteTarget::Queue, true)
+    );
+}
+
 #[tokio::test]
 async fn add_list_report_storage_and_delete() {
     let (app, db) = setup().await;
@@ -234,6 +391,7 @@ async fn add_list_report_storage_and_delete() {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     let gone = HistoryEntry {
         id: JobId::new(),
@@ -807,6 +965,7 @@ async fn shared_category_consent_follows_all_submitters_after_history_pruning() 
             nzb_blob: Some(job.nzb_blob),
             storage: None,
             indexer_name: None,
+            external_id: None,
         };
         assert!(
             db.finish_job(&history, &[category, dir], &[], &[], &[])
@@ -870,6 +1029,7 @@ async fn legacy_external_nzo_id_works_for_queue_and_history_lookup_and_responses
         nzb_blob: Some(job.nzb_blob),
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     assert!(
         db.finish_job(&history, &[category, dir], &[], &[], &[])

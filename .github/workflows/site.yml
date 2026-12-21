@@ -1,0 +1,83 @@
+name: Site
+
+# Builds the neodysk.stream website (site/, Astro + Starlight; the docs section is
+# generated from rust/docs) and deploys it to GitHub Pages on merges to `rust`.
+# Pull requests only build and check the site: unit tests for the sync script, the
+# build, then scripts/check-dist.mjs (titles, descriptions, canonicals, internal
+# links and anchors). Requires Settings -> Pages -> Source: "GitHub Actions" and the
+# custom domain (site/public/CNAME).
+# All actions are pinned to commit SHAs, checkouts do not persist credentials (see #98).
+
+on:
+  push:
+    branches: [rust]
+    paths:
+      - "site/**"
+      - "rust/docs/**"
+      - ".github/workflows/site.yml"
+  pull_request:
+    branches: [rust]
+    paths:
+      - "site/**"
+      - "rust/docs/**"
+      - ".github/workflows/site.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test the wiki sync and the checker
+        run: npm test
+
+      - name: Build the site
+        run: npm run build
+
+      - name: Check the built site
+        run: npm run check
+
+      - name: Upload the Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

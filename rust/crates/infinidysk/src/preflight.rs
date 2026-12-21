@@ -5,24 +5,26 @@
 //! so the play path can skip dead releases. Warden fingerprints feed in via `Warden`.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use infinidysk_core::redact;
-use infinidysk_nntp::{Client, Error as NntpError, Expect, Workload};
+use infinidysk_nntp::{Client, Demand, Error as NntpError, Expect, Progress, Workload};
 use infinidysk_profiles::cache::Candidate;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred;
 use infinidysk_queue::nzb;
-use infinidysk_stream::HealedGeometry;
+use infinidysk_stream::{Cache, HealedGeometry};
 
 use crate::config::ConfigStore;
 use crate::nzb_fetch::{FetchError, FetchKey, NzbFetchCoalescer};
+use infinidysk_forkapi::NzbMiss;
 use infinidysk_forkapi::warden::Warden;
 
 /// v1 `PlaybackFastVerifier.Verdict`.
@@ -44,12 +46,25 @@ pub struct VerifyOutcome {
 /// v1 `PlaybackFastVerifier`: probes sample segments of the largest non-PAR2 file.
 pub struct FastVerifier {
     client: Arc<Client>,
+    /// Where the first segment a geometry measurement fetched goes, so the stream that
+    /// follows reads it from memory instead of fetching it again (#663).
+    cache: Option<Arc<Cache>>,
 }
 
 impl FastVerifier {
     #[must_use]
     pub fn new(client: Arc<Client>) -> Self {
-        Self { client }
+        Self {
+            client,
+            cache: None,
+        }
+    }
+
+    /// Keeps the segment a geometry measurement fetched in `cache`.
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<Cache>) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     /// v1 `VerifyAsync`. `mode`: "stat" (STAT, fall back to BODY on indefinite-missing),
@@ -95,10 +110,15 @@ impl FastVerifier {
                 responder_host: None,
             };
         }
-        let mut results = Vec::with_capacity(samples.len());
-        for id in &samples {
-            results.push(self.check_segment(id, mode, segment_timeout, ct).await);
-        }
+        // The samples are checked side by side: one slow or missing article no longer
+        // delays the others, and a verification takes about one probe instead of one per
+        // sample. The count is at most `play.verify-sample-count`, which is clamped to 10.
+        let results = futures_util::future::join_all(
+            samples
+                .iter()
+                .map(|id| self.check_segment(id, mode, segment_timeout, ct)),
+        )
+        .await;
         if ct.is_cancelled() {
             return VerifyOutcome {
                 verdict: Verdict::Timeout,
@@ -188,12 +208,37 @@ impl FastVerifier {
             link.cancelled().await;
             watcher.cancel();
         });
+        // The play request waits on this fetch before its first byte, so it runs as stream
+        // work with a blocked reader: ahead of other streams' read-ahead and of background
+        // work in the download queue (#386, #487). Nothing reads the progress channel; the
+        // body is not wanted early.
+        let (tx, _unread) = tokio::sync::mpsc::unbounded_channel();
+        let progress = Progress {
+            tx,
+            wanted: Arc::new(AtomicBool::new(false)),
+            demand: Demand::blocking(),
+            watch: None,
+        };
         let work = async {
             match self
                 .client
-                .body_with(&first.id, Workload::Health, None, None, Some(expect))
+                .body_with(
+                    &first.id,
+                    Workload::Stream,
+                    None,
+                    Some(&progress),
+                    Some(expect),
+                )
                 .await
             {
+                // The copy sits where the NZB claims: it is the stream's first segment,
+                // checked against that layout, so the reader need not fetch it again.
+                Ok(body) => {
+                    if let Some(cache) = &self.cache {
+                        cache.insert(&first.id, &body);
+                    }
+                    None
+                }
                 // A quorum posted the copy elsewhere: the walk measured the geometry.
                 Err(NntpError::Placement(placement)) => {
                     HealedGeometry::from_placement(&placement, file.segments.len())
@@ -392,10 +437,28 @@ impl PreflightCache {
 }
 
 /// v1 `PreflightSessionRegistry`: one live session per (token, type, id); a new session
-/// cancels the previous one.
+/// cancels the previous one. Each session also carries a `done` signal, so a stream list
+/// can wait for the verification it started before it answers.
 #[derive(Default)]
 pub struct SessionRegistry {
-    sessions: Mutex<HashMap<String, CancellationToken>>,
+    sessions: Mutex<HashMap<String, Session>>,
+}
+
+struct Session {
+    cancel: CancellationToken,
+    /// Fired when the session ends: completed, cancelled or replaced by a newer one.
+    done: CancellationToken,
+}
+
+impl Session {
+    fn end(&self) {
+        self.cancel.cancel();
+        self.done.cancel();
+    }
+}
+
+fn session_key(profile_token: &str, r#type: &str, id: &str) -> String {
+    format!("{profile_token}\x1f{type}\x1f{id}")
 }
 
 impl SessionRegistry {
@@ -410,26 +473,56 @@ impl SessionRegistry {
         reason = "the guard is used by insert at the end"
     )]
     pub fn begin(&self, profile_token: &str, r#type: &str, id: &str) -> CancellationToken {
-        let key = format!("{profile_token}\x1f{type}\x1f{id}");
+        let key = session_key(profile_token, r#type, id);
         let ct = CancellationToken::new();
         let mut sessions = self.sessions.lock().expect("lock");
-        if let Some(prior) = sessions.insert(key, ct.clone()) {
-            prior.cancel();
+        let session = Session {
+            cancel: ct.clone(),
+            done: CancellationToken::new(),
+        };
+        if let Some(prior) = sessions.insert(key, session) {
+            prior.end();
         }
         ct
     }
 
     pub fn cancel(&self, profile_token: &str, r#type: &str, id: &str) {
-        let key = format!("{profile_token}\x1f{type}\x1f{id}");
-        if let Some(ct) = self.sessions.lock().expect("lock").remove(&key) {
-            ct.cancel();
+        let key = session_key(profile_token, r#type, id);
+        if let Some(session) = self.sessions.lock().expect("lock").remove(&key) {
+            session.end();
+        }
+    }
+
+    /// Waits at most `timeout` for the running session of this key to end. `true` when no
+    /// session runs or it ended in time; `false` when the wait ran out first. The session
+    /// itself keeps running either way.
+    pub async fn wait(
+        &self,
+        profile_token: &str,
+        r#type: &str,
+        id: &str,
+        timeout: Duration,
+    ) -> bool {
+        let done = {
+            let key = session_key(profile_token, r#type, id);
+            let sessions = self.sessions.lock().expect("lock");
+            match sessions.get(&key) {
+                Some(session) => session.done.clone(),
+                None => return true,
+            }
+        };
+        tokio::select! {
+            () = done.cancelled() => true,
+            () = tokio::time::sleep(timeout) => false,
         }
     }
 
     fn complete_if_owned(&self, key: &str, owned: &CancellationToken) {
         let mut sessions = self.sessions.lock().expect("lock");
-        if sessions.get(key) == Some(owned) {
-            sessions.remove(key);
+        if sessions.get(key).is_some_and(|s| s.cancel == *owned)
+            && let Some(session) = sessions.remove(key)
+        {
+            session.done.cancel();
         }
     }
 }
@@ -666,6 +759,7 @@ impl Orchestrator {
             snapshot: std::sync::RwLock::new(Snapshot {
                 mode: "off".to_owned(),
                 max_attempts: 20,
+                parallel: 3,
                 ttl: Duration::from_secs(120),
                 max_wait: Duration::from_secs(5),
             }),
@@ -680,8 +774,9 @@ impl Orchestrator {
     }
 }
 
-/// v1 `FetchTimeout` for the preflight NZB fetch (8 s).
-const PREFLIGHT_FETCH_TIMEOUT: Duration = Duration::from_secs(8);
+/// Budget for the preflight NZB fetch. v1 used 8 s, which a large NZB from a public indexer
+/// exceeds (#693); preflight runs in the background, so it matches the server NZB route.
+const PREFLIGHT_FETCH_TIMEOUT: Duration = Duration::from_mins(1);
 /// v1 `DefaultSegmentTimeout`.
 const DEFAULT_SEGMENT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -698,6 +793,7 @@ impl Orchestrator {
         let Snapshot {
             mode,
             max_attempts,
+            parallel,
             ttl,
             max_wait,
         } = snap;
@@ -706,13 +802,23 @@ impl Orchestrator {
         }
         let this = Arc::clone(self);
         let token = self.sessions.begin(profile_token, r#type, id);
-        let key = format!("{profile_token}\x1f{type}\x1f{id}");
+        let key = session_key(profile_token, r#type, id);
         let ty = r#type.to_owned();
         let idd = id.to_owned();
         let candidates = candidates.to_vec();
         tokio::spawn(async move {
             let prepared = this
-                .preflight(&mode, &candidates, max_attempts, ttl, max_wait, &token)
+                .preflight(
+                    &mode,
+                    &candidates,
+                    Rounds {
+                        max_attempts,
+                        parallel,
+                    },
+                    ttl,
+                    max_wait,
+                    &token,
+                )
                 .await;
             if prepared > 0 {
                 debug!(
@@ -727,16 +833,19 @@ impl Orchestrator {
         });
     }
 
+    /// Verifies the top candidates in rounds of `rounds.parallel`, side by side. The first
+    /// round with an available candidate ends the session; dead ones of every finished
+    /// round are already marked by then. Returns how many candidates the last round readied.
     async fn preflight(
         &self,
         mode: &str,
         candidates: &[Candidate],
-        max_attempts: u32,
+        rounds: Rounds,
         ttl: Duration,
         max_wait: Duration,
         ct: &CancellationToken,
     ) -> usize {
-        let max_attempts = (max_attempts as usize).min(candidates.len());
+        let max_attempts = (rounds.max_attempts as usize).min(candidates.len());
         let indexers: HashMap<String, infinidysk_indexer::models::ConnectionDetails> = {
             let store = self.config.read().await;
             store
@@ -751,15 +860,19 @@ impl Orchestrator {
             let store = self.config.read().await;
             store.settings().play.verify_sample_count()
         };
-        for (i, c) in candidates.iter().take(max_attempts).enumerate() {
+        for round in candidates[..max_attempts].chunks(rounds.parallel.max(1) as usize) {
             if ct.is_cancelled() {
                 return 0;
             }
-            let ok = self
-                .preflight_candidate(mode, c, &indexers, max_wait, sample_count, ttl, ct)
-                .await;
-            if ok {
-                return i + 1;
+            let readied = futures_util::future::join_all(round.iter().map(|c| {
+                self.preflight_candidate(mode, c, &indexers, max_wait, sample_count, ttl, ct)
+            }))
+            .await
+            .into_iter()
+            .filter(|ok| *ok)
+            .count();
+            if readied > 0 {
+                return readied;
             }
         }
         0
@@ -885,6 +998,7 @@ impl Orchestrator {
         let ua = c.indexer_user_agent.clone();
         let url = c.nzb_url.clone();
         let proxy = c.proxy_url.clone();
+        let started = Instant::now();
         let result = self
             .coalescer
             .get_or_fetch(key, ct, move |hard| async move {
@@ -906,13 +1020,24 @@ impl Orchestrator {
             .await;
         match result {
             Ok(Some(bytes)) => Some(bytes),
-            Ok(None) | Err(FetchError::Cancelled) => None,
-            Err(FetchError::Failed) => {
-                debug!(url = %redact::credentials(&c.nzb_url), "preflight NZB fetch failed");
+            Err(FetchError::Cancelled) => None,
+            Ok(None) => {
+                warn_nzb_fetch_failed(&c.indexer_name, &c.nzb_url, started, NzbMiss::NoNzb);
+                None
+            }
+            Err(FetchError::Failed(miss)) => {
+                warn_nzb_fetch_failed(&c.indexer_name, &c.nzb_url, started, miss);
                 None
             }
         }
     }
+}
+
+/// How many candidates one preflight session verifies, and how many side by side.
+#[derive(Clone, Copy)]
+struct Rounds {
+    max_attempts: u32,
+    parallel: u32,
 }
 
 /// Owned Phase-3 preflight knobs (v1 getters with their clamps).
@@ -920,6 +1045,8 @@ impl Orchestrator {
 pub struct Snapshot {
     pub mode: String,
     pub max_attempts: u32,
+    /// Candidates verified side by side per round (`preflight.parallel_checks`).
+    pub parallel: u32,
     pub ttl: Duration,
     pub max_wait: Duration,
 }
@@ -935,12 +1062,27 @@ impl Orchestrator {
             Snapshot {
                 mode: p.mode().to_owned(),
                 max_attempts: p.max_attempts(),
+                parallel: p.parallel_checks(),
                 ttl: Duration::from_secs(u64::from(p.ttl_seconds())),
                 max_wait: Duration::from_secs(u64::from(p.indexer_max_wait_seconds())),
             }
         };
         *self.snapshot.write().expect("lock") = snap;
     }
+}
+
+/// One warning for a preflight NZB fetch that ended without an NZB (#693): `elapsed_ms`
+/// next to `budget_seconds` shows whether the indexer was slow or refused.
+fn warn_nzb_fetch_failed(indexer: &str, nzb_url: &str, started: Instant, miss: NzbMiss) {
+    warn!(
+        indexer,
+        url = %redact::credentials(nzb_url),
+        reason = miss.reason(),
+        elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        budget_seconds = PREFLIGHT_FETCH_TIMEOUT.as_secs(),
+        cause = miss.hint(),
+        "preflight: the NZB could not be fetched from the indexer"
+    );
 }
 
 #[cfg(test)]
@@ -1207,5 +1349,89 @@ mod tests {
             Some(doc.files[0].content_hash().as_str())
         );
         assert_eq!(geometry_key(b"not an nzb"), None);
+    }
+
+    #[test]
+    fn a_failed_nzb_fetch_warns_once_and_the_budget_outlasts_a_slow_indexer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tracing_subscriber::layer::SubscriberExt;
+
+        #[derive(Clone, Default)]
+        struct Warnings(Arc<AtomicUsize>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if *event.metadata().level() == tracing::Level::WARN {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        // #693: a large NZB from a public indexer took 15.5 s, more than v1's 8 s.
+        assert!(PREFLIGHT_FETCH_TIMEOUT >= Duration::from_secs(30));
+        let warnings = Warnings::default();
+        let subscriber = tracing_subscriber::registry().with(warnings.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            warn_nzb_fetch_failed(
+                "idx",
+                "https://indexer.invalid/get?apikey=k",
+                Instant::now(),
+                NzbMiss::NoNzb,
+            );
+        });
+        assert_eq!(warnings.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn session_wait_returns_at_once_without_a_session() {
+        let reg = SessionRegistry::new();
+        assert!(
+            reg.wait("tok", "movie", "tt1", Duration::from_secs(5))
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn session_wait_ends_when_the_session_completes() {
+        let reg = Arc::new(SessionRegistry::new());
+        let ct = reg.begin("tok", "movie", "tt1");
+        let done = Arc::clone(&reg);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            done.complete_if_owned(&session_key("tok", "movie", "tt1"), &ct);
+        });
+        assert!(
+            reg.wait("tok", "movie", "tt1", Duration::from_secs(5))
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn session_wait_gives_up_at_the_timeout_and_the_session_keeps_running() {
+        let reg = SessionRegistry::new();
+        let ct = reg.begin("tok", "movie", "tt1");
+        assert!(
+            !reg.wait("tok", "movie", "tt1", Duration::from_millis(20))
+                .await
+        );
+        assert!(!ct.is_cancelled(), "the wait must not cancel the preflight");
+    }
+
+    #[tokio::test]
+    async fn session_wait_ends_when_a_newer_session_replaces_it() {
+        let reg = Arc::new(SessionRegistry::new());
+        reg.begin("tok", "movie", "tt1");
+        let waiter = Arc::clone(&reg);
+        let wait = tokio::spawn(async move {
+            waiter
+                .wait("tok", "movie", "tt1", Duration::from_secs(5))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        reg.begin("tok", "movie", "tt1");
+        assert!(wait.await.expect("join"));
     }
 }

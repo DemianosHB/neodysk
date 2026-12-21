@@ -242,19 +242,53 @@ fn restart(admin: &Admin) {
     admin.cancel.cancel();
 }
 
+/// What a restore may carry: the passphrase of an encrypted backup.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreRequest {
+    /// Opens an encrypted backup. Empty or absent uses the saved backup passphrase.
+    #[serde(default)]
+    pub passphrase: Option<String>,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct RestoreQuery {
+    /// Restore repair files beyond the normal repair storage size
+    /// (`repair_quota_bytes`). Without it such a restore fails with 409.
+    #[serde(default)]
+    expand_repairs: bool,
+}
+
 /// Copies and checks a backup, then restarts into it.
 #[utoipa::path(post, path = "/api/v1/backups/{name}/restore", tag = "backups",
-    params(("name" = String, Path)),
+    params(("name" = String, Path), RestoreQuery),
+    request_body = inline(RestoreRequest),
     responses((status = 202, body = AttemptId), (status = 404, body = ApiError),
-        (status = 409, body = ApiError)))]
+        (status = 409, body = ApiError,
+            description = "not enough space, more repairs than the normal storage without `expand_repairs`, or other backup work")))]
 pub async fn post_restore(
     State(admin): State<Arc<Admin>>,
     UrlPath(name): UrlPath<String>,
+    Query(query): Query<RestoreQuery>,
+    body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<AttemptId>), Fail> {
     check_name(&name)?;
+    // The body is optional: an empty one (as older clients send) means "no passphrase".
+    let passphrase = if body.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        // codeql[rs/unsafe-deserialization] — the route keeps axum's DefaultBodyLimit
+        // (2 MB), serde_json caps recursion, and RestoreRequest is a flat struct with a
+        // single Option<String> plus deny_unknown_fields: nothing panics or allocates
+        // unbounded.
+        serde_json::from_slice::<RestoreRequest>(&body)
+            .map_err(|e| Fail::Bad(format!("The restore request is not valid JSON: {e}")))?
+            .passphrase
+    };
     let backups = &admin.backups;
     if backups.parts.live.is_none() {
-        return post_restore_pg(admin, name).await;
+        return post_restore_pg(admin, name, passphrase).await;
     }
     let paths = backups
         .paths()
@@ -277,20 +311,26 @@ pub async fn post_restore(
             "This backup was made by a newer infinidysk; update infinidysk first.".to_owned(),
         ));
     }
-    files::room(
-        infinidysk_stream::free_space(paths.dir()),
-        entry.size_bytes,
-        "The database folder",
-        "Delete the undo copy or free some space.",
-    )
-    .map_err(Fail::Conflict)?;
+    // An early answer from the manifest; staging measures the checked copy again.
+    let saved = entry.manifest.as_ref();
+    let need = files::RestoreNeed {
+        staged: entry.size_bytes,
+        repair_files: saved.and_then(|m| m.repair_files).unwrap_or(0),
+        repair_bytes: saved.and_then(|m| m.repair_bytes).unwrap_or(0),
+    };
+    let expand = query.expand_repairs;
+    backups
+        .restore_room(&paths, need, expand)
+        .map_err(Fail::Conflict)?;
     let (slot, cancel) = admin.maintenance.claim("Restoring: copying the backup")?;
     let id = Uuid::new_v4();
     backups.set_attempt(id, AttemptAction::Restore, AttemptState::Staging, None);
     let admin = Arc::clone(&admin);
     tokio::spawn(async move {
         let backups = &admin.backups;
-        let staged = backups.stage_restore(&dir, entry, id, &cancel).await;
+        let staged = backups
+            .stage_restore(&dir, entry, id, expand, passphrase.as_deref(), &cancel)
+            .await;
         drop(slot);
         match staged {
             Ok(()) => {
@@ -316,6 +356,7 @@ pub async fn post_restore(
 async fn post_restore_pg(
     admin: Arc<Admin>,
     name: String,
+    passphrase: Option<String>,
 ) -> Result<(StatusCode, Json<AttemptId>), Fail> {
     let backups = &admin.backups;
     if let Some(reason) = backups.unavailable().await {
@@ -337,10 +378,19 @@ async fn post_restore_pg(
     if pg::intent_pending(&backups.parts.config_dir) {
         return Err(Fail::Conflict(UNFINISHED.to_owned()));
     }
-    let (slot, _cancel) = admin.maintenance.claim("Restoring: checking the backup")?;
+    let (slot, cancel) = admin.maintenance.claim("Restoring: checking the backup")?;
     let id = Uuid::new_v4();
     backups.set_attempt(id, AttemptAction::Restore, AttemptState::Staging, None);
-    let staged = pg::stage(backups, &dir, Some(entry), boot::Action::Restore, id).await;
+    let staged = pg::stage(
+        backups,
+        &dir,
+        Some(entry),
+        boot::Action::Restore,
+        id,
+        passphrase.as_deref(),
+        &cancel,
+    )
+    .await;
     drop(slot);
     match staged {
         Ok(()) => {
@@ -380,10 +430,10 @@ pub async fn post_undo(
         if pg::undo_size(&backups.parts.config_dir).is_none() {
             return Err(Fail::Conflict("There is no undo copy.".to_owned()));
         }
-        let (slot, _cancel) = admin.maintenance.claim("Undoing the restore")?;
+        let (slot, cancel) = admin.maintenance.claim("Undoing the restore")?;
         let dir = backups.resolve_dir().await.unwrap_or_default();
         let id = Uuid::new_v4();
-        let staged = pg::stage(backups, &dir, None, boot::Action::Undo, id).await;
+        let staged = pg::stage(backups, &dir, None, boot::Action::Undo, id, None, &cancel).await;
         drop(slot);
         return match staged {
             Ok(()) => {
@@ -477,6 +527,7 @@ pub async fn delete_undo(State(admin): State<Arc<Admin>>) -> Result<StatusCode, 
     .await
     .map_err(|e| io_fail(&e))?;
     drop(slot);
+    admin.repairs.wake_cleanup();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -608,4 +659,23 @@ pub async fn put_upload(
         .await
         .map_err(|e| io_fail(&e))?;
     Ok((StatusCode::CREATED, Json(BackupView::of(&entry))))
+}
+
+/// How a remote test went.
+#[derive(Serialize, ToSchema)]
+pub struct RemoteTest {
+    ok: bool,
+    /// Why the test failed; names no address or credential.
+    error: Option<String>,
+}
+
+/// Uploads and removes a small probe file with the saved off-site settings.
+#[utoipa::path(post, path = "/api/v1/backups/remote/test", tag = "backups",
+    responses((status = 200, body = RemoteTest)))]
+pub async fn post_remote_test(State(admin): State<Arc<Admin>>) -> Json<RemoteTest> {
+    let result = admin.backups.test_remote().await;
+    Json(RemoteTest {
+        ok: result.is_ok(),
+        error: result.err(),
+    })
 }

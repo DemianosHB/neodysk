@@ -53,7 +53,7 @@ impl Config {
         Self {
             strategy: s.imports.strategy,
             strm_dir: s.imports.strm_dir.trim_end_matches('/').to_owned(),
-            public_url: s.network.public_url.clone(),
+            public_url: s.network.public_address(),
             strm_key: s.imports.strm_key.0.clone(),
             strm_probe: s.imports.strm_probe,
             season_pack_split: s.imports.season_pack_split,
@@ -130,6 +130,15 @@ impl Writer {
         .await
     }
 
+    /// The public URL the settings hold now.
+    pub fn public_url(&self) -> String {
+        self.config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .public_url
+            .clone()
+    }
+
     fn config(&self) -> Config {
         self.config
             .read()
@@ -143,15 +152,39 @@ impl Writer {
             .kinds
             .iter()
             .any(|k| matches!(k, media::Kind::Audio | media::Kind::Book));
+        let linked = format!(
+            "{}/completed-symlinks/{}/{}",
+            c.mount_dir, job.category, job.folder
+        );
         if c.strategy == ImportStrategy::Symlinks || needs_mount {
             return Ok(Written {
-                storage: format!(
-                    "{}/completed-symlinks/{}/{}",
-                    c.mount_dir, job.category, job.folder
-                ),
+                storage: linked,
                 ..Written::default()
             });
         }
+        if c.strategy == ImportStrategy::Both {
+            // The symlink half is the mount's `/completed-symlinks` folder, which needs no
+            // writing and is what the Arr is handed. The STRM half is best effort: one
+            // that fails leaves the job completed with the symlinks and names itself.
+            return Ok(match self.write_strm(c, &job).await {
+                Ok(written) => Written {
+                    storage: linked,
+                    ..written
+                },
+                Err(reason) => {
+                    warn!(job = %job.job, %reason, "STRM files left out of the handoff; the symlink folder is still handed off");
+                    Written {
+                        storage: linked,
+                        ..Written::default()
+                    }
+                }
+            });
+        }
+        self.write_strm(c, &job).await
+    }
+
+    /// Writes the STRM files and subtitles of `job` below the STRM directory.
+    async fn write_strm(&self, c: Config, job: &HandoffJob<'_>) -> Result<Written, String> {
         let storage = format!("{}/{}/{}", c.strm_dir, job.category, job.folder);
         let paths: Vec<&[String]> = job.files.iter().map(|f| f.path).collect();
         let layout = if c.season_pack_split {
@@ -257,7 +290,7 @@ impl Writer {
     /// what it plays, and records it so [`Self::sweep`] removes it with the STRM.
     pub async fn write_info(&self, db: &Db, item: &Item, info: &MediaInfo) {
         let c = self.config();
-        if c.strategy != ImportStrategy::Strm || !c.strm_probe || !media::is_video(&item.name) {
+        if !c.strategy.writes_strm() || !c.strm_probe || !media::is_video(&item.name) {
             return;
         }
         let bytes = crate::nfo::document(&item.name, info).into_bytes();
@@ -385,7 +418,7 @@ impl HandoffWriter for Writer {
         folder: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
         let c = self.config();
-        if c.strategy != ImportStrategy::Strm {
+        if !c.strategy.writes_strm() {
             return Box::pin(std::future::ready(Ok(false)));
         }
         let root = strm_root(&c);
@@ -825,6 +858,115 @@ mod tests {
             .unwrap();
         db.record_handoffs(&written.files).await.unwrap();
         (id, job)
+    }
+
+    /// The video of [`handed_off`] again, as a retry hands it off.
+    async fn handed_off_again(writer: &Writer) -> Written {
+        let video = FileMeta::Nzb(NzbFile {
+            segments: Segments::default(),
+            proof: None,
+        });
+        writer
+            .hand_off(HandoffJob {
+                job: JobId::new(),
+                category: "tv",
+                folder: "job",
+                kinds: &[media::Kind::Video],
+                files: vec![HandoffFile {
+                    item: ItemId::new(),
+                    path: &["Clip.mkv".to_owned()],
+                    meta: &video,
+                }],
+            })
+            .await
+            .unwrap()
+    }
+
+    #[test]
+    fn strm_urls_name_the_url_base_once() {
+        let mut settings = Settings::default();
+        settings.imports.strm_key.0 = "key".into();
+        settings.network.public_url = "https://media.example".into();
+        let item = ItemId::new();
+        let root = Config::new(&settings).strm_url(item, "mkv");
+        assert!(root.starts_with("https://media.example/view/"), "{root}");
+        settings.network.url_base = "/neodysk/".into();
+        let under = Config::new(&settings).strm_url(item, "mkv");
+        assert_eq!(
+            under,
+            root.replace("media.example/", "media.example/neodysk/")
+        );
+        // A public URL that names the folder already does not get it twice.
+        settings.network.public_url = "https://media.example/neodysk".into();
+        assert_eq!(Config::new(&settings).strm_url(item, "mkv"), under);
+    }
+
+    #[tokio::test]
+    async fn both_hands_the_arr_the_symlink_folder_and_writes_the_strm_files_too() {
+        let dir = std::env::temp_dir().join(format!("infinidysk-handoff-{}", ItemId::new()));
+        fs::create_dir_all(&dir).unwrap();
+        let (writer, _db) = handoff_writer(&dir, false, ImportStrategy::Both).await;
+        let written = handed_off_again(&writer).await;
+        assert_eq!(written.storage, "/mnt/completed-symlinks/tv/job");
+        assert!(dir.join("tv/job/Clip.strm").is_file());
+        assert_eq!(written.files.len(), 1);
+        assert_eq!(written.root, dir.display().to_string());
+
+        // A retry writes the same file again and does not fail on the existing one.
+        let again = handed_off_again(&writer).await;
+        assert_eq!(again.storage, written.storage);
+        assert_eq!(again.files.len(), 1);
+        assert!(dir.join("tv/job/Clip.strm").is_file());
+
+        // The single strategies keep their own storage.
+        let (strm, _db) = handoff_writer(&dir, false, ImportStrategy::Strm).await;
+        let only = handed_off_again(&strm).await;
+        assert_eq!(only.storage, dir.join("tv/job").display().to_string());
+        let (links, _db) = handoff_writer(&dir, false, ImportStrategy::Symlinks).await;
+        let none = handed_off_again(&links).await;
+        assert_eq!(none.storage, "/mnt/completed-symlinks/tv/job");
+        assert_eq!(none.files.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_strm_half_leaves_the_symlink_half_handed_off() {
+        let dir = std::env::temp_dir().join(format!("infinidysk-handoff-{}", ItemId::new()));
+        fs::create_dir_all(&dir).unwrap();
+        // The STRM directory lies below a file, so it cannot be made.
+        let blocker = dir.join("file");
+        fs::write(&blocker, b"x").unwrap();
+        let (writer, _db) = handoff_writer(&dir, false, ImportStrategy::Both).await;
+        let mut settings = Settings::default();
+        settings.mount.dir = "/mnt".into();
+        settings.imports.strategy = ImportStrategy::Both;
+        settings.imports.strm_dir = blocker.join("strm").display().to_string();
+        settings.network.public_url = "https://media.example".into();
+        writer.configure(&settings);
+        let written = handed_off_again(&writer).await;
+        assert_eq!(written.storage, "/mnt/completed-symlinks/tv/job");
+        assert_eq!(written.files.len(), 0);
+
+        // `strm` alone still fails the job.
+        settings.imports.strategy = ImportStrategy::Strm;
+        writer.configure(&settings);
+        let video = FileMeta::Nzb(NzbFile {
+            segments: Segments::default(),
+            proof: None,
+        });
+        let failed = writer
+            .hand_off(HandoffJob {
+                job: JobId::new(),
+                category: "tv",
+                folder: "job",
+                kinds: &[media::Kind::Video],
+                files: vec![HandoffFile {
+                    item: ItemId::new(),
+                    path: &["Clip.mkv".to_owned()],
+                    meta: &video,
+                }],
+            })
+            .await;
+        assert!(failed.is_err());
     }
 
     #[tokio::test]

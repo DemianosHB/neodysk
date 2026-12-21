@@ -16,6 +16,7 @@ use infinidysk_arr::{self as arr, Arr, Profile, SabClient};
 use infinidysk_core::media::{self, Kind};
 use infinidysk_db::{Change, Db, Item, ListingChange, now_ms};
 use infinidysk_forkapi::sab;
+use infinidysk_health::CategoryMatch;
 use infinidysk_queue::Queue;
 use serde::Serialize;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -31,8 +32,6 @@ use crate::config::ConfigStore;
 use crate::rclone_rc::{Batch, RcClient};
 
 const EVERY: Duration = Duration::from_hours(1);
-/// Finished jobs within this window share one refresh per Arr.
-const COALESCE: Duration = Duration::from_secs(5);
 const RETRY_MIN: Duration = Duration::from_mins(1);
 const RETRY_MAX: Duration = Duration::from_mins(15);
 /// First retry of a failed discovery; Arrs starting alongside us are often up by then.
@@ -141,7 +140,7 @@ struct Known {
     /// `clients` may be outdated for remove unread downloads.
     checking: bool,
     version: Option<String>,
-    error: Option<String>,
+    error: Option<Arc<arr::Error>>,
     /// Enabled SAB clients, without their keys.
     clients: Vec<(SabClient, ArrBinding)>,
     webhook_url: Option<String>,
@@ -203,7 +202,30 @@ pub struct CategoryOwners {
     pub instances: Vec<Uuid>,
 }
 
+/// How often the Arr tasks wake. [`Timing::default`] is what production runs; tests pass
+/// shorter values through [`crate::app::Boot::arr_timing`] so they need not wait in real time.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// Finished jobs within this window share one refresh per Arr.
+    pub coalesce: Duration,
+    /// How often the Arr queues are polled while `arr.queue_management` is on.
+    pub poll: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            coalesce: Duration::from_secs(5),
+            poll: Duration::from_secs(10),
+        }
+    }
+}
+
+/// Told the folder an Arr imported into.
+type ImportHook = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct Discovery {
+    timing: Timing,
     http: reqwest::Client,
     config: Arc<RwLock<ConfigStore>>,
     probes: Arc<Probes>,
@@ -214,6 +236,8 @@ pub struct Discovery {
     /// Starts a discovery now.
     rediscover: Notify,
     install: OnceCell<String>,
+    /// Keep a link scan and a webhook from publishing the same path out of order.
+    link_lock: tokio::sync::Mutex<()>,
     /// Serializes updates of the held reconciliations.
     held_lock: tokio::sync::Mutex<()>,
     /// Whether a discovery pass has finished since start.
@@ -227,16 +251,39 @@ pub struct Discovery {
     /// Library paths Arrs imported from us since the library converter last looked, as
     /// the Arrs see them.
     pub imported: Mutex<Vec<String>>,
+    /// Told the folder of each file an Arr imported from us (#801), as the Arr sees it.
+    on_import: std::sync::OnceLock<ImportHook>,
 }
 
 impl Discovery {
+    /// Calls `hook` with the folder of every file an Arr imports from us. Set once, at start.
+    pub fn set_import_hook(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        // A second hook would double every scan; the first one stays.
+        let _ = self.on_import.set(Box::new(hook));
+    }
+
+    /// Tells the import hook about the folder `file` was imported into.
+    fn imported_into(&self, file: &str) {
+        if let (Some(hook), Some(folder)) =
+            (self.on_import.get(), std::path::Path::new(file).parent())
+            && let Some(folder) = folder.to_str()
+        {
+            hook(folder);
+        }
+    }
+
+    #[allow(clippy::disallowed_methods)] // The Arr discovery client is built once, for configured Arr hosts (#630).
     pub fn new(
         config: Arc<RwLock<ConfigStore>>,
         probes: Arc<Probes>,
         queue: Arc<Queue>,
+        timing: Timing,
     ) -> Result<Self, reqwest::Error> {
         Ok(Self {
+            timing,
             http: reqwest::Client::builder()
+                // The S3 client turns on reqwest's HTTP/2; this one stays on HTTP/1.1.
+                .http1_only()
                 .timeout(Duration::from_secs(30))
                 .build()?,
             config,
@@ -246,12 +293,14 @@ impl Discovery {
             wake: Notify::new(),
             rediscover: Notify::new(),
             install: OnceCell::new(),
+            link_lock: tokio::sync::Mutex::new(()),
             held_lock: tokio::sync::Mutex::default(),
             discovered: watch::channel(false).0,
             reconcile_requests: Mutex::default(),
             reconcile_wake: Notify::new(),
             rebinds: Mutex::default(),
             imported: Mutex::default(),
+            on_import: std::sync::OnceLock::new(),
         })
     }
 
@@ -325,24 +374,30 @@ impl Discovery {
         }
         self.publish();
         let mut ok = true;
+        let mut checked = Vec::new();
         for arr in arrs {
             // Cleanup waits from here: the Arr may route new categories before `record`.
             if let Some(k) = self.lock().get_mut(&arr.id) {
                 k.checking = true;
             }
             let found = self.check(arr, &sab_key).await;
+            let check_ok = found.is_ok();
             let hook = match &found {
                 Ok((_, clients)) => Some(self.register(arr, clients, &sab_key).await),
                 Err(_) => None,
             };
-            let warnings = match &found {
-                Ok(_) => self.warnings(arr).await,
-                Err(_) => None,
-            };
-            ok &= found.is_ok() && !matches!(hook, Some(Err(_)));
+            ok &= check_ok && !matches!(hook, Some(Err(_)));
+            // Populate existing libraries on the first successful discovery,
+            // even when today's cleanup ran before the upgrade.
+            let first = check_ok
+                && arr.profile.link_only()
+                && self
+                    .lock()
+                    .get(&arr.id)
+                    .is_some_and(|k| k.version.is_none());
             self.record(arr, found);
-            if let (Some(warnings), Some(k)) = (warnings, self.lock().get_mut(&arr.id)) {
-                k.warnings = warnings;
+            if first {
+                self.request_reconcile(arr.id);
             }
             if let (Some(hook), Some(k)) = (hook, self.lock().get_mut(&arr.id)) {
                 (k.webhook_url, k.webhook_error) = match hook {
@@ -351,8 +406,22 @@ impl Discovery {
                 };
             }
             self.publish();
+            if check_ok {
+                checked.push(arr);
+            }
         }
         self.discovered.send_replace(true);
+        // Optional warnings come last, so a slow Arr does not hold back readiness.
+        for arr in checked {
+            let warnings = self.warnings(arr).await;
+            // A configuration replaced while its check ran keeps the new state.
+            if let Some(k) = self.lock().get_mut(&arr.id)
+                && k.arr == *arr
+                && k.sab_key == sab_key
+            {
+                k.warnings = merge_warnings(&k.warnings, warnings);
+            }
+        }
         ok
     }
 
@@ -374,7 +443,7 @@ impl Discovery {
                 tracing::warn!(arr = %arr.name, reason = %error, "Arr discovery failed");
                 (
                     (!error.is_transient()).then(|| (None, Vec::new())),
-                    Some(error.to_string()),
+                    Some(Arc::new(error)),
                 )
             }
         };
@@ -411,20 +480,27 @@ impl Discovery {
         Ok((version, clients))
     }
 
-    /// Settings of `arr` that work against us; read only, never changed. `None` when the
-    /// read failed, keeping the previous warnings.
-    async fn warnings(&self, arr: &Arr) -> Option<Vec<String>> {
-        match arr::writes_audio_tags(&self.http, arr).await {
-            Ok(false) => Some(Vec::new()),
-            Ok(true) => Some(vec![
-                "It writes metadata into audio files, which cannot change here. Set Write Metadata to Audio Files to Never in its metadata settings."
-                    .to_owned(),
-            ]),
+    /// Settings of `arr` that work against us; read only, never changed. Each check
+    /// reports `None` when its read failed, so that warning keeps its previous state.
+    async fn warnings(&self, arr: &Arr) -> [(&'static str, Option<bool>); 2] {
+        let audio_tags = match arr::writes_audio_tags(&self.http, arr).await {
+            Ok(on) => Some(on),
             Err(error) => {
                 tracing::debug!(arr = %arr.name, reason = %error, "reading the Arr's metadata settings failed");
                 None
             }
-        }
+        };
+        let webhook = match arr::webhook::has_altmount_webhook(&self.http, arr).await {
+            Ok(on) => Some(on),
+            Err(error) => {
+                tracing::debug!(arr = %arr.name, reason = %error, "reading the Arr's webhooks failed");
+                None
+            }
+        };
+        [
+            (AUDIO_TAGS_WARNING, audio_tags),
+            (ALTMOUNT_WEBHOOK_WARNING, webhook),
+        ]
     }
 
     async fn probe(&self, arr: &Arr, id: i64) -> ArrBinding {
@@ -447,7 +523,7 @@ impl Discovery {
         let mut changes = db.subscribe();
         let mut retry = Duration::ZERO;
         loop {
-            tokio::time::sleep(COALESCE.max(retry)).await;
+            tokio::time::sleep(self.timing.coalesce.max(retry)).await;
             // Finishes so far are covered by the read below.
             while !matches!(
                 changes.try_recv(),
@@ -479,7 +555,8 @@ impl Discovery {
         use tokio::time::{Instant as Clock, MissedTickBehavior};
         let db = self.queue.db();
         let mut changes = db.subscribe();
-        let mut tick = tokio::time::interval_at(Clock::now() + COALESCE, COALESCE);
+        let mut tick =
+            tokio::time::interval_at(Clock::now() + self.timing.coalesce, self.timing.coalesce);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         // Changes before start, or while the RC server was unreachable, are unknown.
         let (mut startup, mut missed, mut need_arr) = (true, false, true);
@@ -628,7 +705,7 @@ impl Discovery {
                 name: k.arr.name.clone(),
                 checked_at_ms: k.checked_at_ms,
                 version: k.version.clone(),
-                error: k.error.clone(),
+                error: k.error.as_ref().map(ToString::to_string),
                 clients: k
                     .clients
                     .iter()
@@ -662,6 +739,19 @@ impl Discovery {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Known>> {
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Only verified clients own a category. An incomplete discovery or a
+    /// masked key cannot establish that a category is safe to delete from.
+    pub(crate) fn owns_folder(&self, arr: &Arr, folder: &str) -> CategoryMatch {
+        let Ok(config) = self.config.try_read() else {
+            return CategoryMatch::Pending;
+        };
+        self.lock()
+            .get(&arr.id)
+            .map_or(CategoryMatch::Pending, |known| {
+                known.owns_folder(arr, &config.settings().sab, folder)
+            })
     }
 
     /// The categories that download clients of `enabled` Arrs use when they are, or may
@@ -699,6 +789,47 @@ fn unread_categories(
         }
     }
     Some(categories)
+}
+
+impl Known {
+    fn owns_folder(&self, arr: &Arr, sab: &crate::config::Sab, folder: &str) -> CategoryMatch {
+        if self.arr != *arr
+            || self.sab_key != sab.api_key.0
+            || self.checking
+            || self.checked_at_ms.is_none()
+        {
+            return CategoryMatch::Pending;
+        }
+        let folder = folder.to_lowercase();
+        let categories = |binding| {
+            let mut categories = Vec::new();
+            for (client, _) in self.clients.iter().filter(|(_, b)| *b == binding) {
+                categories.extend(client.categories.iter().map(|(name, _)| name.clone()));
+                if client.uncategorized {
+                    categories.push(String::new());
+                }
+            }
+            categories
+        };
+        // SAB files `*` or no category under the manual category of the time. After
+        // `manual_category` changes, older downloads sit in a folder we cannot name,
+        // so any folder may be one (like `client_delete`).
+        let matches = |categories: &[String]| {
+            categories.iter().any(|c| c == "*" || c.trim().is_empty())
+                || protected_folders(categories, &sab.manual_category).contains(&folder)
+        };
+        if matches(&categories(ArrBinding::Verified)) {
+            return CategoryMatch::Owned;
+        }
+        match &self.error {
+            None if matches(&categories(ArrBinding::Unverified)) => CategoryMatch::Failed(
+                "cannot verify category ownership because the SAB API key is masked".into(),
+            ),
+            None => CategoryMatch::Other,
+            Some(error) if error.is_transient() => CategoryMatch::Pending,
+            Some(error) => CategoryMatch::Failed(error.to_string()),
+        }
+    }
 }
 
 /// The lowercased category folder names `categories` may use under `/content`: the
@@ -782,9 +913,62 @@ async fn item_at(db: &Db, path: &str) -> Result<Option<Item>, infinidysk_db::Err
     })
 }
 
+/// Warning shown when a Lidarr writes tags into audio files.
+const AUDIO_TAGS_WARNING: &str = "It writes metadata into audio files, which cannot change here. Set Write Metadata to Audio Files to Never in its metadata settings.";
+/// Warning shown when an Arr still holds an enabled altmount webhook.
+const ALTMOUNT_WEBHOOK_WARNING: &str = "An enabled altmount webhook (/api/arrs/webhook) is still configured. Remove or disable it in this Arr's Connect settings so it stops logging webhook errors. If altmount still runs next to infinidysk on purpose, ignore this.";
+
+/// The warnings to show after one check: a check that read its setting decides its
+/// warning, and a check whose read failed keeps what `previous` showed for it.
+fn merge_warnings(previous: &[String], found: [(&'static str, Option<bool>); 2]) -> Vec<String> {
+    found
+        .into_iter()
+        .filter(|(text, on)| on.unwrap_or_else(|| previous.iter().any(|p| p == text)))
+        .map(|(text, _)| text.to_owned())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_warning_read_keeps_only_its_own_previous_state() {
+        let audio = AUDIO_TAGS_WARNING.to_owned();
+        let webhook = ALTMOUNT_WEBHOOK_WARNING.to_owned();
+        // First check: tags read, webhook read failed with nothing shown before.
+        assert_eq!(
+            merge_warnings(
+                &[],
+                [
+                    (AUDIO_TAGS_WARNING, Some(true)),
+                    (ALTMOUNT_WEBHOOK_WARNING, None)
+                ]
+            ),
+            vec![audio.clone()]
+        );
+        // A failed tag read keeps the old tag warning; a read webhook decides its own.
+        assert_eq!(
+            merge_warnings(
+                std::slice::from_ref(&audio),
+                [
+                    (AUDIO_TAGS_WARNING, None),
+                    (ALTMOUNT_WEBHOOK_WARNING, Some(true))
+                ]
+            ),
+            vec![audio.clone(), webhook.clone()]
+        );
+        assert_eq!(
+            merge_warnings(
+                &[audio, webhook.clone()],
+                [
+                    (AUDIO_TAGS_WARNING, Some(false)),
+                    (ALTMOUNT_WEBHOOK_WARNING, None)
+                ]
+            ),
+            vec![webhook]
+        );
+    }
 
     fn arr(profile: Profile) -> Arr {
         Arr {
@@ -831,6 +1015,90 @@ mod tests {
             queue_partial: false,
             warnings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn sportarr_category_requires_a_current_verified_client() {
+        let arr = arr(Profile::Sportarr);
+        let sab = crate::config::Sab {
+            manual_category: "manual".into(),
+            ..Default::default()
+        };
+        let mut state = known(
+            &arr,
+            &sab.api_key.0,
+            &[
+                ("Sports", ArrBinding::Verified),
+                ("separate", ArrBinding::Other),
+                ("masked", ArrBinding::Unverified),
+            ],
+        );
+        assert_eq!(
+            state.owns_folder(&arr, &sab, "sports"),
+            CategoryMatch::Owned
+        );
+        assert!(matches!(
+            state.owns_folder(&arr, &sab, "masked"),
+            CategoryMatch::Failed(_)
+        ));
+        for folder in ["separate", "unrelated", "manual"] {
+            assert_eq!(state.owns_folder(&arr, &sab, folder), CategoryMatch::Other);
+        }
+        // A default category may have used an earlier manual folder of any name.
+        let default = known(&arr, &sab.api_key.0, &[("*", ArrBinding::Verified)]);
+        state.clients.extend(default.clients);
+        for folder in ["manual", "old-manual", "unrelated"] {
+            assert_eq!(state.owns_folder(&arr, &sab, folder), CategoryMatch::Owned);
+        }
+        state.clients[3].0.categories.clear();
+        state.clients[3].0.uncategorized = true;
+        for folder in ["manual", "old-manual"] {
+            assert_eq!(state.owns_folder(&arr, &sab, folder), CategoryMatch::Owned);
+        }
+        // A masked key leaves the same folders uncertain instead of owned.
+        state.clients[3].1 = ArrBinding::Unverified;
+        for folder in ["manual", "old-manual", "unrelated"] {
+            assert!(matches!(
+                state.owns_folder(&arr, &sab, folder),
+                CategoryMatch::Failed(_)
+            ));
+        }
+        state.clients.truncate(3);
+        state.checking = true;
+        assert_eq!(
+            state.owns_folder(&arr, &sab, "unrelated"),
+            CategoryMatch::Pending
+        );
+        state.checking = false;
+        state.error = Some(Arc::new(arr::Error::Rejected {
+            status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            url: arr.url.clone(),
+            reason: "offline".into(),
+        }));
+        assert_eq!(
+            state.owns_folder(&arr, &sab, "sports"),
+            CategoryMatch::Owned
+        );
+        assert_eq!(
+            state.owns_folder(&arr, &sab, "unrelated"),
+            CategoryMatch::Pending
+        );
+        let error = arr::Error::WrongApp {
+            expected: "Sportarr",
+            found: "Sonarr".into(),
+        };
+        let reason = error.to_string();
+        state.clients.clear();
+        state.error = Some(Arc::new(error));
+        assert_eq!(
+            state.owns_folder(&arr, &sab, "sports"),
+            CategoryMatch::Failed(reason)
+        );
+        state.sab_key.push('x');
+        assert_eq!(
+            state.owns_folder(&arr, &sab, "sports"),
+            CategoryMatch::Pending
+        );
     }
 
     #[test]
@@ -893,7 +1161,7 @@ mod tests {
             ..sonarr.clone()
         };
         assert_eq!(unread_categories(&map, &[changed], "k"), None);
-        map.get_mut(&sonarr.id).unwrap().error = Some("down".to_owned());
+        map.get_mut(&sonarr.id).unwrap().error = Some(Arc::new(arr::Error::Unexpected("down")));
         assert_eq!(
             unread_categories(&map, std::slice::from_ref(&sonarr), "k"),
             None

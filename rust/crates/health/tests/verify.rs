@@ -1064,3 +1064,58 @@ async fn unchanged_metadata_remains_valid_after_a_blob_epoch_change() {
         Availability::Available { .. }
     ));
 }
+
+#[tokio::test]
+async fn a_repair_storage_outage_is_inconclusive_unless_a_provider_has_the_article() {
+    use infinidysk_nntp::{Error, RepairKey, RepairLookup};
+    let (data, _) = content();
+    let posted = post("verify", "a.bin", &data, ARTICLE);
+    // Not a body spot check, so the check reads the repair and then asks for STAT.
+    let unread = posted[2].message_id.clone();
+    for provider_has_it in [true, false] {
+        // Article 1 becomes an omitted article with no repair: the one known hole.
+        let articles = posted
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != 1 && (provider_has_it || i != 2))
+            .map(|(_, article)| article.clone())
+            .collect::<Vec<_>>();
+        let server = LoopbackServer::start(articles).await.unwrap();
+        let id = unread.clone();
+        let lookup: RepairLookup = Box::new(move |key| {
+            if !matches!(key, RepairKey::Article(requested) if requested == id) {
+                return None;
+            }
+            Some(Box::pin(async { Err(Error::RepairUnavailable) }))
+        });
+        let (_scratch, db, item, health) =
+            stored_with_repairs(&server, &data, None, Some((BlobId::new(), lookup))).await;
+        let before = db.health(item.id).await.unwrap();
+        let result = health
+            .check_availability(
+                item.id,
+                &CancellationToken::new(),
+                AvailabilityOptions::default(),
+            )
+            .await
+            .unwrap();
+        if provider_has_it {
+            assert!(
+                matches!(
+                    result,
+                    Availability::Damaged {
+                        missing: 1,
+                        corrupt: 0
+                    }
+                ),
+                "the provider's copy answers for the unread repair: {result:?}"
+            );
+        } else {
+            assert!(
+                matches!(result, Availability::Source(Error::RepairUnavailable)),
+                "a provider miss is no hole while the repair is unread: {result:?}"
+            );
+        }
+        assert_eq!(db.health(item.id).await.unwrap(), before);
+    }
+}

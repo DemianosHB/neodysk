@@ -7,7 +7,9 @@ name: Rust wiki sync
 # disappears from rust/docs is deleted from the wiki, tracked via the
 # .synced-pages manifest (a dotfile, so it is not rendered as a wiki page).
 # Subdirectories of rust/docs are flattened into the wiki root, because the
-# wiki UI does not list pages in subfolders. Edit wiki pages only via
+# wiki UI does not list pages in subfolders. Every page except _Sidebar and
+# _Footer gets a note linking to the same page on https://neodysk.stream (built
+# from the same files by site.yml). Edit wiki pages only via
 # rust/docs in a PR, never directly in the wiki UI.
 #
 # The wiki is a separate git repository (<owner>/<repo>.wiki.git), so the
@@ -60,6 +62,16 @@ jobs:
           while IFS= read -r f; do
             base=$(basename "$f")
             cp "$f" "$base"
+            # Point each page to its twin on the website (the site builds from the
+            # same files, so the note is added here and not in rust/docs).
+            case "$base" in
+              _*) ;;
+              Home.md)
+                printf '\n\n> This page is also on [neodysk.stream](https://neodysk.stream/docs/).\n' >> "$base" ;;
+              *)
+                slug=$(basename "$base" .md | tr '[:upper:]' '[:lower:]')
+                printf '\n\n> This page is also on [neodysk.stream](https://neodysk.stream/docs/%s/).\n' "$slug" >> "$base" ;;
+            esac
             keep["$base"]=1
             grep -qxF "$base" .synced-pages || echo "$base" >> .synced-pages
           done < <(find "$docs_dir" -type f -name '*.md' | sort)

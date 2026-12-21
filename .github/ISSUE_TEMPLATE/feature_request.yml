@@ -55,6 +55,16 @@ body:
         - Documentation
         - Other
 
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you like to contribute?
+      description: Are you willing to implement this yourself or help test an implementation?
+      options:
+        - Yes, I would like to submit a PR
+        - Maybe — I can help test
+        - No, just suggesting
+
   - type: textarea
     id: additional-context
     attributes:

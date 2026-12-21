@@ -5,6 +5,7 @@ use std::future::Future;
 use std::io::{self, SeekFrom};
 use std::pin::Pin;
 use std::sync::PoisonError;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 
@@ -36,7 +37,62 @@ pub(crate) struct Swap {
 pub(crate) struct FailoverInbox {
     pub rx: watch::Receiver<Option<ItemId>>,
     pub reload: ReloadItem,
+    /// Where the reader stands; shared with [`crate::Vfs::read_position`] (#742).
+    pub position: Arc<AtomicU64>,
 }
+
+/// What a reader holds of its failover registration: the inbox and the shared read position.
+#[derive(Clone)]
+pub struct FailoverTap {
+    pub(crate) rx: watch::Receiver<Option<ItemId>>,
+    pub(crate) position: Arc<AtomicU64>,
+}
+
+impl std::ops::Deref for FailoverTap {
+    type Target = watch::Receiver<Option<ItemId>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.rx
+    }
+}
+
+impl std::ops::DerefMut for FailoverTap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.rx
+    }
+}
+
+/// The registry side of a [`FailoverTap`]: the sender swap targets go through.
+pub(crate) struct FailoverSlot {
+    pub tx: watch::Sender<Option<ItemId>>,
+    pub position: Arc<AtomicU64>,
+}
+
+impl FailoverSlot {
+    pub(crate) fn new() -> Self {
+        Self {
+            tx: watch::channel(None).0,
+            position: Arc::new(AtomicU64::new(0)),
+        }
+    }
+}
+
+/// A release a direct-play failover swaps an open adhoc stream to: its metadata is held in
+/// memory, so the swap needs no item in the database (#660).
+pub(crate) struct AdhocSwap {
+    pub meta: Arc<FileMeta>,
+    pub name: String,
+    pub geometry: Option<(Arc<GeometryCache>, String)>,
+    /// When it was registered: a target no reader took within [`SWAP_TARGET_TTL`] is dropped.
+    pub registered: std::time::Instant,
+}
+
+/// How long an unclaimed swap target is kept: a reader that closed right after the swap was
+/// announced never takes it.
+pub(crate) const SWAP_TARGET_TTL: std::time::Duration = std::time::Duration::from_mins(10);
+
+/// The adhoc swap targets registered by [`crate::Vfs::adhoc_swap_target`], by their id.
+pub(crate) type AdhocSwaps = Arc<Mutex<std::collections::HashMap<ItemId, AdhocSwap>>>;
 
 /// The existing open options, reused when an item revision changes or the failover
 /// swaps to another release (#61).
@@ -50,6 +106,8 @@ pub(crate) struct Opened {
     pub read_ahead: u64,
     pub read_ahead_repair: Option<u32>,
     pub read_ahead_hedges: u32,
+    /// Connections this file may use at once; 0 is unlimited (#569).
+    pub max_connections: u32,
     pub trace: Option<Arc<Trace>>,
     pub report: Option<FaultReport>,
     pub gaps: Option<(GapEntries, bool)>,
@@ -57,9 +115,15 @@ pub(crate) struct Opened {
     pub geometry: Option<(Arc<GeometryCache>, String)>,
     pub watch: Option<Arc<Watch>>,
     pub fences: crate::fence::Fences,
-    pub failover: Option<watch::Receiver<Option<ItemId>>>,
+    pub failover: Option<FailoverTap>,
+    /// The in-memory swap targets a failover may name instead of a database item; only
+    /// adhoc opens set it (#660).
+    pub swaps: Option<AdhocSwaps>,
     /// Bulk work that must never take a permit or lane a player waits for (#473).
     pub bulk: bool,
+    /// Serve only articles that decoded and matched their posted CRC, never a partial
+    /// body: bytes a FUSE reader takes can stay in the kernel page cache.
+    pub whole_articles: bool,
     /// Also told every zero-filled segment of this read, next to the repair report: a
     /// direct stream checks that its first bytes are the release's own (#526).
     pub observer: Option<Report>,
@@ -101,6 +165,7 @@ impl Opened {
             self.read_ahead,
             self.read_ahead_repair,
             self.read_ahead_hedges,
+            self.max_connections,
             self.trace.as_ref(),
             report.as_ref(),
         )?;
@@ -133,6 +198,11 @@ impl Opened {
                 .with_item(self.item.id)
         } else {
             reader.into_strict()
+        };
+        let reader = if self.whole_articles {
+            reader.with_whole_articles()
+        } else {
+            reader
         };
         Ok(match &self.watch {
             Some(watch) => reader.with_watch(Arc::clone(watch)),
@@ -229,7 +299,8 @@ impl Opened {
                 })
             })
         };
-        let failover = opened.failover.clone().map(|rx| {
+        let failover = opened.failover.as_ref().map(|tap| {
+            let (rx, position) = (tap.rx.clone(), Arc::clone(&tap.position));
             let reload: ReloadItem = {
                 let opened = Arc::clone(&opened);
                 let current = Arc::clone(&current);
@@ -238,6 +309,32 @@ impl Opened {
                     let current = Arc::clone(&current);
                     Box::pin(async move {
                         let result = async {
+                            // A direct-play stream swaps to a release held in memory: no
+                            // item in the database, no queue import (#660).
+                            let adhoc = opened.swaps.as_ref().and_then(|swaps| {
+                                swaps
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .remove(&next)
+                            });
+                            if let Some(target) = adhoc {
+                                let item = crate::adhoc_item(next, &target.meta, &target.name);
+                                let version = opened.fences.get(next).version();
+                                let size = target.meta.size();
+                                let mut swapped = (*opened).clone();
+                                swapped.item = item.clone();
+                                swapped.failover = None;
+                                swapped.swaps = None;
+                                swapped.geometry = target.geometry;
+                                let reader = swapped.build(&target.meta, None, Some(&version))?;
+                                *current.lock().unwrap_or_else(PoisonError::into_inner) =
+                                    (next, item);
+                                return Ok(Swap {
+                                    reader,
+                                    version,
+                                    size,
+                                });
+                            }
                             let item = opened
                                 .db
                                 .item(next)
@@ -276,7 +373,11 @@ impl Opened {
                     })
                 })
             };
-            FailoverInbox { rx, reload }
+            FailoverInbox {
+                rx,
+                reload,
+                position,
+            }
         });
         Ok(Reader::Live(Box::new(
             LiveReader::new(reader, version, size, reload).with_failover(failover),
@@ -338,6 +439,8 @@ pub struct LiveReader {
     failover: Option<FailoverInbox>,
     swapping: Option<Pin<Box<dyn Future<Output = io::Result<Swap>> + Send>>>,
     pos: u64,
+    /// Mirrors `pos` for [`crate::Vfs::read_position`] (#742).
+    shared_pos: Option<Arc<AtomicU64>>,
     size: u64,
     positioned: bool,
     end: Option<u64>,
@@ -360,6 +463,7 @@ impl LiveReader {
             failover: None,
             swapping: None,
             pos: 0,
+            shared_pos: None,
             size,
             positioned: true,
             end: None,
@@ -369,8 +473,19 @@ impl LiveReader {
         }
     }
 
+    /// The length of the release this reader serves now. A healed reader knows the
+    /// measured one, also when the measurement landed after the response began; every
+    /// other reader's length is its metadata's (#946).
+    fn current_len(&self) -> u64 {
+        self.inner
+            .as_ref()
+            .and_then(Reader::effective_len)
+            .unwrap_or(self.size)
+    }
+
     /// Listens for a mid-stream release failover swap (#61).
     pub(crate) fn with_failover(mut self, failover: Option<FailoverInbox>) -> Self {
+        self.shared_pos = failover.as_ref().map(|f| Arc::clone(&f.position));
         self.failover = failover;
         self
     }
@@ -379,6 +494,12 @@ impl LiveReader {
     /// for its active publication to end before failing.
     pub(crate) fn settle_publications(&mut self) {
         self.settle = true;
+    }
+
+    fn publish_pos(&self) {
+        if let Some(shared) = &self.shared_pos {
+            shared.store(self.pos, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn set_end(&mut self, end: u64) {
@@ -416,6 +537,7 @@ impl LiveReader {
             return Poll::Pending;
         }
         self.pos += (buf.filled().len() - before) as u64;
+        self.publish_pos();
         result
     }
 
@@ -468,7 +590,13 @@ impl LiveReader {
                     // and the client's next request gets a coherent entity with the new
                     // ETag (#526). A release of the same length keeps the stream going
                     // from the cursor (#61).
-                    if swap.size != self.size {
+                    // Both lengths are the effective ones: a healed reader's measured
+                    // length, not the NZB's claim, so two releases of the same claimed
+                    // size but another real length do not splice (#946). The response
+                    // also promised its `end`: a release shorter than that cannot keep it.
+                    let next_len = swap.reader.effective_len().unwrap_or(swap.size);
+                    if next_len != self.current_len() || self.end.is_some_and(|end| end > next_len)
+                    {
                         self.swapped_length = true;
                         self.inner = None;
                         self.loading = None;
@@ -479,7 +607,7 @@ impl LiveReader {
                     self.inner = Some(swap.reader);
                     self.version = swap.version;
                     self.changed = Box::pin(self.version.clone().changed());
-                    self.size = swap.size;
+                    self.size = next_len;
                     self.positioned = false;
                     if let Some(end) = self.end {
                         self.reader()?.set_end(end);
@@ -550,10 +678,11 @@ impl AsyncSeek for LiveReader {
         let pos = match position {
             SeekFrom::Start(pos) => Some(pos),
             SeekFrom::Current(by) => this.pos.checked_add_signed(by),
-            SeekFrom::End(by) => this.size.checked_add_signed(by),
+            SeekFrom::End(by) => this.current_len().checked_add_signed(by),
         }
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid file seek"))?;
         this.pos = pos;
+        this.publish_pos();
         this.positioned = false;
         Ok(())
     }

@@ -116,6 +116,7 @@ async fn start(
         config_dir: root.join("config"),
         ffprobe: "ffprobe".to_owned(),
         api_docs: false,
+        arr_timing: infinidysk::arr::Timing::default(),
     };
     let mut vars = vec![
         (
@@ -134,10 +135,6 @@ async fn start(
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
     );
     let cancel = CancellationToken::new();
-    #[expect(
-        clippy::large_futures,
-        reason = "serve is one large wiring future; Box::pin would require a 'static boot"
-    )]
     let server_fut = {
         let cancel = cancel.clone();
         async move { serve(listener, &boot, vars, cancel).await }
@@ -196,6 +193,7 @@ async fn download_in(
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(&history, &items, &[]).await.unwrap();
     (job, items.split_off(1))
@@ -602,6 +600,7 @@ async fn removes_unread_downloads_in_unowned_categories() {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[fdir.clone(), ffile.clone()],
         &[],
@@ -1572,6 +1571,7 @@ async fn consented(db: &Db, folder: &str) -> Vec<Item> {
         nzb_blob: Some(job.nzb_blob),
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     items.extend([dir, file.clone()]);
     assert!(
@@ -1877,5 +1877,35 @@ async fn a_start_that_stops_before_serving_keeps_the_unread_floor() {
         (Some("1".to_owned()), None),
         "a drained stop keeps the floor"
     );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn recovery_cannot_spend_quota_without_an_active_bucket() {
+    let root = std::env::temp_dir().join(format!("infinidysk-recovery-{}", ItemId::new()));
+    fs::create_dir_all(&root).unwrap();
+    let (addr, server, cancel) = start(&root, &[("INFINIDYSK__MOUNT__FUSE", "false")]).await;
+    let (code, view) = admin(addr, "GET", "/api/v1/maintenance", "").await;
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let job = view["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|job| job["job"] == "fetch-recovery-data");
+    assert_eq!(job.is_some(), infinidysk_core::experiment("par2-bucket"));
+    if let Some(job) = job {
+        assert_eq!(job["scheduled"], false);
+        assert!(job["unavailable_reason"].is_string());
+    }
+    let (code, _) = admin(
+        addr,
+        "POST",
+        "/api/v1/maintenance/fetch-recovery-data/run",
+        "{}",
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 400 Bad Request");
+    cancel.cancel();
+    server.await.unwrap().unwrap();
     let _ = fs::remove_dir_all(root);
 }

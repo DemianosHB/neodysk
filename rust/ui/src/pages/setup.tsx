@@ -3,6 +3,7 @@
 // per browser and never shown again.
 
 import { useState } from "react";
+import { appOrigin } from "../base";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { Check, Copy, Loader2, Plug, SkipForward } from "lucide-react";
@@ -66,8 +67,8 @@ const PRESET_HINTS: Record<Preset, MessageKey> = {
 const STEP_DOCS: Record<(typeof SLUGS)[number], string> = {
   provider: "https://github.com/DemianosHB/neodysk/wiki/Configuration",
   indexer: "https://github.com/DemianosHB/neodysk/wiki/Search-and-Profiles",
-  performance: "https://github.com/DemianosHB/neodysk/wiki/performance",
-  addon: "https://github.com/DemianosHB/neodysk/wiki/Stremio‐Addons",
+  performance: "https://github.com/DemianosHB/neodysk/wiki/Settings-Reference#performance",
+  addon: "https://github.com/DemianosHB/neodysk/wiki/Streaming-Only",
 };
 type Checked = "idle" | "running" | "ok" | "failed";
 
@@ -177,7 +178,7 @@ export function Setup() {
   };
 
   const formError = providerFormError(provider);
-  const urls = addonUrls(location.origin, view.settings);
+  const urls = addonUrls(appOrigin(), view.settings);
 
   return (
     <div className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-6 px-4 py-10">

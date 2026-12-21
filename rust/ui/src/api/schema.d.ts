@@ -4,6 +4,61 @@
  */
 
 export interface paths {
+    "/api/v1/addon/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists every access token, newest first, revoked ones included. */
+        get: operations["get_addon_tokens"];
+        put?: never;
+        /** Creates a token for a profile and returns its raw value once. */
+        post: operations["post_addon_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/addon/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Removes a token's row, revoked or not; a usable one stops working. */
+        delete: operations["delete_addon_token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/addon/tokens/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revokes a token for good: its next request answers 404, like an unknown token. Play URLs
+         *     issued under it stop with it; the other tokens of the profile keep working.
+         */
+        post: operations["post_revoke_addon_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/arr/discover": {
         parameters: {
             query?: never;
@@ -166,6 +221,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/login/passkey/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finishes signing in with the browser's signed challenge. */
+        post: operations["login_finish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/login/passkey/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts signing in with a passkey. An unknown account, or one without a passkey, gets the
+         *     same answer as a wrong password.
+         */
+        post: operations["login_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/login/totp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Completes a sign-in that answered `401` with `second_factor`. */
+        post: operations["login_totp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/logout": {
         parameters: {
             query?: never;
@@ -177,6 +286,77 @@ export interface paths {
         put?: never;
         post: operations["logout"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/passkeys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The signed-in local account's passkeys. */
+        get: operations["list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/passkeys/register/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finishes adding a passkey with the browser's answer. */
+        post: operations["register_finish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/passkeys/register/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts adding a passkey. */
+        post: operations["register_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/passkeys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Removes one of the signed-in account's passkeys. The account's other sessions end; this
+         *     one gets a fresh cookie.
+         */
+        delete: operations["remove"];
         options?: never;
         head?: never;
         patch?: never;
@@ -220,6 +400,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/totp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether the signed-in local account has two-factor sign-in on. */
+        get: operations["totp_status"];
+        put?: never;
+        post?: never;
+        /**
+         * Turns two-factor off for the signed-in account. Needs the password and a code. The
+         *     account's other sessions end; this one gets a fresh cookie.
+         */
+        delete: operations["totp_disable"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/totp/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turns two-factor on once the code from the app matches. The account's other sessions
+         *     end; this one gets a fresh cookie.
+         */
+        post: operations["totp_confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/totp/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts enrollment: a new secret that does nothing until `confirm` gets a code from it.
+         *     Calling it again replaces an unconfirmed secret.
+         */
+        post: operations["totp_setup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/users": {
         parameters: {
             query?: never;
@@ -247,6 +488,27 @@ export interface paths {
         put: operations["reset_user_password"];
         post?: never;
         delete: operations["delete_user"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/users/{username}/totp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Removes two-factor and every passkey from any account, for someone who lost their device
+         *     and their recovery codes. The account's sessions end. An admin who is locked out can call this
+         *     with the admin API key or from the local network.
+         */
+        delete: operations["reset_user_totp"];
         options?: never;
         head?: never;
         patch?: never;
@@ -298,6 +560,23 @@ export interface paths {
         post?: never;
         /** Deletes the 1.x backup folders. */
         delete: operations["delete_legacy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backups/remote/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Uploads and removes a small probe file with the saved off-site settings. */
+        post: operations["post_remote_test"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -427,6 +706,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cold-starts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Direct-play cold starts in progress, longest first: a packed release is inspected before
+         *     its first byte, which can take over a minute and goes on after a player has given up
+         *     (#915). Empty when nothing is being prepared.
+         */
+        get: operations["get_cold_starts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/database": {
         parameters: {
             query?: never;
@@ -497,6 +797,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/database/rollback/{revision}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes the saved SQLite copy only if it still matches the operator's selection. */
+        delete: operations["delete_rollback"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/events": {
         parameters: {
             query?: never;
@@ -512,6 +829,60 @@ export interface paths {
         get: operations["get_events"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The configured feeds and the state of their last polls. */
+        get: operations["get_feeds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/matches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** New releases from the feeds that pass their filters, newest first. */
+        get: operations["get_matches"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/{guid}/enqueue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queues a listed release through the import path of `POST /api/v1/queue/from-url` and
+         *     marks it seen, so it leaves the list.
+         */
+        post: operations["post_enqueue"];
         delete?: never;
         options?: never;
         head?: never;
@@ -643,6 +1014,33 @@ export interface paths {
         post: operations["post_pin"];
         /** Unpins the file; its cached segments become evictable again. */
         delete: operations["delete_pin"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/files/{id}/pin-folder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pins every file below a folder, such as a category, in path order, until the pin
+         *     budget (`performance.pin_cache_gb`) or the volume's free-space floor is used up. Files
+         *     that did not fit are listed with the reason; nothing is skipped silently. The files are
+         *     prefetched one after the other in the background. Pinning stays a manual action: this
+         *     and `POST /files/{id}/pin` are the only paths that pin.
+         */
+        post: operations["post_pin_folder"];
+        /**
+         * Unpins every pinned file below a folder at once; their cached segments become
+         *     evictable again. The counterpart of `POST /files/{id}/pin-folder`.
+         */
+        delete: operations["delete_pin_folder"];
         options?: never;
         head?: never;
         patch?: never;
@@ -814,6 +1212,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/health/par2/bucket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Current access and completed transfers. Reads no objects or credentials. */
+        get: operations["get_bucket"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/health/par2/bucket/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tests an S3-compatible bucket with settings, saved or not, and changes no settings.
+         *     Masked keys are the saved ones, only for the saved endpoint, bucket, prefix, region and
+         *     addressing (and, for the secret, the saved access key ID). Writes two small objects
+         *     under `probe/` below the prefix and never deletes them. Needs the `par2-bucket`
+         *     experiment.
+         */
+        post: operations["post_bucket_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/health/par2/bucket/detach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Brings every repair kept only in the bucket back to disk, then clears the binding.
+         *     Never deletes bucket objects. Saved PAR2 indexes and recovery packets stay at the
+         *     bucket. Uploads, eviction and collection pause first and stay paused if the detach
+         *     fails; a new request resumes it. After a detach the bucket settings stay saved: turn
+         *     the bucket off in settings to stop using them, or test and save to bind again. Needs
+         *     the `par2-bucket` experiment.
+         */
+        post: operations["post_bucket_detach"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/health/par2/bucket/estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Estimates bucket uploads, bucket-only repairs and the next SQLite backup from the local
+         *     catalog. Never contacts the bucket or Usenet and works without the `par2-bucket`
+         *     experiment, so it answers before a bucket is set up, while access is off and before a
+         *     manual backup.
+         */
+        get: operations["get_bucket_estimate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/health/par2/bucket/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Pause or resume new uploads, recovery collection and live eviction. Reads continue. */
+        put: operations["put_bucket_uploads"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health/rejected": {
         parameters: {
             query?: never;
@@ -901,6 +1402,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/history/plays": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Finished direct-play reads, newest first (up to 200, kept 90 days): what each streamed,
+         *     how much it served, stalls and seeks. A direct play is no import, so it is not in
+         *     `/api/v1/history`.
+         */
+        get: operations["get_plays"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/history/{id}": {
         parameters: {
             query?: never;
@@ -968,6 +1490,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/library/altmount/paths/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops accepting altmount's path-based symlinks at once. */
+        post: operations["post_library_altmount_paths_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library/altmount/strm/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops accepting altmount's `/api/files/stream` STRM URLs at once. */
+        post: operations["post_library_altmount_strm_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/library/cancel": {
         parameters: {
             query?: never;
@@ -1019,6 +1575,40 @@ export interface paths {
          *     folders the preview found unusable.
          */
         post: operations["post_library_confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library/decypharr/paths/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops accepting Decypharr symlinks and retires their rollback mappings. */
+        post: operations["post_library_decypharr_paths_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library/decypharr/strm/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops accepting signed Decypharr STRM links at once. */
+        post: operations["post_library_decypharr_strm_stop"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1234,6 +1824,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/monitoring": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A small, stable status payload for monitoring clients (`schema_version` 1; changes are
+         *     additive only). Authenticated like the rest of the admin API: `X-Api-Key` or
+         *     `Authorization: Bearer` with the API key.
+         */
+        get: operations["get_monitoring"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/nntp/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists every token, newest first, revoked ones included. */
+        get: operations["get_tokens"];
+        put?: never;
+        /** Creates a token and returns its raw value once. */
+        post: operations["post_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/nntp/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Renames a token and sets its switch and connection limit. */
+        put: operations["put_token"];
+        post?: never;
+        /** Removes a token's row, revoked or not. */
+        delete: operations["delete_token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/nntp/tokens/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revokes a token for good; its next sign-in fails. */
+        post: operations["post_revoke"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notifications": {
         parameters: {
             query?: never;
@@ -1245,6 +1909,23 @@ export interface paths {
         get: operations["get_notifications"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/media-servers/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Checks one saved media server's URL and token without starting a scan. */
+        post: operations["post_media_server_test"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1355,6 +2036,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/playback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Who is watching now, as the configured Plex, Jellyfin and Emby servers report it: user,
+         *     device, playing or paused, and the viewer's position (#792). Asked on request and reused
+         *     for 10 seconds; with no media server configured nothing is sent and the lists are empty.
+         */
+        get: operations["get_playback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/provider-tests": {
         parameters: {
             query?: never;
@@ -1368,6 +2070,23 @@ export interface paths {
         post?: never;
         /** Stops the running test job; depths already saved stay. */
         delete: operations["delete_provider_tests"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/provider-tests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Stops only test job `id`. */
+        delete: operations["delete_provider_test"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1540,6 +2259,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/queue/forward-deletes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Deletes that the external SABnzbd has not confirmed. They are retried until it does. */
+        get: operations["get_forward_deletes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/queue/from-url": {
         parameters: {
             query?: never;
@@ -1679,6 +2415,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/security/ip-blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_ip_blocks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/security/ip-blocks/{address}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_ip_block"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions": {
         parameters: {
             query?: never;
@@ -1762,12 +2530,50 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Best-practice recommendations computed read-only from the current settings; applying
-         *     one is a deliberate `PATCH /api/v1/settings` with its `changes`, never automatic.
+         * Best-practice recommendations computed read-only from the current settings and the live
+         *     provider connections; applying one is a deliberate `PATCH /api/v1/settings` with its
+         *     `changes`, never automatic.
          */
         get: operations["get_recommendations"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/recommendations/ignore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ignores a recommendation, for some days or until it is brought back. It stays listed
+         *     but no longer counts as open.
+         */
+        post: operations["post_ignore_recommendation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/recommendations/unignore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Brings an ignored recommendation back among the open ones. */
+        post: operations["post_unignore_recommendation"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1802,6 +2608,43 @@ export interface paths {
         put?: never;
         /** Builds a support pack; it is not kept on the server. */
         post: operations["post_support_pack"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The certificate the HTTPS web interface and the NNTP listener present. */
+        get: operations["get_certificate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tls/certificate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The certificate itself as PEM, to trust a generated one in a browser or client. The
+         *     private key is never served.
+         */
+        get: operations["get_certificate_pem"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1994,10 +2837,195 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Whether this install was imported from C#, or its import failed. No sign-in needed. */
+        /** Whether this install was imported, or its import failed. No sign-in needed. */
         get: operations["get_upgrade_status"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The watchlists and how their last runs went. */
+        get: operations["get_watchlists"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/seerr-users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lists the users of an Overseerr or Jellyseerr instance, so a user can be mapped to a search
+         *     profile by name. Takes the same body as the connection test, and fails with the same text.
+         */
+        post: operations["post_watchlist_seerr_users"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reads one page of approved requests from an Overseerr or Jellyseerr instance and counts
+         *     them, so a wrong address or key shows before the watchlist is saved. A failure carries
+         *     the text a run would show, never the key or the address.
+         */
+        post: operations["post_watchlist_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/{id}/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts connecting a Trakt or Plex watchlist: shows a code to approve there. */
+        post: operations["post_watchlist_connect"];
+        /** Forgets the stored login of a watchlist. */
+        delete: operations["delete_watchlist_connect"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/{id}/connect/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Asks whether the code was approved yet. */
+        post: operations["post_watchlist_connect_poll"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/{id}/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Declines the Overseerr/Jellyseerr request behind a title that was given up. The person who
+         *     asked sees it, and neodysk cannot undo it. A request that was split into seasons is
+         *     declined only when every season gave up.
+         */
+        post: operations["post_watchlist_decline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/{id}/hook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Checks the token and wakes the source. The body's shape is a user-edited template, so
+         *     it is never refused: anything but a test wakes the source, and the run decides.
+         */
+        post: operations["post_watchlist_hook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/{id}/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What became of each title of a watchlist, newest first (the newest 500). */
+        get: operations["get_watchlist_items"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Puts a title that was given up, failed or found nothing back to be tried again. */
+        post: operations["post_watchlist_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Runs a watchlist now instead of at its next turn. */
+        post: operations["post_watchlist_run"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2028,6 +3056,11 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description What the button of a recommendation does, so the UI can name it truthfully.
+         * @enum {string}
+         */
+        Action: "enable" | "reset" | "set" | "open";
         /**
          * @description What to do with files that need action.
          * @enum {string}
@@ -2095,6 +3128,41 @@ export interface components {
             /** @description Files not attempted because a write failed; send them again to retry. */
             unfinished: string[];
         };
+        /** @description Fork `addon.*` — how the addon and the Newznab adapter are addressed (#794). */
+        Addon: {
+            /**
+             * @description Refuse a search profile's own token on the addon, Newznab and play routes, so only
+             *     per-person access tokens open them. Off by default: every existing install keeps
+             *     working, and a profile token stays the way to install without creating tokens.
+             * @default false
+             */
+            require_access_tokens: boolean;
+        };
+        /** @description One token as the page shows it. Never carries the token itself. */
+        AddonTokenView: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            /** Format: uuid */
+            id: string;
+            /** @description Who the token is for. */
+            label: string;
+            /** Format: int64 */
+            last_used_at?: number | null;
+            /** @description The profile was removed, so the token opens nothing until the profile is back. */
+            profile_missing: boolean;
+            /** @description The profile's name; empty when the profile no longer exists. */
+            profile_name: string;
+            /** @description The `token` of the search profile it searches with. */
+            profile_token: string;
+            /** Format: int64 */
+            revoked_at?: number | null;
+        };
+        AddonTokensView: {
+            tokens: components["schemas"]["AddonTokenView"][];
+        };
         /**
          * @description Direct-play reads and what they did. They have no health check, so their stream is all
          *     the summary can report: how much they served, and whether they stalled (#519).
@@ -2128,9 +3196,51 @@ export interface components {
              */
             stalled: number;
         };
+        /** @description Linux glibc allocator counters from `mallinfo2`, sampled on a blocking thread. */
+        AllocatorMemory: {
+            /**
+             * Format: int64
+             * @description Bytes glibc obtained from the OS for arenas (`arena`).
+             */
+            arena_bytes: number;
+            /**
+             * Format: int64
+             * @description When it was read, Unix milliseconds.
+             */
+            at: number;
+            /**
+             * Format: int64
+             * @description Free chunks in glibc arena bins and tops (`fordblks`). Includes pages already
+             *     returned to the OS via `MADV_DONTNEED`, so it is not resident RSS.
+             */
+            free_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes allocated by the program across arenas and direct `mmap` blocks (`uordblks + hblkhd`).
+             */
+            in_use_bytes: number;
+            /**
+             * Format: int64
+             * @description Count of active direct `mmap` blocks (`hblks`).
+             */
+            mmapped_blocks: number;
+            /**
+             * Format: int64
+             * @description Bytes held in active direct `mmap` blocks (`hblkhd`).
+             */
+            mmapped_bytes: number;
+            /**
+             * Format: int64
+             * @description Wall time spent inside `mallinfo2`, in milliseconds.
+             */
+            sample_ms: number;
+        };
         /** @enum {string} */
         AnalysisOutcome: "discovered" | "no_streams" | "unsupported" | "inconclusive";
-        /** @description Every API error body. */
+        /**
+         * @description Every API error body. Defined here because the auth handlers answer with it and the
+         *     admin API re-exports it, so a client sees one shape whichever route refused.
+         */
         ApiError: {
             error: string;
             /** @description The dotted setting path the error is about, like `mount.dir`. */
@@ -2163,6 +3273,11 @@ export interface components {
              */
             streamCompressed: boolean;
         };
+        /**
+         * @description The part of the product a recommendation belongs to; the page groups by it.
+         * @enum {string}
+         */
+        Area: "setup" | "security" | "providers" | "performance" | "other";
         /**
          * @description Whether a download client is this installation.
          * @enum {string}
@@ -2300,11 +3415,38 @@ export interface components {
              */
             api_key: components["schemas"]["Secret"];
             /**
+             * @description The persistent block list behind the sign-in throttle (#828).
+             * @default {
+             *       "duration_minutes": 1440,
+             *       "enabled": true,
+             *       "threshold": 20,
+             *       "window_minutes": 60
+             *     }
+             */
+            ip_block: components["schemas"]["IpBlock"];
+            /**
              * @description Sign in with the admin username and password. Turning it off takes effect only
              *     while SSO is set up.
              * @default true
              */
             local_login: boolean;
+            /**
+             * @description With `mode = local`: the address ranges (CIDR or single addresses) that skip sign-in.
+             *     Empty means every loopback, private and link-local address, which in Docker includes
+             *     every container on the same bridge network.
+             * @default []
+             */
+            local_networks: string[];
+            /**
+             * @description The alert for a sign-in from a new address or browser (#830).
+             * @default {
+             *       "admins_only": true,
+             *       "enabled": true,
+             *       "known_ip_only": false,
+             *       "min_interval_seconds": 300
+             *     }
+             */
+            login_alert: components["schemas"]["LoginAlert"];
             /**
              * @description Who must sign in to the web UI and admin API.
              * @default required
@@ -2321,6 +3463,7 @@ export interface components {
              *       "redirect_uri": "",
              *       "role_claim": "",
              *       "scopes": "openid profile email",
+             *       "user_role": "",
              *       "username_claim": "preferred_username"
              *     }
              */
@@ -2350,6 +3493,8 @@ export interface components {
             sso_current: boolean;
             /** @description Identity provider name for the SSO button; `SSO` unless `auth.oidc.display_name` is set. */
             sso_name: string;
+            /** @description The signed-in local account has two-factor sign-in (TOTP) on. */
+            totp: boolean;
             /** @description The signed-in username. */
             user?: string | null;
         };
@@ -2361,6 +3506,31 @@ export interface components {
          * @enum {string}
          */
         BackupBackend: "sqlite" | "postgres";
+        /**
+         * @description A manual or scheduled SQLite backup embeds every repair the catalog references. The
+         *     estimate counts bucket-only repairs as fetched from the bucket into the copy.
+         */
+        BackupEstimate: {
+            /** Format: int64 */
+            articles: number;
+            /**
+             * Format: int64
+             * @description Bytes fetching the bucket-only repairs would download (GET).
+             */
+            get_bytes: number;
+            /**
+             * Format: int64
+             * @description Repaired bytes embedded in the copy, bucket-only repairs included.
+             */
+            repair_payload_bytes: number;
+            /**
+             * Format: int64
+             * @description Free space the backup folder needs, as the check before a backup computes it: the
+             *     database's used pages plus the embedded repairs. `null` on PostgreSQL, which backs
+             *     up with its own tools.
+             */
+            sqlite_file_bytes?: number | null;
+        };
         /** @enum {string} */
         BackupKind: "scheduled" | "manual" | "uploaded" | "added";
         BackupPatch: {
@@ -2401,16 +3571,44 @@ export interface components {
              */
             keep: number;
             /**
+             * @description Encrypts every new backup with this passphrase (`age`, scrypt). Empty writes them
+             *     as plain files. The passphrase itself is never stored in a backup.
+             * @default
+             */
+            passphrase: components["schemas"]["Secret"];
+            /**
              * @description How PostgreSQL backups are taken; only PostgreSQL reads this.
              * @default pg_dump
              */
             postgres: components["schemas"]["PostgresBackupMode"];
+            /**
+             * @description The one remote target every backup is also copied to.
+             * @default {
+             *       "kind": "off",
+             *       "s3": {
+             *         "access_key": "",
+             *         "bucket": "",
+             *         "endpoint": "",
+             *         "prefix": "",
+             *         "region": "",
+             *         "secret_key": ""
+             *       },
+             *       "webdav": {
+             *         "password": "",
+             *         "url": "",
+             *         "username": ""
+             *       }
+             *     }
+             */
+            remote: components["schemas"]["RemoteBackup"];
         };
         BackupView: {
             app_version?: string | null;
             backend: components["schemas"]["BackupBackend"];
             /** Format: int64 */
             created_ms: number;
+            /** @description Stored as an age file; restoring it asks for the backup passphrase. */
+            encrypted: boolean;
             /** @description Shorter than its header says: still being copied, or cut off. */
             incomplete: boolean;
             /** Format: int64 */
@@ -2421,6 +3619,18 @@ export interface components {
             newer: boolean;
             note: string;
             pinned: boolean;
+            /**
+             * Format: int64
+             * @description Their bytes with headers, as repair storage counts them; above
+             *     `repair_quota_bytes` a restore needs `expand_repairs`.
+             */
+            repair_bytes?: number | null;
+            /**
+             * Format: int64
+             * @description Repair files a restore writes at the next start, from the last good check;
+             *     absent until a check of this build.
+             */
+            repair_files?: number | null;
             /** Format: int64 */
             schema_version?: number | null;
             sha256?: string | null;
@@ -2452,6 +3662,13 @@ export interface components {
             keep: number;
             last_restore?: components["schemas"]["LastRestore"] | null;
             legacy?: components["schemas"]["LegacyBackups"] | null;
+            /** @description The off-site copy target and how its last upload went. */
+            remote: components["schemas"]["RemoteView"];
+            /**
+             * Format: int64
+             * @description Normal repair storage size; restoring more repair bytes needs `expand_repairs`.
+             */
+            repair_quota_bytes: number;
             task?: components["schemas"]["TaskResult"] | null;
             /**
              * @description Why backups are unavailable (PostgreSQL with `pg_dump` backups off); the rest is
@@ -2472,6 +3689,132 @@ export interface components {
             provider: string;
             /** @description The provider's key; none on outages stored before keys were. */
             provider_key?: string | null;
+        };
+        BucketCheck: components["schemas"]["Probe"] & {
+            /**
+             * @description Names the tested destination, addressing and keys in this server run, without
+             *     revealing the keys. Equal settings give an equal value until a restart.
+             */
+            fingerprint: string;
+            /**
+             * Format: uuid
+             * @description The saved settings' revision when the test ran.
+             */
+            revision: string;
+        };
+        /**
+         * @description What enabling, switching off or backing up bucket storage would move. Counts
+         *     references in the local catalog only; the bucket may hold, and bill for, more.
+         *     Decimal bytes.
+         */
+        BucketEstimate: {
+            backup: components["schemas"]["BackupEstimate"];
+            bucket_only: components["schemas"]["BucketOnlyEstimate"];
+            upload: components["schemas"]["UploadEstimate"];
+        };
+        /**
+         * @description Bucket access as the catalog records it.
+         * @enum {string}
+         */
+        BucketMode: "off" | "paused" | "active";
+        /**
+         * @description Repairs whose only copy is in a bucket, bound or not. Turning bucket access off makes
+         *     them unreadable; detaching or switching buckets first brings them back to disk.
+         */
+        BucketOnlyEstimate: {
+            /** Format: int64 */
+            articles: number;
+            /**
+             * Format: int64
+             * @description Bytes one complete GET of each object downloads.
+             */
+            get_bytes: number;
+            /**
+             * Format: int64
+             * @description Local repair storage they take back on disk, local headers included.
+             */
+            local_bytes: number;
+        };
+        /**
+         * @description Why a bucket request failed, without any text from the service.
+         * @enum {string}
+         */
+        BucketProblem: "settings" | "unreachable" | "timeout" | "network" | "tls_untrusted" | "tls_name" | "tls_expired" | "tls" | "redirect" | "region" | "clock" | "credentials" | "permission" | "no_bucket" | "capacity" | "throttled" | "server" | "unsupported" | "rejected" | "missing" | "too_large" | "mismatch" | "absence_unclear" | "ambiguous";
+        BucketStatus: {
+            connection: components["schemas"]["RepairBucketState"];
+            detach?: components["schemas"]["RepairBucketDetach"] | null;
+            /** @description A marker read succeeded, but this connection has no tested write mode. */
+            needs_write_test: boolean;
+            read_problem?: components["schemas"]["BucketProblem"] | null;
+            transfers?: components["schemas"]["Transfers"] | null;
+        };
+        /**
+         * @description Referenced bucket storage and copy work from the local catalog. The provider may
+         *     bill more, such as old versions and objects no row references.
+         */
+        BucketStorage: {
+            /** Format: int64 */
+            bound_at?: number | null;
+            /**
+             * Format: int64
+             * @description Repairs whose only copy is in a bucket, bound or not.
+             */
+            bucket_only_articles: number;
+            /**
+             * Format: int64
+             * @description NZB sources with a bucket-only repair. One source can hold many files; files
+             *     are not counted, since that needs every file's metadata.
+             */
+            bucket_only_sources: number;
+            /**
+             * Format: int64
+             * @description Copies at the bound bucket whose last upload or check failed.
+             */
+            failed_copies: number;
+            /** @description Distinct PAR2 set indexes saved at the bound bucket. */
+            indexes: components["schemas"]["StoredObjects"];
+            /** Format: int64 */
+            last_verified_at?: number | null;
+            mode?: components["schemas"]["BucketMode"] | null;
+            /** @description Distinct repaired-article objects verified at the bound bucket. */
+            patches: components["schemas"]["StoredObjects"];
+            /**
+             * Format: int64
+             * @description Repairs in use without a verified copy at the bound bucket.
+             */
+            pending_uploads: number;
+            /** @description Distinct recovery packets saved at the bound bucket. */
+            recovery: components["schemas"]["StoredObjects"];
+            /**
+             * Format: int64
+             * @description Set indexes and recovery packets saved only at an earlier bucket.
+             */
+            references_elsewhere: number;
+        };
+        BucketUploads: {
+            enabled: boolean;
+        };
+        /**
+         * @description Sizes are decimal megabytes (1 MB = 1,000,000 bytes), rounded down; all 0 while the
+         *     disk cache is off.
+         */
+        CacheMonitoring: {
+            /**
+             * Format: int64
+             * @description What pinned files may hold: `performance.pin_cache_gb`, or the whole disk cache
+             *     while that is 0 (no separate limit).
+             */
+            budget_mb: number;
+            /**
+             * Format: int64
+             * @description Of that, held by pinned files.
+             */
+            pinned_mb: number;
+            /**
+             * Format: int64
+             * @description Disk cache in use, pinned files included.
+             */
+            used_mb: number;
         };
         /** @description Counters since start; sizes are bytes. */
         CacheView: {
@@ -2549,10 +3892,57 @@ export interface components {
             /** @description A download in this category must contain one of these. */
             media: components["schemas"]["MediaKind"][];
         };
+        /** @description What the admin API reports about the certificate in use. */
+        CertificateInfo: {
+            /** @description Why the configured files are not in use and the generated certificate stands in. */
+            error?: string | null;
+            /** @description Lowercase hex SHA-256 of the leaf certificate, to compare when trusting it. */
+            fingerprint_sha256: string;
+            /** @description The names a generated certificate covers; empty for one from files. */
+            names: string[];
+            /**
+             * Format: int64
+             * @description Unix milliseconds a generated certificate ends; not known for one from files.
+             */
+            not_after_ms?: number | null;
+            /** @description `generated` or `files`. */
+            source: string;
+        };
+        Challenge: {
+            /** @description Send it back with the browser's answer. */
+            ceremony: string;
+            /** @description The options for `navigator.credentials.create` or `.get`, as the WebAuthn JSON. */
+            options: Record<string, never>;
+        };
+        /** @description One setting a recommendation would change. */
+        Change: {
+            after: unknown;
+            before: unknown;
+            /** @description Dotted path; a provider's setting reads `providers[<name>].<field>`. */
+            path: string;
+        };
         /** @enum {string} */
         CheckRepair: "none" | "replacement_requested" | "replaced" | "action_needed" | "deleted";
         /** @enum {string} */
         CheckResult: "healthy" | "missing" | "degraded" | "inconclusive" | "damaged";
+        /** @enum {string} */
+        CleanupResolution: "database_settings" | "backup_settings" | "manual" | "directory_sync";
+        ColdStartView: {
+            /**
+             * Format: int64
+             * @description What the NZB declares for the release, in bytes.
+             */
+            declared_bytes: number;
+            /**
+             * Format: int64
+             * @description Seconds since the phase began.
+             */
+            elapsed_secs: number;
+            /** @description `inspecting-archive`: the archive set is read before the first byte can be served. */
+            phase: string;
+            /** @description The release being prepared. */
+            title: string;
+        };
         /** @description One port/security/connections combo measured during a tune. */
         Combo: {
             articles: number;
@@ -2563,6 +3953,24 @@ export interface components {
             /** Format: int32 */
             port: number;
             tls: boolean;
+        };
+        /** @enum {string} */
+        Conditional: "supported" | "rejected" | "ignored" | "untested";
+        ConnectStart: {
+            /** Format: int64 */
+            expires_in: number;
+            /**
+             * Format: int64
+             * @description Seconds between polls.
+             */
+            interval: number;
+            /** @description The code the person types at `verification_url`. */
+            user_code: string;
+            verification_url: string;
+        };
+        ConnectState: {
+            /** @description `pending`, `connected`, `denied`, `expired` or `no_code` (none was started). */
+            state: string;
         };
         /** @description Ported from `IndexerConfig.ConnectionDetails`. */
         ConnectionDetails: {
@@ -2648,6 +4056,40 @@ export interface components {
         };
         /** @enum {string} */
         ConversionState: "idle" | "running" | "waiting" | "cancelled";
+        /**
+         * @description A current problem with reading the file's repaired articles.
+         * @enum {string}
+         */
+        CoverageIssue: "bucket_detached" | "bucket_off" | "bucket_unavailable" | "copy_failed" | "conflicting_repairs" | "unknown_mapping";
+        CreateAddonToken: {
+            /** @description Who the token is for, like "Anna's TV". */
+            label: string;
+            /** @description The `token` of the search profile the person searches with. */
+            profile_token: string;
+        };
+        CreateToken: {
+            /**
+             * Format: int32
+             * @description Most connections the token may hold at once; 0 (default) is no limit of its own.
+             */
+            max_connections?: number;
+            name: string;
+        };
+        /** @description The answer to creating a token: the only time the raw value is shown. */
+        CreatedAddonToken: {
+            /**
+             * @description The raw token. Put it where the profile token goes in the addon URL
+             *     (`/adapters/addon/{secret}/manifest.json`); it cannot be shown again.
+             */
+            secret: string;
+            token: components["schemas"]["AddonTokenView"];
+        };
+        /** @description The answer to creating a token: the only time the raw value is shown. */
+        CreatedToken: {
+            /** @description The raw token. Use it as the NNTP user name or password; it cannot be shown again. */
+            secret: string;
+            token: components["schemas"]["TokenView"];
+        };
         CutoverProgress: {
             /** Format: int64 */
             done: number;
@@ -2709,6 +4151,7 @@ export interface components {
             /** @description `INFINIDYSK_DATABASE_URL` selects the database; it cannot be moved here. */
             env_managed: boolean;
             migration?: components["schemas"]["MigrationView"] | null;
+            rollback?: components["schemas"]["SqliteRollback"] | null;
             /** @description The SQLite file in use; absent on PostgreSQL. */
             sqlite_path?: string | null;
             /** @description `user@host:port/database` of the PostgreSQL database in use or being copied to. */
@@ -2733,6 +4176,10 @@ export interface components {
             item: string;
             /** @description The link or STRM file, as the report lists it. */
             path: string;
+        };
+        DeclineBody: {
+            /** @description The key of any title of the request (`seerr:{id}` or `seerr:{id}:s{season}`). */
+            key: string;
         };
         DefectView: {
             /**
@@ -2844,7 +4291,7 @@ export interface components {
          * @description What happened. Serialized as the dotted name webhooks are subscribed to.
          * @enum {string}
          */
-        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "provider.unreachable" | "takedown" | "write.rejected";
+        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "provider.recovered" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed" | "ip.blocked" | "ip.unblocked" | "login.new_device";
         /** @description An unfinished change users may switch on while it is measured. */
         Experiment: {
             description: string;
@@ -2856,6 +4303,72 @@ export interface components {
          * @enum {string}
          */
         FallbackMode: "Off" | "Title" | "Broad";
+        /**
+         * @description One indexer RSS or Atom feed to watch for a category (#580). Phase 1 only lists the
+         *     matching releases; nothing downloads by itself.
+         */
+        FeedSource: {
+            /**
+             * @description One of the SAB categories; an enqueue from this feed goes into it.
+             * @default
+             */
+            category: string;
+            /**
+             * @description Releases whose title matches this regular expression are never listed.
+             * @default
+             */
+            exclude_regex: string;
+            /**
+             * @description Stable identity, made by the server when empty. A save that sends the URL masked
+             *     finds the stored one by it.
+             * @default
+             */
+            id: string;
+            /**
+             * @description Only releases whose title matches this regular expression are listed. Empty: all.
+             * @default
+             */
+            include_regex: string;
+            /**
+             * Format: int32
+             * @description Minutes between polls; [`FEED_POLL_INTERVAL_MINUTES`].
+             * @default 15
+             */
+            poll_interval_minutes: number;
+            /**
+             * @description The feed address, with the indexer's API key in it when it needs one. Masked like
+             *     the other secrets in the settings document.
+             * @default
+             */
+            url: components["schemas"]["Secret"];
+        };
+        /** @description One configured feed as the page shows it. The URL is left out: it can hold an API key. */
+        FeedView: {
+            category: string;
+            /** @description Why the last poll failed. */
+            error?: string | null;
+            exclude_regex: string;
+            /** @description The host the feed is fetched from. */
+            host: string;
+            include_regex: string;
+            /** @description Releases the last successful poll listed, before filtering. */
+            items: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds of the last poll that finished.
+             */
+            last_polled_ms?: number | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds of the next scheduled poll.
+             */
+            next_poll_ms?: number | null;
+            /** Format: int32 */
+            poll_interval_minutes: number;
+        };
+        FeedsView: {
+            feeds: components["schemas"]["FeedView"][];
+        };
         FileDetails: {
             /** @description Newest first. */
             checks: components["schemas"]["HealthCheckView"][];
@@ -2913,6 +4426,16 @@ export interface components {
              */
             total: number;
         };
+        FinishLogin: {
+            ceremony: string;
+            /** @description The browser's `PublicKeyCredential` from `navigator.credentials.get`, as WebAuthn JSON. */
+            credential: Record<string, never>;
+        };
+        FinishRegistration: {
+            ceremony: string;
+            /** @description The browser's `PublicKeyCredential` for the new passkey, as WebAuthn JSON. */
+            credential: Record<string, never>;
+        };
         FolderCheck: {
             arr_path: string;
             /** @description Arr root folders inside it, as `<Arr>: <root>`. */
@@ -2926,6 +4449,34 @@ export interface components {
             /** Format: int64 */
             rewrite: number;
         };
+        /** @description A delete the external SABnzbd has not confirmed yet. */
+        ForwardDelete: {
+            /** Format: int32 */
+            attempts: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            /** @description Whether the external SABnzbd also deletes the files. */
+            del_files: boolean;
+            /** @description The job's id at the external SABnzbd. */
+            external_id: string;
+            last_error?: string | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds the next attempt waits for after a failure.
+             */
+            next_attempt_at?: number | null;
+            target: components["schemas"]["ForwardDeleteTarget"];
+        };
+        /** @enum {string} */
+        ForwardDeleteTarget: "queue" | "history";
+        /**
+         * @description Where a job forwarded to the external SABnzbd stands.
+         * @enum {string}
+         */
+        ForwardPhase: "sending" | "sent" | "importing";
         FromUrl: {
             /** @description One of the configured categories; the manual category when absent. */
             category?: string | null;
@@ -3054,24 +4605,37 @@ export interface components {
             download_seconds: number;
             fail_message?: string | null;
             file_name: string;
+            /** @description The external SABnzbd downloaded it (#571); its files are in `storage`. */
+            forwarded: boolean;
             /** Format: uuid */
             id: string;
             name: string;
             /** @description The job's directory under `/content`, while it exists. */
             path?: string | null;
             status: components["schemas"]["HistoryStatus"];
+            /** @description The folder with the files of a forwarded job, as this host sees it. */
+            storage?: string | null;
             /** Format: int64 */
             total_bytes: number;
         };
         /** @enum {string} */
         HistoryStatus: "completed" | "failed";
+        IgnoreFinding: {
+            /**
+             * Format: int32
+             * @description Snooze for this many days; absent ignores it until it is brought back.
+             */
+            days?: number | null;
+            /** @description The `key` of the recommendation. */
+            key: string;
+        };
         ImportReport: {
-            /** @description What the import from C# carried over and left behind; absent on other installs. */
+            /** @description What the import carried over and left behind. */
             report?: string | null;
             seen: boolean;
         };
         /** @enum {string} */
-        ImportStrategy: "symlinks" | "strm";
+        ImportStrategy: "symlinks" | "strm" | "both";
         /** @description How finished jobs reach the Arrs (`infinidysk-lab:docs/strm-support-proposal.md` §4). */
         Imports: {
             /**
@@ -3118,6 +4682,11 @@ export interface components {
              */
             umask: string | null;
         };
+        /**
+         * @description Where the private index of one PAR2 set the file reads is saved.
+         * @enum {string}
+         */
+        IndexState: "saved" | "elsewhere" | "missing";
         /** @description One indexer's hit counts in the current reset window (v1 `IndexerApiUsageRow`). */
         IndexerApiUsageRow: {
             /**
@@ -3303,15 +4872,74 @@ export interface components {
             size_bytes: number | null;
         };
         /**
+         * @description Addresses that keep failing to sign in are blocked for a while, across restarts. The
+         *     sign-in throttle stays the first line; this is the second, slow one (`fail2ban` and
+         *     `CrowdSec` read the same failures from the log).
+         */
+        IpBlock: {
+            /**
+             * Format: int32
+             * @description How long a block lasts, in minutes; `0` blocks until an admin lifts it.
+             * @default 1440
+             */
+            duration_minutes: number;
+            /**
+             * @description Turns the block list off; failed sign-ins are still logged.
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Format: int32
+             * @description Failed sign-ins from one address within `window_minutes` that block it (1..=10000).
+             * @default 20
+             */
+            threshold: number;
+            /**
+             * Format: int32
+             * @description The window the failures are counted in, in minutes (1..=10080).
+             * @default 60
+             */
+            window_minutes: number;
+        };
+        /** @description One blocked address, as the security page lists it. */
+        IpBlockInfo: {
+            /** @description The client address; an IPv6 client is blocked per /64 and shown as `<network>/64`. */
+            address: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds when the block ends; `null` for a block that lasts until an admin
+             *     lifts it.
+             */
+            blocked_until?: number | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds when the block began.
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description Failed sign-ins in the window that caused the block.
+             */
+            failed_count: number;
+            /** @description Why it was blocked. */
+            reason: string;
+        };
+        /**
          * @description Where a file is in the health state machine.
          * @enum {string}
          */
         ItemHealth: "unchecked" | "healthy" | "degraded" | "suspect" | "repairing" | "hidden" | "action_needed" | "ignored";
         Job: {
+            /** Format: int64 */
+            budget_bytes?: number | null;
             /** Format: uuid */
             id: string;
+            ignore_download_limit: boolean;
             kind: components["schemas"]["Kind"];
+            /** Format: int32 */
+            limit_mb_per_s?: number | null;
             providers: components["schemas"]["Run"][];
+            route?: components["schemas"]["Route"] | null;
             state: components["schemas"]["RunState"];
         };
         /** @enum {string} */
@@ -3459,6 +5087,10 @@ export interface components {
             path: string;
         };
         LibraryView: {
+            altmount_paths?: components["schemas"]["LegacyView"] | null;
+            altmount_strm?: components["schemas"]["LegacyView"] | null;
+            decypharr_paths?: components["schemas"]["LegacyView"] | null;
+            decypharr_strm?: components["schemas"]["LegacyView"] | null;
             /** @description The saved settings are the confirmed form; otherwise a preview applies them. */
             form_current: boolean;
             legacy?: components["schemas"]["LegacyView"] | null;
@@ -3476,6 +5108,13 @@ export interface components {
             state: components["schemas"]["ConversionState"];
             target?: components["schemas"]["ImportStrategy"] | null;
         };
+        LimitEvidence: {
+            kind: components["schemas"]["LimitKind"];
+            reason?: string | null;
+            stage?: string | null;
+        };
+        /** @enum {string} */
+        LimitKind: "none" | "explicit" | "suspected";
         LinkRequest: {
             /** @description Tree path, e.g. `/content/<category>/<job>/<file>`. */
             path: string;
@@ -3486,7 +5125,7 @@ export interface components {
              * @description Unix milliseconds.
              */
             expires_at: number;
-            /** @description `/view/…?token=…`, relative to the server. */
+            /** @description `/view/…?token=…`, relative to the server and below its URL base. */
             url: string;
         };
         /** @description A provider connection with work on it. */
@@ -3700,6 +5339,7 @@ export interface components {
         };
         /** @description The latest 2 s sample; also sent as the `live` server-sent event. */
         LiveView: {
+            allocator_memory?: components["schemas"]["AllocatorMemory"] | null;
             /**
              * Format: int64
              * @description Decoded bytes readers hold now, and the most they may hold together.
@@ -3714,6 +5354,11 @@ export interface components {
             at: number;
             /** @description Reads waiting for budget other reads hold. */
             budget_waiters: number;
+            /**
+             * Format: int64
+             * @description Physical backing heap bytes held by in-flight yEnc decode buffers.
+             */
+            decoding_article_bytes: number;
             /** Format: int64 */
             failures_minute: number;
             /**
@@ -3726,6 +5371,7 @@ export interface components {
             maintenance?: components["schemas"]["LiveMaintenance"] | null;
             /** @description Global download permits not in use. */
             permits_free?: number | null;
+            process_memory?: components["schemas"]["ProcessMemory"] | null;
             providers: components["schemas"]["LiveProvider"][];
             /**
              * Format: int64
@@ -3744,6 +5390,11 @@ export interface components {
             resources?: components["schemas"]["Resources"] | null;
             /** @description Why `resources` is missing. */
             resources_unavailable?: string | null;
+            /**
+             * Format: int64
+             * @description Estimated decoded metadata bytes held in the VFS metadata cache.
+             */
+            vfs_meta_bytes: number;
             /** @description Why history is not being saved. */
             writer_error?: string | null;
         };
@@ -3751,16 +5402,69 @@ export interface components {
             password: string;
             username: string;
         };
+        /**
+         * @description Tells the admin when an account signs in from an address or browser it has not used
+         *     before. The alert is a `login.new_device` notification event; failed sign-ins never
+         *     raise it (the address block list covers those).
+         */
+        LoginAlert: {
+            /**
+             * @description Watch the admin account only; off also watches the other accounts.
+             * @default true
+             */
+            admins_only: boolean;
+            /**
+             * @description Turns the alert off; devices are then not remembered either.
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * @description Alert only for an address the account has not used before, not for a new browser
+             *     on a known address.
+             * @default false
+             */
+            known_ip_only: boolean;
+            /**
+             * Format: int32
+             * @description At most one alert per account in this many seconds (0..=86400; `0` is no limit), so
+             *     a scanner with a valid password cannot flood the channels.
+             * @default 300
+             */
+            min_interval_seconds: number;
+        };
         /** @description Maintenance jobs and the daily window they run in (`infinidysk-lab:docs/maintenance-policy.md`). */
         Maintenance: {
             /**
              * @default {
              *       "dir": "",
              *       "keep": 3,
-             *       "postgres": "pg_dump"
+             *       "passphrase": "",
+             *       "postgres": "pg_dump",
+             *       "remote": {
+             *         "kind": "off",
+             *         "s3": {
+             *           "access_key": "",
+             *           "bucket": "",
+             *           "endpoint": "",
+             *           "prefix": "",
+             *           "region": "",
+             *           "secret_key": ""
+             *         },
+             *         "webdav": {
+             *           "password": "",
+             *           "url": "",
+             *           "username": ""
+             *         }
+             *       }
              *     }
              */
             backup: components["schemas"]["BackupSettings"];
+            /**
+             * Format: int32
+             * @description Optional collection only. A zero allowance prevents new Usenet downloads.
+             * @default 0
+             */
+            recovery_download_mb: number;
             /**
              * @description Jobs that run in the window, once each per window.
              * @default [
@@ -3824,7 +5528,7 @@ export interface components {
          * @description A maintenance job, in the order the window runs them.
          * @enum {string}
          */
-        MaintenanceJob: "backup-database" | "remove-unlinked" | "remove-unread-downloads" | "remove-dead-links" | "compact-database";
+        MaintenanceJob: "backup-database" | "remove-unlinked" | "remove-unread-downloads" | "remove-dead-links" | "compact-database" | "fetch-recovery-data";
         MaintenanceJobView: {
             /** @description Runs in every window; `scheduled` cannot be turned off. */
             always_scheduled: boolean;
@@ -3872,6 +5576,7 @@ export interface components {
             outcome: components["schemas"]["RunOutcome"];
             /** @description Why the run stopped, or why a held run waits for review. */
             reason?: string | null;
+            recovery?: components["schemas"]["RecoveryReport"] | null;
             /** Format: int64 */
             removed: number;
             /** Format: int64 */
@@ -3957,6 +5662,11 @@ export interface components {
             /** Format: int64 */
             start_ms: number;
         };
+        /**
+         * @description How completely the file's articles were matched against the repair catalog.
+         * @enum {string}
+         */
+        Mapping: "complete" | "partial" | "unknown";
         Mark: {
             /**
              * Format: int64
@@ -3965,6 +5675,32 @@ export interface components {
             at: number;
             /** Format: int64 */
             bytes: number;
+        };
+        /** @description One release the feed list offers. */
+        MatchView: {
+            category: string;
+            /** @description Always false in a list: a release queued from the list leaves it. */
+            enqueued: boolean;
+            /**
+             * Format: int64
+             * @description Unix milliseconds of the first poll that listed it.
+             */
+            first_seen_ms?: number | null;
+            guid: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds the indexer published the release.
+             */
+            published_ms?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes, when the feed says.
+             */
+            size?: number | null;
+            title: string;
+        };
+        MatchesView: {
+            items: components["schemas"]["MatchView"][];
         };
         /** @description What ffprobe found in a file, as stored and served. */
         MediaInfo: {
@@ -3985,6 +5721,51 @@ export interface components {
         };
         /** @enum {string} */
         MediaKind: "video" | "audio" | "book";
+        /** @description One media server that is told to rescan after an import completes. */
+        MediaServer: {
+            /**
+             * @description Stable id, generated when the server is added; used by the test action.
+             * @default
+             */
+            id: string;
+            /**
+             * @description Free-form label shown in the UI.
+             * @default
+             */
+            name: string;
+            /**
+             * @description How this server sees our folders, for `scan_mode = paths`: the first entry whose
+             *     `from` is a folder prefix of a path rewrites that prefix to `to`. Empty: paths go
+             *     to the server as they are.
+             * @default []
+             */
+            path_map: components["schemas"]["PathMap"][];
+            /**
+             * @description What an import makes this server scan: everything, or only the folder it wrote.
+             * @default full
+             */
+            scan_mode: components["schemas"]["ScanMode"];
+            /**
+             * @description Plex token or Jellyfin/Emby API key. Never logged.
+             * @default
+             */
+            token: components["schemas"]["Secret"];
+            /**
+             * @description `plex`, `jellyfin` or `emby`.
+             * @default plex
+             */
+            type: components["schemas"]["MediaServerKind"];
+            /**
+             * @description Base URL of the server, like `http://plex:32400`.
+             * @default
+             */
+            url: string;
+        };
+        /**
+         * @description Which media server software a [`MediaServer`] runs; it decides the scan request.
+         * @enum {string}
+         */
+        MediaServerKind: "plex" | "jellyfin" | "emby";
         MediaStream: {
             /**
              * Format: int64
@@ -4094,6 +5875,33 @@ export interface components {
              */
             total: number;
         };
+        Monitoring: {
+            /**
+             * Format: int64
+             * @description File reads open right now (players, media servers, downloads of a file).
+             */
+            active_streams: number;
+            cache: components["schemas"]["CacheMonitoring"];
+            /** @description Every enabled provider. */
+            providers: components["schemas"]["ProviderMonitoring"][];
+            /**
+             * Format: int64
+             * @description Jobs waiting for or in the import queue.
+             */
+            queue_depth: number;
+            /**
+             * Format: int32
+             * @description Always 1 for this payload. Consumers pin it.
+             */
+            schema_version: number;
+            /**
+             * Format: int64
+             * @description Seconds since this process started; resets on a restart.
+             */
+            uptime_seconds: number;
+            /** @description The product version, such as `2.0.0`. */
+            version: string;
+        };
         Mount: {
             /**
              * @description Where the tree is mounted, as Sonarr/Radarr see it; completed downloads are reported
@@ -4168,6 +5976,12 @@ export interface components {
              */
             public_url: string;
             /**
+             * @description The HTTP security headers every response carries (#829): `off`, `baseline` or
+             *     `strict`. Applies at once.
+             * @default baseline
+             */
+            security_headers: components["schemas"]["SecurityHeaders"];
+            /**
              * @description Reverse proxies (addresses or CIDR ranges) whose `X-Forwarded-For` names the
              *     client; every local range by default.
              * @default [
@@ -4182,6 +5996,14 @@ export interface components {
              *     ]
              */
             trusted_proxies: string[];
+            /**
+             * @description The path every route is served under, for a reverse proxy that serves this app in
+             *     a subfolder (`/neodysk/`). Starts and ends with a slash; `/` serves from the root.
+             *     The UI, the REST API, `WebDAV`, the SAB API and the addon and play URLs all move
+             *     under it. A restart applies a change.
+             * @default /
+             */
+            url_base: string;
         };
         NewPassword: {
             current_password: string;
@@ -4197,10 +6019,60 @@ export interface components {
             username: string;
         };
         /**
+         * @description The NNTP listener (`nntp_listener.*`): downstream clients such as `SABnzbd` sign in with
+         *     a scoped token and fetch articles through the provider pool. Bind changes apply after
+         *     a restart.
+         */
+        NntpListener: {
+            /**
+             * @description Let clients sign in on a connection that is not encrypted. Off: they must use
+             *     `STARTTLS` or `tls_port`, because the token would cross the network in clear text.
+             * @default false
+             */
+            allow_plaintext: boolean;
+            /**
+             * @description Serve the listener. Off by default.
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Format: int32
+             * @description Seconds a connection may sit idle before it is closed.
+             * @default 120
+             */
+            idle_timeout_seconds: number;
+            /**
+             * Format: int32
+             * @description Most connections open at once across all tokens, counted separately from the
+             *     providers' connection limits.
+             * @default 20
+             */
+            max_connections: number;
+            /**
+             * Format: int32
+             * @description The port clients connect to; they may upgrade with `STARTTLS`. Default 1119.
+             * @default 1119
+             */
+            port: number;
+            /**
+             * Format: int32
+             * @description A second port where every connection starts encrypted (NNTPS, usually 563).
+             *     0 leaves it off.
+             * @default 0
+             */
+            tls_port: number;
+        };
+        /**
          * @description Outbound notification endpoints. Empty by default: nothing is sent until a webhook
          *     is configured.
          */
         Notifications: {
+            /**
+             * @description Plex, Jellyfin and Emby servers asked to rescan their libraries after an import
+             *     (#568). Empty by default: no server is contacted.
+             * @default []
+             */
+            media_servers: components["schemas"]["MediaServer"][];
             /** @default [] */
             webhooks: components["schemas"]["Webhook"][];
         };
@@ -4279,6 +6151,13 @@ export interface components {
              */
             scopes: string;
             /**
+             * @description The `role_claim` value that means a `user` account: it may search, queue and fix
+             *     content but not change settings. Empty turns the mapping off. `admin_role` wins when
+             *     both match.
+             * @default
+             */
+            user_role: string;
+            /**
              * @description ID-token claim shown as the username; then `preferred_username`, `email`, `sub`.
              * @default preferred_username
              */
@@ -4322,6 +6201,51 @@ export interface components {
             workloads: components["schemas"]["WorkloadView"][];
             writer_error?: string | null;
         };
+        /**
+         * @description One private, writable S3-compatible destination. Everything is off by default, also
+         *     on installs that already repair with PAR2. The keys are write-only: the API returns
+         *     them masked, and a masked key is reused only for the destination it was saved for.
+         */
+        Par2Bucket: {
+            /** @default  */
+            access_key_id: components["schemas"]["Secret"];
+            /** @default  */
+            bucket: string;
+            /**
+             * @description Store verified repairs in the bucket. Needs the `par2-bucket` experiment.
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * @description HTTPS address of the service, without the bucket or a path, like
+             *     `https://s3.eu-central-1.example.com`.
+             * @default
+             */
+            endpoint: string;
+            /**
+             * @description Put the bucket in the path (`https://host/bucket/key`) instead of the host name
+             *     (`https://bucket.host/key`).
+             * @default true
+             */
+            path_style: boolean;
+            /**
+             * @description Folder for this installation's objects, ending in `/`. Give each writer its own.
+             * @default neodysk/
+             */
+            prefix: string;
+            /**
+             * @description The bucket's region; services without regions accept `us-east-1` or `auto`.
+             * @default us-east-1
+             */
+            region: string;
+            /**
+             * @description Keep PAR2 recovery data that repair already read. Applies only while `enabled`.
+             * @default false
+             */
+            save_recovery: boolean;
+            /** @default  */
+            secret_access_key: components["schemas"]["Secret"];
+        };
         Par2Job: {
             /** Format: int32 */
             attempts: number;
@@ -4341,6 +6265,7 @@ export interface components {
             /** Format: int64 */
             next_at: number;
             reason: string;
+            refresh_pending: boolean;
             state: string;
             /** Format: int64 */
             stored_bytes: number;
@@ -4355,6 +6280,8 @@ export interface components {
             verify_only: boolean;
         };
         Par2Jobs: {
+            bucket?: components["schemas"]["BucketStorage"] | null;
+            cleanup_pause?: components["schemas"]["RepairCleanupPause"] | null;
             enabled: boolean;
             /** @description Pending jobs, then the latest finished ones. */
             jobs: components["schemas"]["Par2Job"][];
@@ -4367,9 +6294,45 @@ export interface components {
             storage_used_bytes?: number | null;
         };
         Par2Status: {
+            coverage?: components["schemas"]["RepairCoverage"] | null;
             enabled: boolean;
+            /**
+             * @description A saved repair still waits for the FUSE mount to refresh, even when
+             *     `repair` is absent because its coverage is stale. Repairs wait for it.
+             */
+            refresh_pending: boolean;
             repair?: components["schemas"]["Par2Job"] | null;
             verification?: components["schemas"]["Par2Job"] | null;
+        };
+        PasskeyInfo: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            /** @description The credential id; what `DELETE /api/v1/auth/passkeys/{id}` takes. */
+            id: string;
+            label: string;
+            /** Format: int64 */
+            last_used_at?: number | null;
+        };
+        PasskeyList: {
+            passkeys: components["schemas"]["PasskeyInfo"][];
+            /** @description The host passkeys are bound to; `null` when none can be used on this address. */
+            rp_id?: string | null;
+        };
+        /** @description One folder prefix as we see it and as a media server sees it. */
+        PathMap: {
+            /**
+             * @description The prefix in our paths, like `/data/media`.
+             * @default
+             */
+            from: string;
+            /**
+             * @description The same folder as the media server sees it, like `/media`.
+             * @default
+             */
+            to: string;
         };
         Paused: {
             paused: boolean;
@@ -4482,8 +6445,51 @@ export interface components {
             /** @description Every preset's values, to show what picking one changes. */
             presets: components["schemas"]["PresetView"][];
         };
+        /** @description What a bulk pin did. */
+        PinFolderResult: {
+            /**
+             * Format: int64
+             * @description Files below the folder that were pinned before.
+             */
+            already_pinned: number;
+            /**
+             * Format: int64
+             * @description Files pinned by this request; each is prefetched in the background, one after the other.
+             */
+            pinned: number;
+            /**
+             * Format: int64
+             * @description Their size.
+             */
+            pinned_bytes: number;
+            /** @description Files left unpinned, in path order; at most 200 are named, `skipped_total` counts all. */
+            skipped: components["schemas"]["PinSkipped"][];
+            /** Format: int64 */
+            skipped_total: number;
+        };
+        /**
+         * @description Why a bulk pin left a file unpinned.
+         * @enum {string}
+         */
+        PinSkip: "budget" | "free_space";
+        /** @description A file a bulk pin did not pin. */
+        PinSkipped: {
+            /** Format: uuid */
+            id: string;
+            path: string;
+            reason: components["schemas"]["PinSkip"];
+            /** Format: int64 */
+            size: number;
+        };
         /** @description v1 `play.*` — the play/failover path (Phase 3). */
         Play: {
+            /**
+             * @description Fork (#646): a player that reads only the head of a direct stream and gives up, twice
+             *     in a row, marks the release for `stall_negative_marking_minutes`, so the next click
+             *     serves the next candidate. Default true; the mark is advisory and fails open.
+             * @default true
+             */
+            abandonMarkingEnabled: boolean;
             /**
              * Format: int32
              * @description Cap for the on-the-fly archive header inspection in `direct` mode, default 20,
@@ -4548,6 +6554,22 @@ export interface components {
              */
             maxCandidates: number;
             /**
+             * Format: int32
+             * @description Fork (#569): connections one playback session (an open file) may use at once, on top
+             *     of the global pool. 0 (default) is unlimited, which keeps the old behavior. Read-ahead
+             *     stays inside the cap and a cap of 1 still streams.
+             * @default 0
+             */
+            maxConnectionsPerStream: number;
+            /**
+             * Format: int32
+             * @description Fork (#687): how long the play path waits for a candidate's NZB from the indexer
+             *     (proxy hop, redirect and download together), default 30, clamp 3..=120. The play path
+             *     caps it at `total_budget_seconds` minus 5 s.
+             * @default 30
+             */
+            nzbFetchTimeoutSeconds: number;
+            /**
              * @description Fork (#315): where the `nzbUrl` variant points. `server` (default) serves the NZB
              *     from this app (`/api/search/{token}/nzb/{playToken}.nzb`), so the indexer API key
              *     stays here; `indexer` passes the candidate's indexer URL through unchanged and
@@ -4578,11 +6600,6 @@ export interface components {
              */
             stallNegativeMarkingMinutes: number;
             /**
-             * @description Fork (#646): mark a release the player abandons after its head.
-             * @default true
-             */
-            abandonMarkingEnabled: boolean;
-            /**
              * @description `direct` | `queue` — `direct` streams the winning candidate on demand from the
              *     play URL without queueing a download first (default); `queue` downloads the
              *     release completely and redirects to the library file (v1 behavior).
@@ -4611,6 +6628,50 @@ export interface components {
              * @default true
              */
             watchdogEnabled: boolean;
+        };
+        /**
+         * @description What the viewer's player is doing.
+         * @enum {string}
+         */
+        PlayState: "playing" | "paused" | "buffering";
+        PlaybackReport: {
+            sessions: components["schemas"]["PlaybackView"][];
+            /** @description Servers whose sessions are unknown right now. */
+            unknown: components["schemas"]["PlaybackUnknown"][];
+        };
+        /** @description A media server that could not be asked. */
+        PlaybackUnknown: {
+            /** @description Why, without URL or token. */
+            reason: string;
+            server: string;
+            server_id: string;
+        };
+        /** @description One viewer on a media server (#792). */
+        PlaybackView: {
+            /** @description The player's device name. */
+            device: string;
+            /**
+             * Format: int64
+             * @description Length of the item; 0 when the server does not say.
+             */
+            duration_ms: number;
+            /**
+             * Format: int64
+             * @description Where the viewer is, in milliseconds.
+             */
+            position_ms: number;
+            /**
+             * Format: int64
+             * @description The open read session on the same file, when one matches by the end of its path.
+             */
+            read_session?: number | null;
+            /** @description Its display name. */
+            server: string;
+            /** @description Id of the configured media server. */
+            server_id: string;
+            state: components["schemas"]["PlayState"];
+            /** @description The viewer's account name on the media server. */
+            user: string;
         };
         /** @description Bytes and requests in one bucket starting at `ts`. */
         Point: {
@@ -4708,6 +6769,29 @@ export interface components {
              * @default off
              */
             mode: string;
+            /**
+             * Format: int32
+             * @description Candidates verified side by side per round (default 3, clamp 1..=10). A round
+             *     with no available candidate moves on to the next one, so dead releases near the
+             *     top are found in one round instead of one after another.
+             * @default 3
+             */
+            parallelChecks: number;
+            /**
+             * Format: int32
+             * @description The latest a stream list answers, counted from the request's arrival, in
+             *     milliseconds (default 4000, clamp 1000..=5500). It keeps the wait inside the
+             *     time limit of addon hosts such as `AIOStreams` (6 s).
+             * @default 4000
+             */
+            streamDeadlineMs: number;
+            /**
+             * Format: int32
+             * @description How long a stream list waits for the running verification before it answers, in
+             *     milliseconds (default 2000, clamp 0..=5000; `0` answers at once).
+             * @default 2000
+             */
+            streamWaitMs: number;
             /**
              * Format: int32
              * @description v1 default 120, clamp 10..=1800.
@@ -4811,15 +6895,43 @@ export interface components {
              */
             url?: string | null;
         };
+        /** @description What the connection test found. */
+        Probe: {
+            /** @description How the service treats `If-None-Match: *` on `PUT`. */
+            conditional_writes: components["schemas"]["Conditional"];
+            /**
+             * Format: int64
+             * @description Time for the whole test.
+             */
+            latency_ms: number;
+            /** @description `problem` as one sentence. */
+            message?: string | null;
+            /**
+             * Format: int32
+             * @description Objects the test left under `probe/` below the prefix. A lifecycle rule that
+             *     expires `probe/` alone removes them.
+             */
+            objects_left: number;
+            /** @description Reads and writes work and a safe write mode exists. */
+            ok: boolean;
+            problem?: components["schemas"]["BucketProblem"] | null;
+            steps: components["schemas"]["Step"][];
+            write_mode?: components["schemas"]["WriteMode"] | null;
+        };
         Problem: {
             path: string;
             reason: string;
         };
         /**
-         * @description This process alone, from `/proc/self/status` once a minute; none for a line this kernel
-         *     does not report.
+         * @description This process alone, from `/proc/self/status` and `/proc/self/smaps_rollup` once a
+         *     minute; none for a line this kernel does not report.
          */
         ProcessMemory: {
+            /**
+             * Format: int64
+             * @description `AnonHugePages` from `/proc/self/smaps_rollup`: anonymous memory backed by THP.
+             */
+            anon_huge_pages_bytes?: number | null;
             /**
              * Format: int64
              * @description When it was read, Unix milliseconds.
@@ -4963,7 +7075,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a26457-2157-76da-8ead-920f0209067d
+             * @default 01a2936c-ec8c-725e-93a3-3785ee67ecaf
              */
             id: string;
             /**
@@ -5009,6 +7121,15 @@ export interface components {
             /** @description Why the server could not be reached or refused the login; absent when it worked. */
             error?: string | null;
         };
+        ProviderMonitoring: {
+            /**
+             * @description Not failing: connected, or idle with nothing that needed a connection yet. False
+             *     while connects fail, the login is refused or the circuit breaker paused it.
+             */
+            healthy: boolean;
+            /** @description The provider's name as set in the settings. */
+            name: string;
+        };
         /** @description One provider's bucket, aligned with [`Point`]. */
         ProviderPoint: {
             /** Format: int64 */
@@ -5045,6 +7166,11 @@ export interface components {
              * @description Requests that failed for the caller, ending on this provider's error.
              */
             failures: number;
+            /**
+             * Format: int64
+             * @description Fetches stalled on this provider that a hedge on another provider won.
+             */
+            hedge_rescued: number;
             key: string;
             /** Format: int64 */
             missing: number;
@@ -5228,14 +7354,39 @@ export interface components {
             extra_blocklist: string[];
             /**
              * Format: int32
+             * @description Days a finished history entry is kept; `None` keeps the history forever.
+             * @default 30
+             */
+            history_retention_days: number | null;
+            /**
+             * Format: int32
              * @description Days an NZB is kept after nothing uses it anymore; 0 deletes it at once.
              * @default 30
              */
             nzb_retention_days: number;
+        };
+        QueueForward: {
             /**
-             * Days a finished history entry is kept; `None` keeps the history forever.
+             * Format: int32
+             * @description Failed attempts to reach the external SABnzbd since the last answer.
              */
-            history_retention_days?: number | null;
+            attempts: number;
+            /** @description The last status the external SABnzbd reported, like `Queued` or `Downloading`. */
+            external_status?: string | null;
+            last_error?: string | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds the next attempt waits for after a failure.
+             */
+            next_attempt_at?: number | null;
+            phase: components["schemas"]["ForwardPhase"];
+            /**
+             * Format: int32
+             * @description Download progress `0..=1000`.
+             */
+            progress_permille?: number | null;
+            /** @description Why the import could not stream the job. */
+            reason: string;
         };
         QueueJob: {
             /**
@@ -5250,6 +7401,7 @@ export interface components {
              */
             created_at: number;
             file_name: string;
+            forward?: components["schemas"]["QueueForward"] | null;
             /** Format: uuid */
             id: string;
             last_error?: string | null;
@@ -5271,7 +7423,7 @@ export interface components {
             total_bytes: number;
         };
         /** @enum {string} */
-        QueueStatus: "importing" | "queued" | "paused" | "waiting";
+        QueueStatus: "importing" | "queued" | "paused" | "waiting" | "forwarded";
         Queued: {
             /** @description Why the upload stopped before it was done, when it did: the ids above still queued. */
             error?: string | null;
@@ -5359,6 +7511,11 @@ export interface components {
              * @description Bytes returned to the reader.
              */
             served: number;
+            /**
+             * @description A finished read that served less than 10 MB or 1 % of the file, whichever is
+             *     smaller (a probe). An open read is never short: every playback starts small.
+             */
+            short: boolean;
             /** Format: int64 */
             size: number;
             /** Format: int64 */
@@ -5385,6 +7542,8 @@ export interface components {
              * @description None for reads recorded before items were.
              */
             item_id?: string | null;
+            /** @description What a direct-play read streamed, as its play link named it. */
+            label?: string | null;
             /** Format: int64 */
             opened_at: number;
             path: string;
@@ -5392,6 +7551,11 @@ export interface components {
             seeks: number;
             /** Format: int64 */
             served: number;
+            /**
+             * @description A short read (a probe): it served less than 10 MB or 1 % of the file, whichever is
+             *     smaller. The same rule remove unread downloads uses to ignore a read.
+             */
+            short: boolean;
             /** Format: int64 */
             size: number;
             /** Format: int64 */
@@ -5404,14 +7568,41 @@ export interface components {
          *     that text interpolates, and the exact `changes` a `PATCH /api/v1/settings` applies.
          */
         Recommendation: {
+            action: components["schemas"]["Action"];
+            area: components["schemas"]["Area"];
             changes: {
                 [key: string]: unknown;
             };
             id: string;
+            /** @description The user chose to ignore it; it stays listed but does not count as open. */
+            ignored: boolean;
+            /**
+             * @description Unique and stable across refetches: the rule id, plus the provider or setting it is
+             *     about when one rule reports several findings.
+             */
+            key: string;
             params: {
                 [key: string]: unknown;
             };
+            /** @description What `changes` does to the saved settings, as before and after values. */
+            preview: components["schemas"]["Change"][];
+            /**
+             * @description Applying it restores a default or switches on a recommended toggle, so it is part
+             *     of "apply all safe ones". A change that needs the user's judgment is not.
+             */
+            safe: boolean;
+            /**
+             * @description A first-run check that passes. It stays on the page as a done item, has no
+             *     `changes`, and does not count as an open finding.
+             */
+            satisfied: boolean;
+            /** @description The settings category (`/settings/<section>`) the finding is about, when there is one. */
+            section?: string | null;
             severity: components["schemas"]["Severity"];
+            /** @description `changes` that put the current values back, for an undo. */
+            undo: {
+                [key: string]: unknown;
+            };
         };
         /** @description The winning port/security/connections combo of a tune run. */
         Recommended: {
@@ -5435,9 +7626,59 @@ export interface components {
              */
             since?: number | null;
         };
+        RecoveryReport: {
+            /**
+             * Format: int64
+             * @description Per-run provider allowance and charges including uncertain transfers.
+             */
+            budget_bytes: number;
+            budget_exhausted: boolean;
+            /** Format: int64 */
+            complete_sets: number;
+            /** Format: int64 */
+            covered_sources: number;
+            /**
+             * Format: int64
+             * @description Packet content, not the cost of discovery and whole article downloads.
+             */
+            packet_bytes: number;
+            /**
+             * Format: int64
+             * @description Missing recovery packets with a known slice size, before the run.
+             */
+            packets: number;
+            /** Format: int64 */
+            saved_indexes: number;
+            /** Format: int64 */
+            saved_packets: number;
+            /** Format: int64 */
+            sets: number;
+            /** Format: int64 */
+            skipped_sources: number;
+            /**
+             * Format: int64
+             * @description Imported sources and sources known to hold the complete target.
+             */
+            sources: number;
+            /** Format: int64 */
+            unindexed_sets: number;
+            /**
+             * Format: int64
+             * @description No complete set list, so these sources have no reliable total.
+             */
+            unknown_inventory_sources: number;
+            /** Format: int64 */
+            unsized_packets: number;
+            /** Format: int64 */
+            unsized_sets: number;
+            /** Format: int64 */
+            used_bytes: number;
+        };
         /**
-         * @description A release health asked an Arr to replace. NZBs with its name or any of its articles
-         *     fail to import until it expires.
+         * @description A release health asked an Arr to replace. Until it expires, an NZB fails to import if
+         *     a single file's first article id matches one of its remembered ids; other article
+         *     positions are not compared. An NZB matching only its name imports with a full 100%
+         *     availability check of the files it keeps, never during an inspection.
          */
         RejectedRelease: {
             /**
@@ -5478,6 +7719,54 @@ export interface components {
             /** @description Such as "Features" or "Bug Fixes". */
             title: string;
         };
+        /** @description Where a copy of every backup is sent besides the backup folder. */
+        RemoteBackup: {
+            /**
+             * @description `off` keeps the copy local only.
+             * @default off
+             */
+            kind: components["schemas"]["RemoteKind"];
+            /**
+             * @description Read only when `kind` is `s3`.
+             * @default {
+             *       "access_key": "",
+             *       "bucket": "",
+             *       "endpoint": "",
+             *       "prefix": "",
+             *       "region": "",
+             *       "secret_key": ""
+             *     }
+             */
+            s3: components["schemas"]["S3Backup"];
+            /**
+             * @description Read only when `kind` is `webdav`.
+             * @default {
+             *       "password": "",
+             *       "url": "",
+             *       "username": ""
+             *     }
+             */
+            webdav: components["schemas"]["WebDavBackup"];
+        };
+        /** @enum {string} */
+        RemoteKind: "off" | "s3" | "webdav";
+        /** @description How a remote test went. */
+        RemoteTest: {
+            /** @description Why the test failed; names no address or credential. */
+            error?: string | null;
+            ok: boolean;
+        };
+        /** @description The off-site copy, for the panel. */
+        RemoteView: {
+            kind: components["schemas"]["RemoteKind"];
+            /** @description Why the last upload or rotation failed; cleared by the next success. */
+            last_error?: string | null;
+            /**
+             * Format: int64
+             * @description When the last upload since startup finished.
+             */
+            last_ok_at?: number | null;
+        };
         RemovalPreview: {
             /** Format: int64 */
             bytes: number;
@@ -5515,6 +7804,131 @@ export interface components {
              * @default 45
              */
             readahead_window_seconds: number;
+        };
+        /** @description A detach in this server run. Decimal bytes. */
+        RepairBucketDetach: {
+            /**
+             * Format: int64
+             * @description Repairs kept only in the bucket when the detach started.
+             */
+            articles: number;
+            /**
+             * Format: int64
+             * @description Bytes the object reads downloaded (GET).
+             */
+            get_bytes: number;
+            /**
+             * Format: int64
+             * @description Saved PAR2 set indexes and recovery packets at the bucket. They stay there and
+             *     repairs cannot use them once detached.
+             */
+            left_indexes: number;
+            /** Format: int64 */
+            left_recovery_packets: number;
+            /** @description Why the detach stopped; set when `state` is `failed`. */
+            reason?: string | null;
+            /**
+             * Format: int64
+             * @description Back on disk and verified.
+             */
+            restored: number;
+            state: components["schemas"]["RepairBucketDetachState"];
+            /**
+             * Format: int64
+             * @description Repairs whose object was missing or did not match. They keep their bucket
+             *     reference; with any, the bucket stays bound.
+             */
+            unreadable: number;
+        };
+        /** @enum {string} */
+        RepairBucketDetachState: "restoring" | "detached" | "failed";
+        /** @description Where the bucket stands, for status displays. */
+        RepairBucketState: {
+            /** @enum {string} */
+            state: "disabled";
+        } | {
+            bound: boolean;
+            /** @enum {string} */
+            state: "off";
+        } | {
+            /** @enum {string} */
+            state: "unbound";
+        } | {
+            /** @enum {string} */
+            state: "reconnect";
+        } | {
+            /** @enum {string} */
+            state: "connecting";
+        } | {
+            /** @enum {string} */
+            state: "ready";
+            uploads: boolean;
+        } | {
+            problem: components["schemas"]["BucketProblem"];
+            /** @enum {string} */
+            state: "unavailable";
+        } | {
+            /** @enum {string} */
+            state: "mismatch";
+        };
+        RepairCleanupPause: {
+            /** @description Which saved database prevented repair cleanup from running. */
+            database: components["schemas"]["RollbackDatabase"];
+            /** @description Path to the affected saved database on disk. */
+            path: string;
+            /** @description Why the saved database could not be read reliably. */
+            reason: string;
+            /** @description Where the operator can resolve the saved copy without automatic deletion. */
+            resolution: components["schemas"]["CleanupResolution"];
+        };
+        /**
+         * @description The repaired articles one file reads, by where their verified bytes are. Counts each
+         *     posted article once, including articles of an archive volume the file shares.
+         */
+        RepairCoverage: {
+            /**
+             * Format: int64
+             * @description On disk and verified at the bound bucket.
+             */
+            both: number;
+            /**
+             * Format: int64
+             * @description Only at the bound bucket.
+             */
+            bucket_only: number;
+            /** @description Reading the whole file needs a bucket. */
+            depends_on_bucket: boolean;
+            /**
+             * Format: int64
+             * @description Only at a bucket this install is not bound to now.
+             */
+            detached: number;
+            /**
+             * Format: int64
+             * @description Copies at the bound bucket whose last upload or check failed.
+             */
+            failed: number;
+            issues: components["schemas"]["CoverageIssue"][];
+            /**
+             * Format: int64
+             * @description Latest complete check of one of these articles at the bound bucket.
+             */
+            last_verified_at?: number | null;
+            /** Format: int64 */
+            local_only: number;
+            mapping: components["schemas"]["Mapping"];
+            /**
+             * Format: int64
+             * @description Posted files the file reads that name no PAR2 set.
+             */
+            posted_files_without_set: number;
+            /** @description The PAR2 sets the file reads, in file order. */
+            sets: components["schemas"]["SetCoverage"][];
+            /**
+             * Format: int64
+             * @description Placeholders whose repair state is unknown because their posted range is.
+             */
+            unknown_articles: number;
         };
         RescueView: {
             /** Format: int64 */
@@ -5584,7 +7998,8 @@ export interface components {
             memory_kernel_cache_bytes: number;
             /**
              * Format: int64
-             * @description `memory.max`, or the host's memory when that is lower or unset.
+             * @description The tightest finite `memory.max` on the way up from this cgroup, or the host's memory
+             *     when that is lower or unset.
              */
             memory_limit_bytes: number;
             /** @description Whether `memory_limit_bytes` is a cgroup limit rather than the host's memory. */
@@ -5655,6 +8070,9 @@ export interface components {
              */
             skipPassworded: boolean;
         };
+        RetryBody: {
+            key: string;
+        };
         RevealedKey: {
             value: string;
         };
@@ -5662,37 +8080,82 @@ export interface components {
          * @description An account's role, as sessions and the API see it. Mirrors `infinidysk_db::Role`.
          * @enum {string}
          */
-        Role: "admin" | "read_only";
+        Role: "admin" | "read_only" | "user";
+        /**
+         * @description Which saved rollback database prevented repair cleanup from running.
+         * @enum {string}
+         */
+        RollbackDatabase: "previous_sqlite" | "cutover" | "undo";
+        /** @enum {string} */
+        Route: "direct" | "socks5";
         /** @description One provider's part of a job. */
         Run: {
-            /** @description Whether `recommended_depth` was saved. */
             applied: boolean;
-            /** @description Auto-tune connections: one measurement per port/security/connections combo tried. */
             combos: components["schemas"]["Combo"][];
-            /** @description Connections the test opens. */
+            configured_connections?: number | null;
             connections: number;
             /** Format: int32 */
             current_depth: number;
-            /** @description Auto-tune: one sample per pipeline depth tried, in order. */
-            depths: components["schemas"]["Sample"][];
+            depth_connections?: number | null;
+            depths: components["schemas"]["TuneSample"][];
             error?: string | null;
+            failure?: components["schemas"]["TestProblem"] | null;
+            limit_evidence?: components["schemas"]["LimitEvidence"] | null;
             name: string;
-            /** @description What the test is doing now. */
+            peak_open_connections?: number | null;
             phase: string;
             /** Format: uuid */
             provider_id: string;
+            /** Format: int64 */
+            received_bytes: number;
             recommended?: components["schemas"]["Recommended"] | null;
             /** Format: int32 */
             recommended_depth?: number | null;
+            reserved_connections?: number | null;
             sample?: components["schemas"]["Sample"] | null;
+            saved: boolean;
+            stage?: components["schemas"]["TestPhase"] | null;
             state: components["schemas"]["RunState"];
+            sustained_connections?: number | null;
+            tested_connections?: number | null;
+            warnings: components["schemas"]["TestWarning"][];
         };
         /** @enum {string} */
         RunOutcome: "finished" | "held" | "stopped" | "cancelled" | "interrupted";
         /** @enum {string} */
-        RunState: "pending" | "running" | "done" | "failed" | "cancelled";
+        RunState: "pending" | "running" | "stopping" | "done" | "failed" | "cancelled";
         /** @enum {string} */
         RunTrigger: "manual" | "window" | "review";
+        /** @description An S3-compatible bucket (`s3`, `minio`, `backblaze`, …) reached with `SigV4`. */
+        S3Backup: {
+            /**
+             * @description Access key id; not a secret on its own.
+             * @default
+             */
+            access_key: string;
+            /** @default  */
+            bucket: string;
+            /**
+             * @description Base URL of the service, e.g. `https://s3.eu-central-1.amazonaws.com`.
+             * @default
+             */
+            endpoint: string;
+            /**
+             * @description Folder inside the bucket; empty puts the files at its root.
+             * @default
+             */
+            prefix: string;
+            /**
+             * @description Signing region, e.g. `eu-central-1`; `us-east-1` for most compatible services.
+             * @default
+             */
+            region: string;
+            /**
+             * @description Secret access key.
+             * @default
+             */
+            secret_key: components["schemas"]["Secret"];
+        };
         Sab: {
             /** @default  */
             api_key: components["schemas"]["Secret"];
@@ -5716,33 +8179,74 @@ export interface components {
              */
             unread_api_key: components["schemas"]["Secret"];
         };
-        /** @description NNTP data received in a timed run: a warm-up, then the measured window. */
+        /**
+         * @description Fork `sab_fallback.*`: forwards unstreamable NZBs of opted-in categories to an external
+         *     SABnzbd and imports the result from its completed folder.
+         */
+        SabFallback: {
+            /** @default  */
+            api_key: components["schemas"]["Secret"];
+            /**
+             * @description Categories whose unstreamable jobs are forwarded. Empty by default.
+             * @default []
+             */
+            categories: string[];
+            /**
+             * @description The same folder as this host sees it.
+             * @default
+             */
+            completed_dir_local: string;
+            /**
+             * @description The external SABnzbd's completed folder as it reports it (the prefix of `storage`).
+             * @default
+             */
+            completed_dir_remote: string;
+            /**
+             * Format: int32
+             * @description Seconds between polls of the external SABnzbd; [`SAB_FALLBACK_POLL_INTERVAL_S`].
+             * @default 30
+             */
+            poll_interval_s: number;
+            /**
+             * @description Base URL of the external SABnzbd, e.g. `http://sabnzbd:8080`. Empty turns the feature off.
+             * @default
+             */
+            url: string;
+        };
+        /** @description Progress and verified result of a speed measurement. */
         Sample: {
             articles: number;
-            /**
-             * Format: int64
-             * @description NNTP bytes received since the first request, warm-up included; they count against
-             *     the quota.
-             */
+            body?: components["schemas"]["TestPercentiles"] | null;
+            /** Format: int64 */
             bytes: number;
+            /** Format: int64 */
+            decoded_bytes: number;
             depth: number;
-            /**
-             * Format: int64
-             * @description Planned length of the run, warm-up included.
-             */
-            duration_ms: number;
             /** Format: int64 */
             elapsed_ms: number;
-            failed: number;
-            /**
-             * Format: double
-             * @description Decimal MB per second of NNTP data received during the measured window; since
-             *     the start while warming up.
-             */
-            mb_per_s: number;
-            /** @description Still warming up; `mb_per_s` is then the rate since the start. */
+            /** Format: int64 */
+            longest_silence_ms?: number | null;
+            /** Format: double */
+            mb_per_s?: number | null;
+            /** Format: int64 */
+            repeats: number;
+            seconds_mb_per_s: number[];
+            stalls: number;
+            status_wait?: components["schemas"]["TestPercentiles"] | null;
             warming: boolean;
+            /** Format: int64 */
+            warmup_ms: number;
+            window_articles: number;
+            /** Format: int64 */
+            window_bytes: number;
+            /** Format: int64 */
+            window_ms: number;
         };
+        /**
+         * @description What an import makes a media server scan (#801).
+         * @enum {string}
+         */
+        ScanMode: "full" | "paths";
         /** @enum {string} */
         ScanState: "running" | "done" | "cancelled" | "failed";
         /** @description The running or last library-wide availability scan. */
@@ -5805,6 +8309,13 @@ export interface components {
              */
             resolvers_enabled: boolean;
             /**
+             * Format: int32
+             * @description Seconds a stream-route search result is reused for the same profile, type and id
+             *     (#761), default 30, clamp 0..=300; 0 turns the cache off. Server-side only.
+             * @default 30
+             */
+            result_cache_seconds: number;
+            /**
              * @description User-Agent for indexer search requests (v1 `api.search-user-agent`).
              * @default nzbdav/0.0.0
              */
@@ -5815,8 +8326,47 @@ export interface components {
              */
             user_agent: string;
         };
+        SecondFactor: {
+            /** @description The 6-digit code from the authenticator app, or an unused recovery code. */
+            code: string;
+            /** @description The token the `401` of `POST /api/v1/auth/login` carried. */
+            pending: string;
+        };
         /** @description A password or key. `Debug` never prints it. */
         Secret: string;
+        /**
+         * @description How many HTTP security headers the server adds itself, for setups without a hardened
+         *     reverse proxy.
+         * @enum {string}
+         */
+        SecurityHeaders: "off" | "baseline" | "strict";
+        /**
+         * @description Which search profile the requests of one Overseerr/Jellyseerr user are searched with
+         *     (#909).
+         */
+        SeerrUserProfile: {
+            /**
+             * @description The search profile (its URL token) for that user's requests.
+             * @default
+             */
+            profile_token: string;
+            /**
+             * Format: int64
+             * @description The user's id in Overseerr/Jellyseerr (`requestedBy.id`).
+             * @default 0
+             */
+            user_id: number;
+        };
+        /** @description A user of an Overseerr/Jellyseerr instance. */
+        SeerrUserView: {
+            /** Format: int64 */
+            id: number;
+            /** @description The display name; never the e-mail address. */
+            name: string;
+        };
+        SeerrUsersView: {
+            users: components["schemas"]["SeerrUserView"][];
+        };
         SegmentStats: {
             /** Format: int64 */
             corrupt: number;
@@ -5846,7 +8396,30 @@ export interface components {
             /** @description Stall totals and their causes; present when the read was traced. */
             summary: Record<string, never>;
         };
+        /** @description Saved PAR2 data of one set, separate from what the file's repairs depend on. */
+        SetCoverage: {
+            index: components["schemas"]["IndexState"];
+            /** Format: int64 */
+            index_verified_at?: number | null;
+            /**
+             * Format: int64
+             * @description Recovery packets saved with the index.
+             */
+            recovery_packets: number;
+            /**
+             * Format: int64
+             * @description Packets kept per set at most.
+             */
+            recovery_target: number;
+        };
         Settings: {
+            /**
+             * @description Fork `addon.*` — addressing of the addon and the Newznab adapter.
+             * @default {
+             *       "require_access_tokens": false
+             *     }
+             */
+            addon: components["schemas"]["Addon"];
             /**
              * @description Fork `archives.*` — streaming of archive-packed releases.
              * @default {
@@ -5866,7 +8439,20 @@ export interface components {
             /**
              * @default {
              *       "api_key": "",
+             *       "ip_block": {
+             *         "duration_minutes": 1440,
+             *         "enabled": true,
+             *         "threshold": 20,
+             *         "window_minutes": 60
+             *       },
              *       "local_login": true,
+             *       "local_networks": [],
+             *       "login_alert": {
+             *         "admins_only": true,
+             *         "enabled": true,
+             *         "known_ip_only": false,
+             *         "min_interval_seconds": 300
+             *       },
              *       "mode": "required",
              *       "oidc": {
              *         "admin_role": "",
@@ -5877,6 +8463,7 @@ export interface components {
              *         "redirect_uri": "",
              *         "role_claim": "",
              *         "scopes": "openid profile email",
+             *         "user_role": "",
              *         "username_claim": "preferred_username"
              *       },
              *       "session_key": ""
@@ -5888,6 +8475,11 @@ export interface components {
              * @default []
              */
             experiments: string[];
+            /**
+             * @description Indexer RSS/Atom feeds watched per category (#580); fork-only, no v1 mapping.
+             * @default []
+             */
+            feeds: components["schemas"]["FeedSource"][];
             /**
              * @description v1 `grab.stall-failover-*` — stalled-candidate failover during play.
              * @default {
@@ -5945,8 +8537,26 @@ export interface components {
              *       "backup": {
              *         "dir": "",
              *         "keep": 3,
-             *         "postgres": "pg_dump"
+             *         "passphrase": "",
+             *         "postgres": "pg_dump",
+             *         "remote": {
+             *           "kind": "off",
+             *           "s3": {
+             *             "access_key": "",
+             *             "bucket": "",
+             *             "endpoint": "",
+             *             "prefix": "",
+             *             "region": "",
+             *             "secret_key": ""
+             *           },
+             *           "webdav": {
+             *             "password": "",
+             *             "url": "",
+             *             "username": ""
+             *           }
+             *         }
              *       },
+             *       "recovery_download_mb": 0,
              *       "scheduled": [
              *         "remove-dead-links"
              *       ],
@@ -5981,6 +8591,7 @@ export interface components {
              *       "fetch_allowlist_enabled": false,
              *       "max_connections": null,
              *       "public_url": "",
+             *       "security_headers": "baseline",
              *       "trusted_proxies": [
              *         "127.0.0.0/8",
              *         "10.0.0.0/8",
@@ -5990,18 +8601,48 @@ export interface components {
              *         "::1/128",
              *         "fc00::/7",
              *         "fe80::/10"
-             *       ]
+             *       ],
+             *       "url_base": "/"
              *     }
              */
             network: components["schemas"]["Network"];
             /**
+             * @description The reader-only NNTP listener that serves articles to downstream clients with
+             *     scoped tokens (#570). Off by default.
+             * @default {
+             *       "allow_plaintext": false,
+             *       "enabled": false,
+             *       "idle_timeout_seconds": 120,
+             *       "max_connections": 20,
+             *       "port": 1119,
+             *       "tls_port": 0
+             *     }
+             */
+            nntp_listener: components["schemas"]["NntpListener"];
+            /**
              * @description Outbound notification webhooks (`notifications.webhooks`), with env overrides
              *     `INFINIDYSK__NOTIFICATIONS__*`.
              * @default {
+             *       "media_servers": [],
              *       "webhooks": []
              *     }
              */
             notifications: components["schemas"]["Notifications"];
+            /**
+             * @description The S3-compatible bucket that keeps PAR2 repairs (`par2-bucket` experiment).
+             * @default {
+             *       "access_key_id": "",
+             *       "bucket": "",
+             *       "enabled": false,
+             *       "endpoint": "",
+             *       "path_style": true,
+             *       "prefix": "neodysk/",
+             *       "region": "us-east-1",
+             *       "save_recovery": false,
+             *       "secret_access_key": ""
+             *     }
+             */
+            par2_bucket: components["schemas"]["Par2Bucket"];
             /**
              * @default {
              *       "disk_cache_dir": null,
@@ -6024,6 +8665,7 @@ export interface components {
             /**
              * @description v1 `play.*` — play/failover path.
              * @default {
+             *       "abandonMarkingEnabled": true,
              *       "archiveInspectTimeoutSeconds": 20,
              *       "archiveInspectTimeoutSecondsPerGb": 2,
              *       "baseUrl": "",
@@ -6034,10 +8676,11 @@ export interface components {
              *       "hedgeDelaySeconds": 3,
              *       "maxAttempts": 10,
              *       "maxCandidates": 3,
+             *       "maxConnectionsPerStream": 0,
+             *       "nzbFetchTimeoutSeconds": 30,
              *       "nzbUrlSource": "server",
              *       "preferSubtitles": true,
              *       "resolutionCacheTtlHours": 168,
-             *       "abandonMarkingEnabled": true,
              *       "stallNegativeMarkingEnabled": false,
              *       "stallNegativeMarkingMinutes": 15,
              *       "streamMode": "direct",
@@ -6054,6 +8697,9 @@ export interface components {
              *       "indexerMaxWaitSeconds": 5,
              *       "maxAttempts": 20,
              *       "mode": "off",
+             *       "parallelChecks": 3,
+             *       "streamDeadlineMs": 4000,
+             *       "streamWaitMs": 2000,
              *       "ttlSeconds": 120
              *     }
              */
@@ -6089,6 +8735,7 @@ export interface components {
              * @default {
              *       "concurrency": 2,
              *       "extra_blocklist": [],
+             *       "history_retention_days": 30,
              *       "nzb_retention_days": 30
              *     }
              */
@@ -6125,15 +8772,40 @@ export interface components {
              */
             sab: components["schemas"]["Sab"];
             /**
+             * @description Fork `sab_fallback.*` — unstreamable NZBs forwarded to an external SABnzbd.
+             * @default {
+             *       "api_key": "",
+             *       "categories": [],
+             *       "completed_dir_local": "",
+             *       "completed_dir_remote": "",
+             *       "poll_interval_s": 30,
+             *       "url": ""
+             *     }
+             */
+            sab_fallback: components["schemas"]["SabFallback"];
+            /**
              * @description v1-fork search settings: exclude patterns and user agents (`search.*`, `api.*-user-agent`).
              * @default {
              *       "exclude_patterns": "",
              *       "resolvers_enabled": true,
+             *       "result_cache_seconds": 30,
              *       "search_user_agent": "nzbdav/0.0.0",
              *       "user_agent": "SABnzbd/5.1.0"
              *     }
              */
             search: components["schemas"]["Search"];
+            /**
+             * @description The TLS certificate shared by the HTTPS web interface and the NNTP listener, and
+             *     whether the web interface is served over HTTPS (#570).
+             * @default {
+             *       "cert_file": "",
+             *       "https_enabled": false,
+             *       "https_port": 3443,
+             *       "key_file": "",
+             *       "names": []
+             *     }
+             */
+            tls: components["schemas"]["Tls"];
             /**
              * @description v1 `warden.*` — dead-release list.
              * @default {
@@ -6144,6 +8816,12 @@ export interface components {
              *     }
              */
             warden: components["schemas"]["Warden"];
+            /**
+             * @description Watchlists (Trakt, `MDBList`) whose new titles are prepared or queued (#800);
+             *     fork-only, no v1 mapping.
+             * @default []
+             */
+            watchlists: components["schemas"]["WatchlistSource"][];
             /**
              * @description v1 `watchtower.*` — automatic grabs.
              * @default {
@@ -6182,6 +8860,7 @@ export interface components {
             /**
              * @default {
              *       "download_key": "",
+             *       "hash_key": "",
              *       "idle_timeout_seconds": 300,
              *       "password": "",
              *       "read_only_password": "",
@@ -6239,16 +8918,109 @@ export interface components {
             reason: components["schemas"]["SkipReason"];
         };
         Speed: {
+            /** Format: int64 */
+            at: number;
+            configured_connections?: number | null;
+            corpus_seed?: string | null;
+            depth?: number | null;
+            ignore_download_limit?: boolean | null;
+            limit_evidence?: components["schemas"]["LimitKind"] | null;
+            /** Format: int32 */
+            limit_mb_per_s?: number | null;
+            /** Format: double */
+            mb_per_s: number;
+            peak_open_connections?: number | null;
+            /** Format: int64 */
+            repeats?: number | null;
+            reserved_connections?: number | null;
+            route?: components["schemas"]["Route"] | null;
+            sustained_connections?: number | null;
+            tested_connections?: number | null;
+        };
+        /** @description What a speed test of one saved provider would run under, computed when asked. */
+        SpeedTestPreview: {
+            /** @description This entry or a likely sibling has a block quota, so a start needs `allow_block`. */
+            block_consent_required: boolean;
+            /** @description Requests in flight per tested connection. */
+            depth: number;
             /**
              * Format: int64
-             * @description Unix milliseconds.
+             * @description Likely bytes a speed test uses, from the latest speed on the same route; `null`
+             *     when no comparable speed exists.
              */
-            at: number;
+            estimate_bytes?: number | null;
             /**
-             * Format: double
-             * @description Decimal MB per second of NNTP data received during the measured window.
+             * Format: int64
+             * @description Upper bound on the budget a test needs before it sends any BODY: one full
+             *     pipeline for the saved connections (minus the playback reserve) and depth, one
+             *     more article per tested connection, plus closing the sockets (or opening and
+             *     closing them, whichever is larger). The runner refuses a budget below its own
+             *     version of this floor. A full-capacity test needs room above this for the
+             *     12-second download.
              */
-            mb_per_s: number;
+            in_flight_bytes: number;
+            /**
+             * Format: int32
+             * @description The download limit a test runs under unless the start ignores it; `null` for no
+             *     limit.
+             */
+            limit_mb_per_s?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes left before the tightest quota of this entry and its likely siblings; `null`
+             *     when none has a quota. Other clients' use of the account is unknown.
+             */
+            remaining_quota_bytes?: number | null;
+            /**
+             * Format: uuid
+             * @description The settings `revision` this preview was computed from. A start sends it back.
+             */
+            revision: string;
+            /** @description How a test would reach the provider now. */
+            route: components["schemas"]["Route"];
+            /**
+             * @description Connections the test sends requests on if every configured connection opens
+             *     (configured connections minus the playback reserve).
+             */
+            tested_connections: number;
+        };
+        /** @description The body of `POST /api/v1/providers/{id}/speed-test`. */
+        SpeedTestRequest: {
+            /** @description Consent to spend a block quota of this provider or a likely sibling. */
+            allow_block?: boolean;
+            /**
+             * Format: int64
+             * @description Most bytes the test may download from this provider, `1..=2^53-1`. It is held to
+             *     the remaining quota.
+             */
+            budget_bytes: number;
+            /** @description Run this one test without the download limit. */
+            ignore_download_limit?: boolean;
+            /**
+             * Format: uuid
+             * @description The `revision` of the preview the user saw.
+             */
+            revision: string;
+        };
+        SqliteRollback: {
+            revision: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @enum {string} */
+            status: "ready";
+        } | {
+            reason: string;
+            /** @enum {string} */
+            status: "blocked";
+        };
+        StartLogin: {
+            username: string;
+        };
+        StartRegistration: {
+            /** @description What to call it, 1-64 characters. */
+            label: string;
+            /** @description The account's password; a stolen session alone cannot add a way back in. */
+            password: string;
         };
         Started: {
             /** Format: uuid */
@@ -6278,8 +9050,23 @@ export interface components {
             update?: components["schemas"]["Update"] | null;
             version: string;
         };
+        Step: {
+            /** Format: int64 */
+            latency_ms: number;
+            name: components["schemas"]["StepName"];
+            /** @description The request got the answer the test needs. */
+            ok: boolean;
+        };
+        /** @enum {string} */
+        StepName: "create_only" | "read_back" | "repeat_create" | "plain_write" | "absent_read";
         /** @enum {string} */
         Storage: "nzb_file" | "multipart";
+        StoredObjects: {
+            /** Format: int64 */
+            encoded_bytes: number;
+            /** Format: int64 */
+            objects: number;
+        };
         SupportPackRequest: {
             /** @description Add the read traces the server still holds. */
             include_traces?: boolean;
@@ -6296,6 +9083,32 @@ export interface components {
             name: string;
             reason: string;
         };
+        /** @description What to test: the address and key typed into the form, or those of a saved watchlist. */
+        TestBody: {
+            /**
+             * @description A saved Overseerr/Jellyseerr watchlist. An empty address, or a key that is empty or
+             *     still masked, is taken from it.
+             */
+            id?: string | null;
+            seerr_api_key?: string;
+            seerr_url?: string;
+        };
+        TestPercentiles: {
+            /** Format: double */
+            p50: number;
+            /** Format: double */
+            p90: number;
+            /** Format: double */
+            p99: number;
+        };
+        /** @enum {string} */
+        TestPhase: "preparing" | "waiting" | "opening" | "warming_up" | "measuring" | "cleaning_up";
+        TestProblem: {
+            detail: string;
+            reason: components["schemas"]["TestReason"];
+        };
+        /** @enum {string} */
+        TestReason: "cancelled" | "shutdown" | "settings_changed" | "playback" | "busy" | "time_limit" | "test_nzb" | "connect" | "budget" | "quota" | "article_missing" | "invalid_reply" | "connection_lost" | "incomplete" | "idle_connections" | "no_progress" | "internal";
         TestRequest: {
             id: string;
         };
@@ -6306,10 +9119,83 @@ export interface components {
         };
         TestStatus: {
             job?: components["schemas"]["Job"] | null;
-            /** @description Latest speed test result by provider id. */
+            previews: {
+                [key: string]: components["schemas"]["SpeedTestPreview"];
+            };
             speeds: {
                 [key: string]: components["schemas"]["Speed"];
             };
+        };
+        TestView: {
+            /**
+             * Format: int64
+             * @description The approved requests the instance reports.
+             */
+            requests: number;
+        };
+        /** @enum {string} */
+        TestWarning: "reduced_capacity" | "single_connection" | "stalls" | "repeated_articles" | "cleanup_unverified" | "not_stored";
+        /**
+         * @description One TLS certificate for everything neodysk serves over TLS: the HTTPS web interface and
+         *     the NNTP listener. Without `cert_file` and `key_file` neodysk generates and keeps a
+         *     self-signed certificate in its config folder; a certificate from a CA replaces it by
+         *     naming the two PEM files.
+         */
+        Tls: {
+            /**
+             * @description PEM file with the certificate chain, leaf first. Empty uses the generated
+             *     self-signed certificate. Read again when the file changes.
+             * @default
+             */
+            cert_file: string;
+            /**
+             * @description Also serve the web interface, API and `WebDAV` over HTTPS, on `https_port`, next to
+             *     the plain HTTP port. Off by default; saved changes apply after a restart.
+             * @default false
+             */
+            https_enabled: boolean;
+            /**
+             * Format: int32
+             * @description The HTTPS port, default 3443.
+             * @default 3443
+             */
+            https_port: number;
+            /**
+             * @description PEM file with the private key for `cert_file`. Both are set or both are empty.
+             * @default
+             */
+            key_file: string;
+            /**
+             * @description Extra host names and addresses the generated certificate covers, next to
+             *     `localhost`, the loopback addresses and the host of
+             *     `network.public_url`. Ignored with `cert_file`.
+             * @default []
+             */
+            names: string[];
+        };
+        /** @description One token as the page shows it. Never carries the token itself. */
+        TokenView: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            enabled: boolean;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            last_used_at?: number | null;
+            /**
+             * Format: int32
+             * @description Most connections the token may hold at once; 0 is no limit of its own.
+             */
+            max_connections: number;
+            name: string;
+            /** Format: int64 */
+            revoked_at?: number | null;
+        };
+        TokensView: {
+            tokens: components["schemas"]["TokenView"][];
         };
         TopRead: {
             /** Format: uuid */
@@ -6395,6 +9281,32 @@ export interface components {
             /** Format: int64 */
             unhealthy: number;
         };
+        TotpCode: {
+            /** @description The 6-digit code from the authenticator app. */
+            code: string;
+        };
+        TotpEnabled: {
+            /** @description One-time recovery codes. They are shown only this once. */
+            recovery_codes: string[];
+        };
+        TotpOff: {
+            /** @description A current code, or an unused recovery code. */
+            code: string;
+            /** @description The account's password. */
+            password: string;
+        };
+        TotpSetup: {
+            /** @description The secret in base32, for typing into an authenticator app. */
+            secret: string;
+            /** @description The `otpauth://` link the UI draws as a QR code. */
+            uri: string;
+        };
+        TotpStatus: {
+            /** @description Sign-in asks this account for a code. */
+            enabled: boolean;
+            /** @description Unused recovery codes left. */
+            recovery_codes_left: number;
+        };
         TraceView: components["schemas"]["ReadView"] & {
             /** @description Stall totals and their causes; see the trace viewer. */
             summary: Record<string, never>;
@@ -6416,6 +9328,37 @@ export interface components {
              * @description Unix milliseconds; absent while tracing is off.
              */
             until?: number | null;
+        };
+        /**
+         * @description Complete object bodies on this connection, including verification and marker reads.
+         *     A lost PUT reply cannot confirm an upload. These counts exclude partial transfers,
+         *     service errors and HTTP overhead, and never enter provider statistics.
+         */
+        Transfers: {
+            /** Format: int64 */
+            downloaded_bytes: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds of the last complete GET or acknowledged PUT.
+             */
+            last_success_at?: number | null;
+            /** Format: int64 */
+            uploaded_bytes: number;
+        };
+        /** @description NNTP data received in a timed tune run. */
+        TuneSample: {
+            articles: number;
+            /** Format: int64 */
+            bytes: number;
+            depth: number;
+            /** Format: int64 */
+            duration_ms: number;
+            /** Format: int64 */
+            elapsed_ms: number;
+            failed: number;
+            /** Format: double */
+            mb_per_s: number;
+            warming: boolean;
         };
         /** @description Concrete performance values: a preset with its overrides applied. */
         Tuning: {
@@ -6448,13 +9391,30 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
         };
+        UnignoreFinding: {
+            key: string;
+        };
         /** @enum {string} */
         UnownedAction: "delete" | "action_needed";
+        /** @description What a bulk unpin did. */
+        UnpinFolderResult: {
+            /**
+             * Format: int64
+             * @description Files unpinned by this request.
+             */
+            unpinned: number;
+        };
         Update: {
             /** @description The GitHub release notes of that release. */
             url: string;
             /** @description Image tag of the newer release. */
             version: string;
+        };
+        UpdateToken: {
+            enabled: boolean;
+            /** Format: int32 */
+            max_connections?: number;
+            name: string;
         };
         UpgradeProgress: {
             /**
@@ -6485,7 +9445,7 @@ export interface components {
         /** @enum {string} */
         UpgradeState: "none" | "importing" | "done" | "failed";
         UpgradeStatus: {
-            /** @description Why the import from C# failed. */
+            /** @description Why the import failed. */
             error?: string | null;
             /**
              * Format: int64
@@ -6502,6 +9462,30 @@ export interface components {
             /** Format: binary */
             nzb: string;
         };
+        /**
+         * @description Uploads a bucket would still need for the repairs in use. An upper bound: an object
+         *     that is already present is read, not written again.
+         */
+        UploadEstimate: {
+            /** Format: int64 */
+            articles: number;
+            /**
+             * Format: int64
+             * @description Encoded object bytes the uploads send (PUT request bodies), headers included.
+             */
+            put_bytes: number;
+            scope: components["schemas"]["UploadScope"];
+            /**
+             * Format: int64
+             * @description Bytes the complete read-back that verifies each upload downloads (GET).
+             */
+            verify_get_bytes: number;
+        };
+        /**
+         * @description Which repairs the upload estimate covers.
+         * @enum {string}
+         */
+        UploadScope: "bound_bucket" | "all_local";
         UsageStatus: {
             /** @description By provider id. */
             providers: {
@@ -6510,7 +9494,14 @@ export interface components {
         };
         /** @description An account as the user list reports it; never the hash. */
         UserInfo: {
+            /**
+             * Format: int64
+             * @description Passkeys registered for this account.
+             */
+            passkeys: number;
             role: components["schemas"]["Role"];
+            /** @description Two-factor sign-in (TOTP) is on for this account. */
+            totp: boolean;
             username: string;
         };
         UserPassword: {
@@ -6554,6 +9545,193 @@ export interface components {
              * @default 2
              */
             quorum: number;
+        };
+        /**
+         * @description What a watchlist source does with each new item.
+         * @enum {string}
+         */
+        WatchlistAction: "preflight" | "enqueue";
+        WatchlistCounts: {
+            /**
+             * Format: int64
+             * @description Titles of a request that was declined in Overseerr/Jellyseerr.
+             */
+            declined: number;
+            /** Format: int64 */
+            error: number;
+            /** Format: int64 */
+            gave_up: number;
+            /** Format: int64 */
+            not_found: number;
+            /** Format: int64 */
+            pending: number;
+            /** Format: int64 */
+            queued: number;
+            /** Format: int64 */
+            ready: number;
+            /** Format: int64 */
+            skipped: number;
+        };
+        WatchlistItemView: {
+            /** Format: int32 */
+            attempts: number;
+            detail: string;
+            /** Format: int64 */
+            first_seen_ms: number;
+            key: string;
+            /** Format: int64 */
+            last_attempt_ms?: number | null;
+            /** @description `movie` or `show`. */
+            media_type: string;
+            /** @description `pending`, `ready`, `queued`, `not_found`, `gave_up`, `declined`, `error` or `skipped`. */
+            state: string;
+            title: string;
+        };
+        WatchlistItemsView: {
+            items: components["schemas"]["WatchlistItemView"][];
+        };
+        /**
+         * @description Where a watchlist source reads its list from (#800).
+         * @enum {string}
+         */
+        WatchlistKind: "trakt" | "mdblist" | "plex" | "seerr";
+        /** @description A list watched for titles to prepare or queue (#800). Fork-only, no v1 mapping. */
+        WatchlistSource: {
+            /** @default preflight */
+            action: components["schemas"]["WatchlistAction"];
+            /**
+             * @description Also handle the titles already on the list when it is first read. Off: only titles
+             *     added afterwards, so connecting a long list does not start work unannounced.
+             * @default false
+             */
+            backlog: boolean;
+            /**
+             * @description The SAB category an `enqueue` goes into; empty is the manual category.
+             * @default
+             */
+            category: string;
+            /**
+             * @description Seerr: decline a request in Overseerr/Jellyseerr once every title of it was given up
+             *     for lack of a release (#907). Off by default: the requester sees a decline, and
+             *     neodysk cannot undo it.
+             * @default false
+             */
+            decline_given_up: boolean;
+            /** @default true */
+            enabled: boolean;
+            /**
+             * @description Seerr: the token its webhook sends in the `Authorization` header. Made by the server
+             *     when empty, so clearing it makes a new one. Masked like the other secrets.
+             * @default
+             */
+            hook_token: components["schemas"]["Secret"];
+            /**
+             * @description Stable identity, made by the server when empty.
+             * @default
+             */
+            id: string;
+            /** @default trakt */
+            kind: components["schemas"]["WatchlistKind"];
+            /**
+             * Format: int32
+             * @description The most items looked at per run; [`WATCHLIST_LIMIT`].
+             * @default 20
+             */
+            limit_per_run: number;
+            /**
+             * @description The list: Trakt `watchlist` (or empty) or a user list slug; `MDBList` `user/slug` or
+             *     a list id.
+             * @default
+             */
+            list: string;
+            /**
+             * @description `MDBList`: the account's API key. Masked like the other secrets.
+             * @default
+             */
+            mdblist_api_key: components["schemas"]["Secret"];
+            /**
+             * @description What the list is called in the UI.
+             * @default
+             */
+            name: string;
+            /**
+             * Format: int32
+             * @description Minutes between runs; [`WATCHLIST_INTERVAL_MINUTES`].
+             * @default 30
+             */
+            poll_interval_minutes: number;
+            /**
+             * @description The search profile (its URL token) used to find releases.
+             * @default
+             */
+            profile_token: string;
+            /**
+             * @description Seerr: the search profile for 4K requests (`is4k`). Empty: 4K requests are skipped,
+             *     because one profile cannot tell a 4K copy from a normal one (#906).
+             * @default
+             */
+            profile_token_4k: string;
+            /**
+             * @description Seerr: its API key (Settings → General). Masked like the other secrets.
+             * @default
+             */
+            seerr_api_key: components["schemas"]["Secret"];
+            /**
+             * @description Seerr: the address of the Overseerr, Jellyseerr or Seerr instance.
+             * @default
+             */
+            seerr_url: string;
+            /**
+             * @description Seerr: the profile of each mapped user's requests; the requests of any other user
+             *     use `profile_token` (#909). A 4K request uses `profile_token_4k` whoever asked.
+             * @default []
+             */
+            seerr_user_profiles: components["schemas"]["SeerrUserProfile"][];
+            /**
+             * @description Trakt: the client id of the user's own Trakt app.
+             * @default
+             */
+            trakt_client_id: string;
+            /**
+             * @description Trakt: the client secret of that app. Masked like the other secrets.
+             * @default
+             */
+            trakt_client_secret: components["schemas"]["Secret"];
+        };
+        WatchlistView: {
+            action: components["schemas"]["WatchlistAction"];
+            /**
+             * @description Trakt and Plex: a login is stored. `MDBList` and Seerr: always true (the key is in the
+             *     settings).
+             */
+            connected: boolean;
+            counts: components["schemas"]["WatchlistCounts"];
+            enabled: boolean;
+            /** @description Why the last run failed, without keys; `null` after a good run. */
+            error?: string | null;
+            /** @description Seerr: the webhook's path below the URL base, like `/api/v1/watchlists/{id}/hook`. */
+            hook_path?: string | null;
+            /**
+             * @description Seerr: where its webhook posts, when `network.public_url` is set; without it the UI
+             *     puts the address it was opened at in front of `hook_path`.
+             */
+            hook_url?: string | null;
+            id: string;
+            kind: components["schemas"]["WatchlistKind"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            last_run_ms?: number | null;
+            name: string;
+            /** Format: int64 */
+            next_run_ms?: number | null;
+            /** Format: int32 */
+            poll_interval_minutes: number;
+            running: boolean;
+        };
+        WatchlistsView: {
+            watchlists: components["schemas"]["WatchlistView"][];
         };
         /** @description v1 `watchtower.*` — automatic series/movie grabs (Phase 3). */
         Watchtower: {
@@ -6705,10 +9883,18 @@ export interface components {
              */
             download_key: components["schemas"]["Secret"];
             /**
+             * @description Key of the HMAC the two passwords are stored as; made on first start.
+             * @default
+             */
+            hash_key: components["schemas"]["Secret"];
+            /**
              * Format: int32
-             * @description Seconds a streamed response may go unconsumed before the read is closed and its
-             *     session leaves the active reads; 0 disables. v1 `usenet.streaming-write-timeout-seconds`.
-             * @default 60
+             * @description Seconds an HTTP response (`WebDAV`, `/view`, play streams) may go unconsumed
+             *     before the connection closes and its read leaves the active reads; 0 disables.
+             *     Must exceed how long a player may pause reading with a full buffer (mobile and
+             *     web players buffer 60-180 s of low-bitrate video). v1
+             *     `usenet.streaming-write-timeout-seconds`.
+             * @default 300
              */
             idle_timeout_seconds: number;
             /** @default  */
@@ -6724,12 +9910,25 @@ export interface components {
             /** @default admin */
             user: string;
         };
+        /** @description A `WebDAV` folder (`PUT` and `PROPFIND`), for a NAS share or a hosted DAV service. */
+        WebDavBackup: {
+            /** @default  */
+            password: components["schemas"]["Secret"];
+            /**
+             * @description The folder that receives the files, e.g. `https://nas.example/backups`.
+             * @default
+             */
+            url: string;
+            /** @default  */
+            username: string;
+        };
         /** @description One outbound notification endpoint and the events it is subscribed to. */
         Webhook: {
             /** @default true */
             enabled: boolean;
             /**
-             * @description Events this webhook receives; empty means all events.
+             * @description Events this webhook receives; empty means all events except the opt-in ones
+             *     ([`EventKind::in_default_set`]).
              * @default []
              */
             events: components["schemas"]["EventKind"][];
@@ -6745,11 +9944,18 @@ export interface components {
              * @default
              */
             name: string;
+            /**
+             * @description Who receives the message, for the formats that address one: the chat id for
+             *     `telegram`, the user key for `pushover`. Empty for the others.
+             * @default
+             */
+            recipient: string;
             /** @default null */
             secret: components["schemas"]["Secret"] | null;
             /**
              * @description Endpoint URL. For `gotify` the message URL including its token, for `ntfy` the
-             *     topic URL; a `secret` is never put in the URL.
+             *     topic URL; a `secret` is never put in the URL. For `discord`, `slack` and `telegram`
+             *     the URL is the secret (its path holds the token): the API shows it masked.
              * @default
              */
             url: string;
@@ -6758,7 +9964,7 @@ export interface components {
          * @description The payload shape a webhook endpoint expects.
          * @enum {string}
          */
-        WebhookFormat: "generic" | "gotify" | "ntfy";
+        WebhookFormat: "generic" | "gotify" | "ntfy" | "discord" | "slack" | "telegram" | "pushover";
         /** @description One webhook as the UI sees it: config (secrets masked) plus the last delivery. */
         WebhookStatus: {
             last?: components["schemas"]["DeliveryStatus"] | null;
@@ -6791,6 +9997,11 @@ export interface components {
             /** @description `stream`, `queue` or `health`. */
             workload: string;
         };
+        /**
+         * @description How [`Bucket::store`] avoids replacing an object; the connection test picks it.
+         * @enum {string}
+         */
+        WriteMode: "conditional" | "check_then_write";
     };
     responses: never;
     parameters: never;
@@ -6800,6 +10011,110 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_addon_tokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddonTokensView"];
+                };
+            };
+        };
+    };
+    post_addon_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAddonToken"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedAddonToken"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_addon_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_revoke_addon_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     post_arr_discover: {
         parameters: {
             query?: never;
@@ -7052,6 +10367,123 @@ export interface operations {
             };
         };
     };
+    login_finish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FinishLogin"];
+            };
+        };
+        responses: {
+            /** @description Signed in; sets the session cookie */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    login_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartLogin"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Challenge"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    login_totp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecondFactor"];
+            };
+        };
+        responses: {
+            /** @description Signed in; sets the session cookie */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Wrong or used code, or the pending token ran out */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many failed attempts */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     logout: {
         parameters: {
             query?: never;
@@ -7067,6 +10499,141 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    register_finish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FinishRegistration"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyInfo"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    register_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartRegistration"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Challenge"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Wrong password */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    remove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The credential id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed; sets a fresh session cookie */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };
@@ -7139,6 +10706,152 @@ export interface operations {
             };
             /** @description An admin account already exists */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    totp_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpStatus"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    totp_disable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpOff"];
+            };
+        };
+        responses: {
+            /** @description Off; sets a fresh session cookie */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Wrong password or code */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many failed attempts */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    totp_confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpCode"];
+            };
+        };
+        responses: {
+            /** @description On; sets a fresh session cookie */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpEnabled"];
+                };
+            };
+            /** @description No enrollment is open */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Wrong code */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many failed attempts */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    totp_setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpSetup"];
+                };
+            };
+            /** @description Two-factor is already on, or the account is an SSO one */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7283,6 +10996,35 @@ export interface operations {
             };
         };
     };
+    reset_user_totp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                username: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Two-factor removed; the account's sessions end */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such account, or it has neither two-factor nor a passkey */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     get_backups: {
         parameters: {
             query?: never;
@@ -7333,6 +11075,25 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    post_remote_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteTest"];
+                };
             };
         };
     };
@@ -7560,14 +11321,27 @@ export interface operations {
     };
     post_restore: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Restore repair files beyond the normal repair storage size
+                 *     (`repair_quota_bytes`). Without it such a restore fails with 409.
+                 */
+                expand_repairs?: boolean;
+            };
             header?: never;
             path: {
                 name: string;
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Opens an encrypted backup. Empty or absent uses the saved backup passphrase. */
+                    passphrase?: string | null;
+                };
+            };
+        };
         responses: {
             202: {
                 headers: {
@@ -7585,6 +11359,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description not enough space, more repairs than the normal storage without `expand_repairs`, or other backup work */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7650,6 +11425,25 @@ export interface operations {
             };
         };
     };
+    get_cold_starts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ColdStartView"][];
+                };
+            };
+        };
+    };
     get_database: {
         parameters: {
             query?: never;
@@ -7665,6 +11459,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DatabaseView"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -7827,6 +11629,42 @@ export interface operations {
             };
         };
     };
+    delete_rollback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                revision: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     get_events: {
         parameters: {
             query?: never;
@@ -7842,6 +11680,88 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": string;
+                };
+            };
+        };
+    };
+    get_feeds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedsView"];
+                };
+            };
+        };
+    };
+    get_matches: {
+        parameters: {
+            query?: {
+                /** @description Only this category */
+                category?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MatchesView"];
+                };
+            };
+        };
+    };
+    post_enqueue: {
+        parameters: {
+            query: {
+                /** @description The category it was listed in */
+                category: string;
+            };
+            header?: never;
+            path: {
+                /** @description The feed's guid, URL-encoded */
+                guid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Queued"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -8255,6 +12175,88 @@ export interface operations {
             };
         };
     };
+    post_pin_folder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PinFolderResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_pin_folder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnpinFolderResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     get_file_reads: {
         parameters: {
             query?: never;
@@ -8555,6 +12557,182 @@ export interface operations {
             };
         };
     };
+    get_bucket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketStatus"];
+                };
+            };
+        };
+    };
+    post_bucket_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Par2Bucket"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketCheck"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_bucket_detach: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Let local repair storage grow past its normal size (`repair_quota_bytes` of
+                 *     `GET /api/v1/backups`). Without it such a detach fails with 409.
+                 */
+                expand_repairs?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description detached at once: no repair was kept only in the bucket */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketStatus"];
+                };
+            };
+            /** @description bringing repairs back in the background; `detach` reports progress */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketStatus"];
+                };
+            };
+            /** @description no bucket bound, a detach running, the bucket not connected, not enough space, or more repairs than the normal storage without `expand_repairs` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_bucket_estimate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketEstimate"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    put_bucket_uploads: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BucketUploads"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketStatus"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     get_rejected_releases: {
         parameters: {
             query?: never;
@@ -8694,6 +12872,8 @@ export interface operations {
                 status?: components["schemas"]["HistoryStatus"];
                 /** @description Hides old stored failures without deleting them; missing-folder completed jobs still match `status=failed` at any age but return `completed`. */
                 failed_max_age_ms?: number;
+                /** @description Hide finished jobs at or before this finish time (Unix milliseconds). */
+                finished_after_ms?: number;
             };
             header?: never;
             path?: never;
@@ -8707,6 +12887,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HistoryJob"][];
+                };
+            };
+        };
+    };
+    get_plays: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecentRead"][];
                 };
             };
         };
@@ -8823,6 +13022,44 @@ export interface operations {
             };
         };
     };
+    post_library_altmount_paths_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryView"];
+                };
+            };
+        };
+    };
+    post_library_altmount_strm_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryView"];
+                };
+            };
+        };
+    };
     post_library_cancel: {
         parameters: {
             query?: never;
@@ -8901,6 +13138,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_library_decypharr_paths_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryView"];
+                };
+            };
+        };
+    };
+    post_library_decypharr_strm_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryView"];
                 };
             };
         };
@@ -9303,6 +13578,176 @@ export interface operations {
             };
         };
     };
+    get_monitoring: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Monitoring"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_tokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokensView"];
+                };
+            };
+        };
+    };
+    post_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateToken"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedToken"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    put_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateToken"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     get_notifications: {
         parameters: {
             query?: never;
@@ -9318,6 +13763,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NotificationsView"];
+                };
+            };
+        };
+    };
+    post_media_server_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestResult"];
+                };
+            };
+            /** @description Unknown media server id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -9486,6 +13963,25 @@ export interface operations {
             };
         };
     };
+    get_playback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaybackReport"];
+                };
+            };
+        };
+    };
     get_provider_tests: {
         parameters: {
             query?: never;
@@ -9519,6 +14015,33 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    delete_provider_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };
@@ -9665,7 +14188,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeedTestRequest"];
+            };
+        };
         responses: {
             202: {
                 headers: {
@@ -9673,6 +14200,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Started"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             404: {
@@ -9683,7 +14218,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description A test is already running */
+            /** @description A test is already running or the preview is stale */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9811,6 +14346,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_forward_deletes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForwardDelete"][];
                 };
             };
         };
@@ -10034,6 +14588,56 @@ export interface operations {
             };
         };
     };
+    list_ip_blocks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Addresses blocked after repeated failed sign-ins, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IpBlockInfo"][];
+                };
+            };
+        };
+    };
+    delete_ip_block: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The address as listed; an IPv6 network may be written with or without `/64` (percent-encode the slash) */
+                address: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Unblocked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description That address is not blocked */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     get_sessions: {
         parameters: {
             query?: {
@@ -10181,7 +14785,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description `sab.api_key`, `sab.unread_api_key`, `auth.api_key`, `webdav.download_key` or `imports.strm_key` */
+                /** @description `sab.api_key`, `sab.unread_api_key`, `auth.api_key`, `webdav.download_key`, `imports.strm_key` or `watchlists.{id}.hook_token` */
                 name: string;
             };
             cookie?: never;
@@ -10208,7 +14812,10 @@ export interface operations {
     };
     get_recommendations: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only recommendations of this severity: `warning` or `info`. */
+                severity?: components["schemas"]["Severity"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -10222,6 +14829,56 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Recommendation"][];
                 };
+            };
+        };
+    };
+    post_ignore_recommendation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IgnoreFinding"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_unignore_recommendation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnignoreFinding"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10271,6 +14928,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_certificate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertificateInfo"];
+                };
+            };
+        };
+    };
+    get_certificate_pem: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-pem-file": string;
                 };
             };
         };
@@ -10531,6 +15226,380 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpgradeStatus"];
+                };
+            };
+        };
+    };
+    get_watchlists: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchlistsView"];
+                };
+            };
+        };
+    };
+    post_watchlist_seerr_users: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeerrUsersView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_watchlist_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_watchlist_connect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectStart"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_watchlist_connect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_watchlist_connect_poll: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectState"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_watchlist_decline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeclineBody"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_watchlist_hook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted; the source runs on the next tick */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The Authorization header does not carry the source's token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No enabled Overseerr/Jellyseerr watchlist has this id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_watchlist_items: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchlistItemsView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_watchlist_retry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetryBody"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_watchlist_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

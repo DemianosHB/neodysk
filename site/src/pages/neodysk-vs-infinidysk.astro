@@ -1,0 +1,93 @@
+---
+import Marketing from "../layouts/Marketing.astro";
+---
+<Marketing
+  title="neodysk vs infinidysk: what this fork changes"
+  description="neodysk is a fork of infinidysk with the same streaming core, plus indexer search, a Stremio addon and a wanted list. What differs and who should use which."
+  path="/neodysk-vs-infinidysk/"
+>
+  <section>
+    <div class="wrap prose">
+      <h1>neodysk vs <span class="grad">infinidysk</span></h1>
+      <p class="lead">
+        neodysk is a fork of <a href="https://github.com/infinidysk/infinidysk">infinidysk</a>.
+        It keeps the same streaming core and adds the features upstream 2.x does not plan.
+      </p>
+
+      <h2 style="margin-top:2.5rem">The short version</h2>
+      <p>
+        infinidysk is the original project, made by the infinidysk team. neodysk starts from
+        upstream's Rust 2.x rewrite and ports the features that only existed in the older C#
+        1.x line back on top, in Rust. It then adds some features of its own. Everything in the
+        streaming path (the SABnzbd-compatible API, the FUSE mount, WebDAV, health checks and
+        PAR2 repair) comes from upstream, and we are grateful for it.
+      </p>
+
+      <h2 style="margin-top:2.5rem">What neodysk adds</h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Area</th><th>infinidysk 2.x</th><th>neodysk</th></tr></thead>
+          <tbody>
+            <tr><td>Indexer search, Prowlarr sync, search profiles</td><td class="no">Not planned</td><td class="yes">Included</td></tr>
+            <tr><td>Stremio-compatible addon, with a searchable catalog and subtitles</td><td class="no">Not planned</td><td class="yes">Included</td></tr>
+            <tr><td>Watchtower, Preflight and Warden: a wanted list with automatic grabs and background checks</td><td class="no">Not planned</td><td class="yes">Included</td></tr>
+            <tr><td>Read-ahead PAR2 repair while streaming</td><td>An experiment only</td><td class="yes">Included</td></tr>
+            <tr><td>Indexer RSS feeds per category, with filters and one-click enqueue of new releases</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Watchlist sync: titles on a Trakt, MDBList or Plex watchlist and approved Overseerr/Jellyseerr requests are searched and prepared for streaming</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Manual library-wide availability scan</td><td class="no">Not planned</td><td class="yes">Included</td></tr>
+            <tr><td>SOCKS5 outbound proxy with a bypass list</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Subtitles served next to the video on the mount</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Season packs handed off episode by episode</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Click to play without queueing: the winning release streams straight from Usenet and fails over to another release if it stalls</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Pin files to the disk cache from the Explorer, so they play from disk and survive restarts</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Archived NZB uploads (a ZIP, RAR or 7z that holds NZBs) and an NZB preview that shows what an import would publish</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Hand off symlinks and STRM files from the same import, so Plex and Jellyfin can run side by side</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>STRM media info on import (ffprobe, plus a Kodi <code>.nfo</code> file)</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Forward NZBs that cannot be streamed, such as full disc images, to a second SABnzbd</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Remove Arr queue entries that can never be imported</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Dead library links found and sent to <em>Search again</em> instead of being removed</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Refused writes on the read-only mount and WebDAV are logged and notified</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Monitoring endpoint for Home Assistant and uptime monitors</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Serve neodysk below a URL subfolder behind a reverse proxy</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Handoff file permissions you can configure</td><td>Fixed modes that left no group write access</td><td class="yes">Configurable with a umask</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">"Not listed" means the fork's documentation does not describe the feature as part of upstream. Upstream may change at any time. The complete table, with every row in detail, is in <a href="/docs/fork-vs-upstream/">Fork vs upstream</a>.</p>
+
+      <h2 style="margin-top:2.5rem">What stays the same</h2>
+      <ul>
+        <li>Arr apps add it as a SABnzbd download client, and your media server reads a mount or WebDAV share.</li>
+        <li>Nothing is downloaded to disk first, and one container does it all.</li>
+      </ul>
+
+      <h2 style="margin-top:2.5rem">Images and branches</h2>
+      <p>
+        neodysk publishes <code>ghcr.io/demianoshb/neodysk-rust</code> for the Rust 2.x line.
+        Upstream publishes its own image, <code>ghcr.io/infinidysk/infinidysk-next</code>. The fork's
+        C# 1.x line is archived and gets no more fixes.
+      </p>
+
+      <h2 style="margin-top:2.5rem">Things to know</h2>
+      <ul>
+        <li><strong>How it is made.</strong> neodysk is developed with AI coding agents, not written by hand commit by commit. Expect code, commits and review depth to differ from upstream, and report what you find.</li>
+        <li><strong>Staying current.</strong> New upstream features, fixes and performance commits are scanned daily and filed as issues until they are ported, so the fork follows upstream but not instantly.</li>
+        <li><strong>Where to ask.</strong> Questions about upstream behavior belong to the <a href="https://github.com/infinidysk/infinidysk/issues">infinidysk issue tracker</a>. Questions about what the fork adds belong to <a href="https://github.com/DemianosHB/neodysk/issues">neodysk issues</a>.</li>
+      </ul>
+
+      <h2 style="margin-top:2.5rem">Which one should you use?</h2>
+      <p>
+        Choose <strong>neodysk</strong> if you want search, the Stremio addon or the wanted list
+        in the same container. Choose <strong>infinidysk</strong> if you want the original project
+        with its own documentation and release line. Both run on your own server. Details on
+        the original are on the <a href="https://www.infinidysk.com/">infinidysk website</a>.
+      </p>
+
+      <div class="actions">
+        <a class="btn primary" href="/docs/quick-start/">Quick start</a>
+        <a class="btn" href="/docs/fork-vs-upstream/">Full comparison table</a>
+        <a class="btn" href="/switching/">Switching guides</a>
+      </div>
+    </div>
+  </section>
+</Marketing>

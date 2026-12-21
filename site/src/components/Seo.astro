@@ -1,0 +1,43 @@
+---
+import { getRelativeLocaleUrl } from "astro:i18n";
+import { siteLocales } from "../locales";
+
+interface Props {
+  title: string;
+  description: string;
+  path: string;
+  // Locale-independent path ("/how-it-works/"), used for the hreflang alternates.
+  slug?: string;
+  jsonLd?: object;
+}
+const { title, description, path, jsonLd } = Astro.props;
+const slug = Astro.props.slug ?? path;
+const url = `https://neodysk.stream${path}`;
+const image = "https://neodysk.stream/og.png";
+const locales: readonly string[] = siteLocales;
+const ogLocale: Record<string, string> = { en: "en_US", de: "de_DE", fr: "fr_FR" };
+---
+<title>{title}</title>
+<meta name="description" content={description} />
+<link rel="canonical" href={url} />
+{locales.map((locale) => (
+  <link rel="alternate" hreflang={locale} href={`https://neodysk.stream${getRelativeLocaleUrl(locale, slug)}`} />
+))}
+<link rel="alternate" hreflang="x-default" href={`https://neodysk.stream${getRelativeLocaleUrl("en", slug)}`} />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="neodysk" />
+<meta property="og:title" content={title} />
+<meta property="og:description" content={description} />
+<meta property="og:url" content={url} />
+<meta property="og:image" content={image} />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content="neodysk: stream your Usenet media library, no download" />
+<meta property="og:locale" content={ogLocale[Astro.currentLocale ?? "en"] ?? "en_US"} />
+{locales.filter((l) => l !== (Astro.currentLocale ?? "en")).map((l) => <meta property="og:locale:alternate" content={ogLocale[l]} />)}
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content={title} />
+<meta name="twitter:description" content={description} />
+<meta name="twitter:image" content={image} />
+<meta name="twitter:image:alt" content="neodysk: stream your Usenet media library, no download" />
+{jsonLd && <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />}

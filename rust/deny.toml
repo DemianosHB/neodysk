@@ -19,6 +19,9 @@ ignore = [
     # chrono, through oauth2 and openidconnect: unmaintained, not a vulnerability. We use jiff directly.
     # Remove once openidconnect drops chrono.
     { id = "RUSTSEC-2026-0543", reason = "unmaintained notice only; pulled in by openidconnect, which has no chrono-free release" },
+    # basic-toml, through age (encrypted backups) -> i18n-embed-fl -> i18n-config: unmaintained, not a vulnerability.
+    # It only runs in age's proc-macro at build time and parses age's own i18n.toml. Remove once age drops it.
+    { id = "RUSTSEC-2026-0374", reason = "unmaintained notice only; build-time proc-macro dependency of age's translations, never parses our input" },
 ]
 
 [licenses]
@@ -33,6 +36,9 @@ allow = [
     "Zlib",
     "CDLA-Permissive-2.0",
     "bzip2-1.0.6",
+    # webauthn-rs and crypto-glue (passkeys): file-level copyleft; only changes to
+    # those files themselves must be shared, which we do not modify.
+    "MPL-2.0",
 ]
 confidence-threshold = 0.9
 unused-allowed-license = "allow"

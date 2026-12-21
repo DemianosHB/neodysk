@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use infinidysk_core::url::secure;
@@ -23,10 +24,12 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 pub mod modes;
+mod par2_bucket;
 
 pub use infinidysk_settings::{Play, Preflight, Watchtower};
 /// The file and folder modes a write applies (`imports.handoff_permissions`/`imports.umask`).
 pub use modes::Modes;
+pub use par2_bucket::{Destination, Par2Bucket};
 
 /// What every non-empty secret looks like outside the process. Saving it back keeps the
 /// stored secret.
@@ -233,6 +236,24 @@ pub struct Search {
     pub search_user_agent: String,
     /// Master switch for the external-ID resolvers (TVmaze/Wikidata/Kitsu/anime-lists).
     pub resolvers_enabled: bool,
+    /// Seconds a stream-route search result is reused for the same profile, type and id
+    /// (#761), default 30, clamp 0..=300; 0 turns the cache off. Server-side only.
+    pub result_cache_seconds: u32,
+}
+
+/// `search.result_cache_seconds` default and clamp (#761).
+pub const DEFAULT_SEARCH_RESULT_CACHE_SECONDS: u32 = 30;
+pub const SEARCH_RESULT_CACHE_SECONDS: RangeInclusive<u32> = 0..=300;
+
+impl Search {
+    /// `result_cache_seconds` clamped to 0..=300.
+    #[must_use]
+    pub fn effective_result_cache_seconds(&self) -> u32 {
+        self.result_cache_seconds.clamp(
+            *SEARCH_RESULT_CACHE_SECONDS.start(),
+            *SEARCH_RESULT_CACHE_SECONDS.end(),
+        )
+    }
 }
 
 impl Default for Search {
@@ -242,6 +263,7 @@ impl Default for Search {
             user_agent: "SABnzbd/5.1.0".to_owned(),
             search_user_agent: format!("nzbdav/{}", env!("CARGO_PKG_VERSION")),
             resolvers_enabled: true,
+            result_cache_seconds: DEFAULT_SEARCH_RESULT_CACHE_SECONDS,
         }
     }
 }
@@ -272,6 +294,569 @@ impl Default for Prowlarr {
             sync_status: None,
         }
     }
+}
+
+/// Fork `sab_fallback.*`: forwards unstreamable NZBs of opted-in categories to an external
+/// SABnzbd and imports the result from its completed folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct SabFallback {
+    /// Base URL of the external SABnzbd, e.g. `http://sabnzbd:8080`. Empty turns the feature off.
+    pub url: String,
+    pub api_key: Secret,
+    /// Categories whose unstreamable jobs are forwarded. Empty by default.
+    pub categories: Vec<String>,
+    /// The external SABnzbd's completed folder as it reports it (the prefix of `storage`).
+    pub completed_dir_remote: String,
+    /// The same folder as this host sees it.
+    pub completed_dir_local: String,
+    /// Seconds between polls of the external SABnzbd; [`SAB_FALLBACK_POLL_INTERVAL_S`].
+    pub poll_interval_s: u32,
+}
+
+/// Seconds between polls of the external SABnzbd.
+pub const SAB_FALLBACK_POLL_INTERVAL_S: RangeInclusive<u32> = 10..=300;
+pub const DEFAULT_SAB_FALLBACK_POLL_INTERVAL_S: u32 = 30;
+
+impl Default for SabFallback {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            api_key: Secret::default(),
+            categories: Vec::new(),
+            completed_dir_remote: String::new(),
+            completed_dir_local: String::new(),
+            poll_interval_s: DEFAULT_SAB_FALLBACK_POLL_INTERVAL_S,
+        }
+    }
+}
+
+impl SabFallback {
+    /// Whether forwarding is configured at all.
+    pub fn enabled(&self) -> bool {
+        !self.url.trim().is_empty()
+    }
+
+    /// Trims the fields and checks them against the SAB categories. Errors never carry
+    /// the URL or the key.
+    fn validate(&mut self, sab: &Sab) -> Result<(), Error> {
+        check(
+            "sab_fallback.poll_interval_s",
+            "Poll interval seconds",
+            self.poll_interval_s,
+            &SAB_FALLBACK_POLL_INTERVAL_S,
+        )?;
+        self.url = self.url.trim().trim_end_matches('/').to_owned();
+        self.api_key = Secret(self.api_key.0.trim().to_owned());
+        let trim_dir = |dir: &str| match dir.trim() {
+            "/" => "/".to_owned(),
+            dir => dir.trim_end_matches('/').to_owned(),
+        };
+        self.completed_dir_remote = trim_dir(&self.completed_dir_remote);
+        self.completed_dir_local = trim_dir(&self.completed_dir_local);
+        for name in &mut self.categories {
+            *name = name.trim().to_owned();
+        }
+        self.categories.retain(|name| !name.is_empty());
+        let mut seen = std::collections::HashSet::new();
+        self.categories
+            .retain(|name| seen.insert(name.to_lowercase()));
+        if !self.url.is_empty()
+            && !reqwest::Url::parse(&self.url)
+                .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+        {
+            return Err(invalid(
+                "sab_fallback.url",
+                "SABnzbd URL must be an http or https address".to_owned(),
+            ));
+        }
+        if !self.completed_dir_local.is_empty() && !self.completed_dir_local.starts_with('/') {
+            return Err(invalid(
+                "sab_fallback.completed_dir_local",
+                format!(
+                    "Local completed folder {:?} must be an absolute path",
+                    self.completed_dir_local
+                ),
+            ));
+        }
+        if self.categories.is_empty() {
+            return Ok(());
+        }
+        for (path, what, empty) in [
+            ("sab_fallback.url", "SABnzbd URL", self.url.is_empty()),
+            (
+                "sab_fallback.api_key",
+                "SABnzbd API key",
+                self.api_key.0.is_empty(),
+            ),
+            (
+                "sab_fallback.completed_dir_remote",
+                "Remote completed folder",
+                self.completed_dir_remote.is_empty(),
+            ),
+            (
+                "sab_fallback.completed_dir_local",
+                "Local completed folder",
+                self.completed_dir_local.is_empty(),
+            ),
+        ] {
+            if empty {
+                return Err(invalid(
+                    path,
+                    format!("{what} is required while categories are selected"),
+                ));
+            }
+        }
+        for name in &self.categories {
+            if !sab.categories().any(|c| c.eq_ignore_ascii_case(name)) {
+                return Err(invalid(
+                    "sab_fallback.categories",
+                    format!("Category {name:?} is not one of the SAB categories"),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One indexer RSS or Atom feed to watch for a category (#580). Phase 1 only lists the
+/// matching releases; nothing downloads by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct FeedSource {
+    /// Stable identity, made by the server when empty. A save that sends the URL masked
+    /// finds the stored one by it.
+    pub id: String,
+    /// One of the SAB categories; an enqueue from this feed goes into it.
+    pub category: String,
+    /// The feed address, with the indexer's API key in it when it needs one. Masked like
+    /// the other secrets in the settings document.
+    pub url: Secret,
+    /// Minutes between polls; [`FEED_POLL_INTERVAL_MINUTES`].
+    pub poll_interval_minutes: u32,
+    /// Only releases whose title matches this regular expression are listed. Empty: all.
+    pub include_regex: String,
+    /// Releases whose title matches this regular expression are never listed.
+    pub exclude_regex: String,
+}
+
+/// Minutes between polls of one feed. Indexers rate-limit, so five is the floor.
+pub const FEED_POLL_INTERVAL_MINUTES: RangeInclusive<u32> = 5..=1440;
+pub const DEFAULT_FEED_POLL_INTERVAL_MINUTES: u32 = 15;
+/// The most feeds that can be configured.
+pub const MAX_FEEDS: usize = 50;
+
+impl Default for FeedSource {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            category: String::new(),
+            url: Secret::default(),
+            poll_interval_minutes: DEFAULT_FEED_POLL_INTERVAL_MINUTES,
+            include_regex: String::new(),
+            exclude_regex: String::new(),
+        }
+    }
+}
+
+impl FeedSource {
+    /// Trims the fields and checks them against the SAB categories. Errors never carry
+    /// the URL, which can hold an API key.
+    fn validate(&mut self, sab: &Sab) -> Result<(), Error> {
+        self.category = self.category.trim().to_owned();
+        self.url = Secret(self.url.0.trim().to_owned());
+        if self.id.trim().is_empty() {
+            self.id = uuid::Uuid::new_v4().to_string();
+        }
+        self.include_regex = self.include_regex.trim().to_owned();
+        self.exclude_regex = self.exclude_regex.trim().to_owned();
+        check(
+            "feeds.poll_interval_minutes",
+            "Poll interval minutes",
+            self.poll_interval_minutes,
+            &FEED_POLL_INTERVAL_MINUTES,
+        )?;
+        let Some(known) = sab
+            .categories()
+            .find(|c| c.eq_ignore_ascii_case(&self.category))
+        else {
+            return Err(invalid(
+                "feeds.category",
+                format!(
+                    "Category {:?} is not one of the SAB categories",
+                    self.category
+                ),
+            ));
+        };
+        self.category = known.to_owned();
+        if !reqwest::Url::parse(&self.url.0)
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+        {
+            return Err(invalid(
+                "feeds.url",
+                "Feed URL must be an http or https address".to_owned(),
+            ));
+        }
+        infinidysk_indexer::feed::Filter::new(&self.include_regex, &self.exclude_regex)
+            .map(drop)
+            .map_err(|message| {
+                let path = if message.contains("include") {
+                    "feeds.include_regex"
+                } else {
+                    "feeds.exclude_regex"
+                };
+                invalid(path, message)
+            })
+    }
+}
+
+/// Checks every feed and drops repeats of the same category and URL.
+fn validate_feeds(feeds: &mut Vec<FeedSource>, sab: &Sab) -> Result<(), Error> {
+    if feeds.len() > MAX_FEEDS {
+        return Err(invalid(
+            "feeds",
+            format!("At most {MAX_FEEDS} feeds can be configured"),
+        ));
+    }
+    for feed in feeds.iter_mut() {
+        feed.validate(sab)?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    feeds.retain(|f| seen.insert((f.category.to_lowercase(), f.url.0.clone())));
+    Ok(())
+}
+
+/// Where a watchlist source reads its list from (#800).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchlistKind {
+    /// A Trakt watchlist or user list, through the user's own Trakt app.
+    #[default]
+    Trakt,
+    /// An `MDBList` list, with the user's API key.
+    Mdblist,
+    /// The watchlist of a Plex account, after a PIN login at plex.tv.
+    Plex,
+    /// The approved requests of an Overseerr, Jellyseerr or Seerr instance (#901), read with
+    /// its API key; its webhook can wake the source between runs.
+    Seerr,
+}
+
+/// What a watchlist source does with each new item.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchlistAction {
+    /// Search with the profile and check the best candidates, so the addon shows them as
+    /// ready. Nothing is downloaded or added to the library.
+    #[default]
+    Preflight,
+    /// Queue the best hit into the library, like the Search page does.
+    Enqueue,
+}
+
+/// Which search profile the requests of one Overseerr/Jellyseerr user are searched with
+/// (#909).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct SeerrUserProfile {
+    /// The user's id in Overseerr/Jellyseerr (`requestedBy.id`).
+    pub user_id: u64,
+    /// The search profile (its URL token) for that user's requests.
+    pub profile_token: String,
+}
+
+/// A list watched for titles to prepare or queue (#800). Fork-only, no v1 mapping.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct WatchlistSource {
+    /// Stable identity, made by the server when empty.
+    pub id: String,
+    pub kind: WatchlistKind,
+    /// What the list is called in the UI.
+    pub name: String,
+    /// The search profile (its URL token) used to find releases.
+    pub profile_token: String,
+    /// Seerr: the search profile for 4K requests (`is4k`). Empty: 4K requests are skipped,
+    /// because one profile cannot tell a 4K copy from a normal one (#906).
+    pub profile_token_4k: String,
+    /// Seerr: the profile of each mapped user's requests; the requests of any other user
+    /// use `profile_token` (#909). A 4K request uses `profile_token_4k` whoever asked.
+    pub seerr_user_profiles: Vec<SeerrUserProfile>,
+    /// Seerr: decline a request in Overseerr/Jellyseerr once every title of it was given up
+    /// for lack of a release (#907). Off by default: the requester sees a decline, and
+    /// neodysk cannot undo it.
+    pub decline_given_up: bool,
+    pub action: WatchlistAction,
+    pub enabled: bool,
+    /// Minutes between runs; [`WATCHLIST_INTERVAL_MINUTES`].
+    pub poll_interval_minutes: u32,
+    /// The most items looked at per run; [`WATCHLIST_LIMIT`].
+    pub limit_per_run: u32,
+    /// The SAB category an `enqueue` goes into; empty is the manual category.
+    pub category: String,
+    /// Also handle the titles already on the list when it is first read. Off: only titles
+    /// added afterwards, so connecting a long list does not start work unannounced.
+    pub backlog: bool,
+    /// The list: Trakt `watchlist` (or empty) or a user list slug; `MDBList` `user/slug` or
+    /// a list id.
+    pub list: String,
+    /// Trakt: the client id of the user's own Trakt app.
+    pub trakt_client_id: String,
+    /// Trakt: the client secret of that app. Masked like the other secrets.
+    pub trakt_client_secret: Secret,
+    /// `MDBList`: the account's API key. Masked like the other secrets.
+    pub mdblist_api_key: Secret,
+    /// Seerr: the address of the Overseerr, Jellyseerr or Seerr instance.
+    pub seerr_url: String,
+    /// Seerr: its API key (Settings → General). Masked like the other secrets.
+    pub seerr_api_key: Secret,
+    /// Seerr: the token its webhook sends in the `Authorization` header. Made by the server
+    /// when empty, so clearing it makes a new one. Masked like the other secrets.
+    pub hook_token: Secret,
+}
+
+/// Minutes between runs of one watchlist source. Lists change slowly and indexers
+/// rate-limit, so fifteen is the floor.
+pub const WATCHLIST_INTERVAL_MINUTES: RangeInclusive<u32> = 15..=1440;
+pub const DEFAULT_WATCHLIST_INTERVAL_MINUTES: u32 = 30;
+/// Items looked at per run of one source.
+pub const WATCHLIST_LIMIT: RangeInclusive<u32> = 1..=100;
+pub const DEFAULT_WATCHLIST_LIMIT: u32 = 20;
+/// The most watchlist sources that can be configured.
+pub const MAX_WATCHLISTS: usize = 10;
+/// The most users one Overseerr/Jellyseerr watchlist maps to a profile.
+pub const MAX_SEERR_USER_PROFILES: usize = 100;
+
+impl Default for WatchlistSource {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            kind: WatchlistKind::default(),
+            name: String::new(),
+            profile_token: String::new(),
+            profile_token_4k: String::new(),
+            seerr_user_profiles: Vec::new(),
+            decline_given_up: false,
+            action: WatchlistAction::default(),
+            enabled: true,
+            poll_interval_minutes: DEFAULT_WATCHLIST_INTERVAL_MINUTES,
+            limit_per_run: DEFAULT_WATCHLIST_LIMIT,
+            category: String::new(),
+            backlog: false,
+            list: String::new(),
+            trakt_client_id: String::new(),
+            trakt_client_secret: Secret::default(),
+            mdblist_api_key: Secret::default(),
+            seerr_url: String::new(),
+            seerr_api_key: Secret::default(),
+            hook_token: Secret::default(),
+        }
+    }
+}
+
+impl WatchlistSource {
+    /// Trims the fields and checks them. Errors never carry a key or secret.
+    fn validate(&mut self, sab: &Sab) -> Result<(), Error> {
+        if self.id.trim().is_empty() {
+            self.id = uuid::Uuid::new_v4().to_string();
+        }
+        self.name = self.name.trim().to_owned();
+        self.profile_token = self.profile_token.trim().to_owned();
+        self.profile_token_4k = self.profile_token_4k.trim().to_owned();
+        self.list = self.list.trim().to_owned();
+        self.trakt_client_id = self.trakt_client_id.trim().to_owned();
+        self.trakt_client_secret = Secret(self.trakt_client_secret.0.trim().to_owned());
+        self.mdblist_api_key = Secret(self.mdblist_api_key.0.trim().to_owned());
+        self.seerr_url = self.seerr_url.trim().trim_end_matches('/').to_owned();
+        self.seerr_api_key = Secret(self.seerr_api_key.0.trim().to_owned());
+        self.hook_token = Secret(self.hook_token.0.trim().to_owned());
+        if self.name.is_empty() || self.name.chars().count() > 64 {
+            return Err(invalid(
+                "watchlists.name",
+                "Name must be 1-64 characters".to_owned(),
+            ));
+        }
+        if self.profile_token.is_empty() {
+            return Err(invalid(
+                "watchlists.profile_token",
+                "Pick the search profile that finds the releases".to_owned(),
+            ));
+        }
+        if !self.profile_token_4k.is_empty() && self.kind != WatchlistKind::Seerr {
+            return Err(invalid(
+                "watchlists.profile_token_4k",
+                "Only an Overseerr or Jellyseerr watchlist has a 4K profile".to_owned(),
+            ));
+        }
+        if self.decline_given_up && self.kind != WatchlistKind::Seerr {
+            return Err(invalid(
+                "watchlists.decline_given_up",
+                "Only an Overseerr or Jellyseerr watchlist can decline requests".to_owned(),
+            ));
+        }
+        if !self.seerr_user_profiles.is_empty() && self.kind != WatchlistKind::Seerr {
+            return Err(invalid(
+                "watchlists.seerr_user_profiles",
+                "Only an Overseerr or Jellyseerr watchlist maps users to profiles".to_owned(),
+            ));
+        }
+        if self.seerr_user_profiles.len() > MAX_SEERR_USER_PROFILES {
+            return Err(invalid(
+                "watchlists.seerr_user_profiles",
+                format!("At most {MAX_SEERR_USER_PROFILES} users can be mapped to a profile"),
+            ));
+        }
+        let mut mapped = std::collections::HashSet::new();
+        for mapping in &mut self.seerr_user_profiles {
+            mapping.profile_token = mapping.profile_token.trim().to_owned();
+            if mapping.user_id == 0 || mapping.profile_token.is_empty() {
+                return Err(invalid(
+                    "watchlists.seerr_user_profiles",
+                    "Each mapped user needs an id and a search profile".to_owned(),
+                ));
+            }
+            if !mapped.insert(mapping.user_id) {
+                return Err(invalid(
+                    "watchlists.seerr_user_profiles",
+                    "A user is mapped to a profile twice".to_owned(),
+                ));
+            }
+        }
+        check(
+            "watchlists.poll_interval_minutes",
+            "Poll interval minutes",
+            self.poll_interval_minutes,
+            &WATCHLIST_INTERVAL_MINUTES,
+        )?;
+        check(
+            "watchlists.limit_per_run",
+            "Items per run",
+            self.limit_per_run,
+            &WATCHLIST_LIMIT,
+        )?;
+        self.category = self.category.trim().to_owned();
+        if !self.category.is_empty() {
+            let Some(known) = sab
+                .categories()
+                .find(|c| c.eq_ignore_ascii_case(&self.category))
+            else {
+                return Err(invalid(
+                    "watchlists.category",
+                    format!(
+                        "Category {:?} is not one of the SAB categories",
+                        self.category
+                    ),
+                ));
+            };
+            self.category = known.to_owned();
+        }
+        if self.list.chars().count() > 128 || self.list.chars().any(char::is_control) {
+            return Err(invalid(
+                "watchlists.list",
+                "List must be at most 128 characters".to_owned(),
+            ));
+        }
+        match self.kind {
+            WatchlistKind::Trakt => {
+                if self.trakt_client_id.is_empty() {
+                    return Err(invalid(
+                        "watchlists.trakt_client_id",
+                        "Trakt needs the client id of your own Trakt app".to_owned(),
+                    ));
+                }
+                if self.trakt_client_secret.0.is_empty() {
+                    return Err(invalid(
+                        "watchlists.trakt_client_secret",
+                        "Trakt needs the client secret of your own Trakt app".to_owned(),
+                    ));
+                }
+            }
+            // Nothing to enter: the PIN login on the page does the rest.
+            WatchlistKind::Plex => {}
+            WatchlistKind::Mdblist => {
+                if self.mdblist_api_key.0.is_empty() {
+                    return Err(invalid(
+                        "watchlists.mdblist_api_key",
+                        "MDBList needs your API key".to_owned(),
+                    ));
+                }
+                if self.list.is_empty() {
+                    return Err(invalid(
+                        "watchlists.list",
+                        "MDBList needs the list, as user/name or its id".to_owned(),
+                    ));
+                }
+            }
+            WatchlistKind::Seerr => {
+                let parsed = reqwest::Url::parse(&self.seerr_url).ok();
+                if !parsed.as_ref().is_some_and(|u| {
+                    matches!(u.scheme(), "http" | "https") && u.host_str().is_some()
+                }) {
+                    return Err(invalid(
+                        "watchlists.seerr_url",
+                        "Enter the address of Overseerr or Jellyseerr, like http://host:5055"
+                            .to_owned(),
+                    ));
+                }
+                if self.seerr_api_key.0.is_empty() {
+                    return Err(invalid(
+                        "watchlists.seerr_api_key",
+                        "Overseerr and Jellyseerr need their API key".to_owned(),
+                    ));
+                }
+                if self.hook_token.0.is_empty() {
+                    self.hook_token = Secret(uuid::Uuid::new_v4().simple().to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Checks every watchlist source; the ids stay unique.
+fn validate_watchlists(
+    sources: &mut [WatchlistSource],
+    sab: &Sab,
+    profiles: &ProfileConfig,
+) -> Result<(), Error> {
+    if sources.len() > MAX_WATCHLISTS {
+        return Err(invalid(
+            "watchlists",
+            format!("At most {MAX_WATCHLISTS} watchlists can be configured"),
+        ));
+    }
+    for source in sources.iter_mut() {
+        source.validate(sab)?;
+        if !source.profile_token_4k.is_empty()
+            && !profiles
+                .profiles
+                .iter()
+                .any(|p| p.token == source.profile_token_4k)
+        {
+            return Err(invalid(
+                "watchlists.profile_token_4k",
+                "The 4K search profile does not exist".to_owned(),
+            ));
+        }
+        if source
+            .seerr_user_profiles
+            .iter()
+            .any(|m| !profiles.profiles.iter().any(|p| p.token == m.profile_token))
+        {
+            return Err(invalid(
+                "watchlists.seerr_user_profiles",
+                "A search profile a user is mapped to does not exist".to_owned(),
+            ));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !sources.iter().all(|s| seen.insert(s.id.clone())) {
+        return Err(invalid(
+            "watchlists",
+            "Two watchlists share one id".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// v1 `prowlarr.sync-status` (persisted last sync outcome).
@@ -345,6 +930,16 @@ impl Grab {
     }
 }
 
+/// Fork `addon.*` — how the addon and the Newznab adapter are addressed (#794).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct Addon {
+    /// Refuse a search profile's own token on the addon, Newznab and play routes, so only
+    /// per-person access tokens open them. Off by default: every existing install keeps
+    /// working, and a profile token stays the way to install without creating tokens.
+    pub require_access_tokens: bool,
+}
+
 /// v1 `warden.*` — the dead-release list (Phase 3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
@@ -400,6 +995,12 @@ pub struct Settings {
     pub library: Library,
     pub metrics: Metrics,
     pub network: Network,
+    /// The TLS certificate shared by the HTTPS web interface and the NNTP listener, and
+    /// whether the web interface is served over HTTPS (#570).
+    pub tls: Tls,
+    /// The reader-only NNTP listener that serves articles to downstream clients with
+    /// scoped tokens (#570). Off by default.
+    pub nntp_listener: NntpListener,
     pub proxy: Proxy,
     pub repair: Repair,
     pub maintenance: Maintenance,
@@ -411,6 +1012,13 @@ pub struct Settings {
     pub profiles: ProfileConfig,
     /// v1 `prowlarr.*` — Prowlarr pull-sync connection and status.
     pub prowlarr: Prowlarr,
+    /// Fork `sab_fallback.*` — unstreamable NZBs forwarded to an external SABnzbd.
+    pub sab_fallback: SabFallback,
+    /// Indexer RSS/Atom feeds watched per category (#580); fork-only, no v1 mapping.
+    pub feeds: Vec<FeedSource>,
+    /// Watchlists (Trakt, `MDBList`) whose new titles are prepared or queued (#800);
+    /// fork-only, no v1 mapping.
+    pub watchlists: Vec<WatchlistSource>,
     /// v1 `preflight.*` — background candidate verification.
     pub preflight: Preflight,
     /// v1 `play.*` — play/failover path.
@@ -421,11 +1029,15 @@ pub struct Settings {
     pub grab: Grab,
     /// v1 `warden.*` — dead-release list.
     pub warden: Warden,
+    /// Fork `addon.*` — addressing of the addon and the Newznab adapter.
+    pub addon: Addon,
     /// v1 `watchtower.*` — automatic grabs.
     pub watchtower: Watchtower,
     /// Outbound notification webhooks (`notifications.webhooks`), with env overrides
     /// `INFINIDYSK__NOTIFICATIONS__*`.
     pub notifications: Notifications,
+    /// The S3-compatible bucket that keeps PAR2 repairs (`par2-bucket` experiment).
+    pub par2_bucket: Par2Bucket,
     /// Experiments switched on, by name; they apply after a restart.
     #[serde(deserialize_with = "known_experiments")]
     pub experiments: Vec<String>,
@@ -437,6 +1049,63 @@ pub struct Settings {
 #[serde(default)]
 pub struct Notifications {
     pub webhooks: Vec<Webhook>,
+    /// Plex, Jellyfin and Emby servers asked to rescan their libraries after an import
+    /// (#568). Empty by default: no server is contacted.
+    pub media_servers: Vec<MediaServer>,
+}
+
+/// One media server that is told to rescan after an import completes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct MediaServer {
+    /// Stable id, generated when the server is added; used by the test action.
+    pub id: String,
+    /// Free-form label shown in the UI.
+    pub name: String,
+    /// `plex`, `jellyfin` or `emby`.
+    #[serde(rename = "type")]
+    pub kind: MediaServerKind,
+    /// Base URL of the server, like `http://plex:32400`.
+    pub url: String,
+    /// Plex token or Jellyfin/Emby API key. Never logged.
+    pub token: Secret,
+    /// What an import makes this server scan: everything, or only the folder it wrote.
+    pub scan_mode: ScanMode,
+    /// How this server sees our folders, for `scan_mode = paths`: the first entry whose
+    /// `from` is a folder prefix of a path rewrites that prefix to `to`. Empty: paths go
+    /// to the server as they are.
+    pub path_map: Vec<PathMap>,
+}
+
+/// What an import makes a media server scan (#801).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ScanMode {
+    /// Every library, once per import window of 10 minutes; the behavior before #801.
+    #[default]
+    Full,
+    /// Only the folders an Arr imported into (and the folder we handed off), within 30 seconds.
+    Paths,
+}
+
+/// One folder prefix as we see it and as a media server sees it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct PathMap {
+    /// The prefix in our paths, like `/data/media`.
+    pub from: String,
+    /// The same folder as the media server sees it, like `/media`.
+    pub to: String,
+}
+
+/// Which media server software a [`MediaServer`] runs; it decides the scan request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaServerKind {
+    #[default]
+    Plex,
+    Jellyfin,
+    Emby,
 }
 
 /// One outbound notification endpoint and the events it is subscribed to.
@@ -448,15 +1117,21 @@ pub struct Webhook {
     /// Free-form label shown in the UI.
     pub name: String,
     /// Endpoint URL. For `gotify` the message URL including its token, for `ntfy` the
-    /// topic URL; a `secret` is never put in the URL.
+    /// topic URL; a `secret` is never put in the URL. For `discord`, `slack` and `telegram`
+    /// the URL is the secret (its path holds the token): the API shows it masked.
     pub url: String,
     pub format: WebhookFormat,
     pub enabled: bool,
-    /// Events this webhook receives; empty means all events.
+    /// Events this webhook receives; empty means all events except the opt-in ones
+    /// ([`EventKind::in_default_set`]).
     pub events: Vec<EventKind>,
     /// Signs generic payloads as `X-Signature: sha256=HMAC(secret, body)`; for `ntfy`
-    /// it is sent as `Authorization: Bearer`. Never included in payloads or logs.
+    /// it is sent as `Authorization: Bearer`; for `pushover` it is the application token.
+    /// Never included in payloads or logs.
     pub secret: Option<Secret>,
+    /// Who receives the message, for the formats that address one: the chat id for
+    /// `telegram`, the user key for `pushover`. Empty for the others.
+    pub recipient: String,
 }
 
 impl Default for Webhook {
@@ -469,6 +1144,60 @@ impl Default for Webhook {
             enabled: true,
             events: Vec::new(),
             secret: None,
+            recipient: String::new(),
+        }
+    }
+}
+
+impl Webhook {
+    /// Rejects an enabled `telegram` webhook without a chat id and an enabled `pushover`
+    /// webhook without its user key or application token, naming the field. A disabled
+    /// webhook may stay a draft. A value that is only [`MASK`] counts as missing: it is what
+    /// a format switch leaves behind when the old secret cannot carry over.
+    pub fn validate(&self) -> Result<(), Error> {
+        const W: &str = "notifications.webhooks";
+        if !self.enabled {
+            return Ok(());
+        }
+        let missing = |v: &str| v.trim().is_empty() || v == MASK;
+        let secret_missing = self.secret.as_ref().is_none_or(|s| missing(&s.0));
+        let label = &self.name;
+        match self.format {
+            WebhookFormat::Telegram if missing(&self.recipient) => Err(invalid(
+                W,
+                format!("Webhook {label}: a Telegram webhook needs a chat id (recipient)"),
+            )),
+            WebhookFormat::Pushover if missing(&self.recipient) => Err(invalid(
+                W,
+                format!("Webhook {label}: a Pushover webhook needs a user key (recipient)"),
+            )),
+            WebhookFormat::Pushover if secret_missing => Err(invalid(
+                W,
+                format!("Webhook {label}: a Pushover webhook needs an application token (secret)"),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The URL as the API shows it: a chat service's URL holds its token, so it is [`MASK`]
+    /// like every other secret. Other formats keep their URL.
+    #[must_use]
+    pub fn masked_url(&self) -> String {
+        if self.format.url_is_secret() && !self.url.is_empty() {
+            MASK.to_owned()
+        } else {
+            self.url.clone()
+        }
+    }
+
+    /// The recipient as the API shows it: a Pushover user key identifies the account that
+    /// receives the messages, so it is [`MASK`]. A Telegram chat id is not a credential.
+    #[must_use]
+    pub fn masked_recipient(&self) -> String {
+        if self.format.recipient_is_secret() && !self.recipient.is_empty() {
+            MASK.to_owned()
+        } else {
+            self.recipient.clone()
         }
     }
 }
@@ -484,6 +1213,28 @@ pub enum WebhookFormat {
     Gotify,
     /// An ntfy topic: the message as plain text with a `Title` header.
     Ntfy,
+    /// A Discord webhook: one embed, red for errors and amber otherwise.
+    Discord,
+    /// A Slack (or Mattermost) incoming webhook: `{text}` with the title in bold.
+    Slack,
+    /// A Telegram bot's `sendMessage`: the URL holds the bot token, `recipient` the chat id.
+    Telegram,
+    /// Pushover's messages API: `secret` is the application token, `recipient` the user key.
+    Pushover,
+}
+
+impl WebhookFormat {
+    /// Whether the URL of this format carries the credential, so the API must not show it.
+    #[must_use]
+    pub const fn url_is_secret(self) -> bool {
+        matches!(self, Self::Discord | Self::Slack | Self::Telegram)
+    }
+
+    /// Whether the recipient of this format is a credential: a Pushover user key is.
+    #[must_use]
+    pub const fn recipient_is_secret(self) -> bool {
+        matches!(self, Self::Pushover)
+    }
 }
 
 /// An unfinished change users may switch on while it is measured.
@@ -494,11 +1245,16 @@ pub struct Experiment {
     pub description: &'static str,
 }
 
-pub const EXPERIMENTS: [Experiment; 3] = [
+pub const EXPERIMENTS: [Experiment; 4] = [
     Experiment {
         name: "par2-repair",
         title: "Repair original articles with PAR2",
         description: "Repairs damaged files with their PAR2 recovery data when Arr replacement cannot, and checks degraded files before they fail. Repairs are stored on disk. Kernel and throughput validation is still pending; back up your config before enabling.",
+    },
+    Experiment {
+        name: "par2-bucket",
+        title: "Keep PAR2 repairs in S3-compatible storage",
+        description: "Lets you connect your own S3-compatible bucket under Health → PAR2 and test it. Every bucket option stays off until you turn it on, and neodysk never deletes objects in the bucket. Storage, requests and downloads may cost money with your provider.",
     },
     Experiment {
         name: "weight-large",
@@ -531,6 +1287,8 @@ pub struct Maintenance {
     #[serde(deserialize_with = "known_jobs")]
     pub scheduled: Vec<MaintenanceJob>,
     pub backup: BackupSettings,
+    /// Optional collection only. A zero allowance prevents new Usenet downloads.
+    pub recovery_download_mb: u32,
     /// Remove unread downloads: a download goes once none of its files was read through
     /// FUSE or `WebDAV` for this many days.
     pub unread_days: u16,
@@ -545,9 +1303,19 @@ impl Default for Maintenance {
             window: MaintenanceWindow::default(),
             scheduled: vec![MaintenanceJob::RemoveDeadLinks],
             backup: BackupSettings::default(),
+            recovery_download_mb: 0,
             unread_days: 30,
             unread_categories: Vec::new(),
         }
+    }
+}
+
+/// A run must be able to reserve one large Usenet article. Zero disables downloads.
+pub const MIN_RECOVERY_MB: u64 = infinidysk_nntp::RunBudget::RESERVE.div_ceil(1_000_000);
+
+impl Maintenance {
+    const fn insufficient_budget(&self) -> bool {
+        self.recovery_download_mb != 0 && (self.recovery_download_mb as u64) < MIN_RECOVERY_MB
     }
 }
 
@@ -564,6 +1332,11 @@ pub struct BackupSettings {
     pub keep: u16,
     /// How PostgreSQL backups are taken; only PostgreSQL reads this.
     pub postgres: PostgresBackupMode,
+    /// Encrypts every new backup with this passphrase (`age`, scrypt). Empty writes them
+    /// as plain files. The passphrase itself is never stored in a backup.
+    pub passphrase: Secret,
+    /// The one remote target every backup is also copied to.
+    pub remote: RemoteBackup,
 }
 
 impl Default for BackupSettings {
@@ -572,8 +1345,61 @@ impl Default for BackupSettings {
             dir: String::new(),
             keep: 3,
             postgres: PostgresBackupMode::default(),
+            passphrase: Secret::default(),
+            remote: RemoteBackup::default(),
         }
     }
+}
+
+/// The shortest passphrase a backup may be encrypted with.
+pub const PASSPHRASE_MIN: usize = 8;
+
+/// Where a copy of every backup is sent besides the backup folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct RemoteBackup {
+    /// `off` keeps the copy local only.
+    pub kind: RemoteKind,
+    /// Read only when `kind` is `s3`.
+    pub s3: S3Backup,
+    /// Read only when `kind` is `webdav`.
+    pub webdav: WebDavBackup,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteKind {
+    #[default]
+    Off,
+    S3,
+    WebDav,
+}
+
+/// An S3-compatible bucket (`s3`, `minio`, `backblaze`, …) reached with `SigV4`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct S3Backup {
+    /// Base URL of the service, e.g. `https://s3.eu-central-1.amazonaws.com`.
+    pub endpoint: String,
+    /// Signing region, e.g. `eu-central-1`; `us-east-1` for most compatible services.
+    pub region: String,
+    pub bucket: String,
+    /// Folder inside the bucket; empty puts the files at its root.
+    pub prefix: String,
+    /// Access key id; not a secret on its own.
+    pub access_key: String,
+    /// Secret access key.
+    pub secret_key: Secret,
+}
+
+/// A `WebDAV` folder (`PUT` and `PROPFIND`), for a NAS share or a hosted DAV service.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct WebDavBackup {
+    /// The folder that receives the files, e.g. `https://nas.example/backups`.
+    pub url: String,
+    pub username: String,
+    pub password: Secret,
 }
 
 /// How a PostgreSQL database is backed up. SQLite backups are always built in.
@@ -584,8 +1410,78 @@ pub enum PostgresBackupMode {
     /// copy of the `repairs/` folder as a matched pair.
     #[default]
     PgDump,
-    /// Off: the README's manual `pg_dump` instructions apply.
+    /// Off: the manual `pg_dump` steps in the wiki's Updates and backups page apply.
     Off,
+}
+
+impl BackupSettings {
+    /// Trims the text fields (not the passphrase), fills the S3 signing region and checks the passphrase and the
+    /// remote target. A remote target without a passphrase is allowed: the recommendations
+    /// page warns about it instead of refusing the save.
+    fn validate(&mut self) -> Result<(), Error> {
+        // The passphrase is used exactly as typed: spaces may be part of it.
+        let passphrase = &self.passphrase.0;
+        if !passphrase.is_empty() && passphrase.chars().count() < PASSPHRASE_MIN {
+            return Err(invalid(
+                "maintenance.backup.passphrase",
+                format!("The backup passphrase needs at least {PASSPHRASE_MIN} characters"),
+            ));
+        }
+        let s3 = &mut self.remote.s3;
+        s3.endpoint = s3.endpoint.trim().trim_end_matches('/').to_owned();
+        s3.region = s3.region.trim().to_owned();
+        s3.bucket = s3.bucket.trim().to_owned();
+        s3.prefix = s3.prefix.trim().trim_matches('/').to_owned();
+        s3.access_key = s3.access_key.trim().to_owned();
+        let webdav = &mut self.remote.webdav;
+        webdav.url = webdav.url.trim().trim_end_matches('/').to_owned();
+        webdav.username = webdav.username.trim().to_owned();
+        match self.remote.kind {
+            RemoteKind::Off => {}
+            RemoteKind::S3 => {
+                if !absolute_http(&s3.endpoint) {
+                    return Err(invalid(
+                        "maintenance.backup.remote.s3.endpoint",
+                        "The S3 endpoint must start with http:// or https://".to_owned(),
+                    ));
+                }
+                if s3.bucket.is_empty() {
+                    return Err(invalid(
+                        "maintenance.backup.remote.s3.bucket",
+                        "An S3 target needs a bucket".to_owned(),
+                    ));
+                }
+                if s3.access_key.is_empty() || s3.secret_key.0.is_empty() {
+                    return Err(invalid(
+                        "maintenance.backup.remote.s3.access_key",
+                        "An S3 target needs an access key and a secret key".to_owned(),
+                    ));
+                }
+                if s3.region.is_empty() {
+                    "us-east-1".clone_into(&mut s3.region);
+                }
+            }
+            RemoteKind::WebDav => {
+                if !absolute_http(&webdav.url) {
+                    return Err(invalid(
+                        "maintenance.backup.remote.webdav.url",
+                        "The WebDAV folder must start with http:// or https://".to_owned(),
+                    ));
+                }
+                if !webdav.username.is_empty() && webdav.password.0.is_empty() {
+                    return Err(invalid(
+                        "maintenance.backup.remote.webdav.password",
+                        "The WebDAV folder needs a password when it has a user name".to_owned(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn absolute_http(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
 }
 
 pub const BACKUP_KEEP: RangeInclusive<u16> = 1..=100;
@@ -642,15 +1538,18 @@ pub enum MaintenanceJob {
     RemoveDeadLinks,
     /// Rewrites the SQLite databases without their unused space; always scheduled.
     CompactDatabase,
+    /// Fetches useful PAR2 packets into the private bucket. Always runs last.
+    FetchRecoveryData,
 }
 
 impl MaintenanceJob {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::BackupDatabase,
         Self::RemoveUnlinked,
         Self::RemoveUnreadDownloads,
         Self::RemoveDeadLinks,
         Self::CompactDatabase,
+        Self::FetchRecoveryData,
     ];
 
     #[must_use]
@@ -661,6 +1560,7 @@ impl MaintenanceJob {
             Self::RemoveUnreadDownloads => "remove-unread-downloads",
             Self::RemoveDeadLinks => "remove-dead-links",
             Self::CompactDatabase => "compact-database",
+            Self::FetchRecoveryData => "fetch-recovery-data",
         }
     }
 
@@ -674,7 +1574,10 @@ impl MaintenanceJob {
     pub const fn has_dry_run(self) -> bool {
         matches!(
             self,
-            Self::RemoveUnlinked | Self::RemoveUnreadDownloads | Self::RemoveDeadLinks
+            Self::RemoveUnlinked
+                | Self::RemoveUnreadDownloads
+                | Self::RemoveDeadLinks
+                | Self::FetchRecoveryData
         )
     }
 }
@@ -867,6 +1770,28 @@ pub enum ImportStrategy {
     Symlinks,
     /// STRM files with playback URLs, for Emby, Jellyfin and Kodi without the mount.
     Strm,
+    /// Both at once: the Arr is handed the symlink folder in the mount as with `symlinks`,
+    /// and the job's STRM files are written to `imports.strm_dir` as well, for a media
+    /// server that reads them directly.
+    Both,
+}
+
+impl ImportStrategy {
+    /// Whether imports write STRM files (`strm` and `both`).
+    #[must_use]
+    pub const fn writes_strm(self) -> bool {
+        matches!(self, Self::Strm | Self::Both)
+    }
+
+    /// The form an Arr library holds its pointers in: one library cannot hold both, so
+    /// `both` keeps the symlinks the Arr is handed.
+    #[must_use]
+    pub const fn library_form(self) -> Self {
+        match self {
+            Self::Both => Self::Symlinks,
+            other => other,
+        }
+    }
 }
 
 /// Import queue choices; everything else is fixed by `infinidysk-lab:docs/import-policy.md`.
@@ -903,6 +1828,11 @@ pub struct Network {
     /// URL Arrs and browsers use to reach this app, such as the reverse-proxy address;
     /// empty when not set.
     pub public_url: String,
+    /// The path every route is served under, for a reverse proxy that serves this app in
+    /// a subfolder (`/neodysk/`). Starts and ends with a slash; `/` serves from the root.
+    /// The UI, the REST API, `WebDAV`, the SAB API and the addon and play URLs all move
+    /// under it. A restart applies a change.
+    pub url_base: String,
     /// Cap on the total download speed from all providers together; `None` for no
     /// limit. Serving files to players is not limited.
     pub download_limit_mb_per_s: Option<u32>,
@@ -922,6 +1852,41 @@ pub struct Network {
     /// pasted URL is reduced to its host. Hosts of enabled indexers are added on top and
     /// are not stored here.
     pub fetch_allow_hosts: Vec<String>,
+    /// The HTTP security headers every response carries (#829): `off`, `baseline` or
+    /// `strict`. Applies at once.
+    pub security_headers: SecurityHeaders,
+}
+
+/// How many HTTP security headers the server adds itself, for setups without a hardened
+/// reverse proxy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityHeaders {
+    /// None; the reverse proxy sets them. The UI keeps its own `Content-Security-Policy`.
+    Off,
+    /// `X-Content-Type-Options`, `Referrer-Policy`, `Cross-Origin-Opener-Policy` and
+    /// `Permissions-Policy` on every response; a `Content-Security-Policy` and
+    /// `X-Frame-Options` on pages and JSON answers; `Strict-Transport-Security` on HTTPS.
+    #[default]
+    Baseline,
+    /// Baseline, plus `Cross-Origin-Resource-Policy` on pages and JSON answers and the
+    /// `preload` flag on `Strict-Transport-Security`.
+    Strict,
+}
+
+impl Network {
+    /// [`Self::url_base`] without its trailing slash: empty at the root, else `/neodysk`.
+    #[must_use]
+    pub fn base_path(&self) -> &str {
+        infinidysk_core::url::base_path(&self.url_base)
+    }
+
+    /// The address clients reach this app at, [`Self::public_url`] with the URL base below
+    /// it; empty when no public URL is set.
+    #[must_use]
+    pub fn public_address(&self) -> String {
+        infinidysk_core::url::with_base(&self.public_url, &self.url_base)
+    }
 }
 
 impl Default for Network {
@@ -940,11 +1905,84 @@ impl Default for Network {
             .map(str::to_owned)
             .into(),
             public_url: String::new(),
+            url_base: "/".to_owned(),
             download_limit_mb_per_s: None,
             max_connections: None,
             fetch_allow_private: false,
             fetch_allowlist_enabled: false,
             fetch_allow_hosts: Vec::new(),
+            security_headers: SecurityHeaders::default(),
+        }
+    }
+}
+
+/// One TLS certificate for everything neodysk serves over TLS: the HTTPS web interface and
+/// the NNTP listener. Without `cert_file` and `key_file` neodysk generates and keeps a
+/// self-signed certificate in its config folder; a certificate from a CA replaces it by
+/// naming the two PEM files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct Tls {
+    /// Also serve the web interface, API and `WebDAV` over HTTPS, on `https_port`, next to
+    /// the plain HTTP port. Off by default; saved changes apply after a restart.
+    pub https_enabled: bool,
+    /// The HTTPS port, default 3443.
+    pub https_port: u16,
+    /// PEM file with the certificate chain, leaf first. Empty uses the generated
+    /// self-signed certificate. Read again when the file changes.
+    pub cert_file: String,
+    /// PEM file with the private key for `cert_file`. Both are set or both are empty.
+    pub key_file: String,
+    /// Extra host names and addresses the generated certificate covers, next to
+    /// `localhost`, the loopback addresses and the host of
+    /// `network.public_url`. Ignored with `cert_file`.
+    pub names: Vec<String>,
+}
+
+impl Default for Tls {
+    fn default() -> Self {
+        Self {
+            https_enabled: false,
+            https_port: 3443,
+            cert_file: String::new(),
+            key_file: String::new(),
+            names: Vec::new(),
+        }
+    }
+}
+
+/// The NNTP listener (`nntp_listener.*`): downstream clients such as `SABnzbd` sign in with
+/// a scoped token and fetch articles through the provider pool. Bind changes apply after
+/// a restart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct NntpListener {
+    /// Serve the listener. Off by default.
+    pub enabled: bool,
+    /// The port clients connect to; they may upgrade with `STARTTLS`. Default 1119.
+    pub port: u16,
+    /// A second port where every connection starts encrypted (NNTPS, usually 563).
+    /// 0 leaves it off.
+    pub tls_port: u16,
+    /// Let clients sign in on a connection that is not encrypted. Off: they must use
+    /// `STARTTLS` or `tls_port`, because the token would cross the network in clear text.
+    pub allow_plaintext: bool,
+    /// Most connections open at once across all tokens, counted separately from the
+    /// providers' connection limits.
+    pub max_connections: u16,
+    /// Seconds a connection may sit idle before it is closed.
+    pub idle_timeout_seconds: u32,
+}
+
+impl Default for NntpListener {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 1119,
+            tls_port: 0,
+            allow_plaintext: false,
+            max_connections: 20,
+            idle_timeout_seconds: 120,
         }
     }
 }
@@ -1104,11 +2142,75 @@ pub struct Auth {
     pub session_key: Secret,
     /// Who must sign in to the web UI and admin API.
     pub mode: AuthMode,
+    /// With `mode = local`: the address ranges (CIDR or single addresses) that skip sign-in.
+    /// Empty means every loopback, private and link-local address, which in Docker includes
+    /// every container on the same bridge network.
+    pub local_networks: Vec<String>,
     /// Sign in with the admin username and password. Turning it off takes effect only
     /// while SSO is set up.
     pub local_login: bool,
     /// Single sign-on through one OIDC provider.
     pub oidc: Oidc,
+    /// The persistent block list behind the sign-in throttle (#828).
+    pub ip_block: IpBlock,
+    /// The alert for a sign-in from a new address or browser (#830).
+    pub login_alert: LoginAlert,
+}
+
+/// Tells the admin when an account signs in from an address or browser it has not used
+/// before. The alert is a `login.new_device` notification event; failed sign-ins never
+/// raise it (the address block list covers those).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct LoginAlert {
+    /// Turns the alert off; devices are then not remembered either.
+    pub enabled: bool,
+    /// Alert only for an address the account has not used before, not for a new browser
+    /// on a known address.
+    pub known_ip_only: bool,
+    /// Watch the admin account only; off also watches the other accounts.
+    pub admins_only: bool,
+    /// At most one alert per account in this many seconds (0..=86400; `0` is no limit), so
+    /// a scanner with a valid password cannot flood the channels.
+    pub min_interval_seconds: u32,
+}
+
+impl Default for LoginAlert {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            known_ip_only: false,
+            admins_only: true,
+            min_interval_seconds: 300,
+        }
+    }
+}
+
+/// Addresses that keep failing to sign in are blocked for a while, across restarts. The
+/// sign-in throttle stays the first line; this is the second, slow one (`fail2ban` and
+/// `CrowdSec` read the same failures from the log).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct IpBlock {
+    /// Turns the block list off; failed sign-ins are still logged.
+    pub enabled: bool,
+    /// Failed sign-ins from one address within `window_minutes` that block it (1..=10000).
+    pub threshold: u32,
+    /// The window the failures are counted in, in minutes (1..=10080).
+    pub window_minutes: u32,
+    /// How long a block lasts, in minutes; `0` blocks until an admin lifts it.
+    pub duration_minutes: u32,
+}
+
+impl Default for IpBlock {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            threshold: 20,
+            window_minutes: 60,
+            duration_minutes: 1440,
+        }
+    }
 }
 
 impl Default for Auth {
@@ -1117,8 +2219,11 @@ impl Default for Auth {
             api_key: Secret::default(),
             session_key: Secret::default(),
             mode: AuthMode::default(),
+            local_networks: Vec::new(),
             local_login: true,
             oidc: Oidc::default(),
+            ip_block: IpBlock::default(),
+            login_alert: LoginAlert::default(),
         }
     }
 }
@@ -1151,6 +2256,10 @@ pub struct Oidc {
     pub role_claim: String,
     /// The `role_claim` value that means admin.
     pub admin_role: String,
+    /// The `role_claim` value that means a `user` account: it may search, queue and fix
+    /// content but not change settings. Empty turns the mapping off. `admin_role` wins when
+    /// both match.
+    pub user_role: String,
     /// Shown on the sign-in page as "Sign in with <name>"; empty shows `SSO`.
     pub display_name: String,
 }
@@ -1166,6 +2275,7 @@ impl Default for Oidc {
             username_claim: "preferred_username".to_owned(),
             role_claim: String::new(),
             admin_role: String::new(),
+            user_role: String::new(),
             display_name: String::new(),
         }
     }
@@ -1196,6 +2306,7 @@ impl Oidc {
         self.username_claim = self.username_claim.trim().to_owned();
         self.role_claim = self.role_claim.trim().to_owned();
         self.admin_role = self.admin_role.trim().to_owned();
+        self.user_role = self.user_role.trim().to_owned();
         self.display_name = self
             .display_name
             .split_whitespace()
@@ -1271,7 +2382,8 @@ fn redirect_ok(uri: &str) -> bool {
 pub enum AuthMode {
     #[default]
     Required,
-    /// Clients on loopback, private or link-local addresses skip sign-in.
+    /// Clients on loopback, private or link-local addresses skip sign-in; `auth.local_networks`
+    /// narrows that to chosen ranges. In Docker every container on the bridge counts as local.
     Local,
     Disabled,
 }
@@ -1286,6 +2398,8 @@ pub struct WebDav {
     /// stream but never `PUT`/`DELETE`. Empty user turns it off.
     pub read_only_user: String,
     pub read_only_password: Secret,
+    /// Key of the HMAC the two passwords are stored as; made on first start.
+    pub hash_key: Secret,
     /// `downloadKey` that `/view` links must carry.
     pub download_key: Secret,
     /// Seconds an HTTP response (`WebDAV`, `/view`, play streams) may go unconsumed
@@ -1303,6 +2417,7 @@ impl Default for WebDav {
             password: Secret::default(),
             read_only_user: String::new(),
             read_only_password: Secret::default(),
+            hash_key: Secret::default(),
             download_key: Secret::default(),
             idle_timeout_seconds: 300,
         }
@@ -1822,9 +2937,18 @@ impl Settings {
         out.auth.oidc.client_secret = out.auth.oidc.client_secret.masked();
         out.webdav.password = out.webdav.password.masked();
         out.webdav.read_only_password = out.webdav.read_only_password.masked();
+        out.webdav.hash_key = out.webdav.hash_key.masked();
         out.webdav.download_key = out.webdav.download_key.masked();
         out.rclone_rc.password = out.rclone_rc.password.masked();
         out.imports.strm_key = out.imports.strm_key.masked();
+        out.maintenance.backup.passphrase = out.maintenance.backup.passphrase.masked();
+        out.maintenance.backup.remote.s3.secret_key =
+            out.maintenance.backup.remote.s3.secret_key.masked();
+        out.maintenance.backup.remote.webdav.password =
+            out.maintenance.backup.remote.webdav.password.masked();
+        out.par2_bucket.mask();
+        out.prowlarr.api_key = out.prowlarr.api_key.masked();
+        out.sab_fallback.api_key = out.sab_fallback.api_key.masked();
         for p in &mut out.providers {
             p.password = p.password.masked();
         }
@@ -1835,8 +2959,90 @@ impl Settings {
             if let Some(secret) = &mut w.secret {
                 *secret = secret.masked();
             }
+            w.url = w.masked_url();
+            w.recipient = w.masked_recipient();
+        }
+        for m in &mut out.notifications.media_servers {
+            m.token = m.token.masked();
+        }
+        for f in &mut out.feeds {
+            f.url = f.url.masked();
+        }
+        for w in &mut out.watchlists {
+            w.trakt_client_secret = w.trakt_client_secret.masked();
+            w.mdblist_api_key = w.mdblist_api_key.masked();
+            w.seerr_api_key = w.seerr_api_key.masked();
+            w.hook_token = w.hook_token.masked();
         }
         out
+    }
+
+    /// Every secret value in these settings, found by what [`Self::masked`] hides, so a
+    /// field cannot be masked in the API and still missed by the support pack's redaction.
+    #[must_use]
+    pub fn secrets(&self) -> Vec<String> {
+        fn walk(plain: &Value, masked: &Value, out: &mut Vec<String>) {
+            match (plain, masked) {
+                (Value::Object(a), Value::Object(b)) => {
+                    for (key, a) in a {
+                        if let Some(b) = b.get(key) {
+                            walk(a, b, out);
+                        }
+                    }
+                }
+                (Value::Array(a), Value::Array(b)) => {
+                    for (a, b) in a.iter().zip(b) {
+                        walk(a, b, out);
+                    }
+                }
+                (Value::String(a), Value::String(b)) if a != b && b == MASK => {
+                    out.push(a.clone());
+                }
+                _ => {}
+            }
+        }
+        let (Ok(plain), Ok(masked)) = (
+            serde_json::to_value(self),
+            serde_json::to_value(self.masked()),
+        ) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        walk(&plain, &masked, &mut out);
+        out
+    }
+
+    /// Replaces the plain `WebDAV` passwords with their HMAC under the install key, which
+    /// is made first when missing. `keep_plain` names the passwords an env variable sets:
+    /// those stay as given, because the env is where they live. Returns whether it changed
+    /// anything.
+    fn hash_webdav_passwords(&mut self, keep_plain: [bool; 2]) -> bool {
+        let dav = &mut self.webdav;
+        let plain = |secret: &Secret, keep: bool| {
+            !keep
+                && !secret.0.is_empty()
+                && secret.0 != MASK
+                && !infinidysk_core::password::is_hashed(&secret.0)
+        };
+        let todo = [
+            plain(&dav.password, keep_plain[0]),
+            plain(&dav.read_only_password, keep_plain[1]),
+        ];
+        if !todo.contains(&true) {
+            return false;
+        }
+        if dav.hash_key.0.is_empty() {
+            dav.hash_key.0 = Uuid::new_v4().simple().to_string();
+        }
+        for (secret, todo) in [&mut dav.password, &mut dav.read_only_password]
+            .into_iter()
+            .zip(todo)
+        {
+            if todo {
+                secret.0 = infinidysk_core::password::hash_password(&dav.hash_key.0, &secret.0);
+            }
+        }
+        true
     }
 
     /// Replaces [`MASK`] placeholders with the secrets in `current`.
@@ -1853,11 +3059,57 @@ impl Settings {
         self.webdav
             .read_only_password
             .restore(&current.webdav.read_only_password);
+        // The key belongs to the server: another value would invalidate every stored hash.
+        if !current.webdav.hash_key.0.is_empty() {
+            self.webdav.hash_key.clone_from(&current.webdav.hash_key);
+        }
         self.webdav
             .download_key
             .restore(&current.webdav.download_key);
         self.rclone_rc.password.restore(&current.rclone_rc.password);
         self.imports.strm_key.restore(&current.imports.strm_key);
+        self.maintenance
+            .backup
+            .passphrase
+            .restore(&current.maintenance.backup.passphrase);
+        self.maintenance
+            .backup
+            .remote
+            .s3
+            .secret_key
+            .restore(&current.maintenance.backup.remote.s3.secret_key);
+        self.maintenance
+            .backup
+            .remote
+            .webdav
+            .password
+            .restore(&current.maintenance.backup.remote.webdav.password);
+        self.par2_bucket.restore(&current.par2_bucket);
+        self.prowlarr.api_key.restore(&current.prowlarr.api_key);
+        self.sab_fallback
+            .api_key
+            .restore(&current.sab_fallback.api_key);
+        for f in &mut self.feeds {
+            if let Some(c) = current
+                .feeds
+                .iter()
+                .find(|c| !f.id.is_empty() && c.id == f.id)
+            {
+                f.url.restore(&c.url);
+            }
+        }
+        for w in &mut self.watchlists {
+            if let Some(c) = current
+                .watchlists
+                .iter()
+                .find(|c| !w.id.is_empty() && c.id == w.id)
+            {
+                w.trakt_client_secret.restore(&c.trakt_client_secret);
+                w.mdblist_api_key.restore(&c.mdblist_api_key);
+                w.seerr_api_key.restore(&c.seerr_api_key);
+                w.hook_token.restore(&c.hook_token);
+            }
+        }
         for p in &mut self.providers {
             if let Some(c) = current.providers.iter().find(|c| c.id == p.id) {
                 p.password.restore(&c.password);
@@ -1869,12 +3121,37 @@ impl Settings {
             }
         }
         for w in &mut self.notifications.webhooks {
+            if let Some(c) = current.notifications.webhooks.iter().find(|c| c.id == w.id)
+                && c.format == w.format
+                && c.format.url_is_secret()
+                && w.url == c.masked_url()
+            {
+                w.url.clone_from(&c.url);
+            }
+            if let Some(c) = current.notifications.webhooks.iter().find(|c| c.id == w.id)
+                && c.format == w.format
+                && c.format.recipient_is_secret()
+                && w.recipient == c.masked_recipient()
+            {
+                w.recipient.clone_from(&c.recipient);
+            }
             if let (Some(secret), Some(c)) = (
                 &mut w.secret,
                 current.notifications.webhooks.iter().find(|c| c.id == w.id),
-            ) && let Some(current) = &c.secret
+            ) && c.format == w.format
+                && let Some(current) = &c.secret
             {
                 secret.restore(current);
+            }
+        }
+        for m in &mut self.notifications.media_servers {
+            if let Some(c) = current
+                .notifications
+                .media_servers
+                .iter()
+                .find(|c| c.id == m.id)
+            {
+                m.token.restore(&c.token);
             }
         }
     }
@@ -1940,6 +3217,14 @@ impl Settings {
                 ),
             );
             self.maintenance.window = d.maintenance.window;
+        }
+        if self.maintenance.insufficient_budget() {
+            reset_warning(
+                "maintenance.recovery_download_mb",
+                &self.maintenance.recovery_download_mb,
+                &0,
+            );
+            self.maintenance.recovery_download_mb = 0;
         }
         reset(
             "maintenance.backup.keep",
@@ -2065,6 +3350,9 @@ impl Settings {
                 "Unread cleanup key must differ from the API key".to_owned(),
             ));
         }
+        self.sab_fallback.validate(&self.sab)?;
+        validate_feeds(&mut self.feeds, &self.sab)?;
+        validate_watchlists(&mut self.watchlists, &self.sab, &self.profiles)?;
         check(
             "health.check_percent",
             "Check percent",
@@ -2114,6 +3402,14 @@ impl Settings {
         }
         self.maintenance.scheduled.sort_unstable();
         self.maintenance.scheduled.dedup();
+        if self.maintenance.insufficient_budget() {
+            return Err(invalid(
+                "maintenance.recovery_download_mb",
+                format!(
+                    "Set a budget of at least {MIN_RECOVERY_MB} MB or use 0 to turn off downloads."
+                ),
+            ));
+        }
         check(
             "maintenance.backup.keep",
             "Copies to keep",
@@ -2136,6 +3432,9 @@ impl Settings {
             }
         }
         self.maintenance.backup.dir = backup_dir.to_owned();
+        self.maintenance.backup.validate()?;
+        self.par2_bucket.check_values()?;
+        self.par2_bucket.validate()?;
         check(
             "maintenance.unread_days",
             "Unread for (days)",
@@ -2219,13 +3518,51 @@ impl Settings {
             .trusted_proxies
             .retain(|p| !p.trim().is_empty());
         for proxy in &mut self.network.trusted_proxies {
-            if infinidysk_webdav::parse_proxy(proxy).is_none() {
+            if infinidysk_core::proxy::parse_proxy(proxy).is_none() {
                 return Err(invalid(
                     "network.trusted_proxies",
                     format!("Trusted proxy {proxy:?} is not an IP address or CIDR range"),
                 ));
             }
             *proxy = proxy.trim().to_owned();
+        }
+        for (path, value, max) in [
+            (
+                "auth.ip_block.threshold",
+                self.auth.ip_block.threshold,
+                10_000,
+            ),
+            (
+                "auth.ip_block.window_minutes",
+                self.auth.ip_block.window_minutes,
+                10_080,
+            ),
+        ] {
+            if !(1..=max).contains(&value) {
+                return Err(invalid(path, format!("Must be between 1 and {max}")));
+            }
+        }
+        if self.auth.ip_block.duration_minutes > 5_256_000 {
+            return Err(invalid(
+                "auth.ip_block.duration_minutes",
+                "Must be at most 5256000 (ten years); 0 blocks until an admin lifts it".to_owned(),
+            ));
+        }
+        if self.auth.login_alert.min_interval_seconds > 86_400 {
+            return Err(invalid(
+                "auth.login_alert.min_interval_seconds",
+                "Must be at most 86400 (one day); 0 sends every alert".to_owned(),
+            ));
+        }
+        self.auth.local_networks.retain(|n| !n.trim().is_empty());
+        for net in &mut self.auth.local_networks {
+            if infinidysk_core::proxy::parse_proxy(net).is_none() {
+                return Err(invalid(
+                    "auth.local_networks",
+                    format!("Local network {net:?} is not an IP address or CIDR range"),
+                ));
+            }
+            *net = net.trim().to_owned();
         }
         self.network
             .fetch_allow_hosts
@@ -2258,6 +3595,65 @@ impl Settings {
             ));
         }
         self.network.public_url = url.to_owned();
+        self.network.url_base = self.network.url_base.trim().to_owned();
+        if self.network.url_base.is_empty() {
+            "/".clone_into(&mut self.network.url_base);
+        }
+        infinidysk_core::url::check_base(&self.network.url_base)
+            .map_err(|rule| invalid("network.url_base", rule.to_owned()))?;
+        self.tls.cert_file = self.tls.cert_file.trim().to_owned();
+        self.tls.key_file = self.tls.key_file.trim().to_owned();
+        if self.tls.cert_file.is_empty() != self.tls.key_file.is_empty() {
+            return Err(invalid(
+                "tls.cert_file",
+                "Set both the certificate file and the key file, or neither to use the generated \
+                 certificate"
+                    .to_owned(),
+            ));
+        }
+        if self.tls.https_port == 0 {
+            return Err(invalid(
+                "tls.https_port",
+                "The HTTPS port must be between 1 and 65535".to_owned(),
+            ));
+        }
+        self.tls.names.retain(|n| !n.trim().is_empty());
+        for name in &mut self.tls.names {
+            let typed = name.trim();
+            *name = bare_host(typed).ok_or_else(|| {
+                invalid(
+                    "tls.names",
+                    format!("Certificate name {typed:?} is not a host name or address"),
+                )
+            })?;
+        }
+        self.tls.names.sort();
+        self.tls.names.dedup();
+        let nntp = &self.nntp_listener;
+        if nntp.port == 0 {
+            return Err(invalid(
+                "nntp_listener.port",
+                "The NNTP listener port must be between 1 and 65535".to_owned(),
+            ));
+        }
+        if nntp.tls_port != 0 && nntp.tls_port == nntp.port {
+            return Err(invalid(
+                "nntp_listener.tls_port",
+                "The encrypted port must differ from the NNTP listener port".to_owned(),
+            ));
+        }
+        if !(1..=1000).contains(&nntp.max_connections) {
+            return Err(invalid(
+                "nntp_listener.max_connections",
+                "The listener takes between 1 and 1000 connections".to_owned(),
+            ));
+        }
+        if !(5..=3600).contains(&nntp.idle_timeout_seconds) {
+            return Err(invalid(
+                "nntp_listener.idle_timeout_seconds",
+                "The idle timeout must be between 5 and 3600 seconds".to_owned(),
+            ));
+        }
         let socks5 = self.proxy.socks5.trim();
         if !socks5.is_empty() && infinidysk_proxy::Socks5Url::parse(Some(socks5)).is_none() {
             return Err(invalid(
@@ -2303,7 +3699,7 @@ impl Settings {
                 &MAX_CONNECTIONS,
             )?;
         }
-        if self.imports.strategy == ImportStrategy::Strm && self.network.public_url.is_empty() {
+        if self.imports.strategy.writes_strm() && self.network.public_url.is_empty() {
             return Err(invalid(
                 "imports.strategy",
                 "STRM files need a public URL, the address media servers play them from".to_owned(),
@@ -2328,6 +3724,9 @@ impl Settings {
                 ));
             }
             a.validate()?;
+        }
+        for w in &self.notifications.webhooks {
+            w.validate()?;
         }
         Ok(())
     }
@@ -2563,11 +3962,11 @@ impl ConfigStore {
     ) -> Result<Self, Error> {
         let mut env = parse_overrides(vars)?;
 
-        let mut stored = Map::new();
-        for (key, value) in db.config().await? {
-            stored.insert(key, serde_json::from_str(&value)?);
-        }
+        let stored = Self::stored_sections(&db).await?;
         let settings = effective(&stored, &env, &default_cache_dir)?;
+        if let Some(old) = stored.get(DECYPHARR_MIXED_MOUNT) {
+            check_mixed_mount(old.as_str().unwrap_or_default(), &settings.mount.dir).await?;
+        }
         publish_proxy(&settings);
         // Freeze generated ids and catalog fields so env-defined lists round-trip through saves.
         let resolved = serde_json::to_value(&settings)?;
@@ -2585,6 +3984,34 @@ impl ConfigStore {
             changed: Arc::new(tokio::sync::Notify::new()),
             revision: Uuid::new_v4(),
         })
+    }
+
+    async fn stored_sections(db: &Db) -> Result<Map<String, Value>, Error> {
+        let mut stored = Map::new();
+        for (key, value) in db.config().await? {
+            stored.insert(key, serde_json::from_str(&value)?);
+        }
+        Ok(stored)
+    }
+
+    /// Saves settings carried over by an import, validated directly without any runtime
+    /// overrides: a fresh destination's default mount may cover its config directory.
+    pub async fn save_import(
+        db: Db,
+        settings: Settings,
+        default_cache_dir: &str,
+    ) -> Result<(), Error> {
+        let mut store = Self {
+            stored: Self::stored_sections(&db).await?,
+            db,
+            env: Vec::new(),
+            settings: settings.clone(),
+            default_cache_dir: default_cache_dir.to_owned(),
+            changed: Arc::new(tokio::sync::Notify::new()),
+            revision: Uuid::new_v4(),
+        };
+        store.save(settings).await?;
+        store.generate_missing_secrets().await
     }
 
     pub const fn settings(&self) -> &Settings {
@@ -2605,6 +4032,7 @@ impl ConfigStore {
             &mut next.auth.api_key,
             &mut next.auth.session_key,
             &mut next.webdav.password,
+            &mut next.webdav.hash_key,
             &mut next.webdav.download_key,
             &mut next.imports.strm_key,
         ] {
@@ -2613,11 +4041,16 @@ impl ConfigStore {
                 changed = true;
             }
         }
+        // Passwords stored plain by an older version are hashed now.
+        changed |= next.hash_webdav_passwords(self.webdav_env());
+        self.hash_stored_env_passwords(&next.webdav.hash_key.0)
+            .await?;
         if changed {
             // An unchanged RC password is not entered, so it binds no env URL.
             if !next.rclone_rc.password.0.is_empty() {
                 next.rclone_rc.password = Secret(MASK.to_owned());
             }
+            next.par2_bucket.mask();
             self.save(next).await?;
         }
         Ok(())
@@ -2632,6 +4065,49 @@ impl ConfigStore {
         env_sets(&self.env, path)
     }
 
+    /// Hashes a plain password that an older version saved for a path an env variable now
+    /// overrides: it is unused while the variable is set, but it would sit in the database
+    /// and come back into use when the variable goes. Returns whether it wrote anything.
+    async fn hash_stored_env_passwords(&mut self, key: &str) -> Result<bool, Error> {
+        let Some(Value::Object(section)) = self.stored.get("webdav") else {
+            return Ok(false);
+        };
+        let mut section = section.clone();
+        let mut changed = false;
+        for (field, env) in ["password", "read_only_password"]
+            .into_iter()
+            .zip(self.webdav_env())
+        {
+            let plain = section.get(field).and_then(Value::as_str).filter(|v| {
+                env && !v.is_empty() && *v != MASK && !infinidysk_core::password::is_hashed(v)
+            });
+            if let Some(plain) = plain {
+                let hashed = infinidysk_core::password::hash_password(key, plain);
+                section.insert(field.to_owned(), Value::String(hashed));
+                changed = true;
+            }
+        }
+        // Without an own stored key the hashes could not be checked again after a restart.
+        if !changed || key.is_empty() || self.env_sets(["webdav", "hash_key"]) {
+            return Ok(false);
+        }
+        section.insert("hash_key".to_owned(), Value::String(key.to_owned()));
+        let value = Value::Object(section);
+        self.db
+            .write_config(&[("webdav", value.to_string().as_str())], &[])
+            .await?;
+        self.stored.insert("webdav".to_owned(), value);
+        Ok(true)
+    }
+
+    /// Whether env variables set the `WebDAV` password and the read-only one.
+    fn webdav_env(&self) -> [bool; 2] {
+        [
+            self.env_sets(["webdav", "password"]),
+            self.env_sets(["webdav", "read_only_password"]),
+        ]
+    }
+
     /// Whether an `INFINIDYSK__` variable pins this settings path (v1 `IsEnvironmentManaged`).
     pub fn env_managed(&self, path: [&str; 2]) -> bool {
         self.env_sets(path)
@@ -2640,6 +4116,74 @@ impl ConfigStore {
     /// Wakes on the next successful [`Self::save`] (v1 `ConfigManager.OnConfigChanged`).
     pub fn changed(&self) -> Arc<tokio::sync::Notify> {
         Arc::clone(&self.changed)
+    }
+
+    /// Whether a variable sets `path` or an object above it.
+    fn env_owns<const N: usize>(&self, path: [&str; N]) -> bool {
+        overrides_path(&self.env, &path)
+    }
+
+    /// A bucket key entered while variables set part of its destination is stored with
+    /// the destination it was entered for, so a later startup sends it only there.
+    fn bind_entered_bucket_keys(&self, tree: &mut Value, new: &Par2Bucket, entered: [bool; 2]) {
+        let key_id = entered[0] && !self.env_owns(par2_bucket::KEY_ID);
+        let secret = entered[1] && !self.env_owns(par2_bucket::SECRET);
+        if !(key_id || secret) {
+            return;
+        }
+        let effective = serde_json::to_value(new).unwrap_or(Value::Null);
+        for path in par2_bucket::DESTINATION {
+            if self.env_owns(path)
+                && let Some(value) = effective.get(path[1])
+            {
+                set(tree, &path.map(str::to_owned), value.clone());
+            }
+        }
+    }
+
+    /// The bucket keys about to be stored stay with the destination they were stored
+    /// for, also when environment variables hide part of either.
+    fn check_stored_bucket(&self, tree: &Value, entered: [bool; 2]) -> Result<(), Error> {
+        let stored = Par2Bucket::from_tree(&Value::Object(self.stored.clone()));
+        let next = Par2Bucket::from_tree(tree);
+        let key_id_kept = !entered[0] || self.env_owns(par2_bucket::KEY_ID);
+        // A secret cannot outlive the key ID it was entered for. Never copy a
+        // variable's credential into the database to make that pairing persist.
+        if entered[1]
+            && !self.env_owns(par2_bucket::SECRET)
+            && self.env_owns(par2_bucket::KEY_ID)
+            && next.access_key_id != self.settings.par2_bucket.access_key_id
+        {
+            return Err(invalid(
+                "par2_bucket.secret_access_key",
+                "Set the secret access key in the environment alongside the access key ID, \
+                 or enter both keys here"
+                    .to_owned(),
+            ));
+        }
+        if key_id_kept
+            && !next.access_key_id.0.is_empty()
+            && next.access_key_id == stored.access_key_id
+            && next.destination() != stored.destination()
+        {
+            return Err(bucket_binding_error(
+                par2_bucket::KEY_ID,
+                "par2_bucket.access_key_id",
+            ));
+        }
+        let secret_kept = !entered[1] || self.env_owns(par2_bucket::SECRET);
+        if secret_kept
+            && !next.secret_access_key.0.is_empty()
+            && next.secret_access_key == stored.secret_access_key
+            && (next.destination() != stored.destination()
+                || next.access_key_id != stored.access_key_id)
+        {
+            return Err(bucket_binding_error(
+                par2_bucket::SECRET,
+                "par2_bucket.secret_access_key",
+            ));
+        }
+        Ok(())
     }
 
     /// The RC password about to be stored stays with the server it was stored for, also
@@ -2712,8 +4256,22 @@ impl ConfigStore {
                 )
             });
         }
+        let bucket = &new.par2_bucket;
+        bucket.check_kept_keys(
+            &self.settings.par2_bucket,
+            self.env_owns(par2_bucket::KEY_ID),
+            self.env_owns(par2_bucket::SECRET),
+        )?;
+        let bucket_entered = [&bucket.access_key_id, &bucket.secret_access_key]
+            .map(|key| key.0 != MASK && !key.0.is_empty());
         new.restore_secrets(&self.settings);
+        new.hash_webdav_passwords(self.webdav_env());
         new.validate_in(&self.default_cache_dir)?;
+        if new.mount.dir != self.settings.mount.dir
+            && let Some(old) = self.stored.get(DECYPHARR_MIXED_MOUNT)
+        {
+            check_mixed_mount(old.as_str().unwrap_or_default(), &new.mount.dir).await?;
+        }
         let mut tree = serde_json::to_value(&new)?;
         let current = serde_json::to_value(&self.settings)?;
         let stored = Value::Object(self.stored.clone());
@@ -2733,6 +4291,8 @@ impl ConfigStore {
             set(&mut tree, &path, Value::String(new.rclone_rc.url.clone()));
         }
         self.check_stored_rc(&tree, rc_password_entered)?;
+        self.bind_entered_bucket_keys(&mut tree, &new.par2_bucket, bucket_entered);
+        self.check_stored_bucket(&tree, bucket_entered)?;
 
         let defaults = serde_json::to_value(Settings::default())?;
         let mut next = Map::new();
@@ -2794,6 +4354,73 @@ fn merged_layers(stored: &Map<String, Value>, env: &[Override]) -> Result<Settin
     Ok(settings)
 }
 
+/// Config key: a mixed install keeps the source mount for debrid even after symlink
+/// retirement, so the saved mount must stay clear of it.
+pub const DECYPHARR_MIXED_MOUNT: &str = "upgrade.decypharr_mixed_mount";
+
+/// A mount directory may be created at startup. Resolve its longest existing prefix,
+/// failing closed on dangling symlinks and inaccessible directories. Blocking.
+pub fn resolve_mount_blocking(path: &Path) -> std::io::Result<PathBuf> {
+    for ancestor in path.ancestors() {
+        match std::fs::symlink_metadata(ancestor) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+            Ok(_) => {
+                let base = std::fs::canonicalize(ancestor)?;
+                let suffix = path.strip_prefix(ancestor).map_err(std::io::Error::other)?;
+                return Ok(base.join(suffix));
+            }
+        }
+    }
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
+/// Whether one path contains the other by spelling.
+pub fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// A mount directory may be created at startup. Resolve its longest existing prefix,
+/// failing closed on dangling symlinks and inaccessible directories.
+pub async fn resolved_mount(path: &Path) -> Result<PathBuf, Error> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || resolve_mount_blocking(&path))
+        .await
+        .map_err(std::io::Error::other)
+        .flatten()
+        .map_err(|_| {
+            invalid(
+                "mount.dir",
+                "Could not resolve the mixed library mount paths".to_owned(),
+            )
+        })
+}
+
+/// Whether two mount paths contain one another, by spelling or after resolving aliases.
+pub async fn mounts_overlap(source: &Path, dest: &Path) -> Result<bool, Error> {
+    let overlap = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+    Ok(overlap(source, dest)
+        || overlap(&resolved_mount(source).await?, &resolved_mount(dest).await?))
+}
+
+/// Refuses a mount that overlaps the old Decypharr mount of a mixed library.
+pub async fn check_mixed_mount(old: &str, destination: &str) -> Result<(), Error> {
+    let source = Path::new(old);
+    let dest = Path::new(destination);
+    if old.is_empty()
+        || dest
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        || mounts_overlap(source, dest).await?
+    {
+        return Err(invalid(
+            "mount.dir",
+            "Mixed Decypharr libraries require separate mount paths. Check mount_path and INFINIDYSK__MOUNT__DIR".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn effective(
     stored: &Map<String, Value>,
     env: &[Override],
@@ -2802,6 +4429,7 @@ fn effective(
     let mut settings = merged_layers(stored, env)?;
     settings.validate_in(default_cache_dir)?;
     check_rc_url_override(stored, env, &settings.rclone_rc)?;
+    check_bucket_override(stored, env, &settings.par2_bucket)?;
     Ok(settings)
 }
 
@@ -2810,6 +4438,53 @@ const RC_PASSWORD: [&str; 2] = ["rclone_rc", "password"];
 
 fn env_sets(env: &[Override], path: [&str; 2]) -> bool {
     env.iter().any(|o| o.path == path)
+}
+
+/// A saved bucket key whose saved destination differs from the one in effect.
+fn bucket_binding_error(key: [&str; 2], path: &'static str) -> Error {
+    let variable = format!("INFINIDYSK__{}", key.join("__").to_ascii_uppercase());
+    invalid(
+        path,
+        format!(
+            "Variables point the bucket somewhere other than where its saved key was \
+             entered for, so the saved key is not sent there. Set {variable} too, or remove \
+             the variables and enter the key again"
+        ),
+    )
+}
+
+/// The saved bucket keys belong to the saved destination; variables that point the
+/// bucket elsewhere stop startup instead of sending a saved key there.
+fn check_bucket_override(
+    stored: &Map<String, Value>,
+    env: &[Override],
+    bucket: &Par2Bucket,
+) -> Result<(), Error> {
+    let owns = |path: [&str; 2]| overrides_path(env, &path);
+    if !par2_bucket::DESTINATION.into_iter().any(owns) && !owns(par2_bucket::KEY_ID) {
+        return Ok(());
+    }
+    let saved = Par2Bucket::from_tree(&Value::Object(stored.clone()));
+    if !owns(par2_bucket::KEY_ID)
+        && !bucket.access_key_id.0.is_empty()
+        && saved.destination() != bucket.destination()
+    {
+        return Err(bucket_binding_error(
+            par2_bucket::KEY_ID,
+            "par2_bucket.endpoint",
+        ));
+    }
+    if !owns(par2_bucket::SECRET)
+        && !bucket.secret_access_key.0.is_empty()
+        && (saved.destination() != bucket.destination()
+            || saved.access_key_id != bucket.access_key_id)
+    {
+        return Err(bucket_binding_error(
+            par2_bucket::SECRET,
+            "par2_bucket.endpoint",
+        ));
+    }
+    Ok(())
 }
 
 /// The saved RC password belongs to the saved RC URL; an env URL for another server
@@ -2933,5 +4608,456 @@ fn diff(value: Value, default: Option<&Value>) -> Option<Value> {
         }
         (value, Some(default)) if &value == default => None,
         (value, _) => Some(value),
+    }
+}
+
+#[cfg(test)]
+mod import_strategy_tests {
+    use super::*;
+
+    #[test]
+    fn the_strategy_reads_and_writes_all_three_values_and_old_configs_load_unchanged() {
+        for (text, strategy) in [
+            ("symlinks", ImportStrategy::Symlinks),
+            ("strm", ImportStrategy::Strm),
+            ("both", ImportStrategy::Both),
+        ] {
+            let json = format!("\"{text}\"");
+            assert_eq!(
+                serde_json::from_str::<ImportStrategy>(&json).unwrap(),
+                strategy
+            );
+            assert_eq!(serde_json::to_string(&strategy).unwrap(), json);
+            let imports: Imports =
+                serde_json::from_str(&format!("{{\"strategy\":{json}}}")).unwrap();
+            assert_eq!(imports.strategy, strategy);
+        }
+        // A config saved before `both` existed has no new field to read.
+        let old: Imports = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.strategy, ImportStrategy::Symlinks);
+        assert!(serde_json::from_str::<ImportStrategy>("\"neither\"").is_err());
+    }
+
+    #[test]
+    fn both_writes_strm_files_but_keeps_a_symlink_library() {
+        assert!(!ImportStrategy::Symlinks.writes_strm());
+        assert!(ImportStrategy::Strm.writes_strm());
+        assert!(ImportStrategy::Both.writes_strm());
+        assert_eq!(
+            ImportStrategy::Both.library_form(),
+            ImportStrategy::Symlinks
+        );
+        assert_eq!(ImportStrategy::Strm.library_form(), ImportStrategy::Strm);
+    }
+
+    #[test]
+    fn both_needs_a_public_url_like_strm_does() {
+        for strategy in [ImportStrategy::Strm, ImportStrategy::Both] {
+            let mut settings = Settings::default();
+            settings.imports.strategy = strategy;
+            settings.network.public_url.clear();
+            let error = settings.validate().unwrap_err().to_string();
+            assert!(error.contains("public URL"), "{strategy:?}: {error}");
+        }
+        let mut settings = Settings::default();
+        settings.imports.strategy = ImportStrategy::Symlinks;
+        assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn the_url_base_defaults_to_the_root_and_only_valid_ones_are_kept() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.network.url_base, "/");
+        assert_eq!(settings.network.base_path(), "");
+        let old: Network = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.url_base, "/");
+        for (typed, kept) in [("", "/"), ("  /neodysk/ ", "/neodysk/"), ("/a/b/", "/a/b/")] {
+            typed.clone_into(&mut settings.network.url_base);
+            settings.validate().unwrap();
+            assert_eq!(settings.network.url_base, kept);
+        }
+        assert_eq!(settings.network.base_path(), "/a/b");
+        for bad in ["neodysk", "/neodysk", "/a//b/", "/../", "/a b/"] {
+            bad.clone_into(&mut settings.network.url_base);
+            let error = settings.validate().unwrap_err().to_string();
+            assert!(error.contains("slash"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_public_address_adds_the_base_below_the_public_url() {
+        let mut network = Network::default();
+        assert_eq!(network.public_address(), "");
+        network.public_url = "https://h.example".to_owned();
+        assert_eq!(network.public_address(), "https://h.example");
+        network.url_base = "/neodysk/".to_owned();
+        assert_eq!(network.public_address(), "https://h.example/neodysk");
+    }
+}
+
+#[cfg(test)]
+mod backup_settings_tests {
+    use super::*;
+
+    #[test]
+    fn recovery_downloads_require_opt_in_and_room_for_one_provider_transfer() {
+        let mut settings = Settings::default();
+        assert!(
+            !settings
+                .maintenance
+                .scheduled
+                .contains(&MaintenanceJob::FetchRecoveryData)
+        );
+        assert_eq!(settings.maintenance.recovery_download_mb, 0);
+        settings.validate().unwrap();
+        settings.maintenance.recovery_download_mb = 35;
+        assert!(matches!(
+            settings.validate(),
+            Err(Error::Invalid {
+                path: "maintenance.recovery_download_mb",
+                ..
+            })
+        ));
+        settings.maintenance.recovery_download_mb = 36;
+        settings.validate().unwrap();
+    }
+
+    fn with_passphrase(pass: &str) -> Settings {
+        let mut s = Settings::default();
+        s.maintenance.backup.passphrase = Secret(pass.to_owned());
+        s
+    }
+
+    #[test]
+    fn the_remote_kinds_are_spelled_off_s3_and_webdav() {
+        for (kind, text) in [
+            (RemoteKind::Off, "off"),
+            (RemoteKind::S3, "s3"),
+            (RemoteKind::WebDav, "webdav"),
+        ] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), text);
+            assert_eq!(
+                serde_json::from_value::<RemoteKind>(text.into()).unwrap(),
+                kind
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mixed_mount_rejects_aliases_even_before_the_destination_exists() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let old = root.join("debrid");
+        std::fs::create_dir_all(&old).unwrap();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&old, &alias).unwrap();
+        let old = old.to_str().unwrap();
+        for dest in [alias.clone(), alias.join("missing/new")] {
+            assert!(matches!(
+                check_mixed_mount(old, dest.to_str().unwrap()).await,
+                Err(Error::Invalid {
+                    path: "mount.dir",
+                    ..
+                })
+            ));
+        }
+        check_mixed_mount(old, root.join("separate/new").to_str().unwrap())
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_short_passphrase_is_refused_naming_the_field() {
+        let error = with_passphrase("short")
+            .maintenance
+            .backup
+            .validate()
+            .unwrap_err();
+        assert_eq!(
+            error.path(),
+            Some("maintenance.backup.passphrase"),
+            "{error}"
+        );
+        with_passphrase("12345678")
+            .maintenance
+            .backup
+            .validate()
+            .expect("eight characters are enough");
+    }
+
+    #[test]
+    fn a_remote_target_needs_its_own_fields_but_not_a_passphrase() {
+        let mut s = Settings::default();
+        s.maintenance.backup.remote.kind = RemoteKind::S3;
+        let error = s.maintenance.backup.validate().unwrap_err();
+        assert_eq!(
+            error.path(),
+            Some("maintenance.backup.remote.s3.endpoint"),
+            "{error}"
+        );
+
+        let s3 = &mut s.maintenance.backup.remote.s3;
+        s3.endpoint = "https://s3.example.com/".to_owned();
+        s3.bucket = " backups ".to_owned();
+        s3.access_key = "AKIA".to_owned();
+        s3.secret_key = Secret("secret".to_owned());
+        s.maintenance
+            .backup
+            .validate()
+            .expect("a remote target without a passphrase saves; recommendations warn instead");
+        assert_eq!(
+            s.maintenance.backup.remote.s3.endpoint,
+            "https://s3.example.com"
+        );
+        assert_eq!(s.maintenance.backup.remote.s3.bucket, "backups");
+        assert_eq!(s.maintenance.backup.remote.s3.region, "us-east-1");
+
+        let mut s = Settings::default();
+        s.maintenance.backup.remote.kind = RemoteKind::WebDav;
+        s.maintenance.backup.remote.webdav.username = "me".to_owned();
+        let error = s.maintenance.backup.validate().unwrap_err();
+        assert_eq!(
+            error.path(),
+            Some("maintenance.backup.remote.webdav.url"),
+            "{error}"
+        );
+        s.maintenance.backup.remote.webdav.url = "https://nas.example/backups/".to_owned();
+        let error = s.maintenance.backup.validate().unwrap_err();
+        assert_eq!(
+            error.path(),
+            Some("maintenance.backup.remote.webdav.password"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_passphrase_and_the_remote_keys_are_masked_and_come_back_on_save() {
+        let mut s = with_passphrase("correct horse");
+        s.maintenance.backup.remote.kind = RemoteKind::S3;
+        s.maintenance.backup.remote.s3.secret_key = Secret("s3-secret".to_owned());
+
+        let masked = s.masked();
+        assert_eq!(masked.maintenance.backup.passphrase.0, MASK);
+        assert_eq!(masked.maintenance.backup.remote.s3.secret_key.0, MASK);
+
+        let leaked = s.secrets();
+        for secret in ["correct horse", "s3-secret"] {
+            assert!(
+                leaked.iter().any(|s| s == secret),
+                "the support pack redacts {secret}"
+            );
+        }
+
+        let mut saved = masked;
+        saved.restore_secrets(&s);
+        assert_eq!(saved.maintenance.backup.passphrase.0, "correct horse");
+        assert_eq!(saved.maintenance.backup.remote.s3.secret_key.0, "s3-secret");
+    }
+}
+
+#[cfg(test)]
+mod webhook_validation_tests {
+    use super::*;
+
+    fn hook(format: WebhookFormat, recipient: &str, secret: Option<&str>) -> Webhook {
+        Webhook {
+            name: "phone".to_owned(),
+            format,
+            recipient: recipient.to_owned(),
+            secret: secret.map(|s| Secret(s.to_owned())),
+            ..Webhook::default()
+        }
+    }
+
+    #[test]
+    fn an_incomplete_telegram_or_pushover_webhook_is_rejected_naming_the_field() {
+        let e = hook(WebhookFormat::Telegram, " ", None)
+            .validate()
+            .unwrap_err();
+        assert!(e.to_string().contains("chat id"), "{e}");
+        let e = hook(WebhookFormat::Pushover, "", Some("tok"))
+            .validate()
+            .unwrap_err();
+        assert!(e.to_string().contains("user key"), "{e}");
+        let e = hook(WebhookFormat::Pushover, "user", None)
+            .validate()
+            .unwrap_err();
+        assert!(e.to_string().contains("application token"), "{e}");
+        let e = hook(WebhookFormat::Pushover, "user", Some(MASK))
+            .validate()
+            .unwrap_err();
+        assert!(e.to_string().contains("application token"), "{e}");
+    }
+
+    #[test]
+    fn a_complete_or_disabled_webhook_passes() {
+        hook(WebhookFormat::Telegram, "42", None)
+            .validate()
+            .unwrap();
+        hook(WebhookFormat::Pushover, "user", Some("tok"))
+            .validate()
+            .unwrap();
+        hook(WebhookFormat::Generic, "", None).validate().unwrap();
+        let mut draft = hook(WebhookFormat::Telegram, "", None);
+        draft.enabled = false;
+        draft.validate().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod seerr_watchlist_tests {
+    use super::*;
+
+    fn seerr() -> WatchlistSource {
+        WatchlistSource {
+            kind: WatchlistKind::Seerr,
+            name: "requests".to_owned(),
+            profile_token: "p".to_owned(),
+            seerr_url: " http://seerr:5055/ ".to_owned(),
+            seerr_api_key: Secret("key".to_owned()),
+            ..WatchlistSource::default()
+        }
+    }
+
+    #[test]
+    fn a_seerr_source_needs_an_address_and_a_key_and_gets_a_hook_token() {
+        let sab = Sab::default();
+        let mut source = seerr();
+        source.validate(&sab).unwrap();
+        assert_eq!(source.seerr_url, "http://seerr:5055");
+        assert_eq!(source.hook_token.0.len(), 32);
+        let token = source.hook_token.clone();
+        source.validate(&sab).unwrap();
+        assert_eq!(source.hook_token, token, "a set token is kept");
+
+        for bad in ["", "seerr:5055", "ftp://seerr", "http://"] {
+            let mut source = seerr();
+            bad.clone_into(&mut source.seerr_url);
+            let error = source.validate(&sab).unwrap_err().to_string();
+            assert!(error.contains("address"), "{bad}: {error}");
+        }
+        let mut source = seerr();
+        source.seerr_api_key = Secret(" ".to_owned());
+        let error = source.validate(&sab).unwrap_err().to_string();
+        assert!(error.contains("API key"), "{error}");
+    }
+
+    #[test]
+    fn the_seerr_key_and_hook_token_are_masked_and_restored() {
+        let mut settings = Settings::default();
+        let mut source = seerr();
+        source.id = "s1".to_owned();
+        source.hook_token = Secret("tok".to_owned());
+        settings.watchlists.push(source);
+        let masked = settings.masked();
+        assert_eq!(masked.watchlists[0].seerr_api_key.0, MASK);
+        assert_eq!(masked.watchlists[0].hook_token.0, MASK);
+        let secrets = settings.secrets();
+        assert!(secrets.contains(&"key".to_owned()));
+        assert!(secrets.contains(&"tok".to_owned()));
+
+        let mut sent = masked;
+        sent.restore_secrets(&settings);
+        assert_eq!(sent.watchlists[0].seerr_api_key.0, "key");
+        assert_eq!(sent.watchlists[0].hook_token.0, "tok");
+    }
+
+    #[test]
+    fn a_4k_profile_belongs_to_a_seerr_source_and_must_exist() {
+        let sab = Sab::default();
+        let profiles = |tokens: &[&str]| ProfileConfig {
+            profiles: tokens
+                .iter()
+                .map(|token| infinidysk_search::profile::Profile {
+                    token: (*token).to_owned(),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        let mut source = seerr();
+        source.profile_token_4k = " p4k ".to_owned();
+        source.validate(&sab).unwrap();
+        assert_eq!(source.profile_token_4k, "p4k", "trimmed");
+
+        let mut sources = [source.clone()];
+        validate_watchlists(&mut sources, &sab, &profiles(&["p", "p4k"])).unwrap();
+        let error =
+            validate_watchlists(&mut [source.clone()], &sab, &profiles(&["p"])).unwrap_err();
+        assert_eq!(error.path(), Some("watchlists.profile_token_4k"));
+        // Empty is today's behaviour: 4K requests stay skipped, no profile needed.
+        let mut plain = seerr();
+        validate_watchlists(std::slice::from_mut(&mut plain), &sab, &profiles(&[])).unwrap();
+
+        let mut other = source;
+        other.kind = WatchlistKind::Plex;
+        let error = other.validate(&sab).unwrap_err();
+        assert_eq!(error.path(), Some("watchlists.profile_token_4k"));
+    }
+
+    #[test]
+    fn users_are_mapped_to_existing_profiles_once_and_for_seerr_only() {
+        let sab = Sab::default();
+        let profiles = ProfileConfig {
+            profiles: ["p", "kids"]
+                .iter()
+                .map(|token| infinidysk_search::profile::Profile {
+                    token: (*token).to_owned(),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        let mapping = |user_id: u64, token: &str| SeerrUserProfile {
+            user_id,
+            profile_token: token.to_owned(),
+        };
+        let mut source = seerr();
+        source.seerr_user_profiles = vec![mapping(3, " kids "), mapping(5, "p")];
+        let mut sources = [source.clone()];
+        validate_watchlists(&mut sources, &sab, &profiles).unwrap();
+        assert_eq!(sources[0].seerr_user_profiles[0].profile_token, "kids");
+
+        let path = |source: &WatchlistSource, profiles: &ProfileConfig| {
+            validate_watchlists(&mut [source.clone()], &sab, profiles)
+                .unwrap_err()
+                .path()
+                .map(str::to_owned)
+        };
+        let want = Some("watchlists.seerr_user_profiles".to_owned());
+        let mut bad = source.clone();
+        bad.seerr_user_profiles = vec![mapping(3, "nope")];
+        assert_eq!(path(&bad, &profiles), want, "the profile must exist");
+        bad.seerr_user_profiles = vec![mapping(3, "p"), mapping(3, "kids")];
+        assert_eq!(path(&bad, &profiles), want, "one profile per user");
+        bad.seerr_user_profiles = vec![mapping(0, "p")];
+        assert_eq!(path(&bad, &profiles), want, "no user 0");
+        bad.seerr_user_profiles = vec![mapping(3, " ")];
+        assert_eq!(path(&bad, &profiles), want, "no empty profile");
+        bad.seerr_user_profiles = (1..=101).map(|id| mapping(id, "p")).collect();
+        assert_eq!(path(&bad, &profiles), want, "at most 100");
+        let mut other = source;
+        other.kind = WatchlistKind::Plex;
+        assert_eq!(path(&other, &profiles), want, "Seerr only");
+    }
+
+    #[test]
+    fn declining_given_up_requests_is_off_by_default_and_for_seerr_only() {
+        let sab = Sab::default();
+        assert!(!seerr().decline_given_up);
+        let mut source = seerr();
+        source.decline_given_up = true;
+        source.validate(&sab).unwrap();
+        source.kind = WatchlistKind::Plex;
+        let error = source.validate(&sab).unwrap_err();
+        assert_eq!(error.path(), Some("watchlists.decline_given_up"));
+    }
+
+    #[test]
+    fn the_seerr_kind_reads_and_writes_as_seerr() {
+        assert_eq!(
+            serde_json::to_string(&WatchlistKind::Seerr).unwrap(),
+            "\"seerr\""
+        );
+        let old: WatchlistSource = serde_json::from_str(r#"{"kind":"mdblist"}"#).unwrap();
+        assert!(old.seerr_url.is_empty() && old.hook_token.0.is_empty());
     }
 }

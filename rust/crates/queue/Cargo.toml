@@ -13,7 +13,7 @@ bzip2.workspace = true
 bytes.workspace = true
 encoding_rs.workspace = true
 flate2.workspace = true
-lzma-rs.workspace = true
+lzma-rust2.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 infinidysk-archive.workspace = true
 infinidysk-vfs.workspace = true
@@ -28,13 +28,18 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
+uuid.workspace = true
 unrar-rs.workspace = true
 
 [dev-dependencies]
+# The encoder makes the LZMA2 streams the tests decode.
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 aes.workspace = true
 infinidysk-stream.workspace = true
 infinidysk-testkit.workspace = true
 infinidysk-vfs.workspace = true
+md-5.workspace = true
+proptest.workspace = true
 simd-yenc.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

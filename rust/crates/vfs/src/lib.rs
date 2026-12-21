@@ -8,14 +8,17 @@
 //! - `/nzbs/<category>/<file>`: queued NZBs.
 //! - `/README`.
 
+mod external;
 mod fence;
 mod hide;
 mod live;
 mod pack;
 pub mod rar;
+pub use subhash::{HASH_WINDOW, SubtitleHashes, opensubtitles_hash};
 mod reader;
 mod scope;
 mod session;
+mod subhash;
 mod subs;
 
 use std::collections::{HashMap, HashSet};
@@ -33,13 +36,15 @@ use infinidysk_core::{
 use infinidysk_db::{Db, HealthState, Item, QueueEntry, now_ms};
 use infinidysk_nntp::Client;
 use infinidysk_stream::{Budget, Cache, Fault, Gaps, GeometryCache, Report};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
+pub use external::External;
 pub use fence::{
     ArmedWrites, Publication, ReadFence, ReadLease, ReadVersion, RetiredWrites, WriteLease, Writers,
 };
 pub use infinidysk_db::ListingChange;
+pub use live::FailoverTap;
 pub use rar::{RarSource, RarSpec, RarState, poll_pump};
 pub use reader::{PartsReader, Reader};
 pub use session::{
@@ -68,6 +73,7 @@ pub fn open_with_client_window(
         window,
         None,
         infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+        0,
         None,
         None,
     )?
@@ -109,6 +115,8 @@ pub enum Error {
     Blob(#[from] blob::Error),
     #[error("stored data is invalid: {0}")]
     Corrupt(&'static str),
+    #[error("server is shutting down")]
+    ShuttingDown,
 }
 
 /// Hex digits of the id prefix that shard `/.ids`.
@@ -162,6 +170,8 @@ pub enum Node {
     LegacyDir(String),
     /// A file resolved by `lookup` only, through a migrated install's `legacy_paths`.
     LegacyFile(Item),
+    /// A folder or file of the external SABnzbd's completed folder under `/forwarded`.
+    External(External),
 }
 
 /// One virtual subtitle file served next to its video file.
@@ -193,6 +203,22 @@ impl SubtitleFile {
     }
 }
 
+/// High bit of an altmount compatibility use counter while its retirement is committing or
+/// done. [`admit_altmount_use`] refuses while it is set, so no use can slip past a retirement.
+pub const ALTMOUNT_RETIRED_BIT: u64 = 1 << 63;
+
+/// Counts one use of an altmount compatibility route, unless that route is retiring or
+/// retired. Returns whether the use was admitted; the caller then answers as if the route
+/// did not exist.
+#[must_use]
+pub fn admit_altmount_use(counter: &AtomicU64) -> bool {
+    counter
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+            (v & ALTMOUNT_RETIRED_BIT == 0 && v < ALTMOUNT_RETIRED_BIT - 1).then_some(v + 1)
+        })
+        .is_ok()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Dir,
@@ -219,6 +245,7 @@ impl Node {
             Self::Nzb(entry) => entry.file_name.clone(),
             Self::Links(None) => "completed-symlinks".to_owned(),
             Self::Subtitle(sub) => sub.name.clone(),
+            Self::External(external) => external.name.clone(),
         }
     }
 
@@ -227,6 +254,7 @@ impl Node {
             Self::Item(item) | Self::Links(Some(item)) if item.kind == ItemKind::Directory => {
                 Kind::Dir
             }
+            Self::External(external) if external.dir => Kind::Dir,
             Self::Root
             | Self::Shard(_)
             | Self::Nzbs
@@ -240,6 +268,7 @@ impl Node {
             | Self::IdFile(_)
             | Self::Nzb(_)
             | Self::Subtitle(_)
+            | Self::External(_)
             | Self::LegacyFile(_) => Kind::File,
         }
     }
@@ -261,6 +290,7 @@ impl Node {
             Self::Nzb(entry) => Some(entry.nzb_size),
             Self::Link { target, .. } | Self::PackLink { target, .. } => Some(target.len() as u64),
             Self::Subtitle(sub) => sub.size,
+            Self::External(external) => Some(external.size),
             _ => Some(0),
         }
     }
@@ -277,6 +307,7 @@ impl Node {
             | Self::PackLink { item, .. } => item.created_at,
             Self::Nzb(entry) => entry.created_at,
             Self::Subtitle(sub) => sub.parent.created_at,
+            Self::External(external) => external.modified,
             _ => 0,
         };
         // Matches WebDAV dates and C#/rclone mounts, so exact-mtime scanners see no change.
@@ -320,6 +351,8 @@ pub struct Vfs {
     /// Read-ahead PAR2 repair window in seconds for files opened from now on; 0 disables.
     read_ahead_repair: AtomicU32,
     read_ahead_hedges: AtomicU32,
+    /// Connections one open file may use at once; 0 is unlimited (#569).
+    max_connections_per_stream: AtomicU32,
     /// Damage caps for gap-tolerant media; off, every file stops at its 3rd fill in a row.
     gap_tolerance: AtomicBool,
     /// Whether embedded subtitle tracks are exposed as virtual sibling files (`library.subtitles`).
@@ -335,8 +368,12 @@ pub struct Vfs {
     /// Posted geometry provider quorums measured, keyed by a file's content hash, so an
     /// ephemeral adhoc reader starts healed (#358, #360).
     geometry: Arc<GeometryCache>,
+    /// `OpenSubtitles` hashes of files whose geometry is measured, by content hash (#942).
+    subtitle_hashes: Arc<SubtitleHashes>,
     /// Mid-stream release failover (#61): per open item, the inbox a swap target arrives on.
-    failovers: Mutex<HashMap<ItemId, watch::Sender<Option<ItemId>>>>,
+    failovers: Mutex<HashMap<ItemId, live::FailoverSlot>>,
+    /// Releases a direct-play failover swaps open adhoc streams to, held in memory (#660).
+    swap_targets: live::AdhocSwaps,
     /// Where the tree is mounted for the apps that follow links; link targets start here.
     mount_dir: String,
     sessions: Arc<Sessions>,
@@ -348,6 +385,8 @@ pub struct Vfs {
     remover: OnceLock<Remover>,
     /// The `lookup`-only fallback for a migrated install's `legacy_paths`; `None` once retired.
     legacy_paths: RwLock<Option<Arc<LegacyPaths>>>,
+    /// The external SABnzbd's completed folder served under `/forwarded` (#571).
+    external: RwLock<Option<std::path::PathBuf>>,
 }
 
 /// State of the fallback for a migrated install's `legacy_paths`.
@@ -557,19 +596,23 @@ impl Vfs {
             read_ahead: AtomicU64::new(read_ahead),
             read_ahead_repair: AtomicU32::new(0),
             read_ahead_hedges: AtomicU32::new(infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES),
+            max_connections_per_stream: AtomicU32::new(0),
             gap_tolerance: AtomicBool::new(true),
             subtitles: AtomicBool::new(true),
             season_pack_split: AtomicBool::new(true),
             subs_cache: subs::Subtitles::disabled(),
             gaps: Arc::default(),
             geometry: Arc::new(GeometryCache::new(DEFAULT_GEOMETRY_TTL)),
+            subtitle_hashes: Arc::default(),
             failovers: Mutex::new(HashMap::new()),
+            swap_targets: Arc::default(),
             mount_dir: mount_dir.trim_end_matches('/').to_owned(),
             sessions: Arc::default(),
             metas: metas(META_CACHE_BYTES),
             deleted: Arc::default(),
             remover: OnceLock::new(),
             legacy_paths: RwLock::new(None),
+            external: RwLock::new(None),
         }
     }
 
@@ -596,6 +639,16 @@ impl Vfs {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
+    }
+
+    /// The use counter of the `legacy_paths` fallback, while it is on.
+    #[must_use]
+    pub fn legacy_paths_uses(&self) -> Option<Arc<AtomicU64>> {
+        self.legacy_paths
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|legacy| Arc::clone(&legacy.uses))
     }
 
     /// Lets clients delete downloads through [`Self::remove`]. Only the first call has an
@@ -721,6 +774,22 @@ impl Vfs {
         self.db.subscribe_listings()
     }
 
+    /// Check known refresh conflicts before starting provider reads. The
+    /// final publication check also covers newly discovered shared articles.
+    pub fn repair_publication_busy(&self, nzb: BlobId) -> bool {
+        self.fences.refresh_busy(nzb)
+    }
+
+    /// Keep active refreshes visible outside the recent results window.
+    pub fn repair_refreshes(&self) -> Vec<BlobId> {
+        self.fences.refreshes()
+    }
+
+    /// A repair still waiting for the kernel to discard old pages.
+    pub fn repair_refresh_pending(&self, nzb: BlobId) -> bool {
+        self.fences.refreshing(nzb)
+    }
+
     /// Close admission only for this NZB and globally shared named articles.
     pub fn begin_publication(
         &self,
@@ -761,16 +830,32 @@ impl Vfs {
 
     /// The inbox an open item's reader listens on for a mid-stream release swap (#61).
     /// Dead inboxes (their reader closed) are dropped here.
-    pub fn failover_inbox(&self, item: ItemId) -> watch::Receiver<Option<ItemId>> {
+    pub fn failover_inbox(&self, item: ItemId) -> FailoverTap {
         let mut failovers = self
             .failovers
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        failovers.retain(|_, tx| tx.receiver_count() > 0);
-        failovers
+        failovers.retain(|_, slot| slot.tx.receiver_count() > 0);
+        let slot = failovers
             .entry(item)
-            .or_insert_with(|| watch::channel(None).0)
-            .subscribe()
+            .or_insert_with(live::FailoverSlot::new);
+        let tap = FailoverTap {
+            rx: slot.tx.subscribe(),
+            position: Arc::clone(&slot.position),
+        };
+        drop(failovers);
+        tap
+    }
+
+    /// The byte the reader of `item` stands at: where its next read starts. `None` when
+    /// nobody opened `item` for a mid-stream swap. A failover reads it to map the position
+    /// onto the release it swaps to (#742).
+    pub fn read_position(&self, item: ItemId) -> Option<u64> {
+        self.failovers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&item)
+            .map(|slot| slot.position.load(Ordering::Relaxed))
     }
 
     /// Swaps the open readers of `from` to `to` mid-stream; `false` when nobody reads `from`.
@@ -780,7 +865,7 @@ impl Vfs {
                 .failovers
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            failovers.get(&from).cloned()
+            failovers.get(&from).map(|slot| slot.tx.clone())
         };
         let Some(tx) = tx else {
             return false;
@@ -806,6 +891,13 @@ impl Vfs {
     /// stalled provider reply is raced by a duplicate request. `0` turns them off.
     pub fn set_read_ahead_hedges(&self, segments: u32) {
         self.read_ahead_hedges.store(segments, Ordering::Relaxed);
+    }
+
+    /// Connections one file opened from now on may use at once, next to the global pool
+    /// (`play.max_connections_per_stream`, #569). `0` is unlimited.
+    pub fn set_max_connections_per_stream(&self, limit: u32) {
+        self.max_connections_per_stream
+            .store(limit, Ordering::Relaxed);
     }
 
     /// Whether gap-tolerant media may play past damage up to the health caps.
@@ -895,6 +987,56 @@ impl Vfs {
         })
     }
 
+    /// The `OpenSubtitles` hashes computed so far, keyed by file content hash (#942).
+    pub fn subtitle_hashes(&self) -> &Arc<SubtitleHashes> {
+        &self.subtitle_hashes
+    }
+
+    /// Computes and stores the `OpenSubtitles` hash of a plain NZB file whose posted geometry
+    /// is measured (#942): the first and the last [`HASH_WINDOW`] bytes are read through an
+    /// unstored reader, so nothing shows up as a playback. Returns the hash; `None` when
+    /// the geometry of `geometry_key` is not measured for this run of segments, the file is
+    /// under 128 KiB, a read failed or a segment had to be filled. Costs two segment reads:
+    /// call it for releases that are warmed, never while a stream list is built.
+    pub async fn warm_subtitle_hash(
+        &self,
+        meta: &Arc<FileMeta>,
+        name: &str,
+        geometry_key: &str,
+    ) -> Option<String> {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        let FileMeta::Nzb(file) = &**meta else {
+            return None;
+        };
+        let healed = self.geometry.get(geometry_key)?;
+        if healed.segments != file.segments.items.len() || healed.file_size < subhash::MIN_FILE {
+            return None;
+        }
+        if let Some(hash) = self.subtitle_hashes.get(geometry_key, healed.file_size) {
+            return Some(hash);
+        }
+        let filled = Arc::new(AtomicBool::new(false));
+        let observer: Report = {
+            let filled = Arc::clone(&filled);
+            Arc::new(move |_, _| filled.store(true, Ordering::Relaxed))
+        };
+        let mut reader = self
+            .open_unstored(meta, name, Some(geometry_key), Some(observer))
+            .ok()?;
+        let (mut head, mut tail) = (vec![0u8; HASH_WINDOW], vec![0u8; HASH_WINDOW]);
+        reader.read_exact(&mut head).await.ok()?;
+        let tail_at = healed.file_size.checked_sub(HASH_WINDOW as u64)?;
+        reader.seek(std::io::SeekFrom::Start(tail_at)).await.ok()?;
+        reader.read_exact(&mut tail).await.ok()?;
+        if filled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let hash = opensubtitles_hash(healed.file_size, &head, &tail)?;
+        self.subtitle_hashes
+            .store(geometry_key, healed.file_size, hash.clone());
+        Some(hash)
+    }
+
     /// The cache of posted geometry provider quorums measured, keyed by file content hash.
     pub fn geometry(&self) -> &Arc<GeometryCache> {
         &self.geometry
@@ -970,6 +1112,7 @@ impl Vfs {
             ".ids" => self.lookup_id(rest).await,
             "nzbs" => self.lookup_nzb(rest).await,
             "completed-symlinks" => self.lookup_link(rest).await,
+            "forwarded" if self.external_enabled() => self.lookup_external(rest).await,
             _ => self.lookup_legacy(&parts).await,
         }
     }
@@ -1003,10 +1146,15 @@ impl Vfs {
         };
         let vpath = parts.join("/");
         if let Some(item) = self.legacy_file_item(&vpath).await? {
-            legacy.uses.fetch_add(1, Ordering::Relaxed);
+            if !admit_altmount_use(&legacy.uses) {
+                return Ok(None);
+            }
             return Ok(Some(Node::LegacyFile(item)));
         }
         if self.legacy_dir_exists(&legacy, &vpath).await? {
+            if legacy.uses.load(Ordering::Acquire) & ALTMOUNT_RETIRED_BIT != 0 {
+                return Ok(None);
+            }
             return Ok(Some(Node::LegacyDir(name.to_owned())));
         }
         Ok(None)
@@ -1365,14 +1513,19 @@ impl Vfs {
                     .item(ItemId::CONTENT)
                     .await?
                     .ok_or(Error::Corrupt("/content is missing"))?;
-                vec![
+                let mut root = vec![
                     Node::Shard(String::new()),
                     Node::Readme,
                     Node::Links(None),
                     Node::Item(content),
                     Node::Nzbs,
-                ]
+                ];
+                if let Some(top) = self.lookup_external(&[]).await? {
+                    root.push(top);
+                }
+                root
             }
+            Node::External(dir) if dir.dir => self.list_external(dir).await?,
             Node::Item(item) if item.kind == ItemKind::Directory => {
                 let children: Vec<Item> = self
                     .db
@@ -1511,6 +1664,7 @@ impl Vfs {
             |bytes: Vec<u8>| Ok(Some(Handle::new(Reader::Memory(Cursor::new(bytes)), None)));
         match node {
             Node::Readme => memory(README.as_bytes().to_vec()),
+            Node::External(file) => self.open_external(file).await,
             Node::Link { target, .. } | Node::PackLink { target, .. } => {
                 memory(target.clone().into_bytes())
             }
@@ -1533,9 +1687,15 @@ impl Vfs {
                     version,
                     _lease,
                 } = self.opening(item).await?;
-                let session =
+                // Bytes a FUSE reader takes can stay in the kernel page cache after a read
+                // fails, so it only gets articles that decoded and matched their CRC.
+                let whole_articles = origin.delivery == Delivery::Fuse;
+                let Some(session) =
                     self.sessions
-                        .start(item.id, item.path.clone(), item.size.unwrap_or(0), origin);
+                        .start(item.id, item.path.clone(), item.size.unwrap_or(0), origin)
+                else {
+                    return Err(Error::ShuttingDown);
+                };
                 let reader = live::Opened {
                     db: self.db.clone(),
                     item: current,
@@ -1548,6 +1708,7 @@ impl Vfs {
                         (window > 0).then_some(window)
                     },
                     read_ahead_hedges: self.read_ahead_hedges.load(Ordering::Relaxed),
+                    max_connections: self.max_connections_per_stream.load(Ordering::Relaxed),
                     trace: session.trace(),
                     report: self.report.clone(),
                     gaps: Some((
@@ -1558,7 +1719,9 @@ impl Vfs {
                     watch: Some(session.watch()),
                     fences: self.fences.clone(),
                     failover: Some(self.failover_inbox(item.id)),
+                    swaps: None,
                     bulk: false,
+                    whole_articles,
                     observer: None,
                 }
                 .reader(&meta, source, version)?;
@@ -1600,12 +1763,14 @@ impl Vfs {
                 cache.drive(key, extracted, extraction, path).await;
             });
         }
-        let session = self.sessions.start(
+        let Some(session) = self.sessions.start(
             sub.parent.id,
             sub.path(),
             sub.parent.size.unwrap_or(0),
             origin,
-        );
+        ) else {
+            return Err(Error::ShuttingDown);
+        };
         let reader = Reader::Shared(Box::new(subs::Subtitles::follower(&attach.extraction)));
         Ok(Some(Handle::new(reader, Some(session))))
     }
@@ -1624,9 +1789,13 @@ impl Vfs {
             version,
             _lease,
         } = self.opening(&sub.parent).await?;
-        let session =
+        let whole_articles = origin.delivery == Delivery::Fuse;
+        let Some(session) =
             self.sessions
-                .start(current.id, sub.path(), current.size.unwrap_or(0), origin);
+                .start(current.id, sub.path(), current.size.unwrap_or(0), origin)
+        else {
+            return Err(Error::ShuttingDown);
+        };
         let failover_id = current.id;
         let reader = live::Opened {
             db: self.db.clone(),
@@ -1640,6 +1809,7 @@ impl Vfs {
                 (window > 0).then_some(window)
             },
             read_ahead_hedges: self.read_ahead_hedges.load(Ordering::Relaxed),
+            max_connections: self.max_connections_per_stream.load(Ordering::Relaxed),
             trace: session.trace(),
             report: self.report.clone(),
             gaps: Some((
@@ -1650,7 +1820,9 @@ impl Vfs {
             watch: Some(session.watch()),
             fences: self.fences.clone(),
             failover: Some(self.failover_inbox(failover_id)),
+            swaps: None,
             bulk: true,
+            whole_articles,
             observer: None,
         }
         .reader(&meta, source, version)?;
@@ -1677,6 +1849,7 @@ impl Vfs {
             read_ahead: 0,
             read_ahead_repair: None,
             read_ahead_hedges: infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            max_connections: 0,
             trace: None,
             report: None,
             gaps: None,
@@ -1684,7 +1857,9 @@ impl Vfs {
             watch: None,
             fences: self.fences.clone(),
             failover: None,
+            swaps: None,
             bulk: false,
+            whole_articles: false,
             observer: None,
         }
         .reader(&meta, source, version)?;
@@ -1717,10 +1892,53 @@ impl Vfs {
             0,
             None,
             infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            0,
             None,
             None,
         )?
         .into_strict())
+    }
+
+    /// A reader for analysing a file that is not stored, such as the seek index a failover
+    /// swap builds for a release nobody plays yet (#947). It reads the way
+    /// [`open_adhoc`](Self::open_adhoc) does, with the same posted-geometry cache and key and
+    /// the same gap handling, so the bytes at an offset are the bytes the playback serves at
+    /// it; but it starts no session, arms no watch, has no failover inbox and takes the
+    /// bulk lane, so nothing it reads shows up as a playback. `observer` hears every
+    /// zero-filled segment, so the caller can refuse a result built on filler.
+    pub fn open_unstored(
+        &self,
+        meta: &Arc<FileMeta>,
+        name: &str,
+        geometry_key: Option<&str>,
+        observer: Option<Report>,
+    ) -> Result<Reader, Error> {
+        live::Opened {
+            db: self.db.clone(),
+            item: adhoc_item(ItemId::new(), meta, name),
+            client: Arc::clone(&self.client),
+            budget: self.budget(),
+            cache: self.cache.clone(),
+            read_ahead: 0,
+            read_ahead_repair: None,
+            read_ahead_hedges: infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            max_connections: 0,
+            trace: None,
+            report: None,
+            gaps: Some((
+                Arc::clone(&self.gaps),
+                self.gap_tolerance.load(Ordering::Relaxed),
+            )),
+            geometry: geometry_key.map(|key| (Arc::clone(&self.geometry), key.to_owned())),
+            watch: None,
+            fences: self.fences.clone(),
+            failover: None,
+            swaps: None,
+            bulk: true,
+            whole_articles: false,
+            observer,
+        }
+        .reader(meta, None, None)
     }
 
     /// Opens a file that is not in the tree — e.g. a play candidate streamed straight from
@@ -1731,36 +1949,20 @@ impl Vfs {
     /// measurements back (#358, #360).
     pub fn open_adhoc(
         &self,
-        meta: &FileMeta,
+        meta: &Arc<FileMeta>,
         name: &str,
         origin: Origin,
         geometry_key: Option<&str>,
         observer: Option<Report>,
     ) -> Result<Handle, Error> {
-        let kind = match meta {
-            FileMeta::Nzb(_) => ItemKind::NzbFile,
-            FileMeta::Multipart(_) | FileMeta::Archive(_) | FileMeta::Sliced(_) => {
-                ItemKind::Multipart
-            }
-        };
-        let item = Item {
-            id: ItemId::new(),
-            parent: None,
-            name: name.to_owned(),
-            path: format!("/adhoc/{name}"),
-            kind,
-            size: Some(meta.size()),
-            meta_blob: None,
-            nzb_blob: None,
-            created_at: now_ms(),
-            release_date: None,
-            health_state: HealthState::Unchecked,
-            encrypted: meta.encrypted(),
-            pinned: false,
-        };
-        let session =
+        let item = adhoc_item(ItemId::new(), meta, name);
+        let whole_articles = origin.delivery == Delivery::Fuse;
+        let Some(session) =
             self.sessions
-                .start_adhoc(item.id, item.path.clone(), item.size.unwrap_or(0), origin);
+                .start_adhoc(item.id, item.path.clone(), item.size.unwrap_or(0), origin)
+        else {
+            return Err(Error::ShuttingDown);
+        };
         // A fresh fence version keeps the reader a `LiveReader` so a mid-stream release
         // failover (#61) can swap it; nothing ever publishes on an adhoc item's fence.
         let item_id = item.id;
@@ -1777,6 +1979,7 @@ impl Vfs {
                 (window > 0).then_some(window)
             },
             read_ahead_hedges: self.read_ahead_hedges.load(Ordering::Relaxed),
+            max_connections: self.max_connections_per_stream.load(Ordering::Relaxed),
             trace: session.trace(),
             report: self.report.clone(),
             gaps: Some((
@@ -1787,11 +1990,74 @@ impl Vfs {
             watch: Some(session.watch()),
             fences: self.fences.clone(),
             failover: Some(self.failover_inbox(item_id)),
+            swaps: Some(Arc::clone(&self.swap_targets)),
             bulk: false,
+            whole_articles,
             observer,
         }
-        .reader(&Arc::new(meta.clone()), None, Some(version))?;
+        .reader(meta, None, Some(version))?;
         Ok(Handle::new(reader, Some(session)))
+    }
+
+    /// Registers a release held in memory as the target of a direct-play failover swap and
+    /// returns the id to hand to [`Vfs::failover_to`]: the open adhoc reader swaps to it
+    /// without a database item (#660). The target is dropped when the reader takes it;
+    /// [`Vfs::drop_adhoc_swap_target`] removes one nobody took.
+    #[must_use]
+    pub fn adhoc_swap_target(
+        &self,
+        meta: Arc<FileMeta>,
+        name: &str,
+        geometry_key: Option<&str>,
+    ) -> ItemId {
+        let id = ItemId::new();
+        let mut targets = self
+            .swap_targets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        targets.retain(|_, target| target.registered.elapsed() < live::SWAP_TARGET_TTL);
+        targets.insert(
+            id,
+            live::AdhocSwap {
+                registered: std::time::Instant::now(),
+                meta,
+                name: name.to_owned(),
+                geometry: geometry_key.map(|key| (Arc::clone(&self.geometry), key.to_owned())),
+            },
+        );
+        drop(targets);
+        id
+    }
+
+    /// Forgets a swap target no reader took.
+    pub fn drop_adhoc_swap_target(&self, id: ItemId) {
+        self.swap_targets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+    }
+}
+
+/// The in-memory item an adhoc stream (or a swap target of one) reads.
+pub(crate) fn adhoc_item(id: ItemId, meta: &FileMeta, name: &str) -> Item {
+    let kind = match meta {
+        FileMeta::Nzb(_) => ItemKind::NzbFile,
+        FileMeta::Multipart(_) | FileMeta::Archive(_) | FileMeta::Sliced(_) => ItemKind::Multipart,
+    };
+    Item {
+        id,
+        parent: None,
+        name: name.to_owned(),
+        path: format!("/adhoc/{name}"),
+        kind,
+        size: Some(meta.size()),
+        meta_blob: None,
+        nzb_blob: None,
+        created_at: now_ms(),
+        release_date: None,
+        health_state: HealthState::Unchecked,
+        encrypted: meta.encrypted(),
+        pinned: false,
     }
 }
 
@@ -1959,6 +2225,23 @@ fn is_at_or_below(path: &str, dir: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_altmount_use_is_admitted_until_its_route_retires_or_saturates() {
+        let counter = AtomicU64::new(0);
+        assert!(admit_altmount_use(&counter));
+        assert!(admit_altmount_use(&counter));
+        assert_eq!(counter.load(Ordering::Relaxed), 2);
+
+        counter.fetch_or(ALTMOUNT_RETIRED_BIT, Ordering::AcqRel);
+        assert!(!admit_altmount_use(&counter));
+        assert_eq!(counter.load(Ordering::Relaxed), ALTMOUNT_RETIRED_BIT | 2);
+
+        // The count never reaches the retired bit, however many uses pile up.
+        let full = AtomicU64::new(ALTMOUNT_RETIRED_BIT - 1);
+        assert!(!admit_altmount_use(&full));
+        assert_eq!(full.load(Ordering::Relaxed), ALTMOUNT_RETIRED_BIT - 1);
+    }
+
     use super::*;
 
     #[test]

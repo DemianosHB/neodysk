@@ -16,7 +16,7 @@ These files are binding. Read each one only when the task needs it.
 |------|------|
 | Adding or moving crates, adding cross-crate dependencies, or changing NNTP, stream, pool, permit or prefetch code | [`.agents/skills/infinidysk-crates/SKILL.md`](.agents/skills/infinidysk-crates/SKILL.md) |
 | Writing a commit message, creating a PR or editing a PR title | [`.agents/skills/infinidysk-commits/SKILL.md`](.agents/skills/infinidysk-commits/SKILL.md) |
-| Addressing CodeRabbit, Code Quality or code scanning findings | [`.agents/skills/infinidysk-review-triage/SKILL.md`](.agents/skills/infinidysk-review-triage/SKILL.md) |
+| Addressing PR-Agent, Code Quality or code scanning findings | [`.agents/skills/infinidysk-review-triage/SKILL.md`](.agents/skills/infinidysk-review-triage/SKILL.md) |
 | Adding or changing UI in `ui/` | [`DESIGN.md`](DESIGN.md) |
 | Writing or reviewing Rust, when the `rust-skills` skill is installed | Its `SKILL.md` once per session (it is one file behind several symlinked paths), then only the relevant `rules/` files |
 
@@ -36,6 +36,7 @@ Port upstream features and bugfixes **idiomatically, never 1:1**. After the 2.x 
 When porting an upstream-check issue (label `upstream`):
 
 - Port the **behavior** per file, adapted to the fork's structures; every fork change in a touched region stays.
+- The db crate's modules are named like upstream's (`arr`, `files`, `handoffs`, `health`, `history`, `items`, `library`, `maintenance`, `media_probe`, `queue`), so an upstream `db/src/<module>.rs` change lands in the same file here; fork-only code lives in the fork's own modules (`watchtower`, `warden`, `unlinked`, …).
 - Migrations take the fork's next free number (upstream's are taken), and new tables go into `transfer.rs`'s `TABLES`/`PARENTS`.
 - Keep the fork's tests for touched code and port upstream tests where they fit the fork's helpers; upstream tests are a specification, not a file to copy.
 - Verify locally with `cargo fmt --all --check` and the affected crates' tests before pushing.
@@ -50,7 +51,7 @@ Policies, plans, research, benchmark results and the maintainer workflow live in
 
 ## Scope rule
 
-Nothing that talks to a Usenet provider ships until everything that talks to a provider is Rust. Rust v1 covers: streaming engine, queue (NZB, stored RAR4/RAR5/7z members, multipart, PAR2 verify + repair), health + repair, SAB API, symlink import, WebDAV, FUSE, SQLite + PostgreSQL, auth, and a one-time importer from C# `/config`.
+Nothing that talks to a Usenet provider ships until everything that talks to a provider is Rust. Rust v1 covers: streaming engine, queue (NZB, stored RAR4/RAR5/7z members, multipart, PAR2 verify + repair), health + repair, SAB API, symlink import, WebDAV, FUSE, SQLite + PostgreSQL, auth, and a one-time importers from C# `/config`, altmount and Decypharr Usenet libraries (symlinks and signed STRM files).
 
 **Out of v1** (do not build unless asked): on-disk segment cache, STRM, Stremio/addon routes, Watchtower, search, search profiles, indexers, Prowlarr, metrics DB, rclone RC, Arr monitoring, Preflight, Warden, transfer connections (connection management likely returns to a single shared provider pool; final design follows prior-art research).
 
@@ -66,8 +67,8 @@ Nothing that talks to a Usenet provider ships until everything that talks to a p
 - **Unowned and unlinked, never "orphan".** An *unowned* file is one no Arr instance imported; an *unlinked* file is one no symlink or STRM file in a library folder points to and that is no longer in the download history. Use these words in code, config, API, UI and docs; "orphan" is ambiguous and is not used (C# config keys the importer reads keep their names).
 - **Cascade routing is always on; priority levels are pools.** No toggle. Each provider has a priority number; providers with the same priority form one pool, and the next level is tried only after a level misses. The UI edits this with a drag-and-drop priority editor that moves providers between levels.
 - **The UI follows [`DESIGN.md`](DESIGN.md).** It is the style source of truth for `ui/` (React + Vite, shadcn/ui on Tailwind): tokens, colors, typography, components and patterns. Read it before adding or changing UI, and amend it in the same commit when the design changes. Keep every page usable on mobile.
-- **UI text is translated from one English catalog.** Components use message IDs, and the English text lives in `ui/src/locales/en/translation.json`. A feature PR edits that catalog only and never waits for a translation; text the server writes stays English. The rules are in [`DESIGN.md`](DESIGN.md) › Copywriting › Translations.
-- **Every UI change has to be translatable.** No new user-visible text is written directly in a component. The change adds a message ID and its English entry to `ui/src/locales/en/translation.json` in the same commit. That covers headings, labels, hints, placeholders, buttons, table columns, empty and error states, toasts, dialog titles and `aria-label`s. When the screen is already translated, the German entry in `ui/src/locales/de/translation.json` lands in the same PR. A visible string built from `+`, `{" "}` or a template literal is a defect: it gets one message with placeholders, and a count gets a plural message. `npm run i18n` has to pass with no hardcoded string reported. A file stays in `lint.ignore` only while it is being converted, so a change to such a file either finishes the conversion or leaves the file untouched. Test this by asking one question: could this screen be shown in another language without editing code?
+- **UI text is translated from one English catalog.** Components use message IDs, and the English text lives in `ui/src/locales/en/translation.json`. A feature PR writes the English text there and the German and French text in their catalogs (see the next rule); any other language never holds a feature up. Text the server writes stays English. The rules are in [`DESIGN.md`](DESIGN.md) › Copywriting › Translations.
+- **Every UI change has to be translatable.** No new user-visible text is written directly in a component. The change adds a message ID and its English entry to `ui/src/locales/en/translation.json` in the same commit. That covers headings, labels, hints, placeholders, buttons, table columns, empty and error states, toasts, dialog titles and `aria-label`s. When the screen is already translated, the German and French entries in `ui/src/locales/de/translation.json` and `ui/src/locales/fr/translation.json` land in the same PR, and a key whose English meaning changes gets a new ID so no language keeps a stale text. A visible string built from `+`, `{" "}` or a template literal is a defect: it gets one message with placeholders, and a count gets a plural message. `npm run i18n` has to pass with no hardcoded string reported. A file stays in `lint.ignore` only while it is being converted, so a change to such a file either finishes the conversion or leaves the file untouched. Test this by asking one question: could this screen be shown in another language without editing code?
 - **Every new setting updates the recommendations analyzer.** A setting added to `crates/infinidysk/src/config.rs` and shown in the UI also lands in `crates/infinidysk/src/recommendations.rs` in the same PR: a curated rule when the setting has a recommended on/off or a known-good range, otherwise the generic numeric thresholds pick it up automatically. Extend the analyzer's unit tests with the new rule, and the recommendations page needs no change beyond its message IDs.
 
 ## Explaining code and systems
@@ -82,6 +83,7 @@ The maintainer's Rust rules are in the private [`hoivikaj/rust-skills`](https://
 - Release profile: `lto = "fat"`, `codegen-units = 1`, panic **unwind** (never `abort`; the streaming invariants need catchable callback panics).
 - Clippy: `pedantic` baseline minus noisy lints plus selected nursery lints, all set in the root `Cargo.toml`. Prefer fixing over `#[allow]`; any `#[allow]` needs a one-line reason.
 - Edition 2024, toolchain pinned in `rust-toolchain.toml`.
+- Outbound HTTP goes through `infinidysk-http` (`crates/http`): `client()` returns cached clients that follow the proxy setting, `read_bounded` / `read_complete` cap response bodies, and `get_policed` downloads a URL a third party handed us under the `policy` network safety rules (SSRF). `reqwest::Client::new` and `Client::builder` are `disallowed-methods` in `clippy.toml`; a deliberate exception carries `#[allow(clippy::disallowed_methods)]` with a one-line reason. Errors never contain the URL (it can hold an API key).
 - Product version lives in `version.txt` (owned by release-please); crate versions stay `0.0.0`.
 - Mark deliberate corner-cutting with a `ponytail:` comment naming the ceiling and the upgrade path.
   Ponytails are maintained in the collection issue
@@ -112,7 +114,7 @@ Known failures (provider errors, missing articles, timeouts, auth failures, miss
 - [Conventional Commits](https://www.conventionalcommits.org/) for commits and PR titles: `<type>(<scope>): <short imperative description>`. release-please reads them.
 - PR titles describe the change for **end users**; commit messages carry the technical detail.
 - Non-behavior work (CI, tests, docs, `AGENTS.md`, skills, tooling) is `chore(<scope>)`; never bare `docs` / `ci` / `test`. Breaking changes use `!`. Never edit `CHANGELOG.md` by hand.
-- Every PR updates the documentation it affects **in the same PR**: `README.md` (plus `rust/README.md` for changes under `rust/`) and the wiki pages at https://github.com/DemianosHB/neodysk/wiki that the change touches. This is mandatory for every PR, including code-only PRs that change user-facing behavior; the checklist in `.github/PULL_REQUEST_TEMPLATE.md` enforces it. All wiki pages live in `rust/docs/` in this branch and are published to the wiki by `.github/workflows/rust-wiki-sync.yml` on merge to `rust` — update them by editing the file under `rust/docs/` in the PR, never directly in the wiki UI.
+- Every PR updates the documentation it affects **in the same PR**: the root `README.md` (the only product README; `rust/README.md` is a pointer to it) and the wiki pages at https://github.com/DemianosHB/neodysk/wiki that the change touches. This is mandatory for every PR, including code-only PRs that change user-facing behavior; the checklist in `.github/PULL_REQUEST_TEMPLATE.md` enforces it. All wiki pages live in `rust/docs/` in this branch and are published to the wiki by `.github/workflows/rust-wiki-sync.yml` on merge to `rust` — update them by editing the file under `rust/docs/` in the PR, never directly in the wiki UI. The same applies to the public website in `site/`: its `/docs/` pages are generated from `rust/docs/`, but the hand-written pages in `site/src/pages/` must be checked for staleness in every PR and updated in the same PR (see the root `AGENTS.md`).
 - When a task makes several commits, push once, after the last commit. Every push starts a CI run, so do not push between commits.
 - Types, scopes and examples: `infinidysk-commits` (see Load on demand).
 
@@ -130,16 +132,18 @@ Local checks verify the change. PR CI verifies the workspace.
 - Coverage never regresses: a PR must not lower the line coverage of any file it touches, and new code ships with tests in the same PR. The per-file backfill targets for the current low-coverage backlog live in [#200](https://github.com/DemianosHB/neodysk/issues/200), not here.
 - Every PR that adds or changes tests states the before/after line coverage of the touched files in the PR description. Run `cargo llvm-cov` locally. No PR run produces coverage numbers: the `rust-coverage-lcov` artifact comes from the weekly run of `.github/workflows/rust-coverage.yml`, and a manual dispatch of that workflow measures whichever branch it runs on.
 
+- The UI has a Playwright browser suite in `ui/e2e` (`npm run test:e2e`, the `e2e` CI job; how to run it locally is in the Browser tests section of `docs/Development.md`). A UI PR that fixes a flow bug (setup wizard, Settings, sign-in) adds or extends a test there. Tests run against the real binary; stub only what cannot run in CI (the provider connection check) or what the test is about (an injected failed save), never `/api` to make a UI bug pass.
+
 ### Fuzzing
 
-The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, indexer XML, yEnc, archive headers) have cargo-fuzz targets in `fuzz/`, a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
+The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, NZB archives, indexer XML, yEnc, NNTP article bodies, archive headers) have cargo-fuzz targets in `fuzz/`, a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
 
 ```sh
 cd rust/fuzz
 cargo +nightly fuzz run nzb_parse -- -max_total_time=60   # any target works
 ```
 
-Targets: `nzb_parse`, `nzb_bz2`, `indexer_xml`, `yenc_decode`, `archive_sniff`, `archive_headers` (RAR4/RAR5/7z, whole input vs. windowed reads must agree), `par2_scan` and `par2_packets` (PAR2 packet scanning, chunked vs. whole reads, repair setup). Under `cfg(fuzzing)` the archive crate's `crc_ok` accepts every checksum, so mutations reach the parser logic behind header CRCs; it is compiled out of normal builds. The seed corpus lives in `fuzz/corpus/` (kept byte-exact by `.gitattributes`, each seed under 16 KB); commit new interesting inputs there. PR CI only builds the targets (`.github/workflows/rust-fuzz-build.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer.
+Targets: `nzb_parse`, `nzb_bz2`, `nzb_container` (archived NZB uploads), `indexer_xml`, `yenc_decode`, `nntp_body` (the NNTP body framer, whole input vs. every chunking must give the same outcome), `nntp_listener_cmd` (the NNTP listener's command parser: no panic, accepted message ids are valid, padding with spaces changes nothing), `archive_sniff`, `archive_headers` (RAR4/RAR5/7z, whole input vs. windowed reads must agree), `nested_archive` (crafted member-path trees: the depth cap and the cycle guard hold), `par2_scan` and `par2_packets` (PAR2 packet scanning, chunked vs. whole reads, repair setup). Under `cfg(fuzzing)` the archive crate's `crc_ok` accepts every checksum, so mutations reach the parser logic behind header CRCs; it is compiled out of normal builds. The seed corpus lives in `fuzz/corpus/` (kept byte-exact by `.gitattributes`, each seed under 16 KB); commit new interesting inputs there. PR CI only builds the targets (`.github/workflows/rust-fuzz-build.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer.
 
 ## Never write media titles
 
@@ -151,4 +155,4 @@ Agents never merge PRs, in this repo or any infinidysk repo: no `gh pr merge`, n
 
 ## Addressing reviews
 
-When you address CodeRabbit, Code Quality or code scanning findings, follow `infinidysk-review-triage` (see Load on demand). In short: reply to and resolve every thread, triage every open alert, and never dismiss a review just to bypass protection.
+When you address PR-Agent, Code Quality or code scanning findings, follow `infinidysk-review-triage` (see Load on demand). In short: reply to and resolve every thread, triage every open alert, and never dismiss a review just to bypass protection.

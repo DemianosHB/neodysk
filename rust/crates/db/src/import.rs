@@ -40,7 +40,7 @@ impl Db {
         let legacy_sql = "INSERT INTO legacy_paths (path_hash, virtual_path, item_id) \
                           VALUES ($1, $2, $3) ON CONFLICT (path_hash) DO NOTHING";
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             for (id, data) in blobs {
                 sqlx::query("INSERT INTO blobs (id, data) VALUES ($1, $2)")
                     .bind(id.0)
@@ -101,7 +101,7 @@ impl Db {
         let sql = "INSERT INTO legacy_paths (path_hash, virtual_path, item_id) \
                    VALUES ($1, $2, $3) ON CONFLICT (path_hash) DO NOTHING";
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             for (path, item) in paths {
                 let hash = sha256_hex(path);
                 sqlx::query(sql)
@@ -129,6 +129,62 @@ impl Db {
                 .await?
         });
         Ok(id.map(ItemId))
+    }
+
+    /// All recorded `(virtual_path, item_id)` rows, for the library sweep, Arr adoption,
+    /// maintenance protection and rollback of swept pointers.
+    // ponytail: (#353) every row is read into memory, one `String` per imported file, on each
+    // sweep and maintenance pass; a library of hundreds of thousands of files costs tens of MB
+    // for as long as a pass runs. Upgrade: look the paths of one walked directory up in
+    // batches.
+    pub async fn legacy_path_entries(&self) -> Result<Vec<(String, ItemId)>, Error> {
+        let sql = "SELECT virtual_path, item_id FROM legacy_paths";
+        let rows: Vec<(String, Uuid)> = on!(self, pool => {
+            sqlx::query_as(sql).fetch_all(pool).await?
+        });
+        Ok(rows.into_iter().map(|(p, id)| (p, ItemId(id))).collect())
+    }
+
+    /// Attach signed stream identities only to committed files. Repeating this
+    /// step on resume also covers batches committed before an interruption.
+    pub async fn import_decypharr_streams(
+        &self,
+        rows: &[(String, String, String)],
+    ) -> Result<u64, Error> {
+        let sql = "UPDATE legacy_paths SET strm_identity = $1, strm_verifier = $2 WHERE path_hash = $3 AND virtual_path = $4";
+        let mut count = 0;
+        on!(self, pool => {
+            let mut tx = pool.begin_with(self.begin_write()).await?;
+            for (path, identity, verifier) in rows {
+                count += sqlx::query(sql).bind(identity).bind(verifier).bind(sha256_hex(path)).bind(path)
+                    .execute(&mut *tx).await?.rows_affected();
+            }
+            tx.commit().await?;
+        });
+        Ok(count)
+    }
+
+    /// (job/file identity, verifier, destination). Never store a replayable signature.
+    pub async fn decypharr_streams(&self) -> Result<Vec<(String, String, ItemId)>, Error> {
+        let sql = "SELECT strm_identity, strm_verifier, item_id FROM legacy_paths WHERE strm_identity IS NOT NULL AND strm_verifier IS NOT NULL";
+        let rows: Vec<(String, String, Uuid)> = on!(self, pool => {
+            sqlx::query_as(sql).fetch_all(pool).await?
+        });
+        Ok(rows
+            .into_iter()
+            .map(|(id, verifier, item)| (id, verifier, ItemId(item)))
+            .collect())
+    }
+
+    /// Removes every `legacy_paths` row, once both altmount compatibility flags have
+    /// retired. Returns how many rows were deleted; the epoch moves only when there were any.
+    pub async fn clear_legacy_paths(&self) -> Result<u64, Error> {
+        let sql = "DELETE FROM legacy_paths";
+        let deleted = on!(self, pool => sqlx::query(sql).execute(pool).await?.rows_affected());
+        if deleted > 0 {
+            self.legacy_paths_changed();
+        }
+        Ok(deleted)
     }
 
     /// All recorded `virtual_path` values, for resuming an interrupted import and for
@@ -176,7 +232,7 @@ impl Db {
         let sql = "INSERT INTO legacy_job_ids (external_id_hash, external_id, job_id) \
                    VALUES ($1, $2, $3) ON CONFLICT (external_id_hash) DO NOTHING";
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             for (external_id, job_id) in ids {
                 let hash = sha256_hex(external_id);
                 sqlx::query(sql)
@@ -286,6 +342,9 @@ mod tests {
         assert!(db.legacy_epoch() > after_import);
         assert_eq!(db.legacy_path("tv/1/1.mkv").await.unwrap(), Some(file.id));
         assert_eq!(db.legacy_path(&long_path).await.unwrap(), Some(file.id));
+        let entries = db.legacy_path_entries().await.unwrap();
+        assert!(entries.contains(&("tv/1/1.mkv".to_owned(), file.id)));
+        assert!(entries.contains(&(long_path.clone(), file.id)));
         let items = db.legacy_path_items().await.unwrap();
         assert!(items.contains(&LegacyPathItem {
             virtual_path: "tv/1/1.mkv".to_owned(),
@@ -335,6 +394,24 @@ mod tests {
         assert!(db.legacy_epoch() > before_delete);
         assert_eq!(db.legacy_path("tv/1/1.mkv").await.unwrap(), None);
         assert!(!db.has_legacy_paths().await.unwrap());
+
+        // Clearing deletes the rows and moves the epoch only when there were any.
+        let mut second = Item::child(&content, "2.mkv", ItemKind::NzbFile).unwrap();
+        second.nzb_blob = Some(nzb_id);
+        db.import_items_with_legacy_paths(
+            &[(second.clone(), HealthStatus::default())],
+            &[],
+            &[("tv/2/2.mkv".to_owned(), second.id)],
+        )
+        .await
+        .unwrap();
+        let before_clear = db.legacy_epoch();
+        assert_eq!(db.clear_legacy_paths().await.unwrap(), 1);
+        assert!(db.legacy_epoch() > before_clear);
+        assert!(!db.has_legacy_paths().await.unwrap());
+        let after_clear = db.legacy_epoch();
+        assert_eq!(db.clear_legacy_paths().await.unwrap(), 0);
+        assert_eq!(db.legacy_epoch(), after_clear);
     }
 
     #[tokio::test]

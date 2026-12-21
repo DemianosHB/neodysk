@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { withBase } from "./base";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { Trans, useTranslation } from "react-i18next";
@@ -7,19 +8,25 @@ import { api, body, type Schemas } from "./api/client";
 import { ago, bytes, num, stamp } from "./format";
 import type { MessageKey } from "./i18n";
 import { JobCard, useMaintenance } from "./maintenance";
+import { CleanupPaused, useCleanupPause } from "./par2";
+import { BackupEstimate, useBucketEstimate } from "./pages/par2-bucket";
 import { type Settings as Doc, waitForRestart } from "./settings";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import {
   ConfirmButton,
+  ConfirmDialog,
   Empty,
   Failure,
   Field,
+  Locked,
   Panel,
   RowActions,
   SettingsPanel,
@@ -45,7 +52,7 @@ const NOTE_MAX = 500;
 /** A restore or undo the browser is waiting on, then the attempt it checks `last_restore` against. */
 type Wait = { action: "restore" | "undo"; attempt: string; live?: Live | null };
 
-const fileUrl = (name: string) => `/api/v1/backups/${encodeURIComponent(name)}/file`;
+const fileUrl = (name: string) => withBase(`/api/v1/backups/${encodeURIComponent(name)}/file`);
 
 function useBackups(fast: boolean) {
   return useQuery({
@@ -55,13 +62,22 @@ function useBackups(fast: boolean) {
   });
 }
 
-/** The check state of a backup: its label, tone and tooltip. A failed check's tooltip is the server's reason. */
-function check(t: TFunction, b: Backup): [string, Tone, string | undefined] {
-  if (b.incomplete) return [t("backups.check.incomplete"), "warning", t("backups.check.incomplete_tip")];
-  if (b.newer) return [t("backups.check.newer"), "warning", t("backups.check.newer_tip")];
-  if (b.verify_error) return [t("backups.check.failed"), "destructive", b.verify_error];
-  if (b.verified_ms != null) return [t("backups.check.checked", { time: ago(b.verified_ms) }), "success", stamp(b.verified_ms)];
-  return [t("backups.check.unchecked"), "muted", undefined];
+/**
+ * The check state of a backup: its label and tone, the visible reason a check failed or a restore is unavailable,
+ * and the full time of a passed check for the hover title.
+ */
+function check(t: TFunction, b: Backup): { label: string; tone: Tone; reason?: ReactNode; title?: string } {
+  if (b.incomplete) return { label: t("backups.check.incomplete"), tone: "warning", reason: t("backups.check.incomplete_tip") };
+  if (b.newer) return { label: t("backups.check.newer"), tone: "warning", reason: t("backups.check.newer_tip") };
+  if (b.verify_error) {
+    return {
+      label: t("backups.check.failed"),
+      tone: "destructive",
+      reason: <Trans i18nKey="backups.check.failed_reason" values={{ reason: b.verify_error }} components={{ reason: <span lang="en" /> }} />,
+    };
+  }
+  if (b.verified_ms != null) return { label: t("backups.check.checked", { time: ago(b.verified_ms) }), tone: "success", title: stamp(b.verified_ms) };
+  return { label: t("backups.check.unchecked"), tone: "muted" };
 }
 
 /** Settings → Backups: the backup job, where copies go, the backup list, restore and undo. */
@@ -81,6 +97,8 @@ export function BackupsPanel({
   const { t } = useTranslation();
   const value = maintenance.backup;
   const jobsView = useMaintenance();
+  // Loaded before Run now opens its confirmation, so the space and download sizes are there.
+  useBucketEstimate(true);
   const jobs = jobsView.data;
   const running = jobs?.running ?? null;
   const job = jobs?.jobs.find((j) => j.job === "backup-database");
@@ -88,7 +106,10 @@ export function BackupsPanel({
   const [wait, setWait] = useState<Wait | null>(null);
   const [applied, setApplied] = useState<Wait | null>(null);
   const [failure, setFailure] = useState<Error | null>(null);
+  /** The backup whose restore failed, for the hint when its repair size was unknown. */
+  const [failedRestore, setFailedRestore] = useState<string | null>(null);
   const view = useBackups(!!running || !!wait);
+  const { pause, error: pauseError } = useCleanupPause("backup_settings");
   const v = view.data;
   const busy = !!running || !!wait;
 
@@ -96,8 +117,9 @@ export function BackupsPanel({
   // A job that starts or ends changes the list: a new backup, a check result, a failed task.
   const active = !!running;
   useEffect(() => void client.invalidateQueries({ queryKey: ["backups"] }), [active, client]);
-  const restart = async (action: Wait["action"], request: () => Promise<{ attempt: string }>) => {
+  const restart = async (action: Wait["action"], request: () => Promise<{ attempt: string }>, name?: string) => {
     setFailure(null);
+    setFailedRestore(null);
     setApplied(null);
     try {
       const before = (await body(api.GET("/api/v1/status"))).started_ms;
@@ -116,15 +138,38 @@ export function BackupsPanel({
       await client.invalidateQueries();
     } catch (e) {
       setFailure(e instanceof Error ? e : new Error(String(e)));
+      setFailedRestore(name ?? null);
       done();
     } finally {
       setWait(null);
     }
   };
-  const restore = (name: string) =>
-    void restart("restore", () => body(api.POST("/api/v1/backups/{name}/restore", { params: { path: { name } } })));
+  // `expand_repairs` only after the user confirmed restoring more repairs than the normal storage.
+  const restore = (name: string, passphrase: string, expand: boolean) =>
+    void restart(
+      "restore",
+      () =>
+        body(
+          api.POST("/api/v1/backups/{name}/restore", {
+            params: { path: { name }, query: expand ? { expand_repairs: true } : undefined },
+            body: passphrase ? { passphrase } : {},
+          }),
+        ),
+      name,
+    );
+  const verify = useMutation({
+    mutationFn: (name: string) => body(api.POST("/api/v1/backups/{name}/verify", { params: { path: { name } } })),
+    onSettled: done,
+  });
+  const unmeasured = failedRestore ? v?.backups.find((b) => b.name === failedRestore && b.repair_bytes == null) : undefined;
   const undo = () => void restart("undo", () => body(api.POST("/api/v1/backups/undo")));
-  const dropUndo = useMutation({ mutationFn: () => body(api.DELETE("/api/v1/backups/undo")), onSettled: done });
+  const dropUndo = useMutation({
+    mutationFn: () => body(api.DELETE("/api/v1/backups/undo")),
+    onSettled: () => {
+      done();
+      void client.invalidateQueries({ queryKey: ["par2-jobs"] });
+    },
+  });
   const dismiss = useMutation({ mutationFn: () => body(api.DELETE("/api/v1/backups/last-restore")), onSettled: done });
   const dropLegacy = useMutation({ mutationFn: () => body(api.DELETE("/api/v1/backups/legacy")), onSettled: done });
   const [legacyOpen, setLegacyOpen] = useState(false);
@@ -140,7 +185,9 @@ export function BackupsPanel({
     <SettingsSection title={title} description={description} actions={!v?.unavailable_reason && upload.button}>
       {v?.unavailable_reason ? (
         <Empty title={t("backups.unavailable")}>
-          <span lang="en">{v.unavailable_reason}</span>
+          <span lang="en" className="break-words">
+            {v.unavailable_reason}
+          </span>
         </Empty>
       ) : (
         <>
@@ -168,7 +215,27 @@ export function BackupsPanel({
               </AlertDescription>
             </Alert>
           )}
+          {pause && <CleanupPaused pause={pause} here />}
+          {pauseError && <Failure error={pauseError} />}
           {failure && <Failure error={failure} />}
+          {failure && unmeasured && v && (
+            <div className="space-y-2">
+              <p className="text-muted-foreground text-xs">
+                {t("backups.restore.unmeasured_failed", { name: unmeasured.name, quota: bytes(v.repair_quota_bytes) })}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy || verify.isPending}
+                onClick={() => verify.mutate(unmeasured.name)}
+              >
+                <ShieldCheck />
+                {t("backups.restore.verify_first")}
+              </Button>
+              {verify.isError && <Failure error={verify.error} />}
+            </div>
+          )}
           {applied?.action === "restore" && v && last?.attempt !== applied.attempt && (
             <Alert variant="destructive">
               <CircleAlert />
@@ -281,6 +348,7 @@ export function BackupsPanel({
               running={running}
               scheduled={job.always_scheduled || maintenance.scheduled.includes(job.job)}
               locked={locked("maintenance.scheduled")}
+              confirmNote={<BackupEstimate />}
               onScheduled={(on) =>
                 onChange({
                   ...maintenance,
@@ -294,20 +362,31 @@ export function BackupsPanel({
             <h3 id="backup-list" className="text-muted-foreground text-xs font-medium tracking-wide uppercase">
               {t("backups.list.title")}
             </h3>
+            <p className="text-muted-foreground text-xs">{t("backups.list.upload_hint")}</p>
             {upload.status}
             {view.isError ? (
               <Failure error={view.error} />
             ) : !v ? (
               <p className="text-muted-foreground text-xs">{t("common.loading")}</p>
             ) : v.backups.length > 0 ? (
-              <BackupList backups={v.backups} busy={busy} onRestore={restore} onChanged={done} />
+              <BackupList backups={v.backups} quota={v.repair_quota_bytes} busy={busy} onRestore={restore} onChanged={done} />
             ) : (
               <Empty title={t("backups.list.empty_title")}>{t("backups.list.empty")}</Empty>
             )}
           </section>
 
           <SettingsPanel title={t("backups.storage.title")}>
-            <Field id="backup-keep" layout="row" label={t("backups.storage.keep")} hint={t("backups.storage.keep_hint")}>
+            <Field
+              id="backup-keep"
+              layout="row"
+              label={
+                <>
+                  {t("backups.storage.keep")}
+                  <Locked locked={locked("maintenance.backup.keep")} />
+                </>
+              }
+              hint={t("backups.storage.keep_hint")}
+            >
               <Input
                 id="backup-keep"
                 type="number"
@@ -328,7 +407,12 @@ export function BackupsPanel({
             </Field>
             <Field
               id="backup-dir"
-              label={t("backups.storage.dir")}
+              label={
+                <>
+                  {t("backups.storage.dir")}
+                  <Locked locked={locked("maintenance.backup.dir")} />
+                </>
+              }
               error={v?.dir_error && <span lang="en">{v.dir_error}</span>}
               hint={t("backups.storage.dir_hint")}
             >
@@ -341,26 +425,186 @@ export function BackupsPanel({
                 onChange={(e) => setBackup({ dir: e.target.value })}
               />
             </Field>
+            <Field
+              id="backup-passphrase"
+              label={t("backups.storage.passphrase")}
+              hint={t("backups.storage.passphrase_hint")}
+            >
+              <Input
+                id="backup-passphrase"
+                type="password"
+                autoComplete="new-password"
+                disabled={locked("maintenance.backup.passphrase")}
+                value={value.passphrase}
+                onChange={(e) => setBackup({ passphrase: e.target.value })}
+              />
+            </Field>
           </SettingsPanel>
+          <RemotePanel value={value} onChange={setBackup} locked={locked} status={v?.remote} onTested={done} />
         </>
       )}
     </SettingsSection>
   );
 }
 
+type Remote = Doc["maintenance"]["backup"]["remote"];
+
+/** Settings → Backups → Off-site copy: one S3 or WebDAV target, a connection test and the last upload. */
+function RemotePanel({
+  value,
+  onChange,
+  locked,
+  status,
+  onTested,
+}: {
+  value: Doc["maintenance"]["backup"];
+  onChange: (backup: Partial<Doc["maintenance"]["backup"]>) => void;
+  locked: (path: string) => boolean;
+  status?: Schemas["RemoteView"];
+  onTested: () => void;
+}) {
+  const { t } = useTranslation();
+  const remote = value.remote;
+  const set = (patch: Partial<Remote>) => onChange({ remote: { ...remote, ...patch } });
+  const setS3 = (patch: Partial<Remote["s3"]>) => set({ s3: { ...remote.s3, ...patch } });
+  const setDav = (patch: Partial<Remote["webdav"]>) => set({ webdav: { ...remote.webdav, ...patch } });
+  const lock = (leaf: string) => locked(`maintenance.backup.remote.${leaf}`);
+  const test = useMutation({
+    mutationFn: async () => body(api.POST("/api/v1/backups/remote/test")),
+    onSettled: onTested,
+  });
+  return (
+    <SettingsPanel title={t("backups.remote.title")}>
+      <Field id="backup-remote-kind" label={t("backups.remote.kind")} hint={t("backups.remote.kind_hint")}>
+        <Select value={remote.kind} onValueChange={(kind) => set({ kind: kind as Remote["kind"] })} disabled={lock("kind")}>
+          <SelectTrigger id="backup-remote-kind" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="off">{t("backups.remote.kind_off")}</SelectItem>
+            <SelectItem value="s3">{t("backups.remote.kind_s3")}</SelectItem>
+            <SelectItem value="webdav">{t("backups.remote.kind_webdav")}</SelectItem>
+          </SelectContent>
+        </Select>
+      </Field>
+      {remote.kind === "s3" && (
+        <>
+          <Field id="backup-s3-endpoint" label={t("backups.remote.s3_endpoint")} hint={t("backups.remote.s3_endpoint_hint")}>
+            <Input id="backup-s3-endpoint" className="font-mono" disabled={lock("s3.endpoint")} value={remote.s3.endpoint} onChange={(e) => setS3({ endpoint: e.target.value })} />
+          </Field>
+          <Field id="backup-s3-region" label={t("backups.remote.s3_region")} hint={t("backups.remote.s3_region_hint")}>
+            <Input id="backup-s3-region" className="font-mono" disabled={lock("s3.region")} value={remote.s3.region} onChange={(e) => setS3({ region: e.target.value })} />
+          </Field>
+          <Field id="backup-s3-bucket" label={t("backups.remote.s3_bucket")}>
+            <Input id="backup-s3-bucket" className="font-mono" disabled={lock("s3.bucket")} value={remote.s3.bucket} onChange={(e) => setS3({ bucket: e.target.value })} />
+          </Field>
+          <Field id="backup-s3-prefix" label={t("backups.remote.s3_prefix")} hint={t("backups.remote.s3_prefix_hint")}>
+            <Input id="backup-s3-prefix" className="font-mono" disabled={lock("s3.prefix")} value={remote.s3.prefix} onChange={(e) => setS3({ prefix: e.target.value })} />
+          </Field>
+          <Field id="backup-s3-access" label={t("backups.remote.s3_access_key")}>
+            <Input id="backup-s3-access" className="font-mono" autoComplete="off" disabled={lock("s3.access_key")} value={remote.s3.access_key} onChange={(e) => setS3({ access_key: e.target.value })} />
+          </Field>
+          <Field id="backup-s3-secret" label={t("backups.remote.s3_secret_key")}>
+            <Input id="backup-s3-secret" type="password" autoComplete="new-password" disabled={lock("s3.secret_key")} value={remote.s3.secret_key} onChange={(e) => setS3({ secret_key: e.target.value })} />
+          </Field>
+        </>
+      )}
+      {remote.kind === "webdav" && (
+        <>
+          <Field id="backup-dav-url" label={t("backups.remote.dav_url")} hint={t("backups.remote.dav_url_hint")}>
+            <Input id="backup-dav-url" className="font-mono" disabled={lock("webdav.url")} value={remote.webdav.url} onChange={(e) => setDav({ url: e.target.value })} />
+          </Field>
+          <Field id="backup-dav-user" label={t("backups.remote.dav_username")}>
+            <Input id="backup-dav-user" autoComplete="off" disabled={lock("webdav.username")} value={remote.webdav.username} onChange={(e) => setDav({ username: e.target.value })} />
+          </Field>
+          <Field id="backup-dav-password" label={t("backups.remote.dav_password")}>
+            <Input id="backup-dav-password" type="password" autoComplete="new-password" disabled={lock("webdav.password")} value={remote.webdav.password} onChange={(e) => setDav({ password: e.target.value })} />
+          </Field>
+        </>
+      )}
+      {remote.kind !== "off" && (
+        <div className="space-y-2">
+          {!value.passphrase && (
+            <Alert>
+              <CircleAlert />
+              <AlertDescription>{t("backups.remote.no_passphrase")}</AlertDescription>
+            </Alert>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" size="sm" disabled={test.isPending} onClick={() => test.mutate()}>
+              {test.isPending && <Loader2 className="animate-spin" />}
+              {t("backups.remote.test")}
+            </Button>
+            <span className="text-muted-foreground text-xs">{t("backups.remote.test_hint")}</span>
+          </div>
+          {test.isError && <Failure error={test.error} />}
+          {test.data &&
+            (test.data.ok ? (
+              <p className="text-success-text text-xs">{t("backups.remote.test_ok")}</p>
+            ) : (
+              <p className="text-destructive text-xs" lang="en">
+                {test.data.error}
+              </p>
+            ))}
+          {status?.last_error ? (
+            <p className="text-destructive text-xs" lang="en">
+              {t("backups.remote.last_failed", { reason: status.last_error })}
+            </p>
+          ) : status?.last_ok_at ? (
+            <p className="text-muted-foreground text-xs">{t("backups.remote.last_ok", { time: ago(status.last_ok_at) })}</p>
+          ) : (
+            <p className="text-muted-foreground text-xs">{t("backups.remote.last_none")}</p>
+          )}
+        </div>
+      )}
+    </SettingsPanel>
+  );
+}
+
+const reasonTone = (tone: Tone) => (tone === "destructive" ? "text-destructive" : "text-warning-text");
+
+/** Repair files a backup restores, when a check of this build measured them. */
+function RepairSize({ backup, quota }: { backup: Backup; quota: number }) {
+  const { t } = useTranslation();
+  if (backup.repair_bytes == null || !backup.repair_files) return null;
+  const over = backup.repair_bytes > quota;
+  return (
+    <div className={over ? "text-warning-text text-xs" : "text-muted-foreground text-xs"}>
+      {over
+        ? t("backups.list.repairs_over", { count: backup.repair_files, size: bytes(backup.repair_bytes), quota: bytes(quota) })
+        : t("backups.list.repairs", { count: backup.repair_files, size: bytes(backup.repair_bytes) })}
+    </div>
+  );
+}
+
+/** What a restore does with the backup's repair files, for the restore dialog. */
+function restoreRepairs(t: TFunction, b: Backup, quota: number, expand: boolean): string | null {
+  if (b.repair_bytes == null) return t("backups.restore.repairs_unknown", { quota: bytes(quota) });
+  if (!b.repair_files) return null;
+  const values = { count: b.repair_files, size: bytes(b.repair_bytes), quota: bytes(quota) };
+  return expand ? t("backups.restore.repairs_expand", values) : t("backups.restore.repairs", values);
+}
+
 function BackupList({
   backups,
+  quota,
   busy,
   onRestore,
   onChanged,
 }: {
   backups: Backup[];
+  quota: number;
   busy: boolean;
-  onRestore: (name: string) => void;
+  onRestore: (name: string, passphrase: string, expand: boolean) => void;
   onChanged: () => void;
 }) {
   const { t } = useTranslation();
-  const [restoring, setRestoring] = useState<Backup | null>(null);
+  /** Above the quota a restore first asks to expand repair storage, then for the typed word. */
+  const [expanding, setExpanding] = useState<Backup | null>(null);
+  const [restoring, setRestoring] = useState<{ backup: Backup; expand: boolean } | null>(null);
+  const over = (b: Backup) => b.repair_bytes != null && b.repair_bytes > quota;
+  const repairs = restoring && restoreRepairs(t, restoring.backup, quota, restoring.expand);
+  const [restorePassphrase, setRestorePassphrase] = useState("");
   const [noting, setNoting] = useState<Backup | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const run = (request: Promise<unknown>) => {
@@ -386,10 +630,10 @@ function BackupList({
           </TableHeader>
           <TableBody>
             {backups.map((b) => {
-              const [label, tone, tip] = check(t, b);
+              const { label, tone, reason, title } = check(t, b);
               return (
                 <TableRow key={b.name}>
-                  <TableCell className="max-w-0 min-w-0 whitespace-normal">
+                  <TableCell className="w-full max-w-0 min-w-0 whitespace-normal">
                     <div className="flex items-center gap-1.5">
                       <span className="tabular-nums" title={stamp(b.created_ms)}>
                         {ago(b.created_ms)}
@@ -400,10 +644,12 @@ function BackupList({
                       {b.name}
                     </div>
                     {b.note && <div className="text-muted-foreground text-xs break-words">{b.note}</div>}
+                    <RepairSize backup={b} quota={quota} />
+                    {reason && <p className={cn("text-xs break-words xl:hidden", reasonTone(tone))}>{reason}</p>}
                     <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs xl:hidden">
                       <Badge variant="outline">{t(kinds[b.kind])}</Badge>
                       <span>{bytes(b.size_bytes)}</span>
-                      <span title={tip}>
+                      <span title={title}>
                         <Status tone={tone}>{label}</Status>
                       </span>
                     </div>
@@ -413,10 +659,11 @@ function BackupList({
                   </TableCell>
                   <TableCell className="hidden text-right tabular-nums xl:table-cell">{bytes(b.size_bytes)}</TableCell>
                   <TableCell className="hidden text-right tabular-nums xl:table-cell">{b.items == null ? "–" : num(b.items)}</TableCell>
-                  <TableCell className="hidden xl:table-cell">
-                    <span title={tip}>
+                  <TableCell className="hidden w-64 min-w-56 whitespace-normal xl:table-cell">
+                    <span title={title}>
                       <Status tone={tone}>{label}</Status>
                     </span>
+                    {reason && <p className={cn("mt-0.5 text-xs break-words", reasonTone(tone))}>{reason}</p>}
                   </TableCell>
                   <TableCell>
                     <RowActions
@@ -433,7 +680,7 @@ function BackupList({
                           label: t("backups.action.restore"),
                           icon: <RotateCcw />,
                           disabled: busy || b.incomplete || b.newer,
-                          onSelect: () => setRestoring(b),
+                          onSelect: () => (over(b) ? setExpanding(b) : setRestoring({ backup: b, expand: false })),
                         },
                         {
                           label: b.pinned ? t("backups.action.unpin") : t("backups.action.pin"),
@@ -462,18 +709,63 @@ function BackupList({
         </Table>
       </Panel>
       {error && <Failure error={error} />}
+      <ConfirmDialog
+        open={!!expanding}
+        onOpenChange={(open) => !open && setExpanding(null)}
+        variant="default"
+        title={t("backups.expand.title")}
+        message={
+          expanding?.repair_bytes != null &&
+          t("backups.expand.message", {
+            count: expanding.repair_files ?? 0,
+            size: bytes(expanding.repair_bytes),
+            over: bytes(expanding.repair_bytes - quota),
+            quota: bytes(quota),
+          })
+        }
+        confirm={t("backups.expand.confirm")}
+        onConfirm={() => {
+          if (expanding) setRestoring({ backup: expanding, expand: true });
+          setExpanding(null);
+        }}
+      />
       <TextConfirmDialog
         open={!!restoring}
-        onOpenChange={(open) => !open && setRestoring(null)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRestoring(null);
+            setRestorePassphrase("");
+          }
+        }}
         title={t("backups.restore.title")}
-        message={restoring && t("backups.restore.message", { name: restoring.name, date: stamp(restoring.created_ms) })}
+        message={
+          restoring && (
+            <>
+              {t("backups.restore.message", { name: restoring.backup.name, date: stamp(restoring.backup.created_ms) })}
+              {repairs && <span className="mt-2 block">{repairs}</span>}
+            </>
+          )
+        }
         expected={t("backups.restore.word")}
         confirm={t("backups.restore.confirm")}
         onConfirm={() => {
-          if (restoring) onRestore(restoring.name);
+          if (restoring) onRestore(restoring.backup.name, restorePassphrase, restoring.expand);
           setRestoring(null);
+          setRestorePassphrase("");
         }}
-      />
+      >
+        {restoring?.backup.encrypted && (
+          <Field id="restore-passphrase" label={t("backups.restore.passphrase")} hint={t("backups.restore.passphrase_hint")}>
+            <Input
+              id="restore-passphrase"
+              type="password"
+              autoComplete="off"
+              value={restorePassphrase}
+              onChange={(e) => setRestorePassphrase(e.target.value)}
+            />
+          </Field>
+        )}
+      </TextConfirmDialog>
       {noting && (
         <NoteDialog
           backup={noting}
@@ -547,7 +839,7 @@ function useUpload(busy: boolean, onUploaded: () => void) {
     setError(null);
     setSent(0);
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", `/api/v1/backups/upload?name=${encodeURIComponent(picked.name)}`);
+    xhr.open("PUT", withBase(`/api/v1/backups/upload?name=${encodeURIComponent(picked.name)}`));
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.upload.onprogress = (e) => setSent(e.loaded);
     xhr.onload = () => {
@@ -589,7 +881,6 @@ function useUpload(busy: boolean, onUploaded: () => void) {
       <Button
         type="button"
         variant="outline"
-        title={t("backups.upload.tip")}
         disabled={busy || sent != null}
         onClick={() => input.current?.click()}
       >

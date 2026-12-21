@@ -78,6 +78,51 @@ async fn header_reads_page_size_and_count() {
 }
 
 #[test]
+fn an_encrypted_backup_keeps_its_plain_name_and_pair() {
+    assert!(plain_name("infinidysk-20261103T030012Z-manual.sqlite.age").contains(".sqlite"));
+    assert_eq!(
+        plain_name("infinidysk-20261103T030012Z-manual.sqlite.age"),
+        "infinidysk-20261103T030012Z-manual.sqlite"
+    );
+    assert!(valid_name("infinidysk-20261103T030012Z-manual.sqlite.age"));
+    assert!(valid_name("infinidysk-20261103T030012Z-manual.sql.age"));
+    assert!(!valid_name("infinidysk-20261103T030012Z-manual.age"));
+    assert_eq!(
+        name_backend("infinidysk-20261103T030012Z-manual.sqlite.age"),
+        Some(Backend::Sqlite)
+    );
+    let dir = Path::new("/backups");
+    assert_eq!(
+        repairs_path(dir, "infinidysk-20261103T030012Z-manual.sql.age"),
+        dir.join("infinidysk-20261103T030012Z-manual.repairs")
+    );
+    assert!(
+        entry("x.sqlite.age", Kind::Manual, 1).encrypted(),
+        "the suffix alone marks a file encrypted"
+    );
+    assert!(!entry("x.sqlite", Kind::Manual, 1).encrypted());
+}
+
+#[test]
+fn a_ciphertext_is_listed_but_not_called_incomplete() {
+    let dir = scratch();
+    let name = "infinidysk-20261103T030012Z-manual.sqlite.age";
+    let encrypted = dir.join(name);
+    fs::write(&encrypted, b"age-encryption.org/v1\nnot really").unwrap();
+    assert!(!find(&dir, name).unwrap().incomplete);
+
+    let foreign = dir.join("infinidysk-20261103T030013Z-manual.sqlite.age");
+    fs::write(&foreign, b"a plain file someone renamed").unwrap();
+    assert!(
+        find(&dir, "infinidysk-20261103T030013Z-manual.sqlite.age")
+            .unwrap()
+            .incomplete,
+        "a .age file without the age header is incomplete"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn names_follow_the_rule() {
     assert!(valid_name("infinidysk-20261103T030012Z-manual.sqlite"));
     assert!(valid_name("my copy.sqlite"));
@@ -138,6 +183,48 @@ fn room_needs_the_reserve() {
     assert!(error.contains("6.0 GB"), "{error}");
     assert!(room(Some(6 * GB), 5 * GB, "The backup folder", "").is_ok());
     assert!(room(None, 5 * GB, "The backup folder", "").is_err());
+}
+
+#[test]
+fn restore_room_needs_consent_and_space_on_each_volume() {
+    let on = |device, free| Volume {
+        free: Some(free),
+        device: Some(device),
+    };
+    // 2 GB of repairs in 1000 files: 2 GB plus up to 4.1 MB of block slack.
+    let need = RestoreNeed {
+        staged: 3 * GB,
+        repair_files: 1000,
+        repair_bytes: 2 * GB,
+    };
+    let quota = GB;
+    let error = restore_room(on(1, 100 * GB), on(1, 100 * GB), need, quota, false).unwrap_err();
+    assert!(error.contains("2.0 GB of repair files"), "{error}");
+    assert!(restore_room(on(1, 100 * GB), on(1, 100 * GB), need, quota, true).is_ok());
+    let quota = 4 * GB;
+    // One volume: the staged copy and the repairs share it, with one reserve.
+    let error = restore_room(on(1, 6 * GB), on(1, 6 * GB), need, quota, false).unwrap_err();
+    assert!(error.starts_with("The database folder"), "{error}");
+    assert!(restore_room(on(1, 7 * GB), on(1, 7 * GB), need, quota, false).is_ok());
+    // Two volumes: each holds its part plus its own reserve.
+    assert!(restore_room(on(1, 4 * GB), on(2, 4 * GB), need, quota, false).is_ok());
+    let error = restore_room(on(1, 4 * GB), on(2, 3 * GB), need, quota, false).unwrap_err();
+    assert!(error.starts_with("The repair folder"), "{error}");
+    // An unknown device may be shared, so both folders must hold everything.
+    let unknown = Volume {
+        free: Some(4 * GB),
+        device: None,
+    };
+    assert!(restore_room(on(1, 7 * GB), unknown, need, quota, false).is_err());
+    // After staging only the repairs remain; a backup without them needs nothing more.
+    let staged = RestoreNeed { staged: 0, ..need };
+    assert!(restore_room(on(1, 4 * GB), on(1, 4 * GB), staged, quota, false).is_ok());
+    let none = Volume::default();
+    assert!(restore_room(none, none, RestoreNeed::default(), quota, false).is_ok());
+    // An older manifest without repair fields still reads.
+    let old: Manifest =
+        serde_json::from_str(r#"{"format":1,"kind":"manual","created_ms":1}"#).unwrap();
+    assert_eq!((old.repair_files, old.repair_bytes), (None, None));
 }
 
 #[test]
@@ -483,27 +570,49 @@ fn crash_child(scenario: fn(&Paths, &mut Steps)) -> bool {
 }
 
 /// Crashes a child after each step in turn, on a fresh fixture, then runs `next_boot`.
+///
+/// The children of a batch of steps run side by side (each on its own fixture, so none sees
+/// another); the checks then run in step order. The first step whose child finishes ends
+/// the loop, as every later one would finish too. No step is skipped.
 fn crash_every_step(test: &str, fixture: fn(&Paths), next_boot: fn(&Paths)) {
     use std::os::unix::process::ExitStatusExt as _;
-    for n in 0.. {
-        let dir = scratch();
-        let p = paths(&dir);
-        fixture(&p);
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("backup::tests::{test}"), "--nocapture"])
-            .env(CRASH, format!("{n}:{}", dir.display()))
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        let finished = status.success();
-        assert!(finished || status.signal() == Some(6), "step {n}: {status}");
-        next_boot(&p);
-        fs::remove_dir_all(dir).unwrap();
-        if finished {
-            assert!(n > 0);
+    let batch = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8));
+    let mut first = 0;
+    loop {
+        let mut running = Vec::new();
+        for n in first..first + batch {
+            let dir = scratch();
+            fixture(&paths(&dir));
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("backup::tests::{test}"), "--nocapture"])
+                .env(CRASH, format!("{n}:{}", dir.display()))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            running.push((n, dir, child));
+        }
+        let mut done = false;
+        for (n, dir, mut child) in running {
+            let status = child.wait().unwrap();
+            if done {
+                // A step past the end: its child ran to completion, with nothing to check.
+                fs::remove_dir_all(dir).unwrap();
+                continue;
+            }
+            let finished = status.success();
+            assert!(finished || status.signal() == Some(6), "step {n}: {status}");
+            next_boot(&paths(&dir));
+            fs::remove_dir_all(dir).unwrap();
+            if finished {
+                assert!(n > 0);
+                done = true;
+            }
+        }
+        if done {
             break;
         }
+        first += batch;
     }
 }
 
