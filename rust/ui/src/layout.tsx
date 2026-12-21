@@ -192,11 +192,10 @@ function Version() {
   const status = useQuery({ queryKey: ["status"], queryFn: () => body(api.GET("/api/v1/status")) }).data;
   if (!status) return null;
   const label = status.version;
-  const name = status.update ? t("layout.version.link_update", { version: label }) : t("layout.version.link", { version: label });
+  // No `aria-label`: the name is the text the link shows, so the two cannot differ in any language (WCAG 2.5.3).
   return (
     <Link
       to="/system"
-      aria-label={name}
       className={cn(
         "hover:bg-sidebar-accent/60 flex items-center gap-2.5 rounded-md border px-2 py-1.5",
         // Light `warning` is below 3:1 on the sidebar; `warning-text` passes in both themes.
@@ -210,14 +209,15 @@ function Version() {
         <span className="text-muted-foreground block truncate font-mono text-xs" title={label}>
           {label}
         </span>
-        {/* The link's accessible name already says it, so this repeats it for sighted users only. */}
         {status.update && (
-          <span aria-hidden className="text-warning-text flex items-center gap-1 text-xs font-medium">
+          <span className="text-warning-text flex items-center gap-1 text-xs font-medium">
             <CircleArrowUp className="size-3.5 shrink-0" />
             {t("layout.version.update_available")}
           </span>
         )}
       </span>
+      {/* Where the link goes, for a screen reader: the visible text names only the version. */}
+      <span className="sr-only">{t("layout.nav.system")}</span>
     </Link>
   );
 }

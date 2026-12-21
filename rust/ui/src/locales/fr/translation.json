@@ -1120,8 +1120,6 @@
       "system": "Système"
     },
     "version": {
-      "link": "neodysk {{version}}. Système",
-      "link_update": "neodysk {{version}}. Système. Mise à jour disponible",
       "update_available": "Mise à jour disponible"
     },
     "nav_group": {

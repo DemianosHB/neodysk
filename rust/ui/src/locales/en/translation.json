@@ -1121,8 +1121,6 @@
       "system": "System"
     },
     "version": {
-      "link": "neodysk {{version}}. System",
-      "link_update": "neodysk {{version}}. System. Update available",
       "update_available": "Update available"
     }
   },
