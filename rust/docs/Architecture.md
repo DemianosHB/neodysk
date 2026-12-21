@@ -31,6 +31,10 @@ The importer already holds each file's decoded layout, so it hands it to the VFS
 
 The in-memory article cache keeps half of its budget for recently added articles, so a library scan does not push out the articles of a fresh import. Small caches (below about 128 estimated articles) keep the earlier split, because the split also caps the largest article the cache admits.
 
+## How an import places articles
+
+Posters split a file into equal parts, so the importer reads the first and last article and derives every offset in between. When the NZB listing contradicts that (an article listed twice, for example), it reads every listed article and places each one by the offset its yEnc header states. A part the NZB never lists has no message ID. PAR2 repair can rebuild it as an *omitted range*, stored under the NZB, the protected file and the byte range. The next import uses the repair only where the neighbouring articles end and begin exactly at that range.
+
 ## Runtime model
 
 The process primary Tokio runtime is single-threaded (`current_thread`) and acts as shard 0 of the NNTP I/O runtime (`crates/nntp/src/io_runtime.rs`, #1042): provider socket I/O, TLS decryption, yEnc decoding and the stream reader stay on one cache-hot thread under normal load, with no cross-runtime hops. When every shard sustains ≥90% busy for a full second, dedicated `nntp-io-1..K` overflow shards (each its own `current_thread` runtime on its own OS thread, capped at `(cpus / 2).clamp(1, 4)`) spawn lazily and live sockets migrate between replies without dropping TLS state, buffered bytes or request order; below 25% busy, new connections consolidate back to shard 0. Blocking work (SQLite, PAR2 verify/repair, disk cache, Argon2, NZB parsing, DNS) runs on `spawn_blocking` or dedicated OS threads across the remaining cores.

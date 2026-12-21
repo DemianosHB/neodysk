@@ -4615,6 +4615,7 @@ async fn run_inspection(job: Inspection) -> Found {
             None,
             None,
             false,
+            &[],
         ),
     )
     .await;
