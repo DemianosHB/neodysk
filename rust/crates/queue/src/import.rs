@@ -462,6 +462,9 @@ struct Job {
     /// Validated bodies by message-id: first and last segments and archive headers, read
     /// again by later steps.
     bodies: Mutex<HashMap<String, Held>>,
+    /// Last articles whose sizes were inferred after a missing or corrupt BODY probe;
+    /// [`check_articles`] fails or drops only the outputs that use them.
+    unavailable_tails: Mutex<HashSet<String>>,
     /// Archive password from the NZB name or its metadata.
     password: Option<String>,
     /// Keys derived from `password`, once per KDF: volumes of a set share one salt.
@@ -479,6 +482,12 @@ impl Job {
 
     fn bodies(&self) -> MutexGuard<'_, HashMap<String, Held>> {
         self.bodies.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn unavailable_tails(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.unavailable_tails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Traces a request from now until [`Job::done`]. Its slot is taken by the transport
@@ -606,6 +615,7 @@ fn job(
         stream_compressed: rules.stream_compressed,
         workload: rules.workload,
         bodies: Mutex::default(),
+        unavailable_tails: Mutex::default(),
         password: password.map(str::to_owned),
         keys: Mutex::default(),
         waits: Mutex::default(),
@@ -1513,8 +1523,14 @@ async fn layout(
                     trusted = true;
                     uniform(ids, last)
                 }
-                // The STAT check confirms the miss and drops the file.
-                (Some(last), None) if !repeated => uniform(ids, last),
+                // A tail can hold only closing headers. Keep the failed BODY probe
+                // until check_articles knows which segments the outputs use.
+                (Some(last), None) if !repeated => {
+                    if !job.inspected() && !ids[tail].is_empty() {
+                        job.unavailable_tails().insert(ids[tail].clone());
+                    }
+                    uniform(ids, last)
+                }
                 (_, Some(b))
                     if !repeated
                         && b.offset == part * (n - 1)
@@ -2994,10 +3010,9 @@ fn expand<'a>(
     })
 }
 
-/// STATs a sample of the outputs' segments; after a confirmed miss outside media, selects
-/// follow-up probes from the remaining outputs (prioritizing media and edge segments)
-/// within the shared `import_sample_cap` budget below 100 %. An output with a miss is
-/// dropped, or fails the import when it is media; the first miss in media ends the check.
+/// Checks the outputs against failed layout reads and a STAT sample. A media miss
+/// fails the import immediately. A sidecar miss drops the file and triggers follow-up
+/// probes of the remaining outputs within the shared `import_sample_cap` below 100 %.
 async fn check_articles(
     job: &Arc<Job>,
     outputs: Vec<Output>,
@@ -3028,14 +3043,21 @@ async fn check_articles(
             used
         })
         .collect();
+    // A volume tail can fall outside the sample, and STAT can find a corrupt
+    // article. Count failed layout reads only where an output uses the article.
+    let mut missed: HashSet<usize> = job
+        .unavailable_tails()
+        .iter()
+        .filter_map(|id| index.get(&Checked::Named(id.as_str())).copied())
+        .collect();
     drop(index);
     // Indexed by key: a set of every media segment cost more than the STATs.
     let mut fatal = vec![false; ids.len()];
-    for (_, used) in outputs
-        .iter()
-        .zip(&uses)
-        .filter(|(o, _)| o.path.last().and_then(|n| media::kind(n)).is_some())
-    {
+    for (output, used) in outputs.iter().zip(&uses).filter(|(o, _)| is_media(o)) {
+        if !missed.is_empty() && used.iter().any(|k| missed.contains(k)) {
+            job.progress.plan(Step::Checking, 0);
+            return Err(missing(&output.path.join("/")));
+        }
         for &k in used {
             fatal[k] = true;
         }
@@ -3054,6 +3076,9 @@ async fn check_articles(
     } else {
         media::import_sample(ids.len(), percent)
     };
+    if !missed.is_empty() {
+        first.retain(|k| !missed.contains(k));
+    }
     let first_sampled = first.len();
     first.extend(ids.iter().enumerate().filter_map(|(i, key)| {
         (match key {
@@ -3066,7 +3091,7 @@ async fn check_articles(
     first.dedup();
     job.progress
         .plan(Step::Checking, first.len() + 2 * media_outputs(&outputs));
-    let mut missed = stat_all(job, &ids, &first, &fatal).await?;
+    missed.extend(stat_all(job, &ids, &first, &fatal).await?);
     if !missed.is_empty() && !missed.iter().any(|&k| fatal[k]) {
         let probed: HashSet<usize> = first.into_iter().collect();
         let budget = if percent >= 100 {
@@ -3716,6 +3741,7 @@ mod tests {
             stream_compressed: true,
             workload: Workload::Queue,
             bodies: Mutex::default(),
+            unavailable_tails: Mutex::default(),
             password: None,
             keys: Mutex::default(),
             waits: Mutex::default(),
@@ -3863,6 +3889,7 @@ mod tests {
             stream_compressed: true,
             workload: Workload::Queue,
             bodies: Mutex::default(),
+            unavailable_tails: Mutex::default(),
             password: None,
             keys: Mutex::default(),
             waits: Mutex::default(),
@@ -3906,6 +3933,7 @@ mod tests {
             stream_compressed: true,
             workload: Workload::Queue,
             bodies: Mutex::default(),
+            unavailable_tails: Mutex::default(),
             password: Some("secret".to_owned()),
             keys: Mutex::default(),
             waits: Mutex::default(),
@@ -3951,6 +3979,7 @@ mod tests {
             stream_compressed: true,
             workload: Workload::Queue,
             bodies: Mutex::default(),
+            unavailable_tails: Mutex::default(),
             password: Some("p".repeat(4096)),
             keys: Mutex::default(),
             waits: Mutex::default(),
@@ -4193,6 +4222,7 @@ mod tests {
             stream_compressed: true,
             workload: Workload::Queue,
             bodies: Mutex::default(),
+            unavailable_tails: Mutex::default(),
             password: None,
             keys: Mutex::default(),
             waits: Mutex::default(),
