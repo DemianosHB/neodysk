@@ -23,7 +23,7 @@ PR CI runs these jobs in parallel:
 | --- | --- |
 | `lint` | `cargo fmt --check` and `cargo clippy --workspace --all-targets -D warnings` |
 | `test` | `cargo nextest run --workspace` on SQLite, split into 3 shards (`--partition count:N/3`) that run in parallel |
-| `test-sim` | the turmoil network simulation of `crates/nntp/tests/sim.rs` (see below) |
+| `test-sim` | the turmoil network simulation of `crates/nntp/tests/sim.rs` and `crates/stream/tests/sim.rs` (see below) |
 | `test-postgres` | only the tests that reach PostgreSQL (selected by `.github/scripts/postgres-test-filter.sh`), against a PostgreSQL 17 service |
 | `deny` | `cargo deny` |
 | `ui` | `npm audit`, oxlint, the UI build and tests, the i18n check |
@@ -39,15 +39,25 @@ PR jobs only restore their caches. `.github/workflows/rust-ci-cache.yml` rebuild
 
 ### Network simulation tests (turmoil)
 
-`crates/nntp/tests/sim.rs` runs the NNTP client on [turmoil](https://github.com/tokio-rs/turmoil)'s simulated network: a player host reads segments from a primary and a backup loopback provider while links partition, stall and recover, so provider outages, failover and breaker cooldowns are tested deterministically, without live providers. The simulation build is selected with a cfg flag, not a Cargo feature, so `--all-features` can never switch the transport of another build. It needs its own target directory because the flag rebuilds the dependency tree:
+`crates/nntp/tests/sim.rs` runs the NNTP client on [turmoil](https://github.com/tokio-rs/turmoil)'s simulated network: a player host reads segments from a primary and a backup loopback provider while links partition, stall and recover, so provider outages, failover, breaker cooldowns and playback stall demotion are tested deterministically, without live providers. `crates/stream/tests/sim.rs` does the same for `SegmentReader` playback: seeded fault windows and a seek while a reader plays, and a silent head that a hedge answers long before the reply timeout. The simulation build is selected with a cfg flag, not a Cargo feature, so `--all-features` can never switch the transport of another build. It needs its own target directory because the flag rebuilds the dependency tree:
 
 ```sh
 cd rust
 RUSTFLAGS="--cfg turmoil --cfg tokio_unstable" \
-    cargo test -p infinidysk-nntp --test sim --locked --target-dir target/turmoil
+    cargo test -p infinidysk-nntp -p infinidysk-stream --test sim --locked --target-dir target/turmoil
 ```
 
-A default `cargo test` builds the `sim` target as an empty binary and changes nothing else: `crates/nntp/src/sim.rs` is the whole seam (the socket type and the clock the breaker, pool and connection count from), and the loopback server in `crates/testkit` listens on a simulated listener only under `cfg(turmoil)`. The `test-sim` CI job runs these scenarios on every Rust change; keep new provider-timing code on the `crate::sim` clock so it stays testable there.
+A default `cargo test` builds the `sim` targets as empty binaries and changes nothing else: `crates/nntp/src/sim.rs` is the whole seam (the socket type and the clock the breaker, pool, connection and stall demotion count from), the loopback server in `crates/testkit` listens on a simulated listener only under `cfg(turmoil)`, and `core::wait::now_ns` reads the Tokio clock there so every wait stamp follows simulated time. What the two sim tests share — the network settings, the provider hosts, the seeded fault schedule (`Dice`, `Fault`, `schedule`) and the random-seed runner — lives in `crates/testkit/src/sim.rs`, built only under `cfg(turmoil)`. The `test-sim` CI job runs these scenarios on every Rust change; keep new provider-timing code on the `crate::sim` clock so it stays testable there.
+
+Every scenario is deterministic under its seed: the seed fixes the network schedule and, with `tokio_unstable`, every host's scheduler, so a failing seed replays the same reads at the same simulated times. Each sim binary also has an ignored `random_seeds` test that runs the seeded faults on `SIM_SEED` (first seed, default 1) through `SIM_SEED + SIM_RUNS - 1` (`SIM_RUNS`, default 1) and prints a `replay:` command for a failing seed:
+
+```sh
+RUSTFLAGS="--cfg turmoil --cfg tokio_unstable" SIM_SEED=42 SIM_RUNS=1 \
+    cargo test -p infinidysk-nntp --test sim --locked --target-dir target/turmoil \
+    -- --ignored random_seeds --nocapture
+```
+
+`.github/workflows/rust-sim.yml` runs those random seeds on a daily schedule and on manual dispatch (never per pull request), capped at 250 seeds per binary, and reports the replay commands of failing seeds in the step summary. It shares the `sim` cache with the `test-sim` job.
 
 With `/dev/fuse` and mount permission:
 

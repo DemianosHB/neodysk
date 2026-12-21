@@ -174,10 +174,11 @@ jobs:
         run: cargo nextest run --workspace --locked --partition count:${{ matrix.shard }}/3
 
   test-sim:
-    # Provider outages on turmoil's simulated network (rust/crates/nntp/tests/sim.rs).
-    # The simulation cfg swaps the socket and the provider clocks, so it rebuilds the
-    # dependency tree and needs its own cache key. A pull request builds without the
-    # cache, which only rust-ci-cache.yml saves, so the limit allows a cold build.
+    # Provider outages and reader playback on turmoil's simulated network
+    # (rust/crates/nntp/tests/sim.rs, rust/crates/stream/tests/sim.rs). The simulation cfg
+    # swaps the socket and the clocks, so it rebuilds the dependency tree and needs its own
+    # cache key, which rust-sim.yml shares. A pull request builds without the cache, which
+    # only rust-ci-cache.yml saves, so the limit allows a cold build.
     needs: paths
     if: needs.paths.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
@@ -206,10 +207,10 @@ jobs:
           save-if: false
       - name: cargo clippy on the simulation build (warnings are errors)
         working-directory: rust
-        run: cargo clippy -p infinidysk-testkit -p infinidysk-nntp --lib --test sim --locked -- -D warnings
+        run: cargo clippy -p infinidysk-core -p infinidysk-testkit -p infinidysk-nntp -p infinidysk-stream --lib --test sim --locked -- -D warnings
       - name: cargo test the simulation scenarios
         working-directory: rust
-        run: cargo test -p infinidysk-nntp --test sim --locked
+        run: cargo test -p infinidysk-nntp -p infinidysk-stream --test sim --locked
 
   test-postgres:
     # Runs in parallel with the test job, so the PR wall-clock counts

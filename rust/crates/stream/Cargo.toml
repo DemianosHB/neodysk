@@ -25,5 +25,8 @@ infinidysk-testkit.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util"] }
 tracing-subscriber.workspace = true
 
+[target.'cfg(turmoil)'.dev-dependencies]
+turmoil.workspace = true
+
 [lints]
 workspace = true
