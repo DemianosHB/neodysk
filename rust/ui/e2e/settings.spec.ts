@@ -1,4 +1,4 @@
-import { expect, test } from "./fixtures";
+import { api, expect, test } from "./fixtures";
 import { createAdmin, serverSettings } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
@@ -59,9 +59,9 @@ test("a changed setting survives a reload and secrets stay masked", async ({ pag
   await expect(page.locator("#dav-ro-user")).toHaveValue("viewer");
   await expect(page.locator("#dav-ro-password")).not.toHaveValue("secret-ro-password");
 
-  const answer = await page.request.get("/api/v1/settings");
-  const body = await answer.text();
+  const answer = await api(page).get("/api/v1/settings");
+  const body = JSON.stringify(answer.json());
   expect(body).not.toContain("secret-ro-password");
-  const settings = JSON.parse(body).settings;
+  const { settings } = answer.json<{ settings: { webdav: Record<string, unknown> } }>();
   expect(settings.webdav).toMatchObject({ idle_timeout_seconds: 600, read_only_user: "viewer", read_only_password: "********" });
 });

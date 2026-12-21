@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { api } from "./guard";
 
 export const ADMIN = { username: "admin", password: "correct horse battery" };
 
@@ -19,6 +20,6 @@ export async function signIn(page: Page, password = ADMIN.password): Promise<voi
 
 /** The settings the server holds right now, read with the page's own session. */
 export async function serverSettings(page: Page): Promise<Record<string, any>> {
-  const answer = await page.request.get("/api/v1/settings");
-  return ((await answer.json()) as { settings: Record<string, any> }).settings;
+  const answer = await api(page).get("/api/v1/settings");
+  return answer.json<{ settings: Record<string, any> }>().settings;
 }

@@ -22,6 +22,8 @@ test("the streaming group lists playback, preflight, stall failover and repairs 
 });
 
 test("all 28 categories keep their address", async ({ page }) => {
+  // The walk loads 28 pages; the origin guard's per-request interception adds latency to each.
+  test.setTimeout(120_000);
   await page.setViewportSize({ width: 1280, height: 1000 });
   for (const slug of SLUGS) {
     await page.goto(`/settings/${slug}`);
