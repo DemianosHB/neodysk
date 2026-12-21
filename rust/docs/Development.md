@@ -70,6 +70,8 @@ Besides the compile and test checks, these run on their own workflows, so a scan
 
 `cargo audit` covers the crates. Trivy covers what the image adds on top — the `ubuntu:26.04` base, `ffmpeg`, `fuse3` and `postgresql-client` — which no cargo check can see. The scan after a release reports only, because a newly published advisory must not block a release that is already promoted; the weekly rescan of the newest `v2*` image is where a finding turns the run red. Both use `--ignore-unfixed`, so only advisories that have a fix are reported.
 
+The runtime stage upgrades the base image's packages at build time (`apt-get upgrade` in `rust/Dockerfile`) and removes the base image's unused `pebble` binary, so a published image carries the Ubuntu security updates published since the base image was built. A build reuses that layer from the cache: the packages are as old as the last build that ran the step. `ARG PACKAGES_REFRESHED` in the Dockerfile is the dated cache key — move the date to make every later build run the upgrade again, which the weekly `rust-image-scan.yml` findings call for. Before a release, dispatch `rust-docker-build-push.yml` with an empty tag once so the `rust-dev` image carries a refreshed package layer and the release build reuses it.
+
 ## UI development
 
 Run the backend and the Vite dev server side by side. Vite proxies API calls to `http://127.0.0.1:3000`; set `BACKEND_URL` to point it elsewhere.
