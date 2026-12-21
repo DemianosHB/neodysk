@@ -48,9 +48,17 @@ FROM ubuntu:26.04
 # so `allow_other` no longer needs root, and /config plus the default mount folder belong
 # to that user (a mounted /config volume must be writable by uid 1000). The base image
 # already ships a uid-1000 user, so remove it first or useradd fails with "UID not unique".
+# `upgrade` installs the Ubuntu security updates published since the base image was built.
+# A build reuses this layer from the cache, so the packages are as old as that layer. Move
+# the date to make every later build install them again; the weekly image scan
+# (.github/workflows/rust-image-scan.yml) says when that is needed.
+# /usr/bin/pebble is the base image's own service manager. This image never runs it, and no
+# package owns it, so `upgrade` cannot update it.
+ARG PACKAGES_REFRESHED=2026-12-21
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ca-certificates ffmpeg fuse3 postgresql-client \
-    && rm -rf /var/lib/apt/lists/* \
+    && rm -rf /var/lib/apt/lists/* /usr/bin/pebble \
     && { getent passwd 1000 >/dev/null 2>&1 && userdel --remove "$(getent passwd 1000 | cut -d: -f1)"; true; } \
     && useradd --uid 1000 --user-group --create-home --shell /usr/sbin/nologin infinidysk \
     && mkdir -p /config /mnt/infinidysk \
