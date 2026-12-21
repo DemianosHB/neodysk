@@ -126,6 +126,6 @@ jobs:
           workspaces: rust
           shared-key: sim
           add-job-id-key: false
-      - name: Build the simulation test target
+      - name: Build the simulation test targets
         working-directory: rust
-        run: cargo test -p infinidysk-nntp --test sim --locked --no-run
+        run: cargo test -p infinidysk-nntp -p infinidysk-stream --test sim --locked --no-run
