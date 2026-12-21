@@ -3604,7 +3604,9 @@
       "history_forever_hint": "Die zeitgesteuerte Bereinigung vergisst keinen Eintrag, die Verlaufsliste wächst also weiter; der Auftrag „Ungelesene Downloads entfernen“ löscht weiterhin die Einträge, die er abdeckt.",
       "history_forever_tip": "Ausschalten, um wieder ab dem eingestellten Zeitraum zu löschen.",
       "sample": "Stichprobe beim Import",
-      "sample_hint": "Wird geprüft, bevor ein Import abgeschlossen ist. Bei 100 % zählt ein bestandener Import als erste Integritätsprüfung; die Datei wird dabei nicht vollständig heruntergeladen."
+      "availability_hint": "Prüft, ob die Artikel verfügbar sind, bevor ein Import abgeschlossen ist. Bei 100 % zählt ein bestandener Import als erste Integritätsprüfung. Falsch einsortierte Artikel kann die Stichprobe allein übersehen.",
+      "verify_offsets": "Artikelpositionen prüfen",
+      "verify_offsets_hint": "Liest ganze Dateien, bevor ein Import abgeschlossen ist, und findet so fehlende Teile, die durch Duplikate verdeckt sind. Das verlangsamt Importe und kann viel Kontingent bei deinen Anbietern verbrauchen."
     },
     "indexers": {
       "add": "Indexer hinzufügen",

@@ -183,6 +183,7 @@ Needs the `par2-bucket` experiment ([Configuration → Experiments](Configuratio
 |---|---|---|---|---|
 | `queue.concurrency` | `2` | `INFINIDYSK__QUEUE__CONCURRENCY` | Jobs importing at once, 1 to 10. |  |
 | `queue.extra_blocklist` | Empty list | `INFINIDYSK__QUEUE__EXTRA_BLOCKLIST` | Filename globs (`*`, `?`) dropped from imports on top of the built-in list. |  |
+| `queue.verify_article_offsets` | Off | `INFINIDYSK__QUEUE__VERIFY_ARTICLE_OFFSETS` | Read whole files during import to verify each article's decoded offset. | [Architecture](Architecture#how-an-import-places-articles) |
 | `queue.nzb_retention_days` | `30` | `INFINIDYSK__QUEUE__NZB_RETENTION_DAYS` | Days an NZB is kept after nothing uses it anymore; 0 deletes it at once. | [Configuration](Configuration) |
 | `queue.history_retention_days` | `30` | `INFINIDYSK__QUEUE__HISTORY_RETENTION_DAYS` | Days a finished history entry is kept; `None` keeps the history forever. | [Configuration](Configuration) |
 
