@@ -58,6 +58,9 @@ jobs:
           # Mistral 5 Flash accepts only low, high and max (not PR-Agent's default "medium");
           # "low" keeps reasoning on and the output tokens cheap.
           config.reasoning_effort: "low"
+          # Mistral 5 reasoning models reject any temperature other than 1.0 while
+          # reasoning_effort is set (API error 3051); PR-Agent's default is 0.2.
+          config.temperature: "1.0"
           github_action_config.pr_actions: '["opened","reopened","ready_for_review","synchronize"]'
           github_action_config.auto_review: "true"
           github_action_config.auto_describe: "false"
