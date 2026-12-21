@@ -64,6 +64,12 @@ free memory. On a smaller machine, run them one at a time
   runs used a client with no I/O runtime at all — older published figures are therefore
   not like-for-like with newer ones. Every run also prints shard telemetry next to the
   metrics: active/max shards, socket migrations, per-shard connections and busy %.
+- Since #1043 the read-ahead window ramps progressively with delivered bytes (2.5× from an
+  8 MB / 16 MiB opening floor, full read-ahead at 24 MB delivered; see
+  [Architecture](Architecture#read-ahead-window)) instead of stepping to the full window
+  after the first segment. Cold-ramp and seek figures measured after that change reflect
+  the new curve: short seeks queue less speculative traffic, and the first seconds of a
+  cold open may show a lower p05 window throughput on some traces while the ramp climbs.
 
 ## Published figures
 
@@ -163,6 +169,36 @@ Reading these figures:
   the full PAR2 suite (only `par2-verify` ran), archive decoding, and a WebDAV/FUSE
   live smoke. No live-provider runs — those need maintainer approval and a quota
   budget. CI runs the full workspace suite and the weekly loopback smoke.
+
+### Paired gate (#1043, progressive read-ahead ramp)
+
+Measured 2026-12-21 on the same hardware class as the tables above (WSL2, 16 vCPU),
+corpus seed 1025, loopback only, default `--io primary`. Two interleaved rounds (AB, then
+BA) of the baseline (`a5ad861a`) versus this PR, each binary built with the same release
+profile; every scenario averages 3 timed repetitions internally. Byte agreement held in
+every run (`sha256Match` true, identical BODY counts).
+
+| Scenario | baseline | branch | reading |
+|---|---|---|---|
+| seek-8mb-w4 open ttfb p50 / max | 112–222 / 344 ms | 108–110 / 283–335 ms | seeks unchanged to better |
+| seek-8mb-w4 open 8 MB p50 / max | 179–355 / 532–535 ms | 178–184 / 358–391 ms | seeks unchanged to better |
+| seek-8mb-w4-bounded ttfb / 8 MB p50 | 107–110 / 177–178 ms | 107–109 / 178 ms | bounded reads unchanged |
+| paced-256mib-w4 MB/s, gap, to 8 MB | 84.2, 45 ms, 177 ms | 84.2, 45 ms, 176 ms | steady state unchanged |
+| paced-256mib-w4-4conn / -40conn MB/s | 17.6 / 151.5 | 17.6 / 151.5 | connection counts unchanged |
+| cold-ramp-256mib-w4-prewarm MB/s, gap | 76.9, 45 ms | 76.9, 45 ms | prewarmed cold open unchanged |
+| cold-ramp-256mib-w4 MB/s, gap, to 64 MB | 76.9, 45 ms, 1187 ms | 73.2, 166 ms, 1310 ms | early-ramp trade-off, see below |
+
+The one regression is the cold open **without** prewarm on the impaired provider: the
+shallower opening window (8 MB floor instead of the old step to the full window) costs
+about 5% throughput and one article round trip (40 ms response + transfer) as the longest
+read gap, 45 → 166 ms, repeatable across both rounds; time to 64 MB grows ~120 ms. With
+prewarm, and everywhere in steady state, the numbers are identical. The p05 250 ms window
+throughput during the first seconds also dips (35 vs 63 MB/s on the paced scenarios) while
+the ramp climbs — the same early-ramp dip upstream #2272 reports. 166 ms is one article
+round trip on the impaired link, far below a player's buffer, but it is a real trade-off:
+it is published here for maintainer review rather than tuned away unilaterally, since the
+opening floor and ramp constants come from the upstream port.
+
 
 ## Reading the figures
 

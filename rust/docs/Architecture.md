@@ -14,6 +14,17 @@ media server ◀──FUSE mount / WebDAV (/view, /content)── vfs ◀── 
 
 A read never downloads the release to disk first: the VFS serves segments on demand from the streaming engine, which pulls articles from the provider pool (priority levels act as pools; the next level is tried only after a level misses).
 
+## Read-ahead window
+
+The streaming engine keeps a window of segments in flight ahead of the reader. Since #1043 the window ramps progressively instead of stepping:
+
+- An **open-ended** read opens with a byte floor — 8 MB for segments under 1 MiB, 16 MiB for segments at least 1 MiB — and grows the window to **2.5× the bytes delivered to the player**, reaching the full configured read-ahead at 24 MB delivered. A seek inside the window keeps it; a seek outside resets the ramp to the opening floor. A **bounded** range (the caller's range ends before the file does) opens the full window at once.
+- A read that opens on a **warm memory-cache prefix** stays lazy below 2 MB delivered: one segment in flight, no connection prewarm and no speculative prefetch, so a header probe or a re-open costs zero provider traffic while access checks, repair lookups, budgets and traces still run. Reading past 2 MB, or reaching the end of the cached prefix, wakes the ramp. The disk cache tier does not defer prefetch.
+- During the **first 12 MB** of an open-ended read, read-ahead admission holds one body per socket (two on pools with 8 or fewer connections), so a seek that aborts the window drains little provider traffic; blocked reads, hedges, bounded reads and steady-state playback keep the full pipeline depth. At 12 MB delivered the cap lifts and queued waiters wake immediately.
+- Archive wrappers pass an explicit bounded flag down to the segment reader, so an open-ended read over a stored or encrypted archive member stays on the ramp even when the volume layout holds trailing headers, footers or other members past the member's logical end.
+
+The fork's read-ahead PAR2 repair (`readahead.rs`) widens the window on top of this ramp by the measured delivery rate × its window, capped by the in-flight article budget.
+
 ## Runtime model
 
 The process primary Tokio runtime is single-threaded (`current_thread`) and acts as shard 0 of the NNTP I/O runtime (`crates/nntp/src/io_runtime.rs`, #1042): provider socket I/O, TLS decryption, yEnc decoding and the stream reader stay on one cache-hot thread under normal load, with no cross-runtime hops. When every shard sustains ≥90% busy for a full second, dedicated `nntp-io-1..K` overflow shards (each its own `current_thread` runtime on its own OS thread, capped at `(cpus / 2).clamp(1, 4)`) spawn lazily and live sockets migrate between replies without dropping TLS state, buffered bytes or request order; below 25% busy, new connections consolidate back to shard 0. Blocking work (SQLite, PAR2 verify/repair, disk cache, Argon2, NZB parsing, DNS) runs on `spawn_blocking` or dedicated OS threads across the remaining cores.
