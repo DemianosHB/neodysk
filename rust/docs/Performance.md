@@ -200,6 +200,34 @@ it is published here for maintainer review rather than tuned away unilaterally, 
 opening floor and ramp constants come from the upstream port.
 
 
+### Transport gate (#1054, unbuffered TLS transport)
+
+Measured 2026-12-21 on the same hardware class as the tables above (WSL2, 16 vCPU),
+corpus seed 1025, loopback only, default `--io primary`, `--scenario sat-tls`. Two
+interleaved rounds of the baseline (`07569964`, tokio-rustls + `BufReader`) versus this
+PR (new `transport.rs` driving rustls' `UnbufferedClientConnection`), each binary built
+with the same release profile; every scenario averages 3 timed repetitions internally.
+`cpuMsPerMb` is process-wide and includes the loopback server, which both builds share.
+Byte agreement held in every run (`match=true`, identical BODY counts).
+
+| Scenario | baseline MB/s (R1/R2) | branch MB/s (R1/R2) | baseline CPU ms/MB (R1/R2) | branch CPU ms/MB (R1/R2) | reading |
+|---|---|---|---|---|---|
+| sat-tls-1v-20c | 2007 / 2153 | 2044 / 1977 | 1.20 / 1.30 | 1.27 / 1.26 | within noise |
+| sat-tls-1v-40c | 3259 / 3189 | 3709 / 3771 | 1.30 / 1.31 | 1.20 / 1.25 | +16% MB/s, −6% CPU |
+| sat-tls-2v-40c | 3296 / 3544 | 3625 / 3571 | 1.45 / 1.47 | 1.36 / 1.34 | +5% MB/s, −7% CPU |
+| sat-tls-4v-40c | 2991 / 2942 | 3232 / 3176 | 1.41 / 1.46 | 1.31 / 1.27 | +8% MB/s, −10% CPU |
+
+CPU per MB falls in the three 40-connection scenarios (−6 to −10%, repeatable across
+both rounds) and throughput rises there (+5 to +16%). The single-viewer 20-connection
+scenario is within run-to-run noise on this virtualized host — the baseline itself swung
+1.20 → 1.30 ms/MB between its own rounds — so it shows neither a win nor a regression.
+Shard migration counts vary between runs (mig 0–4) and move these numbers more than the
+transport does. Not covered by this gate: paced/impaired scenarios (impairment-limited,
+the transport cost hides behind the provider), cold-ramp, disk-hit, the 1 GiB sustained
+scenarios, PAR2 and archive — the change touches only the provider socket path, which
+the sat-tls scenarios saturate.
+
+
 ## Reading the figures
 
 - Compare rows only within the same hardware class, corpus seed and metric names. The
