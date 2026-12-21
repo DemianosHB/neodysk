@@ -6,8 +6,7 @@ use std::io;
 use std::net::IpAddr;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const VERSION: u8 = 0x05;
 const AUTH_NONE: u8 = 0x00;
@@ -79,21 +78,27 @@ pub enum Error {
 /// Host names are sent as domain addresses so DNS resolution happens on the proxy
 /// (socks5h semantics); TLS layered on top of the returned stream stays end-to-end between
 /// client and destination. The whole handshake must finish within `timeout`.
-pub async fn connect(
-    mut stream: TcpStream,
+///
+/// Generic over the stream so the NNTP simulation build (`--cfg turmoil`) can run the
+/// handshake on a simulated socket; every real caller passes a `tokio::net::TcpStream`.
+pub async fn connect<S>(
+    mut stream: S,
     host: &str,
     port: u16,
     credentials: Option<&Credentials>,
     timeout: Duration,
-) -> Result<TcpStream, Error> {
+) -> Result<S, Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     tokio::time::timeout(timeout, handshake(&mut stream, host, port, credentials))
         .await
         .map_err(|_| Error::Io(io::Error::new(io::ErrorKind::TimedOut, "socks5 handshake")))??;
     Ok(stream)
 }
 
-async fn handshake(
-    stream: &mut TcpStream,
+async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
     host: &str,
     port: u16,
     credentials: Option<&Credentials>,
@@ -201,11 +206,11 @@ async fn handshake(
     Ok(())
 }
 
-async fn write_all(stream: &mut TcpStream, bytes: &[u8]) -> Result<(), Error> {
+async fn write_all<S: AsyncWrite + Unpin>(stream: &mut S, bytes: &[u8]) -> Result<(), Error> {
     stream.write_all(bytes).await.map_err(Error::Io)
 }
 
-async fn read_exact(stream: &mut TcpStream, buffer: &mut [u8]) -> Result<(), Error> {
+async fn read_exact<S: AsyncRead + Unpin>(stream: &mut S, buffer: &mut [u8]) -> Result<(), Error> {
     stream
         .read_exact(buffer)
         .await
@@ -222,7 +227,7 @@ async fn read_exact(stream: &mut TcpStream, buffer: &mut [u8]) -> Result<(), Err
         })
 }
 
-async fn skip_exact(stream: &mut TcpStream, mut count: usize) -> Result<(), Error> {
+async fn skip_exact<S: AsyncRead + Unpin>(stream: &mut S, mut count: usize) -> Result<(), Error> {
     let mut buffer = [0u8; 32];
     while count > 0 {
         let len = count.min(buffer.len());

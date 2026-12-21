@@ -15,6 +15,7 @@ mod missing;
 pub mod patch;
 mod pool;
 mod resolve;
+mod sim;
 mod stall;
 mod stats;
 mod tls;

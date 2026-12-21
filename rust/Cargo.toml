@@ -83,6 +83,7 @@ rust-embed = { version = "8.13.0", features = ["mime-guess"] }
 tracing = "0.1"
 tracing-appender = "0.2.6"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "std"] }
+turmoil = "0.7.2"
 unicode-normalization = "0.1" # v1 language folding strips accents via NFD
 url = "2.5.9"
 utoipa = { version = "6.0.0", features = ["uuid"] }
@@ -124,8 +125,10 @@ infinidysk-webdav = { path = "crates/webdav" }
 # a crate-level `#![allow(unsafe_code)]`.
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
-# `cfg(fuzzing)` is set by cargo-fuzz only (see `crc_ok` in the archive crate).
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+# `cfg(fuzzing)` is set by cargo-fuzz only (see `crc_ok` in the archive crate);
+# `cfg(turmoil)` selects the simulated network of the nntp simulation tests
+# (RUSTFLAGS="--cfg turmoil --cfg tokio_unstable", see crates/nntp/tests/sim.rs).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)', 'cfg(turmoil)'] }
 
 [workspace.lints.clippy]
 correctness = { level = "deny", priority = -1 }

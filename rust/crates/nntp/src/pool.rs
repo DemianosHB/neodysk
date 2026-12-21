@@ -4,7 +4,7 @@ use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use infinidysk_core::trace::{Outcome, Probe, Reason, Step, duration_ns};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -17,6 +17,7 @@ use crate::connection::{ConnectionStats, Link, Phase, Silence, Timing, validate_
 use crate::connections::{ConnectionSlot, Connections};
 use crate::downloads::{Downloads, Lane, Permit};
 use crate::io_runtime::{IoRuntime, Shard, ShardContext, ShardLease};
+use crate::sim::Instant;
 use crate::stall::{PROMPT_REPLY, SLOW_STALL, StallAttempt, StallOutcome};
 use crate::stats::{PauseKind, Paused, Stats, Workload, outcome};
 use crate::{Connection, Endpoint, Error, Progress, RunBudget, Usage};
@@ -1701,7 +1702,7 @@ impl Pool {
                 }
                 continue;
             }
-            let wake = match (held.map(tokio::time::Instant::from), deadline) {
+            let wake = match (held.map(crate::sim::deadline), deadline) {
                 (Some(held), Some(deadline)) => Some(held.min(deadline)),
                 (held, deadline) => held.or(deadline),
             };

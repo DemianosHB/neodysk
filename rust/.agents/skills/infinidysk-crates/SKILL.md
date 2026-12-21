@@ -31,7 +31,7 @@ Dependencies point downward only. Parsers do no I/O. No traits just for mocking.
 | | `forkapi` | v1-fork API routes split out of the binary (SABnzbd API, `/healthz`, watchdog, warden, Prowlarr sync, search, watchtower, play + failover; #73, #394); takes `infinidysk_auth` directly for the API-key gate |
 | bin | `infinidysk` | lib + thin `main.rs`: admin API, the `healthcheck` CLI probe, embedded UI |
 | side | `import` | one-time importers of a C# `/config` and of an altmount install (deletable, one module per source) |
-| | `testkit` | loopback NNTP server, seed-1025 corpus (dev-dependency only) |
+| | `testkit` | loopback NNTP server (on a turmoil listener under `cfg(turmoil)`, for the nntp simulation tests), seed-1025 corpus (dev-dependency only) |
 | | `bench` | benchmarks with C# scenario names |
 
 ## Streaming lifecycle invariants
