@@ -27,7 +27,7 @@ use crate::sim::{self, Instant, TcpStream};
 use crate::{Bandwidth, Credentials, Error, Usage, Workload, resolve, tls};
 
 /// Socket read buffer; large enough that one TLS record batch fits per fill.
-const READ_BUFFER_LEN: usize = 128 * 1024;
+pub(crate) const READ_BUFFER_LEN: usize = 128 * 1024;
 /// Longest header/status line accepted.
 const MAX_LINE_LEN: u64 = framing::MAX_LINE_LEN as u64;
 /// A conservative bound on the NNTP bytes one connect attempt counts, failed or not.
@@ -476,7 +476,7 @@ impl Link {
         };
     }
 
-    fn socket_wait(&self, pending: bool, now: u64) {
+    pub(crate) fn socket_wait(&self, pending: bool, now: u64) {
         let mut quiet = self.quiet.lock().unwrap_or_else(PoisonError::into_inner);
         if pending {
             quiet.pending.get_or_insert(now);
@@ -485,6 +485,10 @@ impl Link {
             quiet.longest = quiet.longest.max(gap);
             quiet.stalls = quiet.stalls.saturating_add(u32::from(gap >= quiet.stall));
         }
+    }
+
+    pub(crate) fn record_byte(&self, now: u64) {
+        self.last_byte.store(now, Ordering::Relaxed);
     }
 
     /// Counts a pending wait once, in the same snapshot as the completed waits.
