@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Request, State};
-use infinidysk::app::{Boot, Exit, serve};
+use infinidysk::app::{Boot, Exit, serve, serve_with_primary};
 use infinidysk_core::{ItemId, ItemKind, JobId};
 use infinidysk_db::{Db, HistoryEntry, Item, JobStatus, now_ms};
 use serde_json::{Value, json};
@@ -63,6 +63,24 @@ async fn start_with(
     launch(csharp_db, extra, false).await
 }
 
+/// Like [`start`], with the Arr tasks waking every few hundred milliseconds instead of
+/// every 5 and 10 seconds, for tests that wait on them.
+async fn start_quick() -> (SocketAddr, CancellationToken, Server, String) {
+    start_quick_with([]).await
+}
+
+/// Like [`start_quick`], with more environment variables.
+async fn start_quick_with(
+    extra: impl IntoIterator<Item = (&str, String)>,
+) -> (SocketAddr, CancellationToken, Server, String) {
+    let path = std::env::temp_dir().join(format!("infinidysk-app-{}.sqlite", ItemId::new()));
+    let quick = infinidysk::arr::Timing {
+        coalesce: Duration::from_millis(100),
+        poll: Duration::from_millis(500),
+    };
+    launch_timed(path, None, extra, false, quick).await
+}
+
 /// Like [`start_with`], with the API browser switched on or off.
 async fn launch(
     csharp_db: Option<&[u8]>,
@@ -79,6 +97,24 @@ async fn launch_at(
     csharp_db: Option<&[u8]>,
     extra: impl IntoIterator<Item = (&str, String)>,
     api_docs: bool,
+) -> (SocketAddr, CancellationToken, Server, String) {
+    launch_timed(
+        path,
+        csharp_db,
+        extra,
+        api_docs,
+        infinidysk::arr::Timing::default(),
+    )
+    .await
+}
+
+/// Like [`launch_at`], with the Arr tasks waking on `arr_timing`.
+async fn launch_timed(
+    path: std::path::PathBuf,
+    csharp_db: Option<&[u8]>,
+    extra: impl IntoIterator<Item = (&str, String)>,
+    api_docs: bool,
+    arr_timing: infinidysk::arr::Timing,
 ) -> (SocketAddr, CancellationToken, Server, String) {
     if let Some(data) = csharp_db {
         std::fs::create_dir_all(path.with_extension("config")).unwrap();
@@ -99,6 +135,7 @@ async fn launch_at(
         config_dir: path.with_extension("config"),
         ffprobe: "ffprobe".to_owned(),
         api_docs,
+        arr_timing,
     };
     // No providers: a fresh install starts and is configured from the UI.
     let vars = [
@@ -114,16 +151,76 @@ async fn launch_at(
     .collect::<Vec<_>>();
     let cancel = CancellationToken::new();
     let database_url = boot.database_url.clone();
-    #[expect(
-        clippy::large_futures,
-        reason = "serve is one large wiring future; Box::pin would require a 'static boot"
-    )]
     let server_fut = {
         let cancel = cancel.clone();
         async move { serve(listener, &boot, vars, cancel).await }
     };
     let server = tokio::spawn(server_fut);
     (addr, cancel, server, database_url)
+}
+
+/// Phase 4 of #1042: the app boots, serves and shuts down cleanly on the co-located
+/// wiring — a single-threaded primary runtime carrying shard 0 of the NNTP I/O runtime,
+/// with the park/unpark hooks wired the way `main` wires them.
+#[test]
+fn serves_on_the_colocated_primary_runtime() {
+    let hooks = infinidysk_nntp::PrimaryHooks::new(infinidysk_nntp::IoRuntimeConfig::default());
+    let park = hooks.clone();
+    let unpark = hooks.clone();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_park(move || park.on_park())
+        .on_thread_unpark(move || unpark.on_unpark())
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let path =
+            std::env::temp_dir().join(format!("infinidysk-app-primary-{}.sqlite", ItemId::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let boot = Boot {
+            listen: addr,
+            database_url: format!("sqlite:{}", path.display()),
+            database_source: infinidysk::database::Source::Env,
+            uid: 0,
+            gid: 0,
+            trace_minutes: 0,
+            metrics_path: path.with_extension("metrics.sqlite"),
+            log_dir: path.with_extension("logs"),
+            home: path.with_extension("config"),
+            config_dir: path.with_extension("config"),
+            ffprobe: "ffprobe".to_owned(),
+            api_docs: false,
+            arr_timing: infinidysk::arr::Timing::default(),
+        };
+        // No providers: a fresh install starts and is configured from the UI.
+        let vars = [
+            ("INFINIDYSK__WEBDAV__PASSWORD".to_owned(), "pw".to_owned()),
+            (
+                "INFINIDYSK__AUTH__API_KEY".to_owned(),
+                "adminkey".to_owned(),
+            ),
+            ("INFINIDYSK__SAB__API_KEY".to_owned(), "sabkey".to_owned()),
+        ];
+        let cancel = CancellationToken::new();
+        let server = {
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                Box::pin(serve_with_primary(
+                    listener,
+                    &boot,
+                    vars,
+                    cancel,
+                    Some(hooks),
+                ))
+                .await
+            })
+        };
+        let (head, _) = send(addr, &admin_request("GET", "/api/v1/status", "")).await;
+        assert!(head.contains("200"), "{head}");
+        cancel.cancel();
+        assert_eq!(server.await.unwrap().unwrap(), Exit::Stopped);
+    });
 }
 
 /// The response head, lowercased, and the body as bytes.
@@ -213,6 +310,201 @@ async fn serves_the_api_browser_only_when_switched_on() {
 }
 
 #[tokio::test]
+async fn unknown_admin_api_paths_answer_json_404_instead_of_a_webdav_challenge() {
+    use reqwest::{Method, StatusCode, header};
+
+    let (addr, cancel, server, _) = start().await;
+    let base = format!("http://{addr}");
+    #[allow(clippy::disallowed_methods)] // The test talks to a loopback server directly (#630).
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let propfind = Method::from_bytes(b"PROPFIND").unwrap();
+    // admin:pw
+    let webdav_basic = "Basic YWRtaW46cHc=";
+
+    // Authenticated callers get JSON 404 (no Basic challenge) for every unmatched `/api/v1` path.
+    for (method, path) in [
+        (Method::GET, "/api/v1/does-not-exist"),
+        (Method::POST, "/api/v1/does-not-exist"),
+        (propfind.clone(), "/api/v1/does-not-exist"),
+        (Method::GET, "/api/v1"),
+        (Method::GET, "/api/v1/"),
+        (Method::GET, "/api/v1/files/123/does-not-exist"),
+    ] {
+        let res = http
+            .request(method.clone(), format!("{base}{path}"))
+            .header("X-Api-Key", "adminkey")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{method} {path}");
+        assert!(
+            !res.headers().contains_key(header::WWW_AUTHENTICATE),
+            "{method} {path}: {:?}",
+            res.headers()
+        );
+        assert!(
+            res.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("application/json")),
+            "{method} {path}: {:?}",
+            res.headers()
+        );
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body, json!({ "error": "not found" }), "{method} {path}");
+    }
+
+    let head = http
+        .head(format!("{base}/api/v1/does-not-exist"))
+        .header("X-Api-Key", "adminkey")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.status(), StatusCode::NOT_FOUND);
+    assert!(!head.headers().contains_key(header::WWW_AUTHENTICATE));
+    assert!(head.bytes().await.unwrap().is_empty());
+
+    // Send valid WebDAV Basic credentials alongside the admin key so the old WebDAV fallback
+    // would have answered `200 OK` with `DAV: 1` instead of stopping at its Basic challenge.
+    let options = http
+        .request(Method::OPTIONS, format!("{base}/api/v1/does-not-exist"))
+        .header("X-Api-Key", "adminkey")
+        .header(header::AUTHORIZATION, webdav_basic)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(options.status(), StatusCode::NOT_FOUND);
+    assert!(!options.headers().contains_key(header::WWW_AUTHENTICATE));
+    assert!(!options.headers().contains_key("dav"));
+    assert_eq!(
+        options.json::<Value>().await.unwrap(),
+        json!({ "error": "not found" })
+    );
+
+    // Bearer tokens and session cookies behave like X-Api-Key.
+    let bearer = http
+        .get(format!("{base}/api/v1/does-not-exist"))
+        .header(header::AUTHORIZATION, "Bearer adminkey")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bearer.status(), StatusCode::NOT_FOUND);
+    assert!(!bearer.headers().contains_key(header::WWW_AUTHENTICATE));
+    assert_eq!(
+        bearer.json::<Value>().await.unwrap(),
+        json!({ "error": "not found" })
+    );
+
+    let setup = http
+        .post(format!("{base}/api/v1/auth/setup"))
+        .json(&json!({"username": "admin", "password": "password1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(setup.status(), StatusCode::NO_CONTENT);
+    let session = setup
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .expect("setup sets a session cookie")
+        .to_owned();
+    let cookie = http
+        .get(format!("{base}/api/v1/does-not-exist"))
+        .header(header::COOKIE, session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cookie.status(), StatusCode::NOT_FOUND);
+    assert!(!cookie.headers().contains_key(header::WWW_AUTHENTICATE));
+    assert_eq!(
+        cookie.json::<Value>().await.unwrap(),
+        json!({ "error": "not found" })
+    );
+
+    // Without admin credentials (including with WebDAV Basic credentials), answer JSON 401.
+    for auth_header in [None, Some(webdav_basic)] {
+        for (method, path) in [
+            (Method::GET, "/api/v1/does-not-exist"),
+            (Method::POST, "/api/v1/does-not-exist"),
+            (Method::GET, "/api/v1"),
+            (Method::GET, "/api/v1/"),
+        ] {
+            let mut req = http.request(method.clone(), format!("{base}{path}"));
+            if let Some(value) = auth_header {
+                req = req.header(header::AUTHORIZATION, value);
+            }
+            let res = req.send().await.unwrap();
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{method} {path}");
+            assert!(
+                !res.headers().contains_key(header::WWW_AUTHENTICATE),
+                "{method} {path}: {:?}",
+                res.headers()
+            );
+            assert!(
+                res.headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.starts_with("application/json")),
+                "{method} {path}: {:?}",
+                res.headers()
+            );
+            let body: Value = res.json().await.unwrap();
+            assert_eq!(body, json!({ "error": "not signed in" }), "{method} {path}");
+        }
+    }
+
+    // Existing admin routes, public auth routes, and WebDAV outside `/api/v1` keep working.
+    let wrong_method = http
+        .delete(format!("{base}/api/v1/status"))
+        .header("X-Api-Key", "adminkey")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let allow = wrong_method
+        .headers()
+        .get(header::ALLOW)
+        .and_then(|v| v.to_str().ok())
+        .expect("405 carries an Allow header")
+        .to_ascii_lowercase();
+    assert!(allow.contains("get") && allow.contains("head"), "{allow}");
+
+    let public_auth = http
+        .get(format!("{base}/api/v1/auth"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(public_auth.status(), StatusCode::OK);
+
+    let dav_root = http
+        .request(propfind, format!("{base}/"))
+        .header("Depth", "0")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dav_root.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        dav_root
+            .headers()
+            .get(header::WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok()),
+        Some("Basic realm=\"infinidysk\"")
+    );
+
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("server stopped in time")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn a_refused_postgres_login_stops_startup_without_the_password() {
     // Short, and in none of the fixed texts.
     const SHORT: &str = "qz7";
@@ -241,6 +533,7 @@ async fn a_refused_postgres_login_stops_startup_without_the_password() {
         config_dir: path.join("csharp"),
         ffprobe: "ffprobe".to_owned(),
         api_docs: false,
+        arr_timing: infinidysk::arr::Timing::default(),
     };
     let result = Box::pin(serve(listener, &boot, Vec::new(), CancellationToken::new())).await;
     let _ = std::fs::remove_dir_all(&path);
@@ -458,6 +751,7 @@ async fn keeps_the_boot_file_and_disk_cache_in_the_config_folder() {
         config_dir: home.clone(),
         ffprobe: "ffprobe".to_owned(),
         api_docs: false,
+        arr_timing: infinidysk::arr::Timing::default(),
     };
     let vars = [
         ("INFINIDYSK__WEBDAV__PASSWORD".to_owned(), "pw".to_owned()),
@@ -472,10 +766,6 @@ async fn keeps_the_boot_file_and_disk_cache_in_the_config_folder() {
         ),
     ];
     let cancel = CancellationToken::new();
-    #[expect(
-        clippy::large_futures,
-        reason = "serve is one large wiring future; Box::pin would require a 'static boot"
-    )]
     let server_fut = {
         let cancel = cancel.clone();
         async move { serve(listener, &boot, vars, cancel).await }
@@ -670,6 +960,143 @@ async fn healthz_answers_without_sign_in_and_the_probe_reads_it() {
     cancel.cancel();
     server.await.unwrap().unwrap();
     assert!(infinidysk::healthcheck::probe(addr).await.is_err());
+}
+
+/// An install with the built-in mount switched off is the WebDAV-only mode hosts without
+/// `/dev/fuse` run (#833): it starts, reports healthy with the mount off, and serves the
+/// library over `WebDAV` on the same port.
+#[tokio::test]
+async fn a_mount_less_install_reports_healthy_and_serves_webdav() {
+    let (addr, cancel, server, _) =
+        start_with(None, [("INFINIDYSK__MOUNT__FUSE", "false".to_owned())]).await;
+
+    // Healthy, with the mount reported as not applying to this install instead of failing.
+    let (code, body) = send(
+        addr,
+        "GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let report: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(report["checks"]["mount"], "off", "{body}");
+    assert_eq!(report["checks"]["database"], "pass", "{body}");
+    assert_eq!(report["status"], "healthy", "{body}");
+    assert!(infinidysk::healthcheck::probe(addr).await.is_ok());
+
+    // The status endpoint says the mount is off, and why it is off is the setting.
+    let (code, body) = send(addr, &admin_request("GET", "/api/v1/status", "")).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let reported: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(reported["mount"]["enabled"], false, "{body}");
+    assert_eq!(reported["mount"]["mounted"], false, "{body}");
+    assert_eq!(
+        reported["mount"]["reason"], "turned off in Settings → Mount",
+        "{body}"
+    );
+
+    // The library still answers over WebDAV, on the same port as the API.
+    let propfind = "PROPFIND / HTTP/1.1\r\nHost: x\r\nDepth: 1\r\nConnection: close\r\n\
+                    Authorization: Basic YWRtaW46cHc=\r\n\r\n";
+    let (code, body) = send(addr, propfind).await;
+    assert_eq!(code, "HTTP/1.1 207 Multi-Status", "{body}");
+    assert!(body.contains("<D:href>/content</D:href>"), "{body}");
+    // And the Arr side of the install is unaffected.
+    let sab = "GET /api?mode=version&output=json HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    assert_eq!(status(addr, sab).await, "HTTP/1.1 200 OK");
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_url_base_serves_every_route_below_it_and_nothing_beside_it() {
+    let (addr, cancel, server, _) = start_with(
+        None,
+        [("INFINIDYSK__NETWORK__URL_BASE", "/neodysk/".to_owned())],
+    )
+    .await;
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+
+    // The SAB API keeps its path and query below the base; at the root it is gone.
+    let sab = "/api?mode=version&output=json";
+    assert_eq!(
+        status(addr, &get(&format!("/neodysk{sab}"))).await,
+        "HTTP/1.1 200 OK"
+    );
+    assert_eq!(status(addr, &get(sab)).await, "HTTP/1.1 404 Not Found");
+    assert_eq!(
+        status(addr, &get("/neodyskx/api?mode=version")).await,
+        "HTTP/1.1 404 Not Found"
+    );
+
+    // The UI answers below the base, client routes included; the root and the bare base
+    // send a browser there.
+    for page in ["/neodysk/", "/neodysk/queue"] {
+        let (code, body) = send(addr, &get(page)).await;
+        assert_eq!(code, "HTTP/1.1 200 OK", "{page}");
+        assert!(body.starts_with("<!doctype html>"), "{body}");
+    }
+    let (head, _) = exchange(addr, &get("/")).await;
+    assert!(head.starts_with("http/1.1 307"), "{head}");
+    assert!(head.contains("location: /neodysk/"), "{head}");
+    let (head, _) = exchange(addr, &get("/neodysk?x=1")).await;
+    assert!(head.starts_with("http/1.1 308"), "{head}");
+    assert!(head.contains("location: /neodysk/?x=1"), "{head}");
+
+    // The container health check stays on the root path.
+    // (200 or 503 depending on how healthy the fresh instance is; never the 404 of a stray path.)
+    let (head, body) = exchange(addr, &get("/healthz")).await;
+    assert!(
+        head.starts_with("http/1.1 200") || head.starts_with("http/1.1 503"),
+        "{head}"
+    );
+    let body = String::from_utf8_lossy(&body);
+    assert!(body.contains("\"checks\""), "{body}");
+
+    // WebDAV answers below the base and names its entries below it, so a client that
+    // resolves hrefs against the host finds them.
+    let propfind = "PROPFIND /neodysk/ HTTP/1.1\r\nHost: x\r\nDepth: 1\r\nConnection: close\r\n\
+                    Authorization: Basic YWRtaW46cHc=\r\n\r\n";
+    let (code, body) = send(addr, propfind).await;
+    assert_eq!(code, "HTTP/1.1 207 Multi-Status");
+    assert!(body.contains("<D:href>/neodysk/</D:href>"), "{body}");
+    assert!(body.contains("<D:href>/neodysk/content</D:href>"), "{body}");
+    assert!(!body.contains("<D:href>/content"), "{body}");
+
+    // The admin API answers below the base and reports it.
+    let (code, body) = send(addr, &admin_request("GET", "/neodysk/api/v1/settings", "")).await;
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let view: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(view["settings"]["network"]["url_base"], "/neodysk/");
+    // A link made below the base names the base.
+    let (code, body) = send(
+        addr,
+        &admin_request(
+            "POST",
+            "/neodysk/api/v1/links",
+            r#"{"path":"/content/a.mkv"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let link: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        link["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("/neodysk/view/content/a.mkv?token=")
+    );
+
+    // A base that breaks the rules is refused with the field it is about.
+    let mut settings = view["settings"].clone();
+    settings["network"]["url_base"] = "neodysk".into();
+    let put = admin_request("PUT", "/neodysk/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_ne!(code, "HTTP/1.1 200 OK", "{body}");
+    assert!(body.contains("network.url_base"), "{body}");
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -1150,9 +1577,25 @@ async fn settings_recommendations_are_reported_and_applied_only_by_a_deliberate_
             .collect()
     };
 
-    // A fresh install flags only the recommended-but-off toggle; nothing auto-flips.
+    // A fresh install reports the recommended-but-off toggle and the missing first-run
+    // pieces, each with a stable key; nothing auto-flips.
     let recs = get_recs().await;
-    assert_eq!(rule_ids(&recs), ["arr.remove_unimportable.off"]);
+    let ids = rule_ids(&recs);
+    for id in [
+        "arr.remove_unimportable.off",
+        "setup.provider_configured",
+        "setup.indexer_configured",
+        "setup.profile_chosen",
+    ] {
+        assert!(ids.contains(&id.to_owned()), "{id} in {ids:?}");
+    }
+    let keys: std::collections::HashSet<_> = recs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["key"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(keys.len(), ids.len());
 
     // Seed a provider far above the default connection count.
     let mut view = get_view().await;
@@ -1182,8 +1625,9 @@ async fn settings_recommendations_are_reported_and_applied_only_by_a_deliberate_
         ids.contains(&"provider.max_connections.high".to_owned()),
         "{ids:?}"
     );
+    // The cap waits until the provider itself is fixed.
     assert!(
-        ids.contains(&"network.max_connections.unset".to_owned()),
+        !ids.contains(&"network.max_connections.unset".to_owned()),
         "{ids:?}"
     );
     let rec = recs
@@ -1232,10 +1676,69 @@ async fn settings_recommendations_are_reported_and_applied_only_by_a_deliberate_
     assert_eq!(code, "HTTP/1.1 409 Conflict");
     assert_eq!(get_view().await["revision"], patched["revision"]);
 
-    // The spec lists the endpoint.
+    // Ignoring a finding is stored; it stays listed, flagged, until it is brought back.
+    let ignored_flag = |recs: &Value| -> bool {
+        recs.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "setup.profile_chosen")
+            .unwrap()["ignored"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(!ignored_flag(&get_recs().await));
+    let key = "setup.profile_chosen";
+    let (code, body) = send(
+        addr,
+        &admin_request(
+            "POST",
+            "/api/v1/settings/recommendations/ignore",
+            &json!({ "key": key, "days": 7 }).to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 204 No Content", "{body}");
+    assert!(ignored_flag(&get_recs().await));
+    let (code, _) = send(
+        addr,
+        &admin_request(
+            "POST",
+            "/api/v1/settings/recommendations/unignore",
+            &json!({ "key": key }).to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 204 No Content");
+    assert!(!ignored_flag(&get_recs().await));
+
+    // The severity filter keeps one kind; an unknown value is refused.
+    let (code, body) = send(
+        addr,
+        &admin_request("GET", "/api/v1/settings/recommendations?severity=info", ""),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let infos: Value = serde_json::from_str(&body).unwrap();
+    assert_ne!(infos.as_array().unwrap().len(), 0);
+    assert!(
+        infos
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["severity"] == "info")
+    );
+    let (code, _) = send(
+        addr,
+        &admin_request("GET", "/api/v1/settings/recommendations?severity=nope", ""),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 400 Bad Request");
+
+    // The spec lists the endpoints.
     let (_, body) = send(addr, &admin_request("GET", "/api/v1/openapi.json", "")).await;
     let spec: Value = serde_json::from_str(&body).unwrap();
     assert!(spec["paths"]["/api/v1/settings/recommendations"]["get"].is_object());
+    assert!(spec["paths"]["/api/v1/settings/recommendations/ignore"]["post"].is_object());
 
     cancel.cancel();
     server.await.unwrap().unwrap();
@@ -1532,7 +2035,7 @@ async fn tests_an_arr_connection_before_and_after_saving() {
 
 #[tokio::test]
 async fn discovers_which_arr_download_clients_are_this_installation() {
-    let (addr, cancel, server, database_url) = start().await;
+    let (addr, cancel, server, database_url) = start_quick().await;
     let arr_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let arr = arr_listener.local_addr().unwrap();
     let fake = axum::Router::new().fallback(fake_arr).with_state(addr);
@@ -1768,13 +2271,10 @@ async fn rclone_forget_finishes_before_the_owning_arr_is_told() {
         .route("/rc/vfs/forget", axum::routing::post(rc_forget))
         .with_state(Arc::clone(&order));
     tokio::spawn(async move { axum::serve(rc_listener, recorder).await });
-    let (addr, cancel, server, _) = start_with(
-        None,
-        [
-            ("INFINIDYSK__RCLONE_RC__ENABLED", "true".to_owned()),
-            ("INFINIDYSK__RCLONE_RC__URL", format!("http://{rc}/rc")),
-        ],
-    )
+    let (addr, cancel, server, _) = start_quick_with([
+        ("INFINIDYSK__RCLONE_RC__ENABLED", "true".to_owned()),
+        ("INFINIDYSK__RCLONE_RC__URL", format!("http://{rc}/rc")),
+    ])
     .await;
     let arr_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let arr = arr_listener.local_addr().unwrap();
@@ -1902,6 +2402,7 @@ async fn queue_management(addr: SocketAddr, database_url: &str) {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         };
         db.add_history(&history, &[], &[]).await.unwrap();
     }
@@ -1955,7 +2456,8 @@ async fn queue_management(addr: SocketAddr, database_url: &str) {
             "/sonarr/api/v3/queue/{id}?removeFromClient=true&blocklist=true&skipRedownload=false"
         )
     };
-    // Each step waits for up to two polls of 50 pages each, 10 s apart.
+    // Each step waits for up to two polls of 50 pages each, 0.5 s apart (the 45 s keeps
+    // the slack of a loaded CI machine).
     let step = || std::time::Instant::now() + std::time::Duration::from_secs(45);
     // The first poll removes the single download and reads one entry of the pack; the next
     // reads two entries of the pack and reports the 10,001 left.
@@ -2005,6 +2507,7 @@ async fn queue_management(addr: SocketAddr, database_url: &str) {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[],
         &[],
@@ -2065,6 +2568,7 @@ async fn queue_management(addr: SocketAddr, database_url: &str) {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[],
         &[],
@@ -2182,6 +2686,7 @@ async fn webhooks(addr: SocketAddr, found: &Value, database_url: &str) {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(&history, &[dir, file.clone()], &[])
         .await
@@ -2495,6 +3000,100 @@ async fn an_nzb_inspection_reports_files_stores_nothing_and_runs_one_at_a_time()
     server.await.unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn the_admin_api_shows_forwarded_jobs_and_the_deletes_sabnzbd_still_owes() {
+    let (addr, cancel, server, database_url) = start().await;
+    // The server migrates the database in the background: wait until it answers.
+    send(addr, &admin_request("GET", "/api/v1/queue", "")).await;
+    let db = infinidysk_db::Db::connect(&database_url).await.unwrap();
+    let job = infinidysk_db::QueueEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: "job.nzb".to_owned(),
+        job_name: "job".to_owned(),
+        category: "tv".to_owned(),
+        priority: 0,
+        post_processing: 3,
+        nzb_blob: infinidysk_core::BlobId::new(),
+        nzb_size: 3,
+        total_bytes: 1000,
+        paused: false,
+        retry_at: None,
+        attempts: 0,
+        stuck_count: 0,
+        last_error: None,
+        content_hash: None,
+        indexer_name: None,
+        content_group_key: None,
+    };
+    db.enqueue(&job, b"nzb").await.unwrap();
+    assert!(db.start_forward(job.id, "solid archive", 7).await.unwrap());
+    assert!(db.forward_sent(job.id, "nzo_ext", 8).await.unwrap());
+    db.forward_progress(job.id, "Downloading", Some(400))
+        .await
+        .unwrap();
+    db.owe_forward_delete("nzo_old", infinidysk_db::DeleteTarget::History, false, 9)
+        .await
+        .unwrap();
+
+    let (code, body) = send(addr, &admin_request("GET", "/api/v1/queue", "")).await;
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let queue: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(queue[0]["status"], "forwarded");
+    assert_eq!(queue[0]["forward"]["phase"], "sent");
+    assert_eq!(queue[0]["forward"]["reason"], "solid archive");
+    assert_eq!(queue[0]["forward"]["external_status"], "Downloading");
+    assert_eq!(queue[0]["forward"]["progress_permille"], 400);
+
+    let (code, body) = send(
+        addr,
+        &admin_request("GET", "/api/v1/queue/forward-deletes", ""),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let owed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(owed[0]["external_id"], "nzo_old");
+    assert_eq!(owed[0]["target"], "history");
+    assert_eq!(owed[0]["del_files"], false);
+
+    // History marks what the external SABnzbd downloaded, with its folder.
+    let entry = HistoryEntry {
+        id: job.id,
+        created_at: 10,
+        file_name: job.file_name.clone(),
+        job_name: job.job_name.clone(),
+        category: job.category.clone(),
+        status: JobStatus::Completed,
+        total_bytes: 1000,
+        download_seconds: 1,
+        fail_message: None,
+        download_dir: None,
+        nzb_blob: Some(job.nzb_blob),
+        storage: Some("/mnt/sab/job".to_owned()),
+        indexer_name: None,
+        external_id: Some("nzo_ext".to_owned()),
+    };
+    assert!(db.finish_job(&entry, &[], &[], &[], &[]).await.unwrap());
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/history", "")).await;
+    let history: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(history[0]["forwarded"], true);
+    assert_eq!(history[0]["storage"], "/mnt/sab/job");
+
+    // Forgetting the entry in the admin API owes a delete without files.
+    let (code, _) = send(
+        addr,
+        &admin_request("DELETE", &format!("/api/v1/history/{}", job.id), ""),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 204 No Content");
+    let owed = db.forward_deletes().await.unwrap();
+    let ext = owed.iter().find(|d| d.external_id == "nzo_ext").unwrap();
+    assert!(!ext.del_files);
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
 /// A multipart `POST /api/v1/nzb/preview` of `fields` (name, file name, value), with `query`
 /// (such as `?probe=1`) appended to the path.
 fn preview_request(key: &str, query: &str, fields: &[(&str, Option<&str>, &str)]) -> String {
@@ -2651,6 +3250,7 @@ async fn altmount_flagged_read_paths_and_strm_play_and_persist_usage_at_shutdown
     let strm_flag = serde_json::to_string(&AltmountStrm {
         version: ALTMOUNT_STRM_VERSION,
         origin: "http://altmount:8080".to_owned(),
+        decypharr_export: None,
         key_hashes: vec![sha256_hex(&download_key)],
         uses: 0,
         last_used_ms: None,
@@ -2999,6 +3599,7 @@ async fn overview_reports_indexer_scoreboard_and_api_usage() {
             nzb_blob: None,
             storage: None,
             indexer_name: Some("test-indexer".into()),
+            external_id: None,
         },
         &[],
         &[],
@@ -3524,6 +4125,1005 @@ async fn the_health_summary_separates_library_counts_from_direct_play_reads() {
             "reads": [],
         })
     );
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn pinning_a_folder_fills_the_pin_budget_and_names_what_did_not_fit() {
+    // The pin budget is what the test is about, so the volume's own free-space floor (1 GB
+    // plus the file) must not get in the way: with less than 3 GB free there is nothing to
+    // test beyond that floor.
+    let free = std::process::Command::new("df")
+        .args(["--output=avail", "-B1"])
+        .arg(std::env::temp_dir())
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|text| text.lines().nth(1)?.trim().parse::<u64>().ok());
+    if free.is_none_or(|free| free < 3_000_000_000) {
+        eprintln!("skipped: less than 3 GB free on the cache volume");
+        return;
+    }
+    let (addr, cancel, server, database_url) = start_with(
+        None,
+        [
+            (
+                "INFINIDYSK__PERFORMANCE__DISK_CACHE_ENABLED",
+                "true".to_owned(),
+            ),
+            ("INFINIDYSK__PERFORMANCE__PIN_CACHE_GB", "1".to_owned()),
+        ],
+    )
+    .await;
+    // The disk cache is on, so the server needs a moment: wait until the API answers (a
+    // request cut off by the start panics its task) before opening the database beside it.
+    let ready = admin_request("GET", "/api/v1/files?path=/", "");
+    for _ in 0..200 {
+        let reply = tokio::spawn({
+            let ready = ready.clone();
+            async move { send(addr, &ready).await }
+        })
+        .await;
+        if reply.is_ok_and(|(code, _)| code == "HTTP/1.1 200 OK") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let db = infinidysk_db::Db::connect(&database_url).await.unwrap();
+    let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+    let music = Item::child(&content, "music", ItemKind::Directory).unwrap();
+    let album = Item::child(&music, "album", ItemKind::Directory).unwrap();
+    let file = |parent: &Item, name: &str, mb: u64| {
+        let mut item = Item::child(parent, name, ItemKind::NzbFile).unwrap();
+        item.meta_blob = Some(infinidysk_core::BlobId::new());
+        item.size = Some(mb * 1_000_000);
+        item
+    };
+    let items = [
+        music.clone(),
+        album.clone(),
+        file(&album, "a.flac", 600),
+        file(&album, "b.flac", 600),
+        file(&music, "c.flac", 300),
+    ];
+    let blobs: Vec<(infinidysk_core::BlobId, &[u8])> = items
+        .iter()
+        .filter_map(|i| i.meta_blob.map(|b| (b, &[0_u8][..])))
+        .collect();
+    db.insert(&items, &blobs).await.unwrap();
+    // Nothing pins by itself.
+    assert_eq!(db.pinned_files().await.unwrap().len(), 0);
+
+    let pin = |id: ItemId| admin_request("POST", &format!("/api/v1/files/{}/pin-folder", id.0), "");
+    // A file is not a folder.
+    assert_eq!(
+        status(addr, &pin(items[2].id)).await,
+        "HTTP/1.1 400 Bad Request"
+    );
+    let (code, body) = send(addr, &pin(music.id)).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let result: Value = serde_json::from_str(&body).unwrap();
+    // Path order: a.flac (600) fits, b.flac (600) does not, c.flac (300) still does.
+    assert_eq!(result["pinned"], 2, "{body}");
+    assert_eq!(result["pinned_bytes"], 900_000_000_u64, "{body}");
+    assert_eq!(result["skipped_total"], 1, "{body}");
+    assert_eq!(
+        result["skipped"][0]["path"], "/content/music/album/b.flac",
+        "{body}"
+    );
+    assert_eq!(result["skipped"][0]["reason"], "budget", "{body}");
+    let pinned: Vec<String> = db
+        .pinned_files()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|i| i.path)
+        .collect();
+    assert_eq!(pinned.len(), 2);
+    assert!(pinned.contains(&"/content/music/album/a.flac".to_owned()));
+    assert!(pinned.contains(&"/content/music/c.flac".to_owned()));
+
+    // Again: what is pinned stays, the one that did not fit is named again.
+    let (_, body) = send(addr, &pin(music.id)).await;
+    let result: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(result["pinned"], 0, "{body}");
+    assert_eq!(result["already_pinned"], 2, "{body}");
+    assert_eq!(result["skipped_total"], 1, "{body}");
+
+    // Unpinning one frees budget for the other.
+    let unpin = admin_request(
+        "DELETE",
+        &format!("/api/v1/files/{}/pin", items[2].id.0),
+        "",
+    );
+    assert_eq!(status(addr, &unpin).await, "HTTP/1.1 204 No Content");
+    let (_, body) = send(addr, &pin(music.id)).await;
+    let result: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(result["pinned"], 1, "{body}");
+    assert_eq!(
+        result["skipped_total"], 1,
+        "a (600) is back, b still does not fit"
+    );
+
+    // A file is not a folder; a folder unpins everything pinned below it, in one go.
+    let unpin_folder =
+        |id: ItemId| admin_request("DELETE", &format!("/api/v1/files/{}/pin-folder", id.0), "");
+    assert_eq!(
+        status(addr, &unpin_folder(items[2].id)).await,
+        "HTTP/1.1 400 Bad Request"
+    );
+    let (code, body) = send(addr, &unpin_folder(music.id)).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let result: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(result["unpinned"], 2, "{body}");
+    assert_eq!(db.pinned_files().await.unwrap().len(), 0);
+    let (_, body) = send(addr, &unpin_folder(music.id)).await;
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["unpinned"], 0);
+
+    db.close().await;
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_monitoring_payload_is_versioned_authenticated_and_has_the_documented_shape() {
+    let (addr, cancel, server, _) = start().await;
+    // Like the rest of the admin API: no key, no answer; the API key works as header or bearer.
+    let anonymous = "GET /api/v1/monitoring HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    assert_eq!(status(addr, anonymous).await, "HTTP/1.1 401 Unauthorized");
+    let bearer = "GET /api/v1/monitoring HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+                  Authorization: Bearer adminkey\r\n\r\n";
+    assert_eq!(status(addr, bearer).await, "HTTP/1.1 200 OK");
+
+    let (code, body) = send(addr, &admin_request("GET", "/api/v1/monitoring", "")).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let payload: Value = serde_json::from_str(&body).unwrap();
+    // Consumers pin schema_version 1 and rely on these names. Fields may be added (extend
+    // this list and the docs); none may be renamed, retyped or removed.
+    let mut keys: Vec<&str> = payload
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "active_streams",
+            "cache",
+            "providers",
+            "queue_depth",
+            "schema_version",
+            "uptime_seconds",
+            "version"
+        ],
+        "{body}"
+    );
+    assert_eq!(payload["schema_version"], 1);
+    assert!(payload["version"].as_str().is_some_and(|v| !v.is_empty()));
+    for field in ["uptime_seconds", "active_streams", "queue_depth"] {
+        assert!(payload[field].is_u64(), "{field}: {body}");
+    }
+    let mut cache: Vec<&str> = payload["cache"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    cache.sort_unstable();
+    assert_eq!(cache, ["budget_mb", "pinned_mb", "used_mb"], "{body}");
+    for field in ["used_mb", "pinned_mb", "budget_mb"] {
+        assert!(payload["cache"][field].is_u64(), "{field}: {body}");
+    }
+    // No providers on a fresh install.
+    assert_eq!(payload["providers"], json!([]), "{body}");
+    // It never carries more than it names: no keys, hosts or ids.
+    assert!(
+        !body.contains("adminkey") && !body.contains("sabkey"),
+        "{body}"
+    );
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+/// A feed server for the feed routes: an RSS feed of one release whose guid holds slashes,
+/// and the NZB it links to.
+async fn serve_feed() -> SocketAddr {
+    use axum::routing::get;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let rss = move || async move {
+        format!(
+            "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>t</title>\
+             <item><title>Feed.Release.2160p</title><guid>urn:feed/item/1</guid>\
+             <link>http://{addr}/getnzb/1.nzb</link></item>\
+             <item><title>Feed.Release.720p</title><guid>urn:feed/item/2</guid>\
+             <link>http://{addr}/getnzb/2.nzb</link></item></channel></rss>"
+        )
+    };
+    let app = axum::Router::new()
+        .route("/rss", get(rss))
+        .route("/getnzb/1.nzb", get(|| async { NZB }));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    addr
+}
+
+#[tokio::test]
+async fn feed_routes_list_matches_and_enqueue_through_the_import_path() {
+    let feed = serve_feed().await;
+    let (addr, cancel, server, _) = start().await;
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    let mut settings = serde_json::from_str::<Value>(&body).unwrap()["settings"].take();
+    settings["network"]["fetch_allow_private"] = true.into();
+    settings["feeds"] = json!([{
+        "category": "tv", "url": format!("http://{feed}/rss"),
+        "poll_interval_minutes": 5, "include_regex": "Feed.Release", "exclude_regex": "",
+    }]);
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    assert_eq!(status(addr, &put).await, "HTTP/1.1 200 OK");
+
+    // Saving the settings wakes the poller; the first list shows once the poll finished.
+    let mut items = Value::Null;
+    for _ in 0..50 {
+        let (code, body) = send(
+            addr,
+            &admin_request("GET", "/api/v1/feeds/matches?category=tv", ""),
+        )
+        .await;
+        assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+        items = serde_json::from_str::<Value>(&body).unwrap()["items"].clone();
+        if !items.as_array().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(items.as_array().unwrap().len(), 2, "{items}");
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["guid"] == "urn:feed/item/1")
+    );
+
+    // The settings document never carries the feed URL (it can hold an API key), and saving
+    // it back unchanged keeps the stored one.
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    assert!(!body.contains("/rss"), "the feed URL is masked: {body}");
+    let mut view = serde_json::from_str::<Value>(&body).unwrap();
+    assert_eq!(view["settings"]["feeds"][0]["url"], "********");
+    assert_ne!(view["settings"]["feeds"][0]["id"], "");
+    let again = view["settings"].take();
+    let put = admin_request("PUT", "/api/v1/settings", &again.to_string());
+    assert_eq!(status(addr, &put).await, "HTTP/1.1 200 OK");
+
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/feeds", "")).await;
+    let view = serde_json::from_str::<Value>(&body).unwrap();
+    assert_eq!(view["feeds"][0]["include_regex"], "Feed.Release");
+    assert_eq!(view["feeds"][0]["error"], Value::Null);
+    assert!(!body.contains("/rss"), "the feed URL is not shown: {body}");
+
+    // Enqueueing goes through the queue and takes the release off the list.
+    // The category may be spelled differently from the configured one.
+    let enqueue = "/api/v1/feeds/urn%3Afeed%2Fitem%2F1/enqueue?category=TV";
+    let (code, body) = send(addr, &admin_request("POST", enqueue, "")).await;
+    assert_eq!(code, "HTTP/1.1 201 Created", "{body}");
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/queue", "")).await;
+    assert!(body.contains("Feed.Release.2160p"), "{body}");
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/feeds/matches", "")).await;
+    let rest = serde_json::from_str::<Value>(&body).unwrap()["items"].clone();
+    assert_eq!(rest.as_array().unwrap().len(), 1, "{rest}");
+    assert_eq!(rest[0]["guid"], "urn:feed/item/2");
+    // An NZB that cannot be fetched is an error and the release stays listed.
+    let broken = "/api/v1/feeds/urn%3Afeed%2Fitem%2F2/enqueue?category=tv";
+    assert_eq!(
+        status(addr, &admin_request("POST", broken, "")).await,
+        "HTTP/1.1 500 Internal Server Error"
+    );
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/feeds/matches", "")).await;
+    let rest = serde_json::from_str::<Value>(&body).unwrap()["items"].clone();
+    assert_eq!(rest.as_array().unwrap().len(), 1, "{rest}");
+    // ... and no failed job piles up in the history from retrying it.
+    for _ in 0..2 {
+        status(addr, &admin_request("POST", broken, "")).await;
+    }
+    let (_, history) = send(addr, &admin_request("GET", "/api/v1/history", "")).await;
+    assert!(!history.contains("Feed.Release.720p"), "{history}");
+    // Twice is refused, and an item the list never showed is unknown.
+    assert_eq!(
+        status(addr, &admin_request("POST", enqueue, "")).await,
+        "HTTP/1.1 409 Conflict"
+    );
+    let unknown = "/api/v1/feeds/nope/enqueue?category=tv";
+    assert_eq!(
+        status(addr, &admin_request("POST", unknown, "")).await,
+        "HTTP/1.1 404 Not Found"
+    );
+
+    // The routes need the admin key.
+    let anonymous = "GET /api/v1/feeds HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    assert_eq!(status(addr, anonymous).await, "HTTP/1.1 401 Unauthorized");
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+struct ShutdownTempDir(std::path::PathBuf);
+
+impl ShutdownTempDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("infinidysk-{tag}-{}", ItemId::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for ShutdownTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A graceful restart (`POST /api/v1/restart`) while both an active and a stalled `WebDAV`
+/// playback connection are open still returns 202, drains playback cleanly, persists the
+/// qualifying read time, clears the unread recording marker and preserves the observation
+/// window across the next start.
+#[tokio::test]
+async fn graceful_restart_during_webdav_playback_keeps_unread_observation_window() {
+    use infinidysk_core::{BlobId, FileMeta, NzbFile, Segment, Segments, blob};
+    use infinidysk_testkit::{Corpus, LoopbackServer, post};
+
+    const FLOOR_KEY: &str = "maintenance.unread_observed_since_ms";
+    const RECORDING_KEY: &str = "maintenance.unread_recording";
+    const FLOOR: &str = "1000";
+    // 8 MiB: exceeds loopback TCP buffers for a stalled reader and streams many 256 KiB chunks.
+    const ARTICLE: usize = 32 * 1024;
+    const SEGMENTS: usize = 256;
+    // `admin:pw`
+    const BASIC: &str = "Basic YWRtaW46cHc=";
+
+    let data = Corpus::generate(1025, SEGMENTS, ARTICLE).data;
+    let articles = post("shut", "clip.mkv", &data, ARTICLE);
+    let nntp = LoopbackServer::start(articles.clone()).await.unwrap();
+
+    let home = ShutdownTempDir::new("unread-restart-playback");
+    let db_path = home.0.join("app.sqlite");
+    let db = infinidysk_db::Db::connect(&format!("sqlite:{}", db_path.display()))
+        .await
+        .unwrap();
+    let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+    let tv = Item::child(&content, "tv", ItemKind::Directory).unwrap();
+    let job = Item::child(&tv, "job", ItemKind::Directory).unwrap();
+    let meta = FileMeta::Nzb(NzbFile {
+        segments: Segments {
+            items: articles
+                .iter()
+                .enumerate()
+                .map(|(i, a)| Segment {
+                    id: a.message_id.clone(),
+                    size: u32::try_from(ARTICLE.min(data.len() - i * ARTICLE)).unwrap(),
+                    fallbacks: Vec::new(),
+                })
+                .collect(),
+            sizes_trusted: true,
+            ..Segments::default()
+        },
+        proof: None,
+    });
+    let blob_id = BlobId::new();
+    let meta_bytes = blob::encode_meta(&meta).unwrap();
+    let mut media = Item::child(&job, "clip.mkv", ItemKind::NzbFile).unwrap();
+    media.size = Some(meta.size());
+    media.meta_blob = Some(blob_id);
+    db.insert(&[tv], &[]).await.unwrap();
+    let history = HistoryEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: "job.nzb".into(),
+        job_name: "job".into(),
+        category: "tv".into(),
+        status: JobStatus::Completed,
+        total_bytes: meta.size(),
+        download_seconds: 1,
+        fail_message: None,
+        download_dir: Some(job.id),
+        nzb_blob: None,
+        storage: None,
+        indexer_name: None,
+        external_id: None,
+    };
+    db.add_history(&history, &[job, media.clone()], &[(blob_id, &meta_bytes)])
+        .await
+        .unwrap();
+    db.write_config(&[(FLOOR_KEY, FLOOR)], &[RECORDING_KEY])
+        .await
+        .unwrap();
+    db.close().await;
+
+    let providers = json!([{
+        "id": uuid::Uuid::now_v7(),
+        "name": "loopback",
+        "hostname": "127.0.0.1",
+        "port": nntp.addr().port(),
+        "tls": false,
+        "username": "",
+        "password": "",
+        "max_connections": 4,
+        "pipeline_depth": 4,
+        "priority": 0,
+        "enabled": true
+    }])
+    .to_string();
+    let (addr, _cancel, server, database_url) = launch_at(
+        db_path.clone(),
+        None,
+        [
+            ("INFINIDYSK__PROVIDERS", providers.clone()),
+            ("INFINIDYSK__MOUNT__FUSE", "false".to_owned()),
+        ],
+        false,
+    )
+    .await;
+
+    let req = format!(
+        "GET /content/tv/job/clip.mkv HTTP/1.1\r\nHost: x\r\nAuthorization: {BASIC}\r\nConnection: close\r\n\r\n"
+    );
+
+    // 1. Active playback: read headers + >1% of the 8 MiB file (qualifying read), then trickle.
+    let mut active = TcpStream::connect(addr).await.unwrap();
+    active.write_all(req.as_bytes()).await.unwrap();
+    let mut initial = vec![0_u8; 128 * 1024];
+    let mut got = 0;
+    while got < initial.len() {
+        let n = tokio::time::timeout(Duration::from_secs(5), active.read(&mut initial[got..]))
+            .await
+            .expect("active stream delivers initial bytes")
+            .unwrap();
+        assert!(n > 0, "active stream closed before initial read");
+        got += n;
+    }
+    assert!(initial.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    let active_task = tokio::spawn(async move {
+        let mut total = got;
+        let mut buf = [0_u8; 16 * 1024];
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            match active.read(&mut buf).await {
+                Ok(0) | Err(_) => return total,
+                Ok(n) => total += n,
+            }
+        }
+    });
+
+    // 2. Stalled playback: read only the status line, then stop draining the socket.
+    let mut stalled = TcpStream::connect(addr).await.unwrap();
+    stalled.write_all(req.as_bytes()).await.unwrap();
+    let mut status_line = [0_u8; 15];
+    tokio::time::timeout(Duration::from_secs(5), stalled.read_exact(&mut status_line))
+        .await
+        .expect("stalled stream receives status line")
+        .unwrap();
+    assert_eq!(&status_line, b"HTTP/1.1 200 OK");
+
+    // Wait until both WebDAV reads are registered before restarting.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let (code, body) = tokio::time::timeout_at(
+            deadline.into(),
+            send(addr, &admin_request("GET", "/api/v1/reads", "")),
+        )
+        .await
+        .expect("reads request answered before the deadline");
+        assert_eq!(code, "HTTP/1.1 200 OK");
+        let reads: Vec<Value> = serde_json::from_str(&body).unwrap();
+        if reads.len() == 2 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected 2 open reads, got {}",
+            reads.len()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // Trigger graceful restart; acknowledgement must still succeed with 202.
+    let (code, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        send(addr, &admin_request("POST", "/api/v1/restart", "")),
+    )
+    .await
+    .expect("restart request answered");
+    assert_eq!(code, "HTTP/1.1 202 Accepted");
+
+    let exit = tokio::time::timeout(Duration::from_secs(15), server)
+        .await
+        .expect("server stopped promptly during playback")
+        .unwrap()
+        .unwrap();
+    assert_eq!(exit, Exit::Restart);
+
+    let active_bytes = tokio::time::timeout(Duration::from_secs(5), active_task)
+        .await
+        .expect("active playback connection ended")
+        .unwrap();
+    assert!(
+        active_bytes < data.len(),
+        "active stream should be interrupted before finishing all {} bytes (got {active_bytes})",
+        data.len()
+    );
+    drop(stalled);
+
+    // Check database state: marker cleared, floor preserved, qualifying read persisted.
+    let db = infinidysk_db::Db::connect(&database_url).await.unwrap();
+    let config: std::collections::HashMap<String, String> =
+        db.config().await.unwrap().into_iter().collect();
+    assert_eq!(
+        config.get(FLOOR_KEY).map(String::as_str),
+        Some(FLOOR),
+        "observation floor must survive graceful restart during playback"
+    );
+    assert!(
+        !config.contains_key(RECORDING_KEY),
+        "recording marker must be cleared after clean shutdown"
+    );
+    let saved_read = db.note_external_read(media.id, 1).await.unwrap();
+    assert!(
+        saved_read.is_some_and(|t| t > 1),
+        "qualifying WebDAV read time must be saved before shutdown: {saved_read:?}"
+    );
+    db.close().await;
+
+    // A subsequent start keeps the stored floor instead of restarting the window.
+    let (addr2, cancel2, server2, _) = launch_at(
+        db_path,
+        None,
+        [
+            ("INFINIDYSK__PROVIDERS", providers),
+            ("INFINIDYSK__MOUNT__FUSE", "false".to_owned()),
+        ],
+        false,
+    )
+    .await;
+    // Wait until the second start has completed startup (including `Unread::load` and
+    // `Unread::record`) and is serving HTTP before stopping it.
+    let (ready_code, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        send(addr2, &admin_request("GET", "/api/v1/status", "")),
+    )
+    .await
+    .expect("second start became ready");
+    assert_eq!(ready_code, "HTTP/1.1 200 OK");
+    cancel2.cancel();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), server2)
+            .await
+            .expect("second start stopped")
+            .unwrap()
+            .unwrap(),
+        Exit::Stopped
+    );
+    let db = infinidysk_db::Db::connect(&database_url).await.unwrap();
+    let config: std::collections::HashMap<String, String> =
+        db.config().await.unwrap().into_iter().collect();
+    assert_eq!(config.get(FLOOR_KEY).map(String::as_str), Some(FLOOR));
+    assert!(!config.contains_key(RECORDING_KEY));
+    db.close().await;
+}
+
+/// An unrelated slow HTTP request that outlives the 5 s HTTP drain does not reset the
+/// remove-unread observation window when no tracked media read remains open.
+#[tokio::test]
+async fn unrelated_slow_http_request_past_drain_still_keeps_unread_window() {
+    const FLOOR_KEY: &str = "maintenance.unread_observed_since_ms";
+    const RECORDING_KEY: &str = "maintenance.unread_recording";
+    const FLOOR: &str = "1000";
+    // `admin:pw`
+    const BASIC: &str = "Basic YWRtaW46cHc=";
+
+    let home = ShutdownTempDir::new("unread-unrelated-http");
+    let db_path = home.0.join("app.sqlite");
+    let db = infinidysk_db::Db::connect(&format!("sqlite:{}", db_path.display()))
+        .await
+        .unwrap();
+    db.write_config(&[(FLOOR_KEY, FLOOR)], &[RECORDING_KEY])
+        .await
+        .unwrap();
+    db.close().await;
+
+    let (addr, cancel, server, database_url) = launch_at(
+        db_path,
+        None,
+        [("INFINIDYSK__MOUNT__FUSE", "false".to_owned())],
+        false,
+    )
+    .await;
+
+    // Hold open an unrelated PUT request body that never completes, forcing the 5 s HTTP
+    // drain to time out without opening any VFS read session.
+    let mut slow_upload = TcpStream::connect(addr).await.unwrap();
+    slow_upload
+        .write_all(
+            format!(
+                "PUT /nzbs/tv/slow.nzb HTTP/1.1\r\nHost: x\r\nAuthorization: {BASIC}\r\n\
+                 Content-Length: 1000\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    // Confirm the server is accepting requests before triggering shutdown.
+    let (ready_code, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        send(addr, &admin_request("GET", "/api/v1/status", "")),
+    )
+    .await
+    .expect("status request answered");
+    assert_eq!(ready_code, "HTTP/1.1 200 OK");
+
+    let stopping = std::time::Instant::now();
+    cancel.cancel();
+    let exit = tokio::time::timeout(Duration::from_secs(15), server)
+        .await
+        .expect("server stopped after HTTP drain timeout")
+        .unwrap()
+        .unwrap();
+    assert_eq!(exit, Exit::Stopped);
+    // Only an in-flight request holds graceful shutdown for the whole 5 s drain; an idle or
+    // undispatched connection closes at once. So this proves the drain deadline fired.
+    assert!(
+        stopping.elapsed() >= Duration::from_millis(4_500),
+        "the slow PUT must hold shutdown until the HTTP drain deadline, stopped after {:?}",
+        stopping.elapsed()
+    );
+    drop(slow_upload);
+
+    let db = infinidysk_db::Db::connect(&database_url).await.unwrap();
+    let config: std::collections::HashMap<String, String> =
+        db.config().await.unwrap().into_iter().collect();
+    assert_eq!(
+        config.get(FLOOR_KEY).map(String::as_str),
+        Some(FLOOR),
+        "unrelated slow HTTP must not reset the observation window"
+    );
+    assert!(
+        !config.contains_key(RECORDING_KEY),
+        "recording marker must be cleared when no tracked reads remained open"
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn every_answer_carries_the_baseline_security_headers() {
+    let (addr, cancel, server, _) = start().await;
+    let get = |path: &str, extra: &str| {
+        format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{extra}\r\n")
+    };
+    let admin = "X-Api-Key: adminkey\r\n";
+    let baseline = [
+        "\r\nx-content-type-options: nosniff",
+        "\r\nreferrer-policy: ",
+        "\r\ncross-origin-opener-policy: same-origin",
+        "\r\npermissions-policy: camera=()",
+    ];
+    // The page, an API answer, a refused play route and the SAB API.
+    for (path, extra) in [
+        ("/", ""),
+        ("/api/v1/status", admin),
+        ("/api/v1/status", ""),
+        ("/adapters/addon/none/play/none.mkv", ""),
+        ("/api?mode=version&apikey=sabkey", ""),
+    ] {
+        let (head, _) = exchange(addr, &get(path, extra)).await;
+        for want in baseline {
+            assert!(head.contains(want), "{path}: {want}\n{head}");
+        }
+    }
+    // Pages and JSON answers also carry a policy and refuse framing.
+    let (head, _) = exchange(addr, &get("/api/v1/status", admin)).await;
+    assert!(head.contains("\r\ncontent-security-policy: "), "{head}");
+    assert!(head.contains("\r\nx-frame-options: deny"), "{head}");
+    let (page, _) = exchange(addr, &get("/", "")).await;
+    if page.contains("content-type: text/html") {
+        assert!(page.contains("\r\ncontent-security-policy: "), "{page}");
+        assert!(page.contains("\r\nx-frame-options: deny"), "{page}");
+    }
+    // The SAB API answers Arr apps, not pages: no document policy.
+    let (head, _) = exchange(addr, &get("/api?mode=version&apikey=sabkey", "")).await;
+    assert!(!head.contains("content-security-policy"), "{head}");
+    assert!(!head.contains("x-frame-options"), "{head}");
+
+    // HSTS only when the request came in over TLS: a trusted proxy says so.
+    let (plain, _) = exchange(addr, &get("/api/v1/status", admin)).await;
+    assert!(!plain.contains("strict-transport-security"), "{plain}");
+    let forwarded = format!("{admin}X-Forwarded-Proto: https\r\n");
+    let (tls, _) = exchange(addr, &get("/api/v1/status", &forwarded)).await;
+    assert!(
+        tls.contains("\r\nstrict-transport-security: max-age=31536000; includesubdomains\r\n"),
+        "{tls}"
+    );
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_security_headers_can_be_switched_off_and_made_strict() {
+    let get = "GET /api/v1/status HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-Api-Key: adminkey\r\nX-Forwarded-Proto: https\r\n\r\n";
+    let (addr, cancel, server, _) = start_with(
+        None,
+        [("INFINIDYSK__NETWORK__SECURITY_HEADERS", "off".to_owned())],
+    )
+    .await;
+    let (head, _) = exchange(addr, get).await;
+    for name in [
+        "x-content-type-options",
+        "strict-transport-security",
+        "permissions-policy",
+        "content-security-policy",
+    ] {
+        assert!(!head.contains(name), "{name}\n{head}");
+    }
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+
+    let (addr, cancel, server, _) = start_with(
+        None,
+        [("INFINIDYSK__NETWORK__SECURITY_HEADERS", "strict".to_owned())],
+    )
+    .await;
+    let (head, _) = exchange(addr, get).await;
+    assert!(
+        head.contains("max-age=31536000; includesubdomains; preload"),
+        "{head}"
+    );
+    assert!(
+        head.contains("\r\ncross-origin-resource-policy: same-origin"),
+        "{head}"
+    );
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+/// A fake Overseerr: counts the request reads made with the key `seerrkey`.
+async fn serve_seerr(reads: Arc<AtomicUsize>) -> SocketAddr {
+    let app = axum::Router::new()
+        .route(
+            "/api/v1/user",
+            axum::routing::get(|headers: axum::http::HeaderMap| async move {
+                if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("seerrkey") {
+                    return (axum::http::StatusCode::UNAUTHORIZED, Json(Value::Null));
+                }
+                (
+                    axum::http::StatusCode::OK,
+                    Json(json!({"pageInfo": {"pages": 1}, "results": [
+                        {"id": 3, "displayName": "Ann", "email": "ann@example.invalid"},
+                    ]})),
+                )
+            }),
+        )
+        .route(
+            "/api/v1/request",
+            axum::routing::get(move |headers: axum::http::HeaderMap| {
+                let reads = Arc::clone(&reads);
+                async move {
+                    if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("seerrkey") {
+                        return (axum::http::StatusCode::UNAUTHORIZED, Json(Value::Null));
+                    }
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::OK,
+                        Json(json!({"pageInfo": {"pages": 1}, "results": [
+                            {"id": 1, "type": "movie", "media": {"tmdbId": 1, "status": 3}},
+                        ]})),
+                    )
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    addr
+}
+
+#[tokio::test]
+async fn the_seerr_connection_test_restores_a_masked_key_and_never_echoes_secrets() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let seerr = serve_seerr(Arc::clone(&reads)).await;
+    let (addr, cancel, server, _) = start_with(None, []).await;
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    let mut settings = serde_json::from_str::<Value>(&body).unwrap()["settings"].take();
+    settings["watchlists"] = json!([
+        {"id": "req", "kind": "seerr", "name": "Requests", "profile_token": "p",
+         "seerr_url": format!("http://{seerr}"), "seerr_api_key": "seerrkey"},
+    ]);
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+
+    let test = |body: Value| admin_request("POST", "/api/v1/watchlists/test", &body.to_string());
+    // A typed address and key.
+    let (code, body) = send(
+        addr,
+        &test(json!({"seerr_url": format!("http://{seerr}"), "seerr_api_key": "seerrkey"})),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["requests"], 1);
+    // A saved source, its key masked as the settings page holds it.
+    let (code, body) = send(
+        addr,
+        &test(json!({"id": "req", "seerr_url": "", "seerr_api_key": "********"})),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["requests"], 1);
+    // A wrong key is reported by name; neither it nor the address comes back.
+    let (code, body) = send(
+        addr,
+        &test(json!({"seerr_url": format!("http://{seerr}"), "seerr_api_key": "wrong-key"})),
+    )
+    .await;
+    assert_ne!(code, "HTTP/1.1 200 OK", "{body}");
+    assert!(body.contains("refused the API key"), "{body}");
+    assert!(
+        !body.contains("wrong-key") && !body.contains(&seerr.to_string()),
+        "{body}"
+    );
+    // The users of the instance, for mapping them to profiles: typed, and by saved id.
+    let users =
+        |body: Value| admin_request("POST", "/api/v1/watchlists/seerr-users", &body.to_string());
+    let (code, body) = send(
+        addr,
+        &users(json!({"seerr_url": format!("http://{seerr}"), "seerr_api_key": "seerrkey"})),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["users"],
+        json!([{"id": 3, "name": "Ann"}])
+    );
+    assert!(!body.contains("example.invalid"), "{body}");
+    let (code, body) = send(
+        addr,
+        &users(json!({"id": "req", "seerr_api_key": "********"})),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let (code, body) = send(
+        addr,
+        &users(json!({"seerr_url": format!("http://{seerr}"), "seerr_api_key": "wrong-key"})),
+    )
+    .await;
+    assert_ne!(code, "HTTP/1.1 200 OK", "{body}");
+    assert!(!body.contains("wrong-key"), "{body}");
+    // A masked key with no saved source to restore it from is not sent on.
+    let (code, _) = send(
+        addr,
+        &test(json!({"seerr_url": format!("http://{seerr}"), "seerr_api_key": "********"})),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 400 Bad Request");
+    let (code, _) = send(addr, &test(json!({"id": "nope"}))).await;
+    assert_eq!(code, "HTTP/1.1 404 Not Found");
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+async fn wait_for_reads(reads: &AtomicUsize, at_least: usize) {
+    for _ in 0..100 {
+        if reads.load(Ordering::SeqCst) >= at_least {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("Seerr was read {} times", reads.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn a_seerr_webhook_below_the_url_base_wakes_its_watchlist_with_the_right_token_only() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let seerr = serve_seerr(Arc::clone(&reads)).await;
+    let (addr, cancel, server, _) = start_with(
+        None,
+        [("INFINIDYSK__NETWORK__URL_BASE", "/neodysk/".to_owned())],
+    )
+    .await;
+    let (_, body) = send(addr, &admin_request("GET", "/neodysk/api/v1/settings", "")).await;
+    let mut settings = serde_json::from_str::<Value>(&body).unwrap()["settings"].take();
+    settings["watchlists"] = json!([
+        {"id": "req", "kind": "seerr", "name": "Requests", "profile_token": "p",
+         "seerr_url": format!("http://{seerr}/"), "seerr_api_key": "seerrkey"},
+        {"id": "md", "kind": "mdblist", "name": "List", "profile_token": "p",
+         "list": "me/list", "mdblist_api_key": "k", "enabled": false},
+    ]);
+    let put = admin_request("PUT", "/neodysk/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let view: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(view["settings"]["watchlists"][0]["hook_token"], "********");
+
+    // The list shows where the hook lives; the token is revealed to an admin only.
+    let (_, body) = send(
+        addr,
+        &admin_request("GET", "/neodysk/api/v1/watchlists", ""),
+    )
+    .await;
+    let lists: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        lists["watchlists"][0]["hook_path"],
+        "/api/v1/watchlists/req/hook"
+    );
+    assert!(
+        lists["watchlists"][0]["hook_url"].is_null(),
+        "no public URL set"
+    );
+    assert!(lists["watchlists"][1]["hook_path"].is_null());
+    let (code, body) = send(
+        addr,
+        &admin_request(
+            "GET",
+            "/neodysk/api/v1/settings/keys/watchlists.req.hook_token",
+            "",
+        ),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let token = serde_json::from_str::<Value>(&body).unwrap()["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(token.len(), 32);
+
+    let hook = |id: &str, auth: Option<&str>, kind: &str| {
+        let body = format!(r#"{{"notification_type":"{kind}","subject":"x"}}"#);
+        let auth = auth.map_or(String::new(), |a| format!("Authorization: {a}\r\n"));
+        format!(
+            "POST /neodysk/api/v1/watchlists/{id}/hook HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+             {auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let bearer = format!("Bearer {token}");
+    for (request, expected) in [
+        (hook("req", None, "MEDIA_APPROVED"), "401 Unauthorized"),
+        (
+            hook("req", Some("Bearer wrong"), "MEDIA_APPROVED"),
+            "401 Unauthorized",
+        ),
+        (
+            hook("nope", Some(&bearer), "MEDIA_APPROVED"),
+            "404 Not Found",
+        ),
+        (hook("md", Some(&bearer), "MEDIA_APPROVED"), "404 Not Found"),
+    ] {
+        assert_eq!(status(addr, &request).await, format!("HTTP/1.1 {expected}"));
+    }
+
+    // An approval wakes the source at once; Seerr's test button does not.
+    assert_eq!(
+        status(addr, &hook("req", Some(&bearer), "MEDIA_APPROVED")).await,
+        "HTTP/1.1 204 No Content"
+    );
+    wait_for_reads(&reads, 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after_first = reads.load(Ordering::SeqCst);
+    assert_eq!(
+        status(addr, &hook("req", Some(&token), "TEST_NOTIFICATION")).await,
+        "HTTP/1.1 204 No Content"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(reads.load(Ordering::SeqCst), after_first);
+    // The bare token works too, as Seerr sends its header field verbatim.
+    assert_eq!(
+        status(addr, &hook("req", Some(&token), "MEDIA_AUTO_APPROVED")).await,
+        "HTTP/1.1 204 No Content"
+    );
+    wait_for_reads(&reads, after_first + 1).await;
+
     cancel.cancel();
     server.await.unwrap().unwrap();
 }

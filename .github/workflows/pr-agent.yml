@@ -1,0 +1,64 @@
+name: PR Agent
+
+# AI code review with PR-Agent (https://github.com/the-pr-agent/pr-agent), self-hosted
+# on GitHub Actions with the maintainer's Mistral key (secret MISTRAL_API_KEY).
+# Replaces CodeRabbit. Review rules live in .pr_agent.toml at the repository root.
+#
+# Runs on pull_request: GitHub blocks pull_request_target in public repositories by
+# default since 2026-12-02. Fork PRs get no secrets on pull_request, so the automatic
+# run is skipped for them; a maintainer comments /review there instead (issue_comment
+# runs with the secret). The job never checks out or runs PR code.
+# Comment commands (/review, /describe, /improve, /ask) are accepted only from the
+# owner, members and collaborators, so outsiders cannot spend the API budget.
+# The action is pinned to a commit SHA (see #98).
+
+on:
+  pull_request:
+    branches: [rust]
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment: # zizmor: ignore[dangerous-triggers] -- limited to OWNER/MEMBER/COLLABORATOR, no checkout
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  pr_agent:
+    name: PR-Agent
+    if: >-
+      github.event.sender.type != 'Bot' &&
+      (
+        (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+         github.event.pull_request.head.repo.full_name == github.repository) ||
+        (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+         startsWith(github.event.comment.body, '/') &&
+         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Run PR-Agent
+        uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0 # v0.51.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MISTRAL.KEY: ${{ secrets.MISTRAL_API_KEY }}
+          config.model: "mistral/mistral-5-flash"
+          config.fallback_models: '["mistral/mistral-small-latest"]'
+          # Mistral 5 Flash (Public Preview) has a 1M-token context and a 256K output limit,
+          # built for agentic and coding workloads; the cap keeps a single review of a huge
+          # diff from getting expensive.
+          config.custom_model_max_tokens: "256000"
+          # Mistral 5 Flash accepts only low, high and max (not PR-Agent's default "medium");
+          # "low" keeps reasoning on and the output tokens cheap.
+          config.reasoning_effort: "low"
+          github_action_config.pr_actions: '["opened","reopened","ready_for_review","synchronize"]'
+          github_action_config.auto_review: "true"
+          github_action_config.auto_describe: "false"
+          github_action_config.auto_improve: "true"

@@ -1,6 +1,7 @@
 // Typed helpers for the notification webhook routes (`/api/v1/notifications*`).
 // They are new in the OpenAPI document; typed locally until the schema is regenerated.
 
+import { withBase } from "../base";
 export type NotificationEventKind =
   | "health.failed"
   | "health.repaired"
@@ -9,9 +10,18 @@ export type NotificationEventKind =
   | "watchtower.found"
   | "watchtower.grab.failed"
   | "queue.import.failed"
+  | "queue.forwarded"
+  | "queue.import.completed"
+  | "media.scan.failed"
   | "provider.unreachable"
+  | "provider.recovered"
   | "takedown"
-  | "write.rejected";
+  | "write.rejected"
+  | "recommendation.warning"
+  | "backup.remote.failed"
+  | "ip.blocked"
+  | "ip.unblocked"
+  | "login.new_device";
 
 export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "health.failed",
@@ -21,12 +31,28 @@ export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "watchtower.found",
   "watchtower.grab.failed",
   "queue.import.failed",
+  "queue.forwarded",
+  "queue.import.completed",
+  "media.scan.failed",
   "provider.unreachable",
+  "provider.recovered",
   "takedown",
   "write.rejected",
+  "recommendation.warning",
+  "backup.remote.failed",
+  "ip.blocked",
+  "ip.unblocked",
+  "login.new_device",
 ];
 
-export type WebhookFormat = "generic" | "gotify" | "ntfy";
+export type WebhookFormat =
+  | "generic"
+  | "gotify"
+  | "ntfy"
+  | "discord"
+  | "slack"
+  | "telegram"
+  | "pushover";
 
 export type NotificationWebhook = {
   id: string;
@@ -38,6 +64,8 @@ export type NotificationWebhook = {
   events: NotificationEventKind[];
   /** Masked by the server; send the mask back to keep the stored secret. */
   secret: string | null;
+  /** Telegram chat id or Pushover user key; empty for the other formats. */
+  recipient: string;
 };
 
 export type DeliveryStatus = {
@@ -57,7 +85,7 @@ export type NotificationsView = {
 };
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(withBase(path), {
     credentials: "same-origin",
     ...init,
     headers: { "content-type": "application/json", ...init?.headers },
@@ -82,4 +110,9 @@ export function getNotifications(): Promise<NotificationsView> {
 
 export function testNotification(id: string): Promise<{ ok: boolean; error: string | null }> {
   return call("/api/v1/notifications/test", { method: "POST", body: JSON.stringify({ id }) });
+}
+
+/** Checks a saved media server's URL and token without starting a scan. */
+export function testMediaServer(id: string): Promise<{ ok: boolean; error: string | null }> {
+  return call("/api/v1/notifications/media-servers/test", { method: "POST", body: JSON.stringify({ id }) });
 }

@@ -65,6 +65,7 @@ async fn boot(root: &Path, port: u16) -> (SocketAddr, CancellationToken, Server)
         config_dir: root.join("config"),
         ffprobe: "ffprobe".to_owned(),
         api_docs: false,
+        arr_timing: infinidysk::arr::Timing::default(),
     };
     let providers = json!([{
         "name": "Local",
@@ -100,10 +101,6 @@ async fn boot(root: &Path, port: u16) -> (SocketAddr, CancellationToken, Server)
         ),
     ];
     let cancel = CancellationToken::new();
-    #[expect(
-        clippy::large_futures,
-        reason = "serve is one large wiring future; Box::pin would require a 'static boot"
-    )]
     let server_fut = {
         let cancel = cancel.clone();
         async move { serve(listener, &boot, vars, cancel).await }

@@ -8,10 +8,14 @@ mod client;
 mod connection;
 mod connections;
 mod downloads;
+#[doc(hidden)] // Public for the `nntp_body` fuzz target; not a supported API.
+pub mod framing;
+mod io_runtime;
 mod missing;
 pub mod patch;
 mod pool;
 mod resolve;
+mod stall;
 mod stats;
 mod tls;
 mod usage;
@@ -27,15 +31,25 @@ pub use article::{
     decoding_foreground_article_bytes,
 };
 pub use bandwidth::Bandwidth;
-pub use client::{BodySink, Client, Lease, Provider, RepairKey, RepairLookup};
-pub use connection::{Connection, ConnectionStats, Endpoint, Phase, Progress, Timing, TlsMode};
+pub use client::{
+    BodySink, Busy, CheckSlot, Client, Diagnostic, ImportChecks, Lease, Provider, RepairKey,
+    RepairLookup,
+};
+pub use connection::{
+    Connection, ConnectionStats, Endpoint, Phase, Progress, QUIT_MAX_BYTES,
+    SETUP_ATTEMPT_MAX_BYTES, Silence, Timing, TlsMode,
+};
 pub use connections::Connections;
 pub use downloads::{Demand, Downloads, Lane};
-pub use pool::{Pool, PoolConfig};
+pub use io_runtime::{IoRuntime, IoRuntimeConfig, IoRuntimeStats, PrimaryHooks};
+pub use pool::{
+    DiagnosticReply, HANDOVER_DRAIN, Pool, PoolConfig, PoolConnectError, PoolConnectErrorKind,
+    PrewarmReport, QuitReport, ReplyMeter, ShutdownReport, TrackedRequest,
+};
 pub use stats::{
     LATENCY_BUCKETS, PauseKind, Paused, ProviderStats, Rescue, Workload, WorkloadStats,
 };
-pub use usage::Usage;
+pub use usage::{RunBudget, Usage};
 
 /// Provider login. `Debug` never prints the password.
 #[derive(Clone)]
@@ -75,6 +89,10 @@ pub enum Error {
     /// Every provider that could still have the article has used up its download quota.
     #[error("all providers have used up their download quota")]
     QuotaExhausted,
+    /// The run's provider download budget cannot cover another transfer. A limit of the
+    /// caller, never a verdict on the article or a provider.
+    #[error("the run's download budget is spent")]
+    BudgetSpent,
     #[error("unexpected server response {code} {reply}")]
     Status { code: u16, reply: Box<str> },
     /// The provider refused the login: the credentials or the account.
@@ -89,6 +107,11 @@ pub enum Error {
     Repair(&'static str),
     #[error("local repair unavailable: stored article is missing or corrupt")]
     DamagedRepair(usize),
+    /// Storage that holds a committed repair cannot be read right now. Never a verdict on
+    /// the article: callers try providers for a named article, and otherwise stay
+    /// inconclusive, fill no gap and charge no attempt. Carries no storage detail.
+    #[error("repair storage is unavailable")]
+    RepairUnavailable,
     #[error("tls setup failed")]
     Tls(#[from] rustls::Error),
     #[error("{0}")]

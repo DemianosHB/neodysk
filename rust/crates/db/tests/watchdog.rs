@@ -46,6 +46,7 @@ fn entry(attempted_at: i64) -> NewWatchdogEntry {
         provider_host: Some("news.example".to_owned()),
         queue_item_id: None,
         content_group_key: Some("tt1".to_owned()),
+        client_label: Some("Anna".to_owned()),
     }
 }
 
@@ -86,6 +87,7 @@ async fn entries_are_listed_latest_first_and_the_limit_is_clamped() {
     assert_eq!(all[0].fail_reason.as_deref(), Some("missing articles"));
     assert_eq!(all[0].provider_host.as_deref(), Some("news.example"));
     assert_eq!(all[0].content_group_key.as_deref(), Some("tt1"));
+    assert_eq!(all[0].client_label.as_deref(), Some("Anna"));
     assert!(all[0].queue_item_id.is_none());
     assert!(!all[0].is_winner);
 

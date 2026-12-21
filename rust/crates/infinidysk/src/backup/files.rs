@@ -12,6 +12,8 @@ use sha2::{Digest as _, Sha256};
 use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 
+use super::crypt::{self, SUFFIX as AGE_SUFFIX};
+
 /// Read and write size for hashing, copying and uploads.
 pub(super) const CHUNK: usize = 8 * 1024 * 1024;
 pub(super) const GB: u64 = 1_000_000_000;
@@ -234,10 +236,16 @@ pub(super) struct Manifest {
     pub repairs_sha256: Option<String>,
     pub repairs_bytes: Option<u64>,
     pub pinned: bool,
+    /// The file on disk is an age file; `sha256` and `size_bytes` describe the ciphertext.
+    pub encrypted: bool,
     pub note: String,
     pub verified_ms: Option<i64>,
     pub verify_error: Option<String>,
     pub source_name: Option<String>,
+    /// From the last good check: repair files a restore writes, and their bytes with
+    /// headers. A hint for people; a restore measures its own checked copy.
+    pub repair_files: Option<u64>,
+    pub repair_bytes: Option<u64>,
 }
 
 pub(super) fn manifest_path(dir: &Path, name: &str) -> PathBuf {
@@ -289,14 +297,25 @@ impl Entry {
     pub(super) fn pinned(&self) -> bool {
         self.manifest.as_ref().is_some_and(|m| m.pinned)
     }
+
+    /// Whether the stored file is encrypted; the name decides when no manifest says so.
+    pub(super) fn encrypted(&self) -> bool {
+        self.manifest.as_ref().is_some_and(|m| m.encrypted) || plain_name(&self.name) != self.name
+    }
 }
 
 /// The `repairs/` copy paired with a PostgreSQL dump `<name>.sql`: `<stem>.repairs`.
 pub(super) fn repairs_path(dir: &Path, name: &str) -> PathBuf {
+    let name = plain_name(name);
     dir.join(format!(
         "{}.repairs",
         name.strip_suffix(".sql").unwrap_or(name)
     ))
+}
+
+/// `name` without the `.age` an encrypted backup carries.
+pub(super) fn plain_name(name: &str) -> &str {
+    name.strip_suffix(AGE_SUFFIX).unwrap_or(name)
 }
 
 /// The footer a complete plain `pg_dump` file ends with.
@@ -351,9 +370,10 @@ pub(super) fn is_sqlite(bytes: &[u8]) -> bool {
 /// Whether `name` follows the name rule: a backup file's name, `.sqlite` (SQLite) or
 /// `.sql` (PostgreSQL dump).
 pub(super) fn valid_name(name: &str) -> bool {
-    let suffix = name_backend(name).map(Backend::suffix);
+    let plain = plain_name(name);
+    let suffix = name_backend(plain).map(Backend::suffix);
     name.len() <= NAME_MAX
-        && suffix.is_some_and(|s| name.len() > s.len() && name.ends_with(s))
+        && suffix.is_some_and(|s| plain.len() > s.len() && plain.ends_with(s))
         && !name.starts_with('.')
         && name
             .bytes()
@@ -362,7 +382,7 @@ pub(super) fn valid_name(name: &str) -> bool {
 
 /// The backend a backup file name implies; `None` when the suffix is not a backup's.
 pub(super) fn name_backend(name: &str) -> Option<Backend> {
-    match name.rsplit_once('.') {
+    match plain_name(name).rsplit_once('.') {
         Some((_, "sqlite")) => Some(Backend::Sqlite),
         Some((_, "sql")) => Some(Backend::Postgres),
         _ => None,
@@ -396,12 +416,12 @@ pub(super) const fn reserve(bytes: u64) -> u64 {
 }
 
 /// `12.3 GB`, decimal.
-pub(super) fn gb(bytes: u64) -> String {
+pub(crate) fn gb(bytes: u64) -> String {
     format!("{}.{} GB", bytes / GB, bytes % GB / (GB / 10))
 }
 
 /// `Err` says how much `place` has and needs. `bytes` excludes the reserve.
-pub(super) fn room(free: Option<u64>, bytes: u64, place: &str, advice: &str) -> Result<(), String> {
+pub(crate) fn room(free: Option<u64>, bytes: u64, place: &str, advice: &str) -> Result<(), String> {
     let reserve = reserve(bytes);
     let need = bytes.saturating_add(reserve);
     match free {
@@ -419,6 +439,96 @@ pub(super) fn room(free: Option<u64>, bytes: u64, place: &str, advice: &str) -> 
         )),
     }
 }
+
+/// Upper bound of the space one repair file wastes in its last filesystem block.
+pub(crate) const BLOCK_BYTES: u64 = 4096;
+
+/// Space a restore takes beyond what is on disk now. The database a restore replaces is
+/// renamed to the undo copy, so it takes no new space.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct RestoreNeed {
+    /// The staged database copy; 0 once it is written.
+    pub staged: u64,
+    /// Repair files the next start writes from the copy.
+    pub repair_files: u64,
+    /// Their bytes with headers, as the repair store counts them against its quota.
+    pub repair_bytes: u64,
+}
+
+impl RestoreNeed {
+    /// The repair files on disk, rounded up to whole blocks.
+    // Note: counts files the live store already holds, so a restore of the same
+    // library asks for more than it uses; subtract present files if that blocks people.
+    const fn expansion(&self) -> u64 {
+        self.repair_bytes
+            .saturating_add(self.repair_files.saturating_mul(BLOCK_BYTES))
+    }
+}
+
+/// A folder's free space and the device it is on; `None` when unreadable.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Volume {
+    pub free: Option<u64>,
+    pub device: Option<u64>,
+}
+
+impl Volume {
+    /// `dir` or its nearest existing ancestor.
+    pub(crate) fn of(dir: &Path) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        Self {
+            free: infinidysk_stream::free_space(dir),
+            device: dir
+                .ancestors()
+                .find_map(|d| fs::metadata(d).ok().map(|m| m.dev())),
+        }
+    }
+}
+
+/// Whether a restore may go ahead: repair files beyond `quota` need `expand`, then the
+/// database folder needs the staged copy and the repair folder the expanded files, each
+/// plus a reserve. One volume holding both needs the sum. `Err` is for people.
+pub(super) fn restore_room(
+    db: Volume,
+    repairs: Volume,
+    need: RestoreNeed,
+    quota: u64,
+    expand: bool,
+) -> Result<(), String> {
+    if need.repair_bytes > quota && !expand {
+        return Err(format!(
+            "This backup restores {} of repair files, more than the normal {} repair \
+             storage. Confirm the expansion to restore all of them.",
+            gb(need.repair_bytes),
+            gb(quota)
+        ));
+    }
+    let expansion = need.expansion();
+    if need.staged == 0 && expansion == 0 {
+        return Ok(());
+    }
+    let same = db.device.is_some() && db.device == repairs.device;
+    // An unknown device may be either one, so each folder must fit both.
+    let unknown = db.device.is_none() || repairs.device.is_none();
+    if same || unknown {
+        let both = need.staged.saturating_add(expansion);
+        room(db.free, both, "The database folder", DB_ADVICE)?;
+        if unknown && expansion > 0 {
+            room(repairs.free, both, "The repair folder", REPAIR_ADVICE)?;
+        }
+        return Ok(());
+    }
+    if need.staged > 0 {
+        room(db.free, need.staged, "The database folder", DB_ADVICE)?;
+    }
+    if expansion > 0 {
+        room(repairs.free, expansion, "The repair folder", REPAIR_ADVICE)?;
+    }
+    Ok(())
+}
+
+const DB_ADVICE: &str = "Delete the undo copy or free some space.";
+pub(crate) const REPAIR_ADVICE: &str = "Free some space on its disk.";
 
 /// Backups to delete so `keep` scheduled and manual ones remain: unpinned, kind
 /// `scheduled` or `manual`, not incomplete, past the newest `keep` by `created_ms`.
@@ -455,14 +565,19 @@ fn entry(dir: &Path, name: &str) -> io::Result<Entry> {
         }
     }
     let size_bytes = meta.len();
-    let incomplete = match name_backend(name) {
-        Some(Backend::Sqlite) => (read == head.len())
-            .then(|| header(&head))
-            .flatten()
-            .is_some_and(|(page, pages)| pages > 0 && size_bytes < page.saturating_mul(pages)),
-        // A dump cut off before its footer is incomplete.
-        Some(Backend::Postgres) => !pg_dump_complete(&path)?,
-        None => true,
+    let encrypted = name.strip_suffix(AGE_SUFFIX).is_some();
+    let incomplete = if encrypted {
+        !crypt::is_age(&head[..read])
+    } else {
+        match name_backend(name) {
+            Some(Backend::Sqlite) => (read == head.len())
+                .then(|| header(&head))
+                .flatten()
+                .is_some_and(|(page, pages)| pages > 0 && size_bytes < page.saturating_mul(pages)),
+            // A dump cut off before its footer is incomplete.
+            Some(Backend::Postgres) => !pg_dump_complete(&path)?,
+            None => true,
+        }
     };
     Ok(Entry {
         name: name.to_owned(),
@@ -520,6 +635,7 @@ pub(super) fn clean_up(dir: &Path) -> io::Result<()> {
         };
         let leftover = (name.starts_with('.') && name.strip_suffix(".part").is_some())
             || name.ends_with(".json.tmp")
+            || name.ends_with(".plain.part")
             || name
                 .strip_suffix(".json")
                 .is_some_and(|file| valid_name(file) && !dir.join(file).exists());
@@ -530,6 +646,7 @@ pub(super) fn clean_up(dir: &Path) -> io::Result<()> {
         let orphan = |stem: &str| {
             let stem = stem.strip_prefix('.').unwrap_or(stem);
             !dir.join(format!("{stem}.sql")).exists()
+                && !dir.join(format!("{stem}.sql{AGE_SUFFIX}")).exists()
         };
         let repairs_leftover = name.strip_suffix(".repairs").is_some_and(&orphan)
             || name.strip_suffix(".repairs.part").is_some_and(&orphan);

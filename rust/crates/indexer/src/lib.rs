@@ -19,6 +19,7 @@
 //!   `socks5h://` (remote DNS at the proxy), mirroring the v1 `ProxyHttpClientPool`.
 
 pub mod client;
+pub mod feed;
 pub mod filter;
 pub mod http;
 pub mod models;

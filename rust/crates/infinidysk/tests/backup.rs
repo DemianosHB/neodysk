@@ -126,6 +126,7 @@ async fn launch(root: &Path, mount: Option<&Path>) -> (SocketAddr, Server, Cance
         config_dir: root.to_owned(),
         ffprobe: "ffprobe".to_owned(),
         api_docs: false,
+        arr_timing: infinidysk::arr::Timing::default(),
     };
     let mut vars = vec![(
         "INFINIDYSK__AUTH__API_KEY".to_owned(),
@@ -139,10 +140,6 @@ async fn launch(root: &Path, mount: Option<&Path>) -> (SocketAddr, Server, Cance
         ));
     }
     let cancel = CancellationToken::new();
-    #[expect(
-        clippy::large_futures,
-        reason = "serve is one large wiring future; Box::pin would require a 'static boot"
-    )]
     let server_fut = {
         let cancel = cancel.clone();
         async move { serve(listener, &boot, vars, cancel).await }
@@ -220,6 +217,7 @@ async fn add(db: &Db, folder: &str) {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(&history, &[dir, file], &[]).await.unwrap();
 }
@@ -696,7 +694,11 @@ async fn restore_rejects_unknown_and_unsafe_names() {
     fs::remove_dir_all(root).unwrap();
 }
 
-async fn launch_pg(root: &Path, url: &str) -> (SocketAddr, Server, CancellationToken) {
+async fn launch_pg(
+    root: &Path,
+    url: &str,
+    passphrase: Option<&str>,
+) -> (SocketAddr, Server, CancellationToken) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let boot = Boot {
@@ -712,6 +714,7 @@ async fn launch_pg(root: &Path, url: &str) -> (SocketAddr, Server, CancellationT
         config_dir: root.to_owned(),
         ffprobe: "ffprobe".to_owned(),
         api_docs: false,
+        arr_timing: infinidysk::arr::Timing::default(),
     };
     let mut vars = vec![(
         "INFINIDYSK__AUTH__API_KEY".to_owned(),
@@ -722,11 +725,13 @@ async fn launch_pg(root: &Path, url: &str) -> (SocketAddr, Server, CancellationT
         "INFINIDYSK__MOUNT__DIR".to_owned(),
         root.join("mnt").display().to_string(),
     ));
+    if let Some(passphrase) = passphrase {
+        vars.push((
+            "INFINIDYSK__MAINTENANCE__BACKUP__PASSPHRASE".to_owned(),
+            passphrase.to_owned(),
+        ));
+    }
     let cancel = CancellationToken::new();
-    #[expect(
-        clippy::large_futures,
-        reason = "serve is one large wiring future; Box::pin would require a 'static boot"
-    )]
     let server_fut = {
         let cancel = cancel.clone();
         async move { serve(listener, &boot, vars, cancel).await }
@@ -754,6 +759,17 @@ async fn pg_has(url: &str, folder: &str) -> bool {
 /// pair), verify, a dump/repairs mismatch, restore into the database, and undo.
 #[tokio::test]
 async fn postgres_backs_up_restores_and_undoes() {
+    postgres_round_trip(None).await;
+}
+
+/// The same round trip with a passphrase set: the dump is an `age` file, verify and restore
+/// open it, the decrypted copy never outlives the restore, and the repairs pair stays plain.
+#[tokio::test]
+async fn postgres_encrypted_dump_backs_up_restores_and_undoes() {
+    postgres_round_trip(Some("correct horse battery")).await;
+}
+
+async fn postgres_round_trip(passphrase: Option<&str>) {
     let Ok(admin_url) = std::env::var("INFINIDYSK_TEST_POSTGRES_URL") else {
         eprintln!("skipped: INFINIDYSK_TEST_POSTGRES_URL is not set");
         return;
@@ -779,7 +795,7 @@ async fn postgres_backs_up_restores_and_undoes() {
     let url = format!("{base}/{name}");
 
     let root = root();
-    let (addr, server, _) = launch_pg(&root, &url).await;
+    let (addr, server, _) = launch_pg(&root, &url, passphrase).await;
     backups(addr).await;
     pg_add(&url, "a").await;
     // Repair bytes on disk, to prove the pair round-trips with the dump.
@@ -788,10 +804,21 @@ async fn postgres_backs_up_restores_and_undoes() {
     fs::write(repairs.join("patch.bin"), b"repair-bytes").unwrap();
     let backup_name = back_up(addr).await;
     let stem = backup_name
-        .strip_suffix(".sql")
+        .strip_suffix(".sql.age")
+        .or_else(|| backup_name.strip_suffix(".sql"))
         .unwrap_or_else(|| panic!("not a dump name: {backup_name}"));
-    let dump = fs::read_to_string(root.join("backups").join(&backup_name)).unwrap();
-    assert!(dump.contains("PostgreSQL database dump"), "dump header");
+    let stored = fs::read(root.join("backups").join(&backup_name)).unwrap();
+    if passphrase.is_some() {
+        assert!(backup_name.ends_with(".sql.age"), "{backup_name}");
+        assert!(stored.starts_with(b"age-encryption.org"), "an age file");
+        assert!(
+            !String::from_utf8_lossy(&stored).contains("PostgreSQL database dump"),
+            "the dump is not readable"
+        );
+    } else {
+        let dump = String::from_utf8(stored).unwrap();
+        assert!(dump.contains("PostgreSQL database dump"), "dump header");
+    }
     assert_eq!(
         fs::read(
             root.join("backups")
@@ -841,9 +868,38 @@ async fn postgres_backs_up_restores_and_undoes() {
     )
     .unwrap();
 
+    // With the pair back, verify passes (an encrypted dump is opened and checked).
+    let reply = admin(
+        addr,
+        "POST",
+        &format!("/api/v1/backups/{backup_name}/verify"),
+        "",
+    )
+    .await;
+    assert_eq!(reply.code, 202, "{}", reply.json());
+    for _ in 0..50 {
+        let view = backups(addr).await;
+        if view["task"].is_null() && view["backups"][0]["verify_error"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(
+        backups(addr).await["backups"][0]["verify_error"].is_null(),
+        "verify passes with the pair restored"
+    );
+    assert!(
+        fs::metadata(
+            root.join("backups")
+                .join(format!(".{backup_name}.plain.part"))
+        )
+        .is_err(),
+        "no scratch file is left"
+    );
+
     pg_add(&url, "b").await;
     let attempt = restore(addr, server, &backup_name).await;
-    let (addr, server, _) = launch_pg(&root, &url).await;
+    let (addr, server, _) = launch_pg(&root, &url, passphrase).await;
     let view = backups(addr).await;
     assert!(pg_has(&url, "a").await && !pg_has(&url, "b").await);
     assert_eq!(view["last_restore"]["attempt"], attempt.as_str(), "{view}");
@@ -855,9 +911,13 @@ async fn postgres_backs_up_restores_and_undoes() {
         "the repairs pair came back with the restore"
     );
     assert!(view["undo"]["size_bytes"].as_u64().unwrap() > 0, "{view}");
+    assert!(
+        fs::metadata(root.join("pg-restore.sql")).is_err(),
+        "the decrypted dump is deleted after the restore"
+    );
 
     undo(addr, server).await;
-    let (addr, server, cancel) = launch_pg(&root, &url).await;
+    let (addr, server, cancel) = launch_pg(&root, &url, passphrase).await;
     let view = backups(addr).await;
     assert!(pg_has(&url, "b").await, "undo brought the later state back");
     assert!(

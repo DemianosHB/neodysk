@@ -21,20 +21,29 @@ use crate::maintenance::{MaintenanceRun, RunOutcome, Stop, Tracker};
 
 pub mod api;
 pub mod boot;
+pub(super) mod crypt;
 mod files;
 pub(crate) mod pg;
+mod remote;
 
+pub(crate) use files::{BLOCK_BYTES, REPAIR_ADVICE, Volume, gb, room};
 pub use files::{Backend, Kind, LegacyView};
-use files::{Entry, Manifest, Part};
+use files::{Entry, Manifest, Part, RestoreNeed};
 
 const STALE_AFTER_MS: i64 = 3 * DAY_MS;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const NOTE_MAX: usize = 500;
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
-pub const POSTGRES: &str = "PostgreSQL backups are off. To back up, stop infinidysk, take a database dump with pg_dump and copy the repair directory in your config folder (/config/repairs by default) as a matched pair. To restore, load the dump into a new, empty database, check that the import finished without errors, then put that database and the matching repair directory back in place before restarting infinidysk. A dump alone cannot recover the repair bytes. Startup flags missing repairs for recheck. Turn on pg_dump backups to have infinidysk do this in the backup job.";
+pub const POSTGRES: &str = "PostgreSQL backups are off. To back up, stop infinidysk, take a database dump with pg_dump and copy the repair directory in your config folder (/config/repairs by default) as a matched pair. To restore, load the dump into a new, empty database, check that the import finished without errors, then put that database and the matching repair directory back in place before restarting infinidysk. When repairs use a storage bucket, also keep the bucket objects the dump references and access to that bucket. A dump alone cannot recover the repair bytes. Startup flags missing repairs for recheck. Turn on pg_dump backups to have infinidysk do this in the backup job.";
 const CHANGED: &str = "The file changed since it was made (checksum differs); it may be damaged.";
 const STAGED_CHANGED: &str =
     "The backup file changed since it was made (checksum differs); it may be damaged.";
+/// Shown in the off-site panel for a PostgreSQL database.
+const PG_NOT_UPLOADED: &str = "Off-site copies work with the SQLite database only: a PostgreSQL backup is a dump plus a repairs folder, which does not fit one uploaded file.";
+/// The private folder in the config folder that decrypted scratch copies live in.
+const SCRATCH_DIR: &str = "backup-scratch";
+/// The repair storage size a restore may exceed only with `expand_repairs`.
+const REPAIR_QUOTA: u64 = infinidysk_nntp::patch::CAPACITY_BYTES;
 const UNFINISHED: &str = "A restore or undo has not finished; restart infinidysk.";
 
 pub struct Parts {
@@ -48,6 +57,8 @@ pub struct Parts {
     pub owner: (u32, u32),
     /// The maintenance live view; backup work shows there.
     pub tracker: Arc<Tracker>,
+    /// Where `backup.remote.failed` goes.
+    pub notifier: Arc<crate::notifications::Notifier>,
 }
 
 pub struct Backups {
@@ -62,6 +73,25 @@ pub struct Backups {
     uploading: AtomicBool,
     /// The restore or undo of this run.
     attempt: Mutex<Option<Attempt>>,
+    /// The last off-site upload since startup.
+    remote: Mutex<RemoteStatus>,
+}
+
+/// The result of the last off-site copy.
+#[derive(Clone, Default)]
+struct RemoteStatus {
+    last_ok_at: Option<i64>,
+    last_error: Option<String>,
+}
+
+/// The off-site copy, for the panel.
+#[derive(Serialize, ToSchema)]
+pub struct RemoteView {
+    kind: crate::config::RemoteKind,
+    /// When the last upload since startup finished.
+    last_ok_at: Option<i64>,
+    /// Why the last upload or rotation failed; cleared by the next success.
+    last_error: Option<String>,
 }
 
 /// Clears [`Backups::uploading`] on drop.
@@ -150,6 +180,8 @@ pub struct BackupsView {
     free_bytes: Option<u64>,
     /// Used pages of the live database: about the size of one backup.
     database_bytes: u64,
+    /// Normal repair storage size; restoring more repair bytes needs `expand_repairs`.
+    repair_quota_bytes: u64,
     keep: u16,
     /// Newest first.
     backups: Vec<BackupView>,
@@ -162,9 +194,12 @@ pub struct BackupsView {
     last_restore: Option<LastRestore>,
     /// The restore or undo of this run.
     attempt: Option<Attempt>,
+    /// The off-site copy target and how its last upload went.
+    remote: RemoteView,
 }
 
 #[derive(Serialize, ToSchema)]
+#[allow(clippy::struct_excessive_bools)] // Reason: four independent yes/no facts about one file.
 pub struct BackupView {
     name: String,
     kind: Kind,
@@ -180,10 +215,18 @@ pub struct BackupView {
     sha256: Option<String>,
     app_version: Option<String>,
     pinned: bool,
+    /// Stored as an age file; restoring it asks for the backup passphrase.
+    encrypted: bool,
     note: String,
     verified_ms: Option<i64>,
     verify_error: Option<String>,
     source_name: Option<String>,
+    /// Repair files a restore writes at the next start, from the last good check;
+    /// absent until a check of this build.
+    repair_files: Option<u64>,
+    /// Their bytes with headers, as repair storage counts them; above
+    /// `repair_quota_bytes` a restore needs `expand_repairs`.
+    repair_bytes: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
@@ -219,10 +262,13 @@ impl BackupView {
             sha256: m.sha256,
             app_version: m.app_version,
             pinned: m.pinned,
+            encrypted: e.encrypted(),
             note: m.note,
             verified_ms: m.verified_ms,
             verify_error: m.verify_error,
             source_name: m.source_name,
+            repair_files: m.repair_files,
+            repair_bytes: m.repair_bytes,
         }
     }
 }
@@ -254,7 +300,10 @@ impl Backups {
             task: Mutex::new(None),
             uploading: AtomicBool::new(false),
             attempt: Mutex::new(None),
+            remote: Mutex::new(RemoteStatus::default()),
         };
+        // A crash can leave a decrypted scratch copy behind; it never outlives a start.
+        let _ = std::fs::remove_dir_all(this.parts.config_dir.join(SCRATCH_DIR));
         if let Ok(dir) = this.resolve_dir().await {
             let found = files::blocking(move || {
                 files::clean_up(&dir)?;
@@ -361,6 +410,7 @@ impl Backups {
                 dir_error: None,
                 free_bytes: None,
                 database_bytes: 0,
+                repair_quota_bytes: REPAIR_QUOTA,
                 keep,
                 backups: Vec::new(),
                 task: None,
@@ -368,6 +418,7 @@ impl Backups {
                 undo: None,
                 last_restore: None,
                 attempt: None,
+                remote: self.remote_view(settings.maintenance.backup.remote.kind),
             };
         }
         let (dir, mut dir_error) = match self.dir().await {
@@ -413,6 +464,7 @@ impl Backups {
             dir_error,
             free_bytes,
             database_bytes,
+            repair_quota_bytes: REPAIR_QUOTA,
             keep,
             backups,
             task: lock(&self.task).clone(),
@@ -420,12 +472,49 @@ impl Backups {
             undo: undo.map(|size_bytes| UndoView { size_bytes }),
             last_restore,
             attempt: lock(&self.attempt).clone(),
+            remote: self.remote_view(settings.maintenance.backup.remote.kind),
         }
+    }
+
+    fn remote_view(&self, kind: crate::config::RemoteKind) -> RemoteView {
+        let status = lock(&self.remote).clone();
+        RemoteView {
+            kind,
+            last_ok_at: status.last_ok_at,
+            last_error: status.last_error,
+        }
+    }
+
+    /// Where the next start writes restored repair files; `app` installs the store here.
+    fn repair_dir(&self) -> PathBuf {
+        self.parts.config_dir.join("repairs")
+    }
+
+    /// Checks consent and space for restoring a backup of this size. `Err` is for people.
+    fn restore_room(
+        &self,
+        paths: &boot::Paths,
+        need: RestoreNeed,
+        expand: bool,
+    ) -> Result<(), String> {
+        files::restore_room(
+            Volume::of(paths.dir()),
+            Volume::of(&self.repair_dir()),
+            need,
+            REPAIR_QUOTA,
+            expand,
+        )
     }
 
     /// The restore files; `None` on PostgreSQL.
     fn paths(&self) -> Option<boot::Paths> {
         self.parts.live.clone().map(|live| boot::Paths { live })
+    }
+
+    /// Whether Settings → Backups lists the undo copy, so it can be deleted there.
+    pub(crate) fn undo_listed(&self) -> bool {
+        self.paths()
+            .is_some_and(|paths| undo_size(&paths).is_some())
     }
 
     fn set_attempt(
@@ -452,12 +541,15 @@ impl Backups {
     }
 
     /// Staging steps 1–7: copies, checks and stages `entry`, then commits the intent.
-    /// `Err` is for people.
+    /// The checked copy, not its manifest, decides the repair space and whether it needs
+    /// `expand`. `Err` is for people.
     async fn stage_restore(
         &self,
         dir: &Path,
         entry: Entry,
         attempt: Uuid,
+        expand: bool,
+        passphrase: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<(), String> {
         let paths = self.paths().ok_or(POSTGRES)?;
@@ -465,29 +557,70 @@ impl Backups {
             return Err(UNFINISHED.to_owned());
         }
         let tracker = &self.parts.tracker;
-        tracker.step("Restoring: copying the backup", Some(entry.size_bytes));
-        let progress = Arc::new(AtomicU64::new(0));
-        let job = {
-            let (src, part, cancel, progress) = (
-                entry.path.clone(),
-                paths.part(),
-                cancel.clone(),
-                Arc::clone(&progress),
+        let (part, sha256) = if entry.encrypted() {
+            let passphrase = match passphrase {
+                Some(pass) if !pass.is_empty() => pass.to_owned(),
+                _ => self.settings().await.maintenance.backup.passphrase.0,
+            };
+            if passphrase.is_empty() {
+                return Err(crypt::Error::NeedPassphrase.to_string());
+            }
+            tracker.step(
+                "Restoring: checking the encrypted backup",
+                Some(entry.size_bytes),
             );
-            files::blocking(move || {
-                files::remove(&part)?;
-                files::copy_to_part(&src, part, &mut |done| {
-                    progress.store(done, Ordering::Relaxed);
-                    !cancel.is_cancelled()
+            let sha256 = match self.hash(&entry.path, cancel).await {
+                Ok(sha) => sha,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    return Err("Cancelled".to_owned());
+                }
+                Err(e) => return Err(format!("Could not read the backup: {e}")),
+            };
+            tracker.step("Restoring: decrypting the backup", Some(entry.size_bytes));
+            let job = {
+                let (src, part, cancel) = (entry.path.clone(), paths.part(), cancel.clone());
+                files::blocking(move || {
+                    files::remove(&part)?;
+                    crypt::decrypt(&src, &part, &passphrase, &cancel).map_err(crypt::into_io)
                 })
-            })
+            };
+            match self.tracked(job, || 0).await {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    return Err("Cancelled".to_owned());
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+            (Part::adopt(paths.part()), sha256)
+        } else {
+            tracker.step("Restoring: copying the backup", Some(entry.size_bytes));
+            let progress = Arc::new(AtomicU64::new(0));
+            let job = {
+                let (src, part, cancel, progress) = (
+                    entry.path.clone(),
+                    paths.part(),
+                    cancel.clone(),
+                    Arc::clone(&progress),
+                );
+                files::blocking(move || {
+                    files::remove(&part)?;
+                    files::copy_to_part(&src, part, &mut |done| {
+                        progress.store(done, Ordering::Relaxed);
+                        !cancel.is_cancelled()
+                    })
+                })
+            };
+            match self.tracked(job, || progress.load(Ordering::Relaxed)).await {
+                Ok(done) => {
+                    let (part, sha) = done;
+                    (part, files::hex(&sha))
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    return Err("Cancelled".to_owned());
+                }
+                Err(e) => return Err(format!("Could not copy the backup: {e}")),
+            }
         };
-        let (part, sha) = match self.tracked(job, || progress.load(Ordering::Relaxed)).await {
-            Ok(done) => done,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err("Cancelled".to_owned()),
-            Err(e) => return Err(format!("Could not copy the backup: {e}")),
-        };
-        let sha256 = files::hex(&sha);
         let saved = entry.manifest.as_ref().and_then(|m| m.sha256.clone());
         if saved.is_some_and(|s| s != sha256) {
             return Err(STAGED_CHANGED.to_owned());
@@ -509,6 +642,20 @@ impl Backups {
         if let Some(failure) = check.failure() {
             return Err(format!("The backup failed its check: {failure}"));
         }
+        // The copy is on disk now; what remains is expanding its repair files.
+        let need = RestoreNeed {
+            staged: 0,
+            repair_files: check.repair_files,
+            repair_bytes: check.repair_bytes,
+        };
+        self.restore_room(&paths, need, expand)?;
+        if check.repair_bytes > REPAIR_QUOTA {
+            tracing::info!(
+                backup = %entry.name,
+                repair_bytes = check.repair_bytes,
+                "restore expands repair storage past its normal size, as confirmed"
+            );
+        }
         let staged = {
             let paths = paths.clone();
             files::blocking(move || boot::place_staged(&paths, part, &mut files::Steps::default()))
@@ -523,6 +670,8 @@ impl Backups {
             m.sha256.get_or_insert(shown);
             m.schema_version = Some(check.schema_version);
             m.items = Some(check.items);
+            m.repair_files = Some(check.repair_files);
+            m.repair_bytes = Some(check.repair_bytes);
         })
         .await
         {
@@ -583,6 +732,89 @@ impl Backups {
 
     /// Writes, checks, hashes and keeps one backup, then prunes.
     pub async fn create(
+        &self,
+        kind: Kind,
+        cancel: &CancellationToken,
+    ) -> Result<BackupReport, Stop> {
+        let report = self.create_local(kind, cancel).await?;
+        self.copy_off_site(&report.name, cancel).await;
+        Ok(report)
+    }
+
+    /// Sends the new backup to the remote target, when one is set, and applies `keep` there.
+    /// The local backup is already safe, so a failure here is a status and an event, never
+    /// a failed job.
+    async fn copy_off_site(&self, name: &str, cancel: &CancellationToken) {
+        let settings = self.settings().await;
+        let backup = &settings.maintenance.backup;
+        if backup.remote.kind == crate::config::RemoteKind::Off {
+            return;
+        }
+        if self.parts.live.is_none() {
+            // A PostgreSQL backup is a dump plus a repairs folder: not one file to upload.
+            // Say so in the panel, but send no event: nothing failed, it is not supported.
+            lock(&self.remote).last_error = Some(PG_NOT_UPLOADED.to_owned());
+            return;
+        }
+        let outcome = self.upload_and_rotate(&settings, name, cancel).await;
+        let mut status = lock(&self.remote);
+        match outcome {
+            Ok(()) => {
+                *status = RemoteStatus {
+                    last_ok_at: Some(now_ms()),
+                    last_error: None,
+                };
+            }
+            Err(reason) if reason == "Cancelled" => {}
+            Err(reason) => {
+                warn!(backup = %name, reason = %reason, "off-site backup copy failed");
+                status.last_error = Some(reason.clone());
+                drop(status);
+                self.parts.notifier.emit(
+                    crate::notifications::EventKind::BackupRemoteFailed,
+                    format!("The off-site copy of {name} failed: {reason}"),
+                    None,
+                );
+            }
+        }
+    }
+
+    async fn upload_and_rotate(
+        &self,
+        settings: &Settings,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        let backup = &settings.maintenance.backup;
+        let remote = remote::Remote::new(&backup.remote)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "No remote target is set.".to_owned())?;
+        let dir = self.dir().await?;
+        self.parts.tracker.step("Copying off-site", None);
+        remote
+            .upload(&dir.join(name), name, cancel)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.parts
+            .tracker
+            .step("Removing old off-site copies", None);
+        remote
+            .rotate(backup.keep.into(), name)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("The copy was uploaded, but old copies could not be removed: {e}"))
+    }
+
+    /// Uploads and deletes a small probe file with the saved remote settings.
+    pub async fn test_remote(&self) -> Result<(), String> {
+        let settings = self.settings().await;
+        let remote = remote::Remote::new(&settings.maintenance.backup.remote)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Choose a remote target and save first.".to_owned())?;
+        remote.probe().await.map_err(|e| e.to_string())
+    }
+
+    async fn create_local(
         &self,
         kind: Kind,
         cancel: &CancellationToken,
@@ -672,6 +904,44 @@ impl Backups {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(Stop::Cancelled),
             Err(e) => return Err(Stop::Reason(format!("Could not read the new backup: {e}"))),
         };
+        let passphrase = self.settings().await.maintenance.backup.passphrase.0;
+        let encrypted = !passphrase.is_empty();
+        let (part, name, size, sha256) = if passphrase.is_empty() {
+            (part, name, size, sha256)
+        } else {
+            live.step("Encrypting the copy", Some(size));
+            let encrypted_name = format!("{name}{}", crypt::SUFFIX);
+            let encrypted_part = dir.join(format!(".{encrypted_name}.part"));
+            let written = {
+                let (src, dst, pass, cancel) = (
+                    part.path().to_owned(),
+                    encrypted_part.clone(),
+                    passphrase,
+                    cancel.clone(),
+                );
+                files::blocking(move || {
+                    files::remove(&dst)?;
+                    crypt::encrypt(&src, &dst, &pass, None, &cancel).map_err(crypt::into_io)
+                })
+                .await
+            };
+            let written = match written {
+                Ok(written) => written,
+                Err(_) if cancel.is_cancelled() => return Err(Stop::Cancelled),
+                Err(e) => return Err(Stop::Reason(format!("{e}"))),
+            };
+            drop(part);
+            live.step("Computing the checksum", Some(written));
+            let part = Part::adopt(encrypted_part);
+            let sha = match self.hash(part.path(), cancel).await {
+                Ok(sha) => sha,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(Stop::Cancelled),
+                Err(e) => {
+                    return Err(Stop::Reason(format!("Could not read the new backup: {e}")));
+                }
+            };
+            (part, encrypted_name, written, sha)
+        };
         let created_ms = now_ms();
         let manifest = Manifest {
             format: files::MANIFEST_FORMAT,
@@ -680,8 +950,11 @@ impl Backups {
             app_version: Some(crate::update::VERSION.to_owned()),
             schema_version: Some(check.schema_version),
             items: Some(check.items),
+            repair_files: Some(check.repair_files),
+            repair_bytes: Some(check.repair_bytes),
             size_bytes: Some(size),
             sha256: Some(sha256),
+            encrypted,
             verified_ms: Some(created_ms),
             ..Manifest::default()
         };
@@ -738,10 +1011,23 @@ impl Backups {
                 let cancel = cancel.clone();
                 move || cancel.is_cancelled()
             };
-            match check_file(&entry.path, stop).await {
-                Ok(check) => (check.failure(), Some(check)),
-                Err(DbError::Interrupted) => return Err("Cancelled".to_owned()),
-                Err(e) => (Some(format!("Could not open the backup: {e}")), None),
+            if entry.encrypted() {
+                let passphrase = self.settings().await.maintenance.backup.passphrase.0;
+                match self
+                    .check_encrypted(&entry, &passphrase, cancel, stop)
+                    .await
+                {
+                    Ok(check) => (check.failure(), Some(check)),
+                    // A cancel is not a verdict on the backup; leave its manifest alone.
+                    Err(reason) if reason == "Cancelled" => return Err(reason),
+                    Err(reason) => (Some(reason), None),
+                }
+            } else {
+                match check_file(&entry.path, stop).await {
+                    Ok(check) => (check.failure(), Some(check)),
+                    Err(DbError::Interrupted) => return Err("Cancelled".to_owned()),
+                    Err(e) => (Some(format!("Could not open the backup: {e}")), None),
+                }
             }
         };
         let recorded = error.clone();
@@ -754,11 +1040,67 @@ impl Backups {
             if let (None, Some(check)) = (&recorded, check) {
                 m.schema_version = Some(check.schema_version);
                 m.items = Some(check.items);
+                m.repair_files = Some(check.repair_files);
+                m.repair_bytes = Some(check.repair_bytes);
             }
         })
         .await
         .map_err(|e| format!("Could not save the result: {e}"))?;
         error.map_or(Ok(()), Err)
+    }
+
+    /// The private scratch file a decrypted copy of `entry` goes to: a `0700` folder in the
+    /// config folder, never beside the backup, because the backup folder may be a NAS share.
+    fn scratch_path(&self, entry: &Entry) -> io::Result<PathBuf> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let dir = self.parts.config_dir.join(SCRATCH_DIR);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        Ok(dir.join(format!("{}.plain.part", files::plain_name(&entry.name))))
+    }
+
+    /// Decrypts `entry` to a private scratch file and checks the plaintext; the scratch
+    /// file is deleted whatever happens. `Err` is the reason to show the user.
+    async fn check_encrypted(
+        &self,
+        entry: &Entry,
+        passphrase: &str,
+        cancel: &CancellationToken,
+        stop: impl FnMut() -> bool + Send + 'static,
+    ) -> Result<infinidysk_db::FileCheck, String> {
+        if passphrase.is_empty() {
+            return Err(crypt::Error::NeedPassphrase.to_string());
+        }
+        let scratch = self
+            .scratch_path(entry)
+            .map_err(|e| format!("Could not prepare a private scratch folder: {e}"))?;
+        let job = {
+            let (src, dst, pass, cancel) = (
+                entry.path.clone(),
+                scratch.clone(),
+                passphrase.to_owned(),
+                cancel.clone(),
+            );
+            files::blocking(move || {
+                files::remove(&dst)?;
+                crypt::decrypt(&src, &dst, &pass, &cancel).map_err(crypt::into_io)
+            })
+        };
+        let decrypted = self.tracked(job, || 0).await;
+        let check = match decrypted {
+            Ok(_) => check_file(&scratch, stop).await.map_err(|e| match e {
+                DbError::Interrupted => "Cancelled".to_owned(),
+                other => format!("Could not open the backup: {other}"),
+            }),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Err("Cancelled".to_owned()),
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(e) = files::blocking(move || files::remove(&scratch)).await {
+            warn!(reason = %e, "could not remove the decrypted scratch file");
+        }
+        check
     }
 
     fn fail_task(&self, action: TaskAction, name: &str, reason: &str) {

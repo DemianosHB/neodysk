@@ -208,7 +208,7 @@ impl Db {
         on!(
             self,
             pool => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with(self.begin_write()).await?;
                 let existing: Vec<String> =
                     sqlx::query_scalar("SELECT url FROM warden_sources WHERE url IS NOT NULL")
                         .fetch_all(&mut *tx)
@@ -296,7 +296,7 @@ impl Db {
         on!(
             self,
             pool => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with(self.begin_write()).await?;
                 sqlx::query("DELETE FROM warden_entries WHERE source_id = $1")
                     .bind(id)
                     .execute(&mut *tx)
@@ -323,7 +323,7 @@ impl Db {
         on!(
             self,
             pool => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with(self.begin_write()).await?;
                 sqlx::query("DELETE FROM warden_entries WHERE source_id = $1")
                     .bind(source_id)
                     .execute(&mut *tx)
@@ -399,7 +399,7 @@ impl Db {
         on!(
             self,
             pool => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with(self.begin_write()).await?;
                 sqlx::query("DELETE FROM warden_entries WHERE source_id <> 'local'").execute(&mut *tx).await?;
                 sqlx::query("DELETE FROM warden_sources WHERE id <> 'local'").execute(&mut *tx).await?;
                 for s in sources {

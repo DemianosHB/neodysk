@@ -83,6 +83,24 @@ body:
     validations:
       required: true
 
+  - type: dropdown
+    id: regression
+    attributes:
+      label: Did this work in a previous version?
+      options:
+        - No — this is a new issue
+        - Yes — it worked in an earlier version
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: last-working-version
+    attributes:
+      label: Last working version (if known)
+      description: The InfiniDysk version or Docker image tag where the behavior last worked.
+      placeholder: "e.g. 0.6.3 or ghcr.io/infinidysk/infinidysk:0.6.3"
+
   - type: textarea
     id: logs
     attributes:

@@ -3,6 +3,7 @@
 
 pub mod crypt;
 pub mod lzma;
+pub mod nesting;
 pub mod rar;
 pub mod sevenzip;
 pub mod zip;

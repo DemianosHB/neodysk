@@ -142,6 +142,24 @@ export function SearchSettings({ title, description }: SectionProps) {
         disabled={locked("search.resolvers_enabled")}
         onChange={(on) => patch({ resolvers_enabled: on })}
       />
+      <Field
+        id="search-result-cache"
+        label={<>{t("settings.search.result_cache.label")} <Locked locked={locked("search.result_cache_seconds")} /></>}
+        hint={t("settings.search.result_cache.hint")}
+      >
+        <Input
+          id="search-result-cache"
+          type="number"
+          min={0}
+          max={300}
+          className="font-mono"
+          disabled={locked("search.result_cache_seconds")}
+          value={s.result_cache_seconds}
+          onChange={(e) =>
+            patch({ result_cache_seconds: Math.min(300, Math.max(0, Math.round(Number(e.target.value)) || 0)) })
+          }
+        />
+      </Field>
     </PanelFrame>
   );
 }
@@ -155,7 +173,7 @@ export function PreflightSettings({ title, description }: SectionProps) {
   const patch = (next: Partial<typeof p>) =>
     save.mutate({ ...view.settings, preflight: { ...p, ...next } }, { onError: (e) => toast.error((e as Error).message) });
   const num =
-    (key: "maxAttempts" | "ttlSeconds" | "indexerMaxWaitSeconds", min: number, max: number) =>
+    (key: "maxAttempts" | "ttlSeconds" | "indexerMaxWaitSeconds" | "parallelChecks" | "streamWaitMs" | "streamDeadlineMs", min: number, max: number) =>
     (e: React.ChangeEvent<HTMLInputElement>) =>
       patch({ [key]: Math.min(max, Math.max(min, Number(e.target.value) || min)) } as Partial<typeof p>);
   return (
@@ -184,6 +202,15 @@ export function PreflightSettings({ title, description }: SectionProps) {
       <Field id="preflight-indexer-wait" label={<>{t("settings.preflight.indexer_wait.label")} <Locked locked={locked("preflight.indexerMaxWaitSeconds")} /></>} hint={t("settings.preflight.indexer_wait.hint")}>
         <Input id="preflight-indexer-wait" type="number" min={0} max={120} className="font-mono" disabled={locked("preflight.indexerMaxWaitSeconds")} value={p.indexerMaxWaitSeconds} onChange={num("indexerMaxWaitSeconds", 0, 120)} />
       </Field>
+      <Field id="preflight-parallel-checks" label={<>{t("settings.preflight.parallel_checks.label")} <Locked locked={locked("preflight.parallelChecks")} /></>} hint={t("settings.preflight.parallel_checks.hint")}>
+        <Input id="preflight-parallel-checks" type="number" min={1} max={10} className="font-mono" disabled={locked("preflight.parallelChecks")} value={p.parallelChecks} onChange={num("parallelChecks", 1, 10)} />
+      </Field>
+      <Field id="preflight-stream-wait" label={<>{t("settings.preflight.stream_wait.label")} <Locked locked={locked("preflight.streamWaitMs")} /></>} hint={t("settings.preflight.stream_wait.hint")}>
+        <Input id="preflight-stream-wait" type="number" min={0} max={5000} step={100} className="font-mono" disabled={locked("preflight.streamWaitMs")} value={p.streamWaitMs} onChange={num("streamWaitMs", 0, 5000)} />
+      </Field>
+      <Field id="preflight-stream-deadline" label={<>{t("settings.preflight.stream_deadline.label")} <Locked locked={locked("preflight.streamDeadlineMs")} /></>} hint={t("settings.preflight.stream_deadline.hint")}>
+        <Input id="preflight-stream-deadline" type="number" min={1000} max={5500} step={100} className="font-mono" disabled={locked("preflight.streamDeadlineMs")} value={p.streamDeadlineMs} onChange={num("streamDeadlineMs", 1000, 5500)} />
+      </Field>
     </PanelFrame>
   );
 }
@@ -197,7 +224,7 @@ export function PlaySettings({ title, description }: SectionProps) {
   const patch = (next: Partial<typeof p>) =>
     save.mutate({ ...view.settings, play: { ...p, ...next } }, { onError: (e) => toast.error((e as Error).message) });
   const num =
-    (key: "verifySampleCount" | "totalBudgetSeconds" | "archiveInspectTimeoutSeconds" | "archiveInspectTimeoutSecondsPerGb" | "hedgeDelaySeconds" | "maxCandidates" | "maxAttempts" | "stallNegativeMarkingMinutes" | "candidateNegativeCacheMinutes" | "resolutionCacheTtlHours", min: number, max: number) =>
+    (key: "verifySampleCount" | "totalBudgetSeconds" | "archiveInspectTimeoutSeconds" | "archiveInspectTimeoutSecondsPerGb" | "nzbFetchTimeoutSeconds" | "hedgeDelaySeconds" | "maxCandidates" | "maxConnectionsPerStream" | "maxAttempts" | "stallNegativeMarkingMinutes" | "candidateNegativeCacheMinutes" | "resolutionCacheTtlHours", min: number, max: number) =>
     (e: React.ChangeEvent<HTMLInputElement>) =>
       patch({ [key]: Math.min(max, Math.max(min, Number(e.target.value) || min)) } as Partial<typeof p>);
   const numField = (
@@ -284,6 +311,16 @@ export function PlaySettings({ title, description }: SectionProps) {
         p.archiveInspectTimeoutSecondsPerGb,
       )}
       {numField(
+        "play-nzb-fetch",
+        "play.nzbFetchTimeoutSeconds",
+        t("settings.play.nzb_fetch.label"),
+        t("settings.play.nzb_fetch.hint"),
+        "nzbFetchTimeoutSeconds",
+        3,
+        120,
+        p.nzbFetchTimeoutSeconds,
+      )}
+      {numField(
         "play-hedge",
         "play.hedgeDelaySeconds",
         t("settings.play.hedge.label"),
@@ -292,6 +329,16 @@ export function PlaySettings({ title, description }: SectionProps) {
         1,
         30,
         p.hedgeDelaySeconds,
+      )}
+      {numField(
+        "play-max-connections",
+        "play.maxConnectionsPerStream",
+        t("settings.play.max_connections_per_stream.label"),
+        t("settings.play.max_connections_per_stream.hint"),
+        "maxConnectionsPerStream",
+        0,
+        1000,
+        p.maxConnectionsPerStream,
       )}
       {numField(
         "play-max-candidates",

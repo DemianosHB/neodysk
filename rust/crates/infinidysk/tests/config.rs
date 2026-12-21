@@ -1,6 +1,6 @@
 use infinidysk::config::{
-    ArrInstance, ArrProfile, ConfigStore, Error, LibraryDir, MASK, Provider, RcloneRc, Secret,
-    Settings,
+    ArrInstance, ArrProfile, ConfigStore, Error, LibraryDir, MASK, Par2Bucket, Provider, RcloneRc,
+    Secret, Settings,
 };
 use infinidysk_db::Db;
 use nix::sys::stat::Mode;
@@ -760,6 +760,42 @@ fn validation_rejects_unknown_catalog_entries_and_bad_arr_urls() {
     network.network.trusted_proxies.push("proxy.lan".into());
     assert!(matches!(network.validate(), Err(Error::Invalid { .. })));
 
+    // The address block list takes a count, a window and a duration in range (#828).
+    let mut block = Settings::default();
+    assert!(block.validate().is_ok());
+    for (threshold, window, duration, ok) in [
+        (1, 1, 0, true),
+        (10_000, 10_080, 5_256_000, true),
+        (0, 60, 1440, false),
+        (10_001, 60, 1440, false),
+        (20, 0, 1440, false),
+        (20, 10_081, 1440, false),
+        (20, 60, 5_256_001, false),
+    ] {
+        block.auth.ip_block.threshold = threshold;
+        block.auth.ip_block.window_minutes = window;
+        block.auth.ip_block.duration_minutes = duration;
+        assert_eq!(
+            block.validate().is_ok(),
+            ok,
+            "{threshold}/{window}/{duration}"
+        );
+    }
+
+    // The new-device alert takes a pause of at most a day (#830).
+    let mut alert = Settings::default();
+    for (seconds, ok) in [(0, true), (300, true), (86_400, true), (86_401, false)] {
+        alert.auth.login_alert.min_interval_seconds = seconds;
+        assert_eq!(alert.validate().is_ok(), ok, "{seconds}");
+    }
+
+    let mut local = Settings::default();
+    local.auth.local_networks = vec![" 192.168.1.0/24 ".into(), String::new(), "::1".into()];
+    assert!(local.validate().is_ok());
+    assert_eq!(local.auth.local_networks, ["192.168.1.0/24", "::1"]);
+    local.auth.local_networks.push("my.lan".into());
+    assert!(matches!(local.validate(), Err(Error::Invalid { .. })));
+
     let mut strm = Settings::default();
     strm.imports.strategy = infinidysk::config::ImportStrategy::Strm;
     assert!(
@@ -784,6 +820,66 @@ fn validation_rejects_unknown_catalog_entries_and_bad_arr_urls() {
     );
     public.network.public_url = "media.example.com".into();
     assert!(matches!(public.validate(), Err(Error::Invalid { .. })));
+
+    // One certificate for the HTTPS web interface and the NNTP listener (#570).
+    let mut tls = Settings::default();
+    assert!(!tls.tls.https_enabled, "HTTPS is opt-in");
+    assert_eq!(tls.tls.https_port, 3443);
+    assert!(
+        tls.validate().is_ok(),
+        "no files means the generated certificate"
+    );
+    tls.tls.cert_file = " /certs/chain.pem ".into();
+    assert!(
+        matches!(tls.validate(), Err(Error::Invalid { path, .. }) if path == "tls.cert_file"),
+        "a certificate needs its key"
+    );
+    tls.tls.key_file = "/certs/key.pem".into();
+    assert!(tls.validate().is_ok());
+    assert_eq!(tls.tls.cert_file, "/certs/chain.pem");
+    tls.tls.https_port = 0;
+    assert!(matches!(tls.validate(), Err(Error::Invalid { path, .. }) if path == "tls.https_port"));
+    tls.tls.https_port = 8443;
+    tls.tls.names = vec![
+        " Media.Example.com ".into(),
+        String::new(),
+        "media.example.com".into(),
+        "192.168.1.5".into(),
+    ];
+    assert!(tls.validate().is_ok());
+    assert_eq!(tls.tls.names, ["192.168.1.5", "media.example.com"]);
+    tls.tls.names.push("not a host".into());
+    assert!(matches!(tls.validate(), Err(Error::Invalid { path, .. }) if path == "tls.names"));
+
+    // The NNTP listener is off by default and keeps its ports apart (#570).
+    let mut nntp = Settings::default();
+    assert!(!nntp.nntp_listener.enabled, "the listener is opt-in");
+    assert!(
+        !nntp.nntp_listener.allow_plaintext,
+        "tokens are not sent in clear"
+    );
+    assert_eq!(nntp.nntp_listener.tls_port, 0, "implicit TLS is opt-in");
+    assert!(nntp.validate().is_ok());
+    nntp.nntp_listener.tls_port = nntp.nntp_listener.port;
+    assert!(
+        matches!(nntp.validate(), Err(Error::Invalid { path, .. }) if path == "nntp_listener.tls_port")
+    );
+    nntp.nntp_listener.tls_port = 563;
+    assert!(nntp.validate().is_ok());
+    nntp.nntp_listener.port = 0;
+    assert!(
+        matches!(nntp.validate(), Err(Error::Invalid { path, .. }) if path == "nntp_listener.port")
+    );
+    nntp.nntp_listener.port = 1119;
+    nntp.nntp_listener.max_connections = 0;
+    assert!(
+        matches!(nntp.validate(), Err(Error::Invalid { path, .. }) if path == "nntp_listener.max_connections")
+    );
+    nntp.nntp_listener.max_connections = 5;
+    nntp.nntp_listener.idle_timeout_seconds = 1;
+    assert!(
+        matches!(nntp.validate(), Err(Error::Invalid { path, .. }) if path == "nntp_listener.idle_timeout_seconds")
+    );
 
     // Remove unread downloads: one literal folder name per entry, blanks named by place.
     let mut unread = Settings::default();
@@ -1191,6 +1287,153 @@ fn the_unread_cleanup_key_must_differ_from_the_sab_key() {
     assert!(s.validate().is_ok(), "both unset is the default");
 }
 
+fn forwarding() -> Settings {
+    let mut s = Settings::default();
+    s.sab_fallback.url = " http://sabnzbd:8080/ ".into();
+    s.sab_fallback.api_key = Secret("fallback-key".into());
+    s.sab_fallback.categories = vec![" tv ".into(), "TV".into(), String::new()];
+    s.sab_fallback.completed_dir_remote = "/downloads/complete/".into();
+    s.sab_fallback.completed_dir_local = "/mnt/sab/".into();
+    s
+}
+
+#[test]
+fn the_sab_fallback_is_off_by_default_and_trims_what_it_keeps() {
+    let mut off = Settings::default();
+    assert!(off.validate().is_ok());
+    assert!(!off.sab_fallback.enabled());
+    assert_eq!(off.sab_fallback.categories, Vec::<String>::new());
+    assert_eq!(off.sab_fallback.poll_interval_s, 30);
+
+    let mut s = forwarding();
+    s.validate().expect("valid");
+    let f = &s.sab_fallback;
+    assert!(f.enabled());
+    assert_eq!(f.url, "http://sabnzbd:8080");
+    assert_eq!(f.categories, ["tv"], "trimmed, de-duplicated, no blanks");
+    assert_eq!(f.completed_dir_remote, "/downloads/complete");
+    assert_eq!(f.completed_dir_local, "/mnt/sab");
+}
+
+#[test]
+fn the_sab_fallback_needs_its_connection_while_categories_are_selected() {
+    for (path, edit) in [
+        (
+            "sab_fallback.url",
+            (|s: &mut Settings| s.sab_fallback.url.clear()) as fn(&mut Settings),
+        ),
+        ("sab_fallback.api_key", |s| {
+            s.sab_fallback.api_key = Secret::default();
+        }),
+        ("sab_fallback.completed_dir_remote", |s| {
+            s.sab_fallback.completed_dir_remote.clear();
+        }),
+        ("sab_fallback.completed_dir_local", |s| {
+            s.sab_fallback.completed_dir_local.clear();
+        }),
+    ] {
+        let mut s = forwarding();
+        edit(&mut s);
+        let error = s.validate().expect_err(path);
+        assert!(
+            matches!(&error, Error::Invalid { path: p, .. } if *p == path),
+            "{error:?}"
+        );
+        // With no category selected the same gaps are fine.
+        s.sab_fallback.categories.clear();
+        assert!(s.validate().is_ok(), "{path} without categories");
+    }
+}
+
+#[test]
+fn the_sab_fallback_rejects_bad_categories_paths_urls_and_intervals() {
+    let mut s = forwarding();
+    s.sab_fallback.categories = vec!["unknown".into()];
+    assert!(matches!(
+        s.validate(),
+        Err(Error::Invalid {
+            path: "sab_fallback.categories",
+            ..
+        })
+    ));
+
+    let mut s = forwarding();
+    s.sab_fallback.completed_dir_local = "relative/dir".into();
+    assert!(matches!(
+        s.validate(),
+        Err(Error::Invalid {
+            path: "sab_fallback.completed_dir_local",
+            ..
+        })
+    ));
+
+    let mut s = forwarding();
+    s.sab_fallback.url = "ftp://sabnzbd:8080/secret-path".into();
+    let error = s.validate().expect_err("scheme");
+    assert!(matches!(
+        error,
+        Error::Invalid {
+            path: "sab_fallback.url",
+            ..
+        }
+    ));
+    assert!(
+        !error.to_string().contains("secret-path"),
+        "the URL stays out of errors"
+    );
+
+    for seconds in [9, 301] {
+        let mut s = forwarding();
+        s.sab_fallback.poll_interval_s = seconds;
+        assert!(matches!(
+            s.validate(),
+            Err(Error::Invalid {
+                path: "sab_fallback.poll_interval_s",
+                ..
+            })
+        ));
+    }
+}
+
+#[tokio::test]
+async fn the_sab_fallback_key_is_masked_restored_and_listed_as_a_secret() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let path =
+        std::env::temp_dir().join(format!("infinidysk-config-{}.sqlite", uuid::Uuid::now_v7()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect");
+    let mut store = ConfigStore::load(db.clone(), []).await.expect("load");
+    store.save(forwarding()).await.expect("save");
+    assert!(
+        store
+            .settings()
+            .secrets()
+            .contains(&"fallback-key".to_owned())
+    );
+
+    let shown = store.settings().masked();
+    assert_eq!(shown.sab_fallback.api_key, Secret(MASK.into()));
+    let json = serde_json::to_string(&shown).expect("json");
+    assert!(
+        !json.contains("fallback-key"),
+        "the settings GET hides the key"
+    );
+
+    let mut edited = shown;
+    edited.sab_fallback.poll_interval_s = 60;
+    store.save(edited).await.expect("save");
+    assert_eq!(
+        store.settings().sab_fallback.api_key,
+        Secret("fallback-key".into()),
+        "the mask keeps the stored key"
+    );
+    assert_eq!(store.settings().sab_fallback.poll_interval_s, 60);
+
+    db.close().await;
+    let _ = std::fs::remove_file(path);
+}
+
 #[test]
 fn the_nzb_fetch_allowlist_takes_manual_entries_and_enabled_indexer_hosts() {
     use infinidysk_indexer::models::ConnectionDetails;
@@ -1251,4 +1494,403 @@ fn the_nzb_fetch_allowlist_takes_manual_entries_and_enabled_indexer_hosts() {
             ..
         })
     ));
+}
+
+async fn temp_db() -> Db {
+    let path =
+        std::env::temp_dir().join(format!("infinidysk-config-{}.sqlite", uuid::Uuid::now_v7()));
+    Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect")
+}
+
+/// Everything the settings table holds, as one string to scan.
+async fn stored_text(db: &Db) -> String {
+    db.config()
+        .await
+        .expect("config")
+        .into_iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn webdav_passwords_are_stored_as_hmac_and_survive_masked_saves() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = temp_db().await;
+    let mut store = ConfigStore::load(db.clone(), []).await.expect("load");
+    store.generate_missing_secrets().await.expect("secrets");
+
+    let mut settings = store.settings().clone();
+    settings.webdav.password = Secret("dav-plain-pass".into());
+    settings.webdav.read_only_user = "reader".into();
+    settings.webdav.read_only_password = Secret("ro-plain-pass".into());
+    store.save(settings).await.expect("save");
+
+    let dav = &store.settings().webdav;
+    let key = dav.hash_key.0.clone();
+    assert!(!key.is_empty(), "the install key is generated");
+    assert_eq!(
+        dav.password.0,
+        infinidysk_webdav::hash_password(&key, "dav-plain-pass")
+    );
+    assert_eq!(
+        dav.read_only_password.0,
+        infinidysk_webdav::hash_password(&key, "ro-plain-pass")
+    );
+    let text = stored_text(&db).await;
+    assert!(!text.contains("dav-plain-pass"), "plain password stored");
+    assert!(!text.contains("ro-plain-pass"), "plain password stored");
+
+    // The UI sends the mask back for an unchanged password; the hash stays as it was.
+    let before = store.settings().webdav.clone();
+    let mut again = store.settings().masked();
+    assert_eq!(again.webdav.password.0, MASK);
+    assert_eq!(again.webdav.hash_key.0, MASK, "the key is not shown either");
+    again.webdav.read_only_user = "reader2".into();
+    store.save(again).await.expect("masked save");
+    let dav = &store.settings().webdav;
+    assert_eq!(dav.password, before.password);
+    assert_eq!(dav.read_only_password, before.read_only_password);
+    assert_eq!(dav.hash_key, before.hash_key);
+}
+
+#[tokio::test]
+async fn plain_webdav_passwords_stored_by_older_versions_are_hashed_at_startup() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = temp_db().await;
+    db.write_config(
+        &[(
+            "webdav",
+            r#"{"user":"admin","password":"old-plain-pass","read_only_user":"r","read_only_password":"old-ro-pass"}"#,
+        )],
+        &[],
+    )
+    .await
+    .expect("older settings");
+    let mut store = ConfigStore::load(db.clone(), []).await.expect("load");
+    store.generate_missing_secrets().await.expect("secrets");
+
+    let dav = &store.settings().webdav;
+    assert_eq!(
+        dav.password.0,
+        infinidysk_webdav::hash_password(&dav.hash_key.0, "old-plain-pass")
+    );
+    assert_eq!(
+        dav.read_only_password.0,
+        infinidysk_webdav::hash_password(&dav.hash_key.0, "old-ro-pass")
+    );
+    let text = stored_text(&db).await;
+    assert!(!text.contains("old-plain-pass") && !text.contains("old-ro-pass"));
+
+    // A second start changes nothing.
+    let first = store.settings().webdav.clone();
+    let mut again = ConfigStore::load(db.clone(), []).await.expect("reload");
+    again.generate_missing_secrets().await.expect("secrets");
+    assert_eq!(again.settings().webdav, first);
+}
+
+#[tokio::test]
+async fn an_env_set_webdav_password_stays_as_given_and_locked() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = temp_db().await;
+    let env = [(
+        "INFINIDYSK__WEBDAV__PASSWORD".to_owned(),
+        "env-dav-pass".to_owned(),
+    )];
+    let mut store = ConfigStore::load(db.clone(), env).await.expect("load");
+    store.generate_missing_secrets().await.expect("secrets");
+    assert_eq!(store.settings().webdav.password.0, "env-dav-pass");
+    assert!(!stored_text(&db).await.contains("env-dav-pass"));
+
+    let mut settings = store.settings().masked();
+    settings.webdav.read_only_user = "reader".into();
+    settings.webdav.read_only_password = Secret("ro-pass-1".into());
+    store.save(settings).await.expect("save");
+    assert_eq!(store.settings().webdav.password.0, "env-dav-pass");
+    assert!(infinidysk_webdav::is_hashed(
+        &store.settings().webdav.read_only_password.0
+    ));
+}
+
+#[tokio::test]
+async fn the_webdav_hash_key_cannot_be_replaced_through_a_save() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = temp_db().await;
+    let mut store = ConfigStore::load(db, []).await.expect("load");
+    store.generate_missing_secrets().await.expect("secrets");
+    let mut settings = store.settings().clone();
+    settings.webdav.password = Secret("dav-plain-pass".into());
+    store.save(settings).await.expect("save");
+    let before = store.settings().webdav.clone();
+
+    // A client that sends another key, or none, must not invalidate the stored hashes.
+    for key in ["attacker-key", ""] {
+        let mut settings = store.settings().masked();
+        settings.webdav.hash_key = Secret(key.into());
+        store.save(settings).await.expect("save");
+        assert_eq!(store.settings().webdav, before, "key {key:?} was taken");
+    }
+}
+
+#[tokio::test]
+async fn a_plain_password_stored_before_an_env_override_is_hashed_in_the_database() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = temp_db().await;
+    db.write_config(
+        &[(
+            "webdav",
+            r#"{"user":"admin","password":"stale-plain-pass"}"#,
+        )],
+        &[],
+    )
+    .await
+    .expect("older settings");
+    let env = [(
+        "INFINIDYSK__WEBDAV__PASSWORD".to_owned(),
+        "env-dav-pass".to_owned(),
+    )];
+    let mut store = ConfigStore::load(db.clone(), env.clone())
+        .await
+        .expect("load");
+    store.generate_missing_secrets().await.expect("secrets");
+    assert_eq!(store.settings().webdav.password.0, "env-dav-pass");
+    assert!(!stored_text(&db).await.contains("stale-plain-pass"));
+
+    // Without the env variable the old password still works, now as a hash.
+    let mut store = ConfigStore::load(db.clone(), []).await.expect("reload");
+    store.generate_missing_secrets().await.expect("secrets");
+    let dav = &store.settings().webdav;
+    assert_eq!(
+        dav.password.0,
+        infinidysk_webdav::hash_password(&dav.hash_key.0, "stale-plain-pass")
+    );
+}
+
+#[tokio::test]
+async fn the_prowlarr_key_is_masked_and_survives_a_masked_save() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = temp_db().await;
+    let mut store = ConfigStore::load(db, []).await.expect("load");
+    let mut settings = store.settings().clone();
+    settings.prowlarr.api_key = Secret("prowlarr-key-123".into());
+    store.save(settings).await.expect("save");
+
+    let mut masked = store.settings().masked();
+    assert_eq!(masked.prowlarr.api_key.0, MASK);
+    masked.prowlarr.url = "http://prowlarr:9696".into();
+    store.save(masked).await.expect("masked save");
+    assert_eq!(store.settings().prowlarr.api_key.0, "prowlarr-key-123");
+    assert_eq!(store.settings().prowlarr.url, "http://prowlarr:9696");
+}
+
+fn with_feed(edit: impl FnOnce(&mut infinidysk::config::FeedSource)) -> Settings {
+    let mut s = Settings::default();
+    let mut feed = infinidysk::config::FeedSource {
+        category: " TV ".into(),
+        url: Secret(" https://indexer.example/rss?apikey=k ".into()),
+        ..infinidysk::config::FeedSource::default()
+    };
+    edit(&mut feed);
+    s.feeds = vec![feed];
+    s
+}
+
+#[test]
+fn feeds_are_off_by_default_and_are_trimmed_and_matched_to_a_category() {
+    let mut off = Settings::default();
+    assert!(off.validate().is_ok());
+    assert_eq!(off.feeds, []);
+
+    let mut s = with_feed(|f| f.include_regex = " 2160p ".into());
+    s.validate().expect("valid");
+    let feed = &s.feeds[0];
+    assert_eq!(
+        feed.category, "tv",
+        "the category takes the configured spelling"
+    );
+    assert_eq!(feed.url.0, "https://indexer.example/rss?apikey=k");
+    assert_eq!(feed.include_regex, "2160p");
+    assert_eq!(feed.poll_interval_minutes, 15);
+
+    let mut s = with_feed(|_| {});
+    s.feeds.push(s.feeds[0].clone());
+    s.validate().expect("valid");
+    assert_eq!(s.feeds.len(), 1, "the same category and URL is kept once");
+}
+
+#[test]
+fn a_feed_url_is_masked_and_listed_as_a_secret() {
+    let mut stored = with_feed(|_| {});
+    stored.validate().expect("valid");
+    let id = stored.feeds[0].id.clone();
+    assert!(!id.is_empty(), "the server names the feed");
+    let masked = stored.masked();
+    assert_eq!(masked.feeds[0].url.0, MASK);
+    assert_eq!(masked.feeds[0].id, id);
+    assert!(stored.secrets().contains(&stored.feeds[0].url.0));
+}
+
+#[test]
+fn feeds_reject_a_short_interval_an_unknown_category_a_bad_url_and_a_bad_regex() {
+    type Edit = fn(&mut infinidysk::config::FeedSource);
+    let cases: [(&str, Edit); 6] = [
+        ("feeds.poll_interval_minutes", |f| {
+            f.poll_interval_minutes = 4;
+        }),
+        ("feeds.poll_interval_minutes", |f| {
+            f.poll_interval_minutes = 1441;
+        }),
+        ("feeds.category", |f| f.category = "nope".into()),
+        ("feeds.url", |f| {
+            f.url = Secret("ftp://indexer.example/rss".into());
+        }),
+        ("feeds.include_regex", |f| f.include_regex = "(".into()),
+        ("feeds.exclude_regex", |f| f.exclude_regex = "[".into()),
+    ];
+    for (path, edit) in cases {
+        let error = with_feed(edit).validate().expect_err(path);
+        assert!(
+            matches!(&error, Error::Invalid { path: p, .. } if *p == path),
+            "{path}: {error:?}"
+        );
+        let message = error.to_string();
+        assert!(
+            !message.contains("apikey"),
+            "the URL stays out of {message}"
+        );
+    }
+    let mut many = Settings {
+        feeds: (0..=infinidysk::config::MAX_FEEDS)
+            .map(|i| infinidysk::config::FeedSource {
+                category: "tv".into(),
+                url: Secret(format!("https://indexer.example/{i}")),
+                ..infinidysk::config::FeedSource::default()
+            })
+            .collect(),
+        ..Settings::default()
+    };
+    assert!(matches!(
+        many.validate(),
+        Err(Error::Invalid { path: "feeds", .. })
+    ));
+}
+
+const OTHER: &str = "https://other.example.invalid";
+
+fn bucket_on() -> Par2Bucket {
+    Par2Bucket {
+        enabled: true,
+        endpoint: "https://s3.example.invalid".into(),
+        bucket: "repairs".into(),
+        access_key_id: Secret("key-id".into()),
+        secret_access_key: Secret("key-secret".into()),
+        ..Par2Bucket::default()
+    }
+}
+
+fn bucket_env(key: &str, value: &str) -> (String, String) {
+    (format!("INFINIDYSK__PAR2_BUCKET__{key}"), value.to_owned())
+}
+
+#[tokio::test]
+async fn saved_bucket_keys_never_go_to_another_destination() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let path =
+        std::env::temp_dir().join(format!("infinidysk-config-{}.sqlite", uuid::Uuid::now_v7()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect");
+    let mut store = ConfigStore::load(db.clone(), []).await.unwrap();
+    let mut settings = store.settings().clone();
+    settings.par2_bucket = bucket_on();
+    store.save(settings).await.unwrap();
+    let masked = store.settings().masked();
+    assert_eq!(masked.par2_bucket.access_key_id.0, MASK);
+    assert_eq!(masked.par2_bucket.secret_access_key.0, MASK);
+    store.save(masked.clone()).await.unwrap();
+    assert_eq!(store.settings().par2_bucket, bucket_on());
+    assert!(
+        store
+            .settings()
+            .secrets()
+            .contains(&"key-secret".to_owned())
+    );
+
+    let mut moved = masked.clone();
+    moved.par2_bucket.endpoint = OTHER.into();
+    let error = store.save(moved).await.unwrap_err();
+    assert_eq!(error.path(), Some("par2_bucket.access_key_id"));
+    let mut rotated = masked;
+    rotated.par2_bucket.access_key_id = Secret("other-id".into());
+    let error = store.save(rotated).await.unwrap_err();
+    assert_eq!(error.path(), Some("par2_bucket.secret_access_key"));
+
+    // A variable that points the saved keys elsewhere stops startup.
+    for env in [
+        vec![bucket_env("ENDPOINT", OTHER)],
+        vec![bucket_env("PREFIX", "different/")],
+        vec![bucket_env("REGION", "eu-central-1")],
+        vec![bucket_env("ACCESS_KEY_ID", "env-id")],
+    ] {
+        let error = ConfigStore::load(db.clone(), env).await.err().unwrap();
+        assert_eq!(error.path(), Some("par2_bucket.endpoint"));
+        assert!(!error.to_string().contains("key-secret"));
+    }
+    ConfigStore::load(
+        db.clone(),
+        [bucket_env("ENDPOINT", "https://S3.example.invalid/")],
+    )
+    .await
+    .expect("the same endpoint");
+    ConfigStore::load(
+        db.clone(),
+        [
+            bucket_env("ENDPOINT", OTHER),
+            bucket_env("ACCESS_KEY_ID", "env-id"),
+            bucket_env("SECRET_ACCESS_KEY", "env-secret"),
+        ],
+    )
+    .await
+    .expect("variables supply the keys for their endpoint");
+
+    // Keys entered under a variable's endpoint are stored with that endpoint.
+    db.write_config(&[], &["par2_bucket"]).await.unwrap();
+    let mut env_id = ConfigStore::load(db.clone(), [bucket_env("ACCESS_KEY_ID", "env-id")])
+        .await
+        .unwrap();
+    let mut mixed = env_id.settings().masked();
+    mixed.par2_bucket.secret_access_key = Secret("entered".into());
+    assert_eq!(
+        env_id.save(mixed).await.unwrap_err().path(),
+        Some("par2_bucket.secret_access_key")
+    );
+    assert_eq!(
+        ConfigStore::load(db.clone(), [])
+            .await
+            .unwrap()
+            .settings()
+            .par2_bucket,
+        Par2Bucket::default()
+    );
+    let mut store = ConfigStore::load(db.clone(), [bucket_env("ENDPOINT", OTHER)])
+        .await
+        .unwrap();
+    let mut entered = store.settings().masked();
+    entered.par2_bucket = Par2Bucket {
+        endpoint: OTHER.into(),
+        ..bucket_on()
+    };
+    store.save(entered).await.unwrap();
+    let without_env = ConfigStore::load(db.clone(), []).await.unwrap();
+    let saved = &without_env.settings().par2_bucket;
+    assert_eq!(
+        (saved.endpoint.as_str(), &saved.secret_access_key.0[..]),
+        (OTHER, "key-secret")
+    );
+    db.close().await;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
 }

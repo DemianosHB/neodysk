@@ -10,6 +10,7 @@
 //! `infinidysk-indexer` (SOCKS5-aware). Watchtower/Warden/Preflight hooks are
 //! wired by the app (Phase 3).
 
+pub mod access;
 pub mod cache;
 pub mod exclude;
 pub mod filename;
@@ -22,8 +23,9 @@ pub mod resolvers;
 pub mod selection;
 mod service;
 
+pub use access::{Access, AccessTokens};
 pub use resolvers::{ResolverConfig, Resolvers};
 pub use selection::AddonSelections;
 pub use service::{
-    IsDeadHook, PreflightHook, SearchOutcome, SearchService, SearchSettings, WarmerHook,
+    IsDeadHook, PreflightHook, Resolved, SearchOutcome, SearchService, SearchSettings, WarmerHook,
 };

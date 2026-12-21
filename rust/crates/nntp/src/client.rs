@@ -11,14 +11,20 @@ use infinidysk_core::trace::{self, Probe};
 use tokio::sync::OwnedRwLockWriteGuard;
 use tokio_util::sync::CancellationToken;
 
+use crate::RunBudget;
 use crate::article::{Body, Expect, Placement};
 use crate::breaker::{Attempt, Breaker, Outcome};
 use crate::connection::validate_message_id;
 use crate::downloads::Downloads;
+use crate::io_runtime::{IoRuntime, IoRuntimeStats};
 use crate::missing::Missing;
-use crate::pool::{Command, Failure, Load, Pool, Tag, join_all};
+use crate::pool::{Command, Failure, Load, Pool, Retired, Tag, join_all};
+use crate::stall::StallGuard;
 use crate::stats::{self, ProviderStats, Rescue, Stats, Workload, WorkloadStats};
 use crate::{ArticleFuture, Error, Progress};
+
+mod checks;
+pub use checks::{CheckSlot, ImportChecks};
 
 /// Sees every body a request returns, with the message-id, who asked, and whether the
 /// caller had already left (the reply was drained to keep the connection in sync).
@@ -77,6 +83,10 @@ pub struct Client {
     /// Download budgets a [`Client::replace`] swapped out. Requests admitted under them can
     /// still hold their slots, which the current budget does not count.
     retired: Mutex<Vec<Weak<Downloads>>>,
+    /// The shared window of import existence checks.
+    checks: checks::Checks,
+    /// Dedicated NNTP I/O runtime shared across all provider pools on this client.
+    io_runtime: Option<Arc<IoRuntime>>,
 }
 
 /// Exclusive use of the providers for a diagnostic: background requests wait at
@@ -101,15 +111,66 @@ impl Drop for Lease {
     }
 }
 
+/// Why a [`Client::diagnose`] could not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Busy {
+    /// Another lease or diagnostic holds the providers.
+    Active,
+    /// Playback started while the diagnostic waited for the pool to quiet down.
+    Playback,
+    /// The drain deadline passed with requests still running.
+    Deadline,
+    /// No provider with this key is configured.
+    Unknown,
+}
+
+/// Production-worker use of one provider for a diagnostic: background requests wait at
+/// admission until it drops, and playback cancels [`token`](Self::token). Unlike
+/// [`Lease`], the production sockets stay open and the pool is lent to the caller, so
+/// the diagnostic measures the same workers, shared limiter and recovery behavior as
+/// playback.
+pub struct Diagnostic {
+    _gate: OwnedRwLockWriteGuard<()>,
+    token: CancellationToken,
+    preempt: Arc<Mutex<Option<CancellationToken>>>,
+    snapshot: Arc<[Entry]>,
+    index: usize,
+}
+
+impl Diagnostic {
+    /// Cancelled when playback needs the providers.
+    #[must_use]
+    pub const fn token(&self) -> &CancellationToken {
+        &self.token
+    }
+
+    /// The provider's production pool, borrowed from the guard's request snapshot; a
+    /// settings swap never cuts off transfers in flight.
+    #[must_use]
+    pub fn pool(&self) -> &Pool {
+        &self.snapshot[self.index].provider.pool
+    }
+}
+
+impl Drop for Diagnostic {
+    fn drop(&mut self) {
+        *self.preempt.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
 struct Known {
     key: String,
     name: String,
     stats: Arc<Stats>,
+    /// Open sockets of this provider's replaced pools, shared by every generation.
+    retired: Arc<Retired>,
 }
 
 struct Entry {
     provider: Provider,
     breaker: Arc<Breaker>,
+    /// Playback-only soft demotion within the priority level; never excludes the provider.
+    stall: Arc<StallGuard>,
     id: u16,
     stats: Arc<Stats>,
 }
@@ -118,14 +179,19 @@ impl Entry {
     /// Request order: lower first. A provider whose recent outcomes of `workload` are
     /// all misses goes behind its healthy peers on the same priority level, so a
     /// workload stops paying a round trip to a provider that never serves it.
-    fn preference(&self, workload: Workload) -> (u32, bool, bool, bool, usize) {
+    fn preference(&self, workload: Workload) -> (u32, bool, bool, bool, bool, usize) {
         // A due probe goes first on its level, or a peer serving every request
         // keeps it from ever being sent. So does the probe after a refused login.
-        let due = self.breaker.probe_due() || self.provider.pool.probe_due();
+        let stream = workload == Workload::Stream;
+        let stall_due = stream && self.stall.probe_due();
+        let due = self.breaker.probe_due() || self.provider.pool.probe_due() || stall_due;
         (
             self.provider.priority,
             self.breaker.is_open() && !due,
             !due,
+            // A provider that keeps stalling playback goes behind its healthy peers on the
+            // same level, but stays ahead of lower levels as the 430 fallback.
+            stream && self.stall.is_demoted() && !stall_due,
             self.stats.all_missing(workload),
             self.provider.pool.busy_permille(),
         )
@@ -162,6 +228,8 @@ struct Flags {
     skip: Skipped,
     /// A provider answered that it lacks the article, or it was remembered so.
     saw_miss: bool,
+    /// A pool that [`Client::replace`] retired turned the request away.
+    retired: bool,
 }
 
 impl Flags {
@@ -200,7 +268,24 @@ enum Walked {
     Answered(Option<Body>),
     /// Keep walking the remaining providers.
     Next,
+    /// The run's download budget cannot cover another transfer: the walk stops without
+    /// blaming the article or a provider.
+    Spent,
 }
+
+/// How one walk over a snapshot of the providers ended.
+enum Round {
+    /// The request's answer.
+    Done(Result<Option<Body>, Error>),
+    /// A pool that was replaced turned the request away: walk the current providers.
+    Replaced,
+}
+
+/// How long [`Client::warm_after_retire`] waits for replaced sockets to close.
+const RETIRE_WAIT: Duration = Duration::from_secs(30);
+
+/// Settings saves one request follows to the current providers before it gives up.
+const MAX_MOVES: usize = 16;
 
 /// What one parallel STAT probe answered.
 enum Probed {
@@ -217,6 +302,8 @@ enum Probed {
     Skipped,
     /// The provider's quota ran out before the probe reached it; nothing recorded.
     Quota,
+    /// The provider's pool was replaced by a settings save; nothing recorded.
+    Retired,
 }
 
 /// One fetch's reply as the walk reads it.
@@ -279,6 +366,16 @@ async fn gather<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Outpu
 impl Client {
     /// Without providers, articles with no repair fail with [`Error::Unavailable`].
     pub fn new(providers: impl IntoIterator<Item = Provider>) -> Self {
+        Self::with_io_runtime(providers, None)
+    }
+
+    /// Builds a client whose provider pools default to `io_runtime` for NNTP socket I/O
+    /// when provided. Pools already bound via [`Pool::with_io_runtime`] keep their
+    /// explicit runtime.
+    pub fn with_io_runtime(
+        providers: impl IntoIterator<Item = Provider>,
+        io_runtime: Option<Arc<IoRuntime>>,
+    ) -> Self {
         let client = Self {
             providers: RwLock::new(Arc::new([])),
             known: Mutex::default(),
@@ -293,12 +390,22 @@ impl Client {
             hedges: std::array::from_fn(|_| AtomicU64::new(0)),
             repairs_served: AtomicU64::new(0),
             retired: Mutex::default(),
+            checks: checks::Checks::default(),
+            io_runtime,
         };
         client.replace(providers);
         client
     }
 
-    /// Switches every new request to `providers`, with fresh circuit breakers.
+    /// Live utilization and sharding metrics for the dedicated NNTP I/O runtime, if enabled.
+    #[must_use]
+    pub fn io_runtime_stats(&self) -> Option<IoRuntimeStats> {
+        self.io_runtime.as_ref().map(|io| io.stats())
+    }
+
+    /// Switches every new request to `providers`, with fresh circuit breakers. The pools it
+    /// replaces are retired: their sockets close once their requests are answered, and the
+    /// new pools leave room for them under each provider's connection limit.
     pub fn replace(&self, providers: impl IntoIterator<Item = Provider>) {
         let next = {
             let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
@@ -313,16 +420,24 @@ impl Client {
                                 key: provider.key.clone(),
                                 name: String::new(),
                                 stats: Arc::default(),
+                                retired: Arc::default(),
                             });
                             known.len() - 1
                         });
                     known[index].name.clone_from(&provider.name);
                     provider.pool.set_stats(Arc::clone(&known[index].stats));
+                    provider
+                        .pool
+                        .share_retired(Arc::clone(&known[index].retired));
+                    if let Some(io) = &self.io_runtime {
+                        provider.pool.set_io_runtime(Arc::clone(io));
+                    }
                     Entry {
                         stats: Arc::clone(&known[index].stats),
                         id: u16::try_from(index).unwrap_or(u16::MAX),
                         provider,
                         breaker: Arc::new(Breaker::new()),
+                        stall: Arc::new(StallGuard::new()),
                     }
                 })
                 .collect::<Arc<[Entry]>>()
@@ -334,6 +449,12 @@ impl Client {
                 .unwrap_or_else(PoisonError::into_inner),
             Arc::clone(&next),
         );
+        // The sockets of the replaced pools close as their requests finish, and count
+        // against each provider's limit until they have. A request still on the old
+        // snapshot moves to the new one instead of failing (see `request`).
+        for entry in previous.iter() {
+            entry.provider.pool.retire();
+        }
         let mut retired = self.retired.lock().unwrap_or_else(PoisonError::into_inner);
         for old in previous.iter().map(|e| e.provider.pool.downloads()) {
             let kept = next
@@ -344,6 +465,25 @@ impl Client {
                 retired.push(Arc::downgrade(old));
             }
         }
+        // `total_permits` takes this lock.
+        drop(retired);
+        self.refresh_checks();
+    }
+
+    /// Connections the first priority level can use now: each pool's effective limit,
+    /// without the pools that spent their quota or cannot connect. What an import's
+    /// existence checks spread over.
+    fn level_connections(&self) -> usize {
+        let providers = self.snapshot();
+        let Some(level) = providers.iter().map(|e| e.provider.priority).min() else {
+            return 0;
+        };
+        providers
+            .iter()
+            .filter(|e| e.provider.priority == level)
+            .filter(|e| !e.provider.pool.exhausted() && !e.provider.pool.blocked())
+            .map(|e| e.provider.pool.effective_limit())
+            .sum()
     }
 
     /// Sets the [`BodySink`]; only the first call takes effect.
@@ -443,6 +583,28 @@ impl Client {
         self.hedges[usize::from(won)].fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Notes that a hedge on another provider beat a fetch stalled on `provider`. The
+    /// rescue counts towards that provider's circuit only while another provider could
+    /// take its place: with no other source, opening the circuit would help nothing.
+    /// Repeated rescues open the circuit like repeated failures do; the cooldown and
+    /// probe ladder close it again.
+    pub fn note_hedge_rescue(&self, provider: u16) {
+        let providers = self.snapshot();
+        let Some(entry) = providers.iter().find(|e| e.id == provider) else {
+            return;
+        };
+        entry.stats.hedge_rescued();
+        let another = providers.iter().any(|other| {
+            other.id != provider
+                && !other.provider.pool.exhausted()
+                && !other.provider.pool.blocked()
+                && !other.breaker.is_open()
+        });
+        if another && entry.breaker.stall() {
+            entry.stats.tripped();
+        }
+    }
+
     /// Notes a body served from a local repair.
     pub fn note_repair_served(&self) {
         self.repairs_served.fetch_add(1, Ordering::Relaxed);
@@ -495,6 +657,7 @@ impl Client {
                     connecting,
                     connect_failures,
                     trips,
+                    hedge_rescued: e.stats.hedge_rescues(),
                     open_for: e.breaker.open_for(),
                     connected,
                     connect_error,
@@ -575,6 +738,16 @@ impl Client {
     /// as [`provider_hedge`](Self::provider_hedge) leaves it out of the walk.
     #[must_use]
     pub fn can_hedge(&self, size: u32, avoid: Option<u16>) -> bool {
+        self.can_hedge_for(None, size, avoid)
+    }
+
+    /// Like [`can_hedge`](Self::can_hedge), for the article `message_id` when it is known:
+    /// a provider (or backbone) already known to lack that article is left out, since the
+    /// hedge would skip it too. The provider chosen is the one the hedge would ask first:
+    /// within a priority level one with an idle or new connection comes before one that
+    /// would make the race wait, then another backbone before the same one.
+    #[must_use]
+    pub fn can_hedge_for(&self, message_id: Option<&str>, size: u32, avoid: Option<u16>) -> bool {
         let providers = self.snapshot();
         let avoided = avoid.and_then(|id| providers.iter().find(|e| e.id == id));
         providers
@@ -583,15 +756,28 @@ impl Client {
                 !entry.provider.pool.exhausted()
                     && !entry.provider.pool.blocked()
                     && (!entry.breaker.is_open() || entry.breaker.probe_due())
+                    && message_id.is_none_or(|id| !self.known_missing(entry, id))
             })
             .min_by_key(|entry| {
                 (
                     entry.provider.priority,
+                    !entry.provider.pool.hedge_ready(),
                     diversion(entry, avoided),
                     entry.preference(Workload::Stream),
                 )
             })
             .is_some_and(|entry| entry.provider.pool.can_hedge(size))
+    }
+
+    /// Whether the miss cache says `entry`, or its backbone, lacks `message_id`. Counts no
+    /// hit: it predicts what a request would do and does not answer one.
+    fn known_missing(&self, entry: &Entry, message_id: &str) -> bool {
+        let group = entry
+            .provider
+            .backbone
+            .as_deref()
+            .unwrap_or(&entry.provider.key);
+        self.missing.peek(group, message_id)
     }
 
     /// Connection limit of the first priority level.
@@ -663,6 +849,26 @@ impl Client {
         .await;
     }
 
+    /// [`warm`](Self::warm) after a [`replace`](Self::replace): tops the new pools up with
+    /// the room the limits leave now, waits (up to [`RETIRE_WAIT`]) until the sockets of
+    /// the replaced pools have closed, then tops them up again.
+    pub async fn warm_after_retire(&self) {
+        self.warm().await;
+        let deadline = Instant::now() + RETIRE_WAIT;
+        while Instant::now() < deadline {
+            let providers = self.snapshot();
+            if providers
+                .iter()
+                .all(|e| e.provider.pool.retired_open() == 0)
+            {
+                self.warm().await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.warm().await;
+    }
+
     /// Tries a login to the provider with settings id `key` now, ending its pause when
     /// it works, and closes its circuit once a connection is open. Shares a login
     /// already being tried. Refused while a [`Lease`] is held, as the login could take
@@ -678,6 +884,7 @@ impl Client {
         let result = entry.provider.pool.retry().await;
         if result.is_ok() {
             entry.breaker.reset();
+            entry.stall.reset();
         }
         Some(result)
     }
@@ -738,6 +945,27 @@ impl Client {
         };
         let message_id = Arc::<str>::from(message_id);
         self.body_tagged(&message_id, tag).await
+    }
+
+    /// [`provider_body_with`](Self::provider_body_with) charging every transfer, retries
+    /// and other providers included, to `run` when given. Once `run` cannot cover another
+    /// transfer the request ends with [`Error::BudgetSpent`]: no further provider is
+    /// tried, and no miss or provider failure is recorded for it.
+    pub async fn provider_body_within(
+        &self,
+        message_id: &str,
+        workload: Workload,
+        probe: Option<&Probe>,
+        run: Option<&Arc<RunBudget>>,
+    ) -> Result<Body, Error> {
+        let tag = Tag {
+            workload,
+            probe: probe.cloned(),
+            run: run.cloned(),
+            ..Tag::UNTRACKED
+        };
+        let message_id = Arc::<str>::from(message_id);
+        self.provider_body_tagged(&message_id, tag).await
     }
 
     /// Provider-only BODY after a caller has checked repairs, or for diagnostics.
@@ -891,6 +1119,14 @@ impl Client {
         match self.repaired(message_id, None).await {
             Ok(Some(_)) => return Ok(()),
             Err(Error::DamagedRepair(_)) if workload == Workload::Health => {}
+            // A storage outage is no verdict: a provider may still answer, and its miss
+            // must not stand in for the repair that could not be read.
+            Err(Error::RepairUnavailable) => {
+                return self
+                    .provider_stat(message_id, workload, probe)
+                    .await
+                    .map_err(|_| Error::RepairUnavailable);
+            }
             Err(error) => return Err(error),
             Ok(None) => {}
         }
@@ -920,6 +1156,14 @@ impl Client {
     /// provider's limit. `None` if work is still running after `drain` or playback
     /// started meanwhile.
     pub async fn exclusive(&self, close: &str, drain: Duration) -> Option<Lease> {
+        self.exclusive_inner(Some(close), drain).await
+    }
+
+    pub async fn exclusive_all(&self, drain: Duration) -> Option<Lease> {
+        self.exclusive_inner(None, drain).await
+    }
+
+    async fn exclusive_inner(&self, close: Option<&str>, drain: Duration) -> Option<Lease> {
         let gate = Arc::clone(&self.gate).write_owned().await;
         let token = CancellationToken::new();
         *self.preempt.lock().unwrap_or_else(PoisonError::into_inner) = Some(token.clone());
@@ -938,14 +1182,96 @@ impl Client {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        if let Some(entry) = providers.iter().find(|e| e.provider.key == close) {
-            let pool = &entry.provider.pool;
-            pool.close_idle();
-            while pool.live() > 0 && Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        let selected: Vec<_> = providers
+            .iter()
+            .filter(|entry| close.is_none_or(|key| entry.provider.key == key))
+            .collect();
+        // Sockets of pools a settings save replaced still count against the provider.
+        let holding = |entry: &&Entry| {
+            entry.provider.pool.occupied() + entry.provider.pool.retired_open() > 0
+        };
+        while selected.iter().any(holding) && Instant::now() < deadline {
+            if lease.token.is_cancelled() {
+                return None;
+            }
+            for entry in &selected {
+                entry.provider.pool.close_idle();
+            }
+            if !selected.iter().any(holding) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if selected.iter().any(holding) || lease.token.is_cancelled() {
+            return None;
+        }
+        Some(lease)
+    }
+
+    /// Lends one provider's production pool to a diagnostic, waiting up to `drain` for
+    /// admitted requests and the pool's own transfers to finish. Unlike [`Lease`], the
+    /// production sockets stay open and the pool is lent to the caller, so the
+    /// diagnostic measures the same workers, shared limiter and recovery behavior as
+    /// playback. Background requests wait at the gate until the returned [`Diagnostic`]
+    /// drops; playback cancels its [`token`](Diagnostic::token) instead of waiting.
+    pub async fn diagnose(&self, close: &str, drain: Duration) -> Result<Diagnostic, Busy> {
+        if self
+            .preempt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+        {
+            return Err(Busy::Active);
+        }
+        let gate = Arc::clone(&self.gate).write_owned().await;
+        let token = CancellationToken::new();
+        *self.preempt.lock().unwrap_or_else(PoisonError::into_inner) = Some(token.clone());
+        match self.diagnose_inner(close, drain, &token).await {
+            Ok((snapshot, index)) => Ok(Diagnostic {
+                _gate: gate,
+                token,
+                preempt: Arc::clone(&self.preempt),
+                snapshot,
+                index,
+            }),
+            Err(busy) => {
+                *self.preempt.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                Err(busy)
             }
         }
-        (!lease.token.is_cancelled()).then_some(lease)
+    }
+
+    async fn diagnose_inner(
+        &self,
+        close: &str,
+        drain: Duration,
+        token: &CancellationToken,
+    ) -> Result<(Arc<[Entry]>, usize), Busy> {
+        let locate = |snapshot: &Arc<[Entry]>| {
+            snapshot
+                .iter()
+                .position(|entry| entry.provider.key == close)
+                .ok_or(Busy::Unknown)
+        };
+        let deadline = Instant::now() + drain;
+        let snapshot = self.snapshot();
+        let index = locate(&snapshot)?;
+        while self.admitted.load(Ordering::SeqCst) > 0 || snapshot[index].provider.pool.busy() > 0 {
+            if token.is_cancelled() {
+                return Err(Busy::Playback);
+            }
+            if Instant::now() >= deadline {
+                return Err(Busy::Deadline);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // A settings swap may have replaced the pool while waiting; lend the current one.
+        let snapshot = self.snapshot();
+        let index = locate(&snapshot)?;
+        if token.is_cancelled() {
+            return Err(Busy::Playback);
+        }
+        Ok((snapshot, index))
     }
 
     fn cancel_lease(&self) {
@@ -965,7 +1291,6 @@ impl Client {
         Load::acquire(&self.admitted)
     }
 
-    #[allow(clippy::significant_drop_tightening)] // False positive: `order` holds only references.
     async fn request(
         &self,
         command: Command,
@@ -978,17 +1303,44 @@ impl Client {
         validate_message_id(message_id)?;
         let workload = base.workload;
         let _admitted = self.admit(workload).await;
-        let providers = self.snapshot();
+        let mut moved = 0;
+        loop {
+            let providers = self.snapshot();
+            match self
+                .walk_providers(&providers, command, message_id, &base)
+                .await
+            {
+                Round::Done(result) => return result,
+                Round::Replaced if moved < MAX_MOVES => moved += 1,
+                Round::Replaced => return Err(Error::Unavailable),
+            }
+        }
+    }
+
+    /// One walk over `providers`, a snapshot taken for this request.
+    #[allow(clippy::significant_drop_tightening)] // False positive: `order` holds only references.
+    async fn walk_providers(
+        &self,
+        providers: &Arc<[Entry]>,
+        command: Command,
+        message_id: &Arc<str>,
+        base: &Tag,
+    ) -> Round {
+        let workload = base.workload;
         if providers.is_empty() {
-            return Err(Error::Unavailable);
+            return Round::Done(Err(Error::Unavailable));
         }
         let avoided = base
             .avoid
             .and_then(|id| providers.iter().find(|e| e.id == id));
         let mut order: Vec<_> = providers.iter().collect();
+        // A hedge duplicates a fetch that is stuck: it asks first the provider that can
+        // start at once, not one that would make it wait for a free connection.
+        let hedge = base.fresh;
         order.sort_by_cached_key(|entry| {
             (
                 entry.provider.priority,
+                hedge && !entry.provider.pool.hedge_ready(),
                 diversion(entry, avoided),
                 entry.preference(workload),
             )
@@ -1010,11 +1362,13 @@ impl Client {
             while next < order.len() {
                 let entry = &order[next];
                 next += 1;
-                if let Walked::Answered(body) = self
-                    .attempt(entry, command, message_id, &base, force, &mut walk)
+                match self
+                    .attempt(entry, command, message_id, base, force, &mut walk)
                     .await
                 {
-                    return Ok(body);
+                    Walked::Answered(body) => return Round::Done(Ok(body)),
+                    Walked::Spent => return Round::Done(Err(Error::BudgetSpent)),
+                    Walked::Next => {}
                 }
                 if placement_quorum(&walk) {
                     break;
@@ -1027,7 +1381,7 @@ impl Client {
                     let mut began = Vec::new();
                     for entry in &order[next..] {
                         if let Some((attempt, tag)) =
-                            self.begin_attempt(entry, message_id, &base, force, &mut walk)
+                            self.begin_attempt(entry, command, message_id, base, force, &mut walk)
                         {
                             began.push((*entry, attempt, tag));
                         }
@@ -1041,10 +1395,12 @@ impl Client {
                             }))
                             .await;
                         for (entry, attempt, result) in replies {
-                            if let Walked::Answered(body) = self
-                                .fold_attempt(entry, message_id, &base, &mut walk, &attempt, result)
+                            match self
+                                .fold_attempt(entry, message_id, base, &mut walk, &attempt, result)
                             {
-                                return Ok(body);
+                                Walked::Answered(body) => return Round::Done(Ok(body)),
+                                Walked::Spent => return Round::Done(Err(Error::BudgetSpent)),
+                                Walked::Next => {}
                             }
                         }
                         // Every reply is folded, so misses are remembered and failures
@@ -1090,14 +1446,16 @@ impl Client {
                         let candidates: Vec<&Entry> =
                             candidate_at.iter().map(|&at| order[at]).collect();
                         let have = self
-                            .probe_all(&candidates, message_id, &base, force, &mut walk)
+                            .probe_all(&candidates, message_id, base, force, &mut walk)
                             .await;
                         for entry in have {
-                            if let Walked::Answered(body) = self
-                                .attempt(entry, command, message_id, &base, force, &mut walk)
+                            match self
+                                .attempt(entry, command, message_id, base, force, &mut walk)
                                 .await
                             {
-                                return Ok(body);
+                                Walked::Answered(body) => return Round::Done(Ok(body)),
+                                Walked::Spent => return Round::Done(Err(Error::BudgetSpent)),
+                                Walked::Next => {}
                             }
                             if placement_quorum(&walk) {
                                 break;
@@ -1112,6 +1470,10 @@ impl Client {
             }
             walk.flags.skip = Skipped::Nothing;
         }
+        // The pools of an earlier snapshot turned this request away: ask the current one.
+        if walk.flags.retired && !Arc::ptr_eq(&self.snapshot(), providers) {
+            return Round::Replaced;
+        }
         // A misplaced copy outranks another provider's corrupt one: it is the evidence
         // that the layout and the provider disagree.
         let last_error = match (walk.last_error.take(), walk.placed.take()) {
@@ -1125,7 +1487,7 @@ impl Client {
             }
             (last, _) => last,
         };
-        Err(match last_error {
+        Round::Done(Err(match last_error {
             // A quorum's misplaced copy is conclusive, not downgraded: no intact copy can
             // be where the layout looks when a quorum posted it elsewhere.
             Some((error, stats)) if matches!(&error, Error::Placement(p) if p.quorum()) => {
@@ -1156,7 +1518,7 @@ impl Client {
                 Error::QuotaExhausted
             }
             None => Error::NotFound,
-        })
+        }))
     }
 
     /// One attempt on `entry`: fetches `command` and folds the reply into `walk`.
@@ -1169,7 +1531,9 @@ impl Client {
         force: bool,
         walk: &mut Walk<'a>,
     ) -> Walked {
-        let Some((attempt, tag)) = self.begin_attempt(entry, message_id, base, force, walk) else {
+        let Some((attempt, tag)) =
+            self.begin_attempt(entry, command, message_id, base, force, walk)
+        else {
             return Walked::Next;
         };
         let result = Self::run_attempt(entry, command, message_id, &tag).await;
@@ -1182,6 +1546,7 @@ impl Client {
     fn begin_attempt<'a>(
         &self,
         entry: &'a Entry,
+        command: Command,
         message_id: &Arc<str>,
         base: &Tag,
         force: bool,
@@ -1209,11 +1574,18 @@ impl Client {
             walk.flags.skip_transient();
             return None;
         };
+        // Only a playback BODY counts towards (or recovers from) a stall demotion. A
+        // demoted provider is still asked here: the sort put it behind its peers, so the
+        // walk reaches it only once they missed or failed.
+        let stall = (command == Command::Body && base.workload == Workload::Stream)
+            .then(|| entry.stall.attempt(true))
+            .flatten();
         walk.attempted = true;
         let tag = Tag {
             provider: entry.id,
             stats: Some(Arc::clone(&entry.stats)),
             attempt: Some(attempt.clone()),
+            stall,
             sink: Some(Arc::clone(&self.sink)),
             ..base.clone()
         };
@@ -1240,6 +1612,14 @@ impl Client {
         attempt: &Attempt,
         result: Result<Option<Body>, Failure>,
     ) -> Walked {
+        // A pool the settings replaced says nothing about the provider, which the current
+        // pool still serves: the attempt drops unrecorded and the request moves on.
+        if matches!(result, Err(Failure::Request(Error::Closed)))
+            && entry.provider.pool.is_retired()
+        {
+            walk.flags.retired = true;
+            return Walked::Next;
+        }
         // No slot in time, a failed proxy or a provider whose new connects wait says
         // nothing about the provider: the attempt drops unrecorded.
         if matches!(
@@ -1248,6 +1628,10 @@ impl Client {
         ) {
             walk.flags.skip_transient();
             return Walked::Next;
+        }
+        // The caller's limit, not the provider's: the attempt drops unrecorded.
+        if matches!(result, Err(Failure::Request(Error::BudgetSpent))) {
+            return Walked::Spent;
         }
         // The quota ran out while the request waited for a permit: nothing reached the
         // provider, and the user's limit says nothing about the article.
@@ -1369,10 +1753,12 @@ impl Client {
         let Some(attempt) = entry.breaker.attempt(force) else {
             return Probed::Skipped;
         };
+        // A STAT moves almost no bytes: probes are never charged to a run.
         let tag = Tag {
             provider: entry.id,
             stats: Some(Arc::clone(&entry.stats)),
             attempt: Some(attempt.clone()),
+            run: None,
             ..base.clone()
         };
         let result = entry
@@ -1380,6 +1766,12 @@ impl Client {
             .pool
             .fetch(Command::Stat, message_id, &tag)
             .await;
+        // A pool the settings replaced: the walk asks the current providers instead.
+        if matches!(result, Err(Failure::Request(Error::Closed)))
+            && entry.provider.pool.is_retired()
+        {
+            return Probed::Retired;
+        }
         // No slot in time, a failed proxy or a provider whose new connects wait says
         // nothing about the provider: the probe drops unrecorded.
         if matches!(
@@ -1430,6 +1822,7 @@ impl Client {
                 }
                 Probed::Skipped => walk.flags.skip = Skipped::Transient,
                 Probed::Quota => walk.flags.skip = Skipped::Quota,
+                Probed::Retired => walk.flags.retired = true,
                 Probed::KnownMissing => {
                     walk.missed.extend(entry.provider.backbone.as_deref());
                     walk.first_miss
@@ -1536,6 +1929,251 @@ mod tests {
         provider.pool = Pool::new(endpoint, config, Arc::clone(downloads)).unwrap();
         provider.priority = priority;
         provider
+    }
+
+    #[tokio::test]
+    async fn diagnose_lends_the_production_pool_and_playback_cancels_the_token() {
+        let corpus = Corpus::generate(1025, 2, 64 * 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Arc::new(Client::new([provider(&server, &downloads)]));
+        let key = server.addr().port().to_string();
+
+        let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
+        // The lent pool is the production pool: a diagnostic request runs on it.
+        let id = corpus.articles[0].message_id.clone();
+        let reply = diagnostic
+            .pool()
+            .body_diagnostic(&id, diagnostic.token().clone())
+            .unwrap()
+            .await;
+        assert!(reply.result.unwrap().is_some());
+        assert!(reply.wire_bytes > 0);
+        assert!(!diagnostic.token().is_cancelled());
+
+        // Playback cancels the token instead of waiting for the gate.
+        let playback = tokio::spawn({
+            let (client, id) = (Arc::clone(&client), id.clone());
+            async move { client.body(&id, Workload::Stream, None).await }
+        });
+        playback.await.unwrap().unwrap();
+        assert!(diagnostic.token().is_cancelled());
+
+        // Dropping the guard frees the slot: a new diagnostic can start.
+        drop(diagnostic);
+        assert!(client.diagnose(&key, Duration::from_secs(5)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn prewarm_preempts_a_diagnostic() {
+        let corpus = Corpus::generate(1025, 1, 64 * 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Arc::new(Client::new([provider(&server, &downloads)]));
+        let key = server.addr().port().to_string();
+
+        let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
+        assert!(!diagnostic.token().is_cancelled());
+
+        // Prewarm preempts without waiting for the gate, like playback does.
+        client.prewarm(1).await;
+        assert!(diagnostic.token().is_cancelled());
+        drop(diagnostic);
+    }
+
+    #[tokio::test]
+    async fn sustained_capped_playback_preempts_repeatedly_and_restores_permits() {
+        // Every connection is paced at 1 MB/s, so playback is sustained rather than
+        // instant, and each round's cut is observable against that trickle.
+        let corpus = Corpus::generate(1025, 4, 256 * 1024);
+        let server = LoopbackServer::start_impaired(
+            corpus.articles.clone(),
+            Impairment {
+                bandwidth: Some(1_000_000),
+                ..Impairment::default()
+            },
+        )
+        .await
+        .unwrap();
+        let downloads = Downloads::new(4);
+        let port = server.addr().port();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            port,
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let config = PoolConfig {
+            max_connections: 2,
+            pipeline_depth: 1,
+            idle_timeout: Duration::from_secs(1),
+            min_connections: 0,
+        };
+        let client = Arc::new(Client::new([Provider {
+            pool: Pool::new(endpoint, config, Arc::clone(&downloads)).unwrap(),
+            key: port.to_string(),
+            name: port.to_string(),
+            priority: 0,
+            backbone: None,
+        }]));
+        let key = port.to_string();
+        let total = downloads.total_permits();
+
+        for round in 0..2 {
+            let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
+            // A held diagnostic body occupies one connection of the lent pool.
+            let article = &corpus.articles[round];
+            let (arrived, release) = server.hold_trailer(&article.message_id);
+            let held = diagnostic
+                .pool()
+                .body_diagnostic(&article.message_id, diagnostic.token().clone())
+                .unwrap();
+            let mut held = Box::pin(held);
+            tokio::select! {
+                _ = arrived => {}
+                reply = &mut held => panic!("round {round}: the held reply finished early: {reply:?}"),
+            }
+
+            // Sustained playback on the second connection; its first admit preempts.
+            let playback = tokio::spawn({
+                let client = Arc::clone(&client);
+                let ids: Vec<String> = corpus
+                    .articles
+                    .iter()
+                    .map(|a| a.message_id.clone())
+                    .collect();
+                async move {
+                    let mut served = 0usize;
+                    for id in ids.iter().cycle() {
+                        if client.body(id, Workload::Stream, None).await.is_err() {
+                            break;
+                        }
+                        served += 1;
+                        if served >= 2 {
+                            break;
+                        }
+                    }
+                    served
+                }
+            });
+            let start = Instant::now();
+            let reply = held.await;
+            let elapsed = start.elapsed();
+            assert!(
+                reply.result.is_err(),
+                "round {round}: the preempted reply ends: {reply:?}"
+            );
+            assert!(
+                elapsed < crate::HANDOVER_DRAIN + Duration::from_secs(2),
+                "round {round}: the cut took {elapsed:?}"
+            );
+            let served = playback.await.unwrap();
+            assert!(
+                served > 0,
+                "round {round}: capped playback made progress during the test"
+            );
+            // Let the server's held write hit the cut socket so its task ends.
+            drop(release);
+            drop(diagnostic);
+
+            // Permits and connection slots come back after every cancellation.
+            assert_eq!(
+                downloads.available_permits(),
+                total,
+                "round {round}: download permits restored"
+            );
+            for _ in 0..100 {
+                if server.open_connections() == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(
+                server.open_connections(),
+                0,
+                "round {round}: no connection slot leaks"
+            );
+        }
+
+        // The gate is free and the pool still serves after repeated cancellation.
+        let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
+        let reply = diagnostic
+            .pool()
+            .body_diagnostic(&corpus.articles[3].message_id, diagnostic.token().clone())
+            .unwrap()
+            .await;
+        assert!(reply.result.is_ok(), "{reply:?}");
+        drop(diagnostic);
+    }
+
+    #[tokio::test]
+    async fn diagnose_refuses_an_unknown_provider() {
+        let corpus = Corpus::generate(1025, 1, 64 * 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Client::new([provider(&server, &downloads)]);
+        assert!(matches!(
+            client.diagnose("missing", Duration::from_secs(1)).await,
+            Err(Busy::Unknown)
+        ));
+    }
+
+    #[tokio::test]
+    async fn diagnose_refuses_a_second_diagnostic_while_one_holds() {
+        let corpus = Corpus::generate(1025, 1, 64 * 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Client::new([provider(&server, &downloads)]);
+        let key = server.addr().port().to_string();
+
+        let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
+        assert!(matches!(
+            client.diagnose(&key, Duration::from_secs(1)).await,
+            Err(Busy::Active)
+        ));
+        drop(diagnostic);
+        assert!(client.diagnose(&key, Duration::from_secs(5)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn diagnose_playback_during_the_wait_wins() {
+        let corpus = Corpus::generate(1025, 2, 64 * 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let (arrived, release) = server.drop_midway(&corpus.articles[0].message_id);
+        let downloads = Downloads::new(4);
+        let client = Arc::new(Client::new([provider(&server, &downloads)]));
+        let key = server.addr().port().to_string();
+
+        // A background request in flight keeps the pool busy, so diagnose waits.
+        let background = tokio::spawn({
+            let (client, id) = (Arc::clone(&client), corpus.articles[0].message_id.clone());
+            async move { client.body(&id, Workload::Health, None).await }
+        });
+        arrived.await.unwrap();
+        let waiting = tokio::spawn({
+            let client = Arc::clone(&client);
+            async move { client.diagnose(&key, Duration::from_secs(5)).await }
+        });
+        // Give the wait a moment to start, then let playback in: it cancels the token.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let id = corpus.articles[1].message_id.clone();
+        client.body(&id, Workload::Stream, None).await.unwrap();
+        assert!(matches!(waiting.await.unwrap(), Err(Busy::Playback)));
+
+        release.send(()).unwrap();
+        let _ = background.await;
     }
 
     #[tokio::test]
@@ -1777,6 +2415,57 @@ mod tests {
             .unwrap();
         assert_eq!((tripped.body_commands(), peer.body_commands()), (1, 0));
         assert!(!breaker.is_open());
+    }
+
+    #[tokio::test]
+    async fn repeated_hedge_rescues_open_the_circuit_of_the_stalled_provider() {
+        let corpus = Corpus::generate(1025, 1, 1024);
+        let slow = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let fast = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Client::new([provider(&slow, &downloads), provider(&fast, &downloads)]);
+        let providers = client.snapshot();
+        let (slow_id, fast_id) = (providers[0].id, providers[1].id);
+        for _ in 0..4 {
+            client.note_hedge_rescue(slow_id);
+        }
+        assert!(!providers[0].breaker.is_open());
+        client.note_hedge_rescue(slow_id);
+        assert!(providers[0].breaker.is_open());
+        assert!(!providers[1].breaker.is_open());
+        let stats = client.stats();
+        assert_eq!((stats[0].hedge_rescued, stats[0].trips), (5, 1));
+        assert_eq!(stats[1].hedge_rescued, 0);
+        // A forced attempt still passes the open circuit.
+        assert!(providers[0].breaker.attempt(true).is_some());
+        // The provider that stays open is not the one left to rescue the other.
+        for _ in 0..5 {
+            client.note_hedge_rescue(fast_id);
+        }
+        assert!(
+            !providers[1].breaker.is_open(),
+            "no other source to move to"
+        );
+    }
+
+    #[tokio::test]
+    async fn hedge_rescues_of_a_single_provider_never_open_its_circuit() {
+        let corpus = Corpus::generate(1025, 1, 1024);
+        let only = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Client::new([provider(&only, &downloads)]);
+        let providers = client.snapshot();
+        for _ in 0..10 {
+            client.note_hedge_rescue(providers[0].id);
+        }
+        assert!(!providers[0].breaker.is_open());
+        assert_eq!(client.stats()[0].hedge_rescued, 10);
     }
 
     #[tokio::test]
@@ -2190,5 +2879,106 @@ mod tests {
         assert!(matches!(result, Err(Error::NotFound)), "{result:?}");
         assert_eq!(primary.body_commands(), 0);
         assert_eq!(empty.body_commands(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_run_budget_charges_every_transfer_and_stops_without_blaming_a_provider() {
+        use crate::usage::wire_estimate;
+        const RESERVE: u64 = RunBudget::RESERVE;
+        let corpus = Corpus::generate(1025, 1, 64 * 1024);
+        let id = corpus.articles[0].message_id.clone();
+        let primary = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let backup = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let mut fallback = provider(&backup, &downloads);
+        fallback.priority = 1;
+        let client = Arc::new(Client::new([provider(&primary, &downloads), fallback]));
+        let body = wire_estimate(corpus.data.len());
+
+        // A body costs its estimate, a clean miss on every provider nothing, and a
+        // dropped transfer its whole reservation before the retry's body.
+        let run = Arc::new(RunBudget::new(4 * RESERVE));
+        let read = client.provider_body_within(&id, Workload::Health, None, Some(&run));
+        assert_eq!(read.await.unwrap().data, corpus.data);
+        assert_eq!(run.spent(), body);
+        let missing =
+            client.provider_body_within("gone@loopback", Workload::Health, None, Some(&run));
+        assert!(matches!(missing.await, Err(Error::NotFound)));
+        assert_eq!(backup.body_commands(), 1, "the miss failed over");
+        assert_eq!(run.spent(), body);
+        assert_eq!(run.spent(), body);
+        assert_eq!(run.remaining(), 4 * RESERVE - run.spent());
+
+        // A run with room for one transfer: its body spends enough that no further
+        // transfer fits, so the next request stops without asking any provider and
+        // records nothing against one.
+        let run = Arc::new(RunBudget::new(RESERVE + 1));
+        let first = client.provider_body_within(&id, Workload::Health, None, Some(&run));
+        assert_eq!(first.await.unwrap().data, corpus.data);
+        assert!(run.exhausted());
+        let (sent, backup_sent) = (primary.body_commands(), backup.body_commands());
+        let spent = client.provider_body_within(&id, Workload::Health, None, Some(&run));
+        assert!(matches!(spent.await, Err(Error::BudgetSpent)));
+        assert_eq!(
+            (primary.body_commands(), backup.body_commands()),
+            (sent, backup_sent),
+            "a spent run sends nothing"
+        );
+        assert_eq!(client.stats()[0].workloads[2].failed, 0);
+
+        // Requests without the budget are untouched, and no miss was remembered.
+        let body = client.provider_body_with(&id, Workload::Health, None, None, None);
+        assert_eq!(body.await.unwrap().data, corpus.data);
+        assert_eq!(primary.body_commands(), sent + 1);
+    }
+
+    #[tokio::test]
+    async fn a_run_budget_holds_transfers_in_flight_and_charges_abandoned_ones() {
+        use crate::usage::wire_estimate;
+        const RESERVE: u64 = RunBudget::RESERVE;
+        let corpus = Corpus::generate(1025, 1, 64 * 1024);
+        let id = corpus.articles[0].message_id.clone();
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Arc::new(Client::new([provider(&server, &downloads)]));
+        let body = wire_estimate(corpus.data.len());
+        let run = Arc::new(RunBudget::new(RESERVE + RESERVE / 2));
+        let read = || {
+            let (client, id, run) = (Arc::clone(&client), id.clone(), Arc::clone(&run));
+            tokio::spawn(async move {
+                client
+                    .provider_body_within(&id, Workload::Health, None, Some(&run))
+                    .await
+            })
+        };
+
+        // Room for one transfer at a time: the second waits for the first to settle.
+        let (arrived, release) = server.hold_article(&id);
+        let first = read();
+        arrived.await.unwrap();
+        let second = read();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(server.body_commands(), 1);
+        assert_eq!(run.remaining(), RESERVE / 2);
+        release.send(()).unwrap();
+        assert_eq!(first.await.unwrap().unwrap().data, corpus.data);
+        assert_eq!(second.await.unwrap().unwrap().data, corpus.data);
+        assert_eq!(run.spent(), 2 * body);
+
+        // A caller that leaves mid-transfer is charged the whole reservation.
+        let (arrived, release) = server.hold_article(&id);
+        let third = read();
+        arrived.await.unwrap();
+        third.abort();
+        assert!(third.await.unwrap_err().is_cancelled());
+        assert_eq!(run.spent(), 2 * body + RESERVE);
+        assert!(run.exhausted());
+        drop(release);
     }
 }

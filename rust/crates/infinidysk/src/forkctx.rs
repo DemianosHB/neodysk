@@ -8,12 +8,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::http::{Extensions, HeaderMap};
+use axum::http::Extensions;
 use std::time::Duration;
 
 use infinidysk_forkapi::{
     BoxFuture, CommitOk, CommitSync, ForkContext, NotifyKind, NzbFetchError, NzbFetchRequest,
-    PlayView, PreflightCacheHitDto, ProviderDay, ProwlarrSnapshot, SabFetch, SabFetched,
+    PlayView, PreflightCacheHitDto, ProviderUsage, ProwlarrSnapshot, SabFetch, SabFetched,
     SabProvider, SabStatsError, SabView, SabWarning, SearchView, SyncFailure, SyncStatus,
     VerdictDto, VerifyOutcomeDto, WardenView, WatchtowerView,
 };
@@ -224,7 +224,8 @@ fn view_of(s: &Settings) -> SabView {
         categories: s.sab.categories().map(str::to_owned).collect(),
         manual_category: s.sab.manual_category.clone(),
         completed_dir: match s.imports.strategy {
-            ImportStrategy::Symlinks => links_dir.clone(),
+            // `both` hands the Arr the symlink folder; the STRM files go beside it.
+            ImportStrategy::Symlinks | ImportStrategy::Both => links_dir.clone(),
             ImportStrategy::Strm => s.imports.strm_dir.trim_end_matches('/').to_owned(),
         },
         links_dir,
@@ -247,16 +248,8 @@ fn sab_provider(p: &Provider) -> SabProvider {
 }
 
 impl ForkContext for AppForkContext {
-    fn api_key_allowed<'a>(
-        &'a self,
-        headers: &'a HeaderMap,
-        extensions: &'a Extensions,
-        query: Option<&'a str>,
-    ) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            crate::search::api_key_allowed(&self.config, &self.auth, headers, extensions, query)
-                .await
-        })
+    fn auth(&self) -> &Auth {
+        &self.auth
     }
 
     fn provider_nicknames(&self) -> BoxFuture<'_, HashMap<String, String>> {
@@ -479,7 +472,7 @@ impl ForkContext for AppForkContext {
             .await
             .map_err(|e| match e {
                 FetchError::Cancelled => NzbFetchError::Cancelled,
-                FetchError::Failed => NzbFetchError::Failed,
+                FetchError::Failed(miss) => NzbFetchError::Failed(miss),
             })
         })
     }
@@ -600,6 +593,15 @@ impl ForkContext for AppForkContext {
                 download_key: s.webdav.download_key.0.clone(),
                 strm_key: s.imports.strm_key.0.clone(),
                 stream_compressed: s.archives.stream_compressed(),
+                warden_hide_dead: s.warden.hide_dead,
+                preflight_stream_wait: if s.preflight.mode() == "off" {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(u64::from(s.preflight.stream_wait_ms()))
+                },
+                preflight_stream_deadline: Duration::from_millis(u64::from(
+                    s.preflight.stream_deadline_ms(),
+                )),
             };
             drop(store);
             view
@@ -665,6 +667,21 @@ impl ForkContext for AppForkContext {
         }
     }
 
+    fn preflight_wait_session<'a>(
+        &'a self,
+        profile_token: &'a str,
+        r#type: &'a str,
+        id: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            match self.preflight_handle() {
+                Some(p) => p.sessions.wait(profile_token, r#type, id, timeout).await,
+                None => true,
+            }
+        })
+    }
+
     fn warden(&self) -> Option<Arc<infinidysk_forkapi::warden::Warden>> {
         self.warden_handle()
     }
@@ -717,16 +734,16 @@ impl ForkContext for AppForkContext {
         })
     }
 
-    fn sab_provider_days(
+    fn sab_provider_usage(
         &self,
         since_ms: i64,
-    ) -> BoxFuture<'_, Result<Vec<ProviderDay>, SabStatsError>> {
+    ) -> BoxFuture<'_, Result<ProviderUsage, SabStatsError>> {
         let metrics = self.metrics_handle();
         Box::pin(async move {
             let Some(metrics) = metrics else {
-                return Ok(Vec::new());
+                return Ok(ProviderUsage::default());
             };
-            metrics.provider_days(since_ms).await.map_err(|error| {
+            metrics.provider_usage(since_ms).await.map_err(|error| {
                 warn!(reason = %error, "SAB API request failed");
                 SabStatsError
             })

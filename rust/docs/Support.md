@@ -3,7 +3,7 @@
 ## Before you ask
 
 1. Check the [FAQ](FAQ) and [Troubleshooting](Troubleshooting).
-2. Make sure you run a published image tag (`latest`, `v2.x.y`, or a `v2-beta.NN` pre-release), not `rust-dev`, unless you are testing a development build.
+2. Make sure you run a published image tag (`latest`, `v2.x.y`, or a `v2.x.y-beta.N` pre-release), not `rust-dev`, unless you are testing a development build.
 3. Gather the details a report needs (below).
 
 ## Where to report

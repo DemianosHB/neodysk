@@ -1,0 +1,40 @@
+name: Docs link check
+
+# Checks the links in the wiki pages (rust/docs, published by rust-wiki-sync.yml) and in
+# the repository's Markdown files with .github/scripts/check-doc-links.py: wiki page names
+# and their headings, repository paths and anchors into Markdown files, plus the wiki
+# URLs written in the UI and crate sources (the setup wizard's help links). Offline — nothing
+# is fetched, so external sites cannot make the run flaky. Fails the run on a broken link.
+# All actions are pinned to commit SHAs, checkouts do not persist credentials (see #98).
+
+on:
+  pull_request:
+    branches: [rust]
+    paths:
+      - "**/*.md"
+      - "rust/ui/src/**"
+      - "rust/crates/**/*.rs"
+      - ".github/scripts/check-doc-links.py"
+      - ".github/scripts/test-check-doc-links.sh"
+      - ".github/workflows/rust-docs-links.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-docs-links-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  links:
+    name: Docs links
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the link-check fixtures
+        run: bash .github/scripts/test-check-doc-links.sh
+      - name: Check the wiki and README links
+        run: python3 .github/scripts/check-doc-links.py .

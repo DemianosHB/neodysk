@@ -16,13 +16,26 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 fn main() -> anyhow::Result<()> {
     // Tune glibc arenas and thresholds before Tokio spawns worker threads.
     let allocator = infinidysk_allocator::configure();
-    tokio::runtime::Builder::new_multi_thread()
+    // Run the primary Tokio runtime on one `current_thread` reactor wired as shard 0 of
+    // `IoRuntime` so NNTP I/O, streaming, cache, and WebDAV/FUSE stay cache-hot without
+    // cross-core work-stealing contention; overflow shards spill onto dedicated OS
+    // threads if shard 0 saturates, while blocking work still uses `spawn_blocking`.
+    let config = infinidysk_nntp::IoRuntimeConfig::default();
+    let hooks = infinidysk_nntp::PrimaryHooks::new(config);
+    let park = hooks.clone();
+    let unpark = hooks.clone();
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .on_thread_park(move || park.on_park())
+        .on_thread_unpark(move || unpark.on_unpark())
         .build()?
-        .block_on(run(allocator))
+        .block_on(run(allocator, hooks))
 }
 
-async fn run(allocator: infinidysk_allocator::Applied) -> anyhow::Result<()> {
+async fn run(
+    allocator: infinidysk_allocator::Applied,
+    primary: infinidysk_nntp::PrimaryHooks,
+) -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("openapi") {
         println!("{}", infinidysk::admin::openapi_json()?);
         return Ok(());
@@ -59,6 +72,15 @@ async fn run(allocator: infinidysk_allocator::Applied) -> anyhow::Result<()> {
         };
         let report = infinidysk::upgrade::report(&config, &default_cache_dir, progress).await?;
         print!("{report}");
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("import-rollback") {
+        let _stderr = tracing_subscriber::registry()
+            .with(logs::filter(std::env::var("RUST_LOG").ok().as_deref()))
+            .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+            .set_default();
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        print!("{}", infinidysk::upgrade::source_rollback(&args).await?);
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
@@ -99,6 +121,12 @@ async fn run(allocator: infinidysk_allocator::Applied) -> anyhow::Result<()> {
             .set_default();
         own_config_folder(&app::home(setting.as_deref())).await?
     };
+    // Declared after `_instance`. Locals drop in reverse order, so on every return and
+    // unwind the log queue is closed first, and only then may a waiting server take the
+    // config folder. A close that ran out of time on a stalled log folder leaves the writer
+    // thread running: it may write its queued lines after that, for as long as this process
+    // lives.
+    let _logs = logs::CloseOnDrop;
     let boot = Boot::from_env(setting.as_deref())?;
     let (capture, unkept) = match Capture::persisted(&boot.log_dir, (boot.uid, boot.gid)) {
         Ok(capture) => (capture, None),
@@ -143,7 +171,8 @@ async fn run(allocator: infinidysk_allocator::Applied) -> anyhow::Result<()> {
         signal_seen.store(true, Ordering::Relaxed);
         stop.cancel();
     });
-    let serve_fut = app::serve(listener, &boot, std::env::vars(), cancel);
+    let serve_fut =
+        app::serve_with_primary(listener, &boot, std::env::vars(), cancel, Some(primary));
     #[expect(
         clippy::large_futures,
         reason = "serve is one large wiring future; Box::pin would require a 'static boot"
@@ -165,6 +194,9 @@ async fn run(allocator: infinidysk_allocator::Applied) -> anyhow::Result<()> {
             } else {
                 eprintln!("{message}: {reason}");
             }
+            // `exit` runs no destructors: the queued lines, the warning above among them, are
+            // written here, on a best effort.
+            logs::close();
             std::process::exit(1);
         }
         Err(error) => return Err(error),
@@ -173,6 +205,8 @@ async fn run(allocator: infinidysk_allocator::Applied) -> anyhow::Result<()> {
     if exit == Exit::Restart && !signalled.load(Ordering::Relaxed) {
         let exe = std::env::current_exe().context("finding the binary to restart")?;
         tracing::info!("starting again");
+        // `exec` runs no destructors: the queued lines are written here, on a best effort.
+        logs::close();
         let error = Command::new(exe).args(std::env::args_os().skip(1)).exec();
         return Err(error).context("restarting");
     }

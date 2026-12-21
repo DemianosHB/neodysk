@@ -1,6 +1,6 @@
 [package]
 name = "infinidysk-import"
-description = "One-time importers of a C# infinidysk /config and of an altmount install"
+description = "One-time importers of a C# infinidysk /config, an altmount install, or a Decypharr install"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,8 +10,8 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+crc.workspace = true
 futures-util = { workspace = true, features = ["alloc"] }
-hmac.workspace = true
 infinidysk-archive.workspace = true
 infinidysk-core.workspace = true
 infinidysk-db.workspace = true
@@ -19,19 +19,24 @@ infinidysk-nntp.workspace = true
 infinidysk-queue.workspace = true
 jiff.workspace = true
 nix = { workspace = true, features = ["fs"] }
+percent-encoding.workspace = true
 prost.workspace = true
+rustls-native-certs.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
+hmac.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
+aes.workspace = true
 flate2.workspace = true
 infinidysk-stream.workspace = true
 infinidysk-vfs.workspace = true

@@ -15,7 +15,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::{Extensions, HeaderMap};
+use axum::http::Extensions;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -30,9 +30,11 @@ use infinidysk_stream::HealedGeometry;
 pub mod failover;
 pub mod healthcheck;
 pub mod play;
+mod play_cache;
 pub mod prowlarr_sync;
 pub mod sab;
 pub mod search;
+mod timeline;
 pub mod warden;
 pub mod watchdog;
 pub mod watchtower;
@@ -47,14 +49,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// binary-crate originals. Secrets (API keys) cross this seam in memory only
 /// and are never logged.
 pub trait ForkContext: Send + Sync + 'static {
-    /// v1 `ApiKeyValidator` gate for one request: exempt paths, session cookie,
-    /// admin key, or the SAB-style `apikey` query param / `X-Api-Key` header.
-    fn api_key_allowed<'a>(
-        &'a self,
-        headers: &'a HeaderMap,
-        extensions: &'a Extensions,
-        query: Option<&'a str>,
-    ) -> BoxFuture<'a, bool>;
+    /// The login/SSO state the fork routes gate on (`Auth::api_key_allowed`). It stays on
+    /// the seam because the binary builds it at boot, before the routers.
+    fn auth(&self) -> &infinidysk_auth::Auth;
 
     /// Provider host (lowercased) to nickname map from the current settings (watchdog).
     fn provider_nicknames(&self) -> BoxFuture<'_, HashMap<String, String>>;
@@ -185,6 +182,16 @@ pub trait ForkContext: Send + Sync + 'static {
     /// Preflight session registry: cancel an in-flight preflight for a profile request.
     fn preflight_cancel_session(&self, profile_token: &str, r#type: &str, id: &str);
 
+    /// Preflight session registry: wait at most `timeout` for the running preflight of a
+    /// profile request to end. `true` when none runs or it ended in time.
+    fn preflight_wait_session<'a>(
+        &'a self,
+        profile_token: &'a str,
+        r#type: &'a str,
+        id: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, bool>;
+
     /// The warden service shared with preflight and the watchtower; `None` before the
     /// binary wires it (late binding, like the preflight handle).
     fn warden(&self) -> Option<Arc<warden::Warden>>;
@@ -201,12 +208,13 @@ pub trait ForkContext: Send + Sync + 'static {
     /// for history and never carries the URL.
     fn sab_fetch_nzb<'a>(&'a self, url: &'a str) -> BoxFuture<'a, SabFetch>;
 
-    /// Bytes each provider fetched per UTC day since `since_ms`, the windows behind
-    /// `mode=server_stats`; empty while the metrics history is off.
-    fn sab_provider_days(
+    /// Each provider's traffic per hour since `since_ms` and its bytes since the history
+    /// began, the numbers behind `mode=server_stats`; empty while the metrics history is
+    /// off.
+    fn sab_provider_usage(
         &self,
         since_ms: i64,
-    ) -> BoxFuture<'_, Result<Vec<ProviderDay>, SabStatsError>>;
+    ) -> BoxFuture<'_, Result<ProviderUsage, SabStatsError>>;
 
     /// Bytes per second each provider delivered at the last sample, by provider key.
     fn sab_provider_rates(&self) -> HashMap<String, u64>;
@@ -257,6 +265,13 @@ pub struct PlayView {
     pub download_key: String,
     pub strm_key: String,
     pub stream_compressed: bool,
+    /// `warden.hide_dead`: the stream list leaves out releases Warden knows as dead.
+    pub warden_hide_dead: bool,
+    /// `preflight.stream_wait_ms`, clamped; zero when `preflight.mode` is `off`, since
+    /// then no preflight runs that a stream list could wait for.
+    pub preflight_stream_wait: Duration,
+    /// `preflight.stream_deadline_ms`, clamped.
+    pub preflight_stream_deadline: Duration,
 }
 
 /// Mirrors `preflight::CacheHit`.
@@ -304,7 +319,53 @@ pub struct NzbFetchRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NzbFetchError {
     Cancelled,
-    Failed,
+    Failed(NzbMiss),
+}
+
+/// Why an indexer fetch ended without an NZB. Not a verdict on the release: it tells the
+/// person reading the log what to look at (#914).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NzbMiss {
+    /// The indexer answered, but not with an NZB: an error status, an empty or an oversized body.
+    NoNzb,
+    /// The network safety policy refused the address, or the target of a redirect.
+    Refused,
+    /// The fetch did not finish within its time budget.
+    TimedOut,
+    /// The connection failed (DNS, connect, TLS, or while the body was read).
+    Transport,
+    /// More redirects than allowed, or a redirect without a usable location.
+    Redirect,
+}
+
+impl NzbMiss {
+    /// The machine-readable reason in log lines.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::NoNzb => "indexer_answered_without_an_nzb",
+            Self::Refused => "fetch_refused_by_network_policy",
+            Self::TimedOut => "fetch_timed_out",
+            Self::Transport => "connection_failed",
+            Self::Redirect => "bad_or_too_many_redirects",
+        }
+    }
+
+    /// The plain-language cause, for the human-readable part of the log message.
+    #[must_use]
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::NoNzb => {
+                "the indexer answered without an NZB: an error status, an empty or an oversized body"
+            }
+            Self::Refused => {
+                "the network safety policy refused the address or a redirect target; see network.fetch_allow_private"
+            }
+            Self::TimedOut => "the fetch did not finish in time",
+            Self::Transport => "the connection to the indexer failed",
+            Self::Redirect => "the indexer redirected too many times or to an invalid location",
+        }
+    }
 }
 
 /// Settings slice the warden module reads.
@@ -453,9 +514,30 @@ pub struct SabFetched {
     pub body: Vec<u8>,
 }
 
-/// One provider's bytes for one UTC day (the day's start in Unix milliseconds), the unit
-/// `mode=server_stats` reports its windows in.
-pub type ProviderDay = (String, i64, u64);
+/// One provider's traffic in one hour of the metrics history. `mode=server_stats` sums
+/// these into its day, week and month windows in the server's local time, so the hour
+/// is the finest unit that stays exact in every time zone with a whole-hour offset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderHour {
+    /// The provider's settings id, as a string.
+    pub provider: String,
+    /// The hour's start in Unix milliseconds.
+    pub hour_ms: i64,
+    pub bytes: u64,
+    /// Articles asked for, not counting requests the caller cancelled.
+    pub tried: u64,
+    /// Of those, the ones the provider did not deliver.
+    pub failed: u64,
+}
+
+/// What the metrics history knows about the providers' traffic.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProviderUsage {
+    pub hours: Vec<ProviderHour>,
+    /// Bytes per provider since the history began; survives a restart. A provider that
+    /// has no entry has fetched nothing, or the history is off.
+    pub lifetime_bytes: HashMap<String, u64>,
+}
 
 /// The metrics history could not answer `mode=server_stats`. The binary logs the reason
 /// (a known failure, one warning with a `reason` field), so this carries no detail.
@@ -475,6 +557,24 @@ pub struct SabWarning {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_nzb_miss_has_its_own_reason_and_a_plain_cause() {
+        let all = [
+            NzbMiss::NoNzb,
+            NzbMiss::Refused,
+            NzbMiss::TimedOut,
+            NzbMiss::Transport,
+            NzbMiss::Redirect,
+        ];
+        let reasons: std::collections::HashSet<_> = all.iter().map(|m| m.reason()).collect();
+        assert_eq!(reasons.len(), all.len(), "one reason per cause");
+        assert!(
+            NzbMiss::Refused
+                .hint()
+                .contains("network.fetch_allow_private")
+        );
+    }
 
     /// A view carrying keys, as the binary builds one.
     fn view() -> SabView {

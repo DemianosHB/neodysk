@@ -479,6 +479,7 @@ mod tests {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         };
         db.insert(std::slice::from_ref(&tv), &[]).await.unwrap();
         db.add_history(&entry, std::slice::from_ref(&folder), &[])

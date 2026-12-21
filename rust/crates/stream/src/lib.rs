@@ -56,6 +56,11 @@ const COLD_RACE_DELAY: Duration = Duration::from_millis(250);
 /// before a duplicate races it, so a stalled successor is already re-fetched when the
 /// reader reaches it instead of stalling it for as long as its own hedge takes.
 const READ_AHEAD_HEDGE_DELAY: Duration = COLD_RACE_DELAY;
+/// How long a read-ahead body may go without a byte before a duplicate may race it, at
+/// least. A live provider sends a body in small, steady reads, so a gap this long is a
+/// lost connection; the race starts only when the provider is shown to be alive (see
+/// [`Stream::provider_alive`]), so a slow provider is not raced.
+const READ_AHEAD_SILENCE: Duration = Duration::from_millis(1500);
 /// Read-ahead races per reader by default: segments ahead of the reader whose provider
 /// has not answered yet are raced by a duplicate request.
 pub const DEFAULT_READ_AHEAD_HEDGES: u32 = 2;
@@ -228,6 +233,61 @@ impl Layout {
     }
 }
 
+/// Connections one playback session may use at once, on top of the global pool (#569).
+///
+/// A permit is held only while a fetch is on the wire and never while waiting for another
+/// permit of the same session, so a reader waiting on its own read-ahead cannot deadlock:
+/// every holder finishes on its own and hands the permit to the next fetch in line (first
+/// come, first served). A hedge never waits for a permit; it is skipped when none is free.
+#[derive(Debug, Clone)]
+pub struct ConnectionCap {
+    semaphore: Arc<Semaphore>,
+    limit: usize,
+}
+
+impl ConnectionCap {
+    /// A cap of `limit` connections, or `None` for 0, which means unlimited and costs
+    /// nothing.
+    #[must_use]
+    pub fn new(limit: u32) -> Option<Self> {
+        let limit = usize::try_from(limit)
+            .unwrap_or(usize::MAX)
+            .min(Semaphore::MAX_PERMITS);
+        (limit > 0).then(|| Self {
+            semaphore: Arc::new(Semaphore::new(limit)),
+            limit,
+        })
+    }
+
+    /// Connections the session may hold at once.
+    #[must_use]
+    pub const fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// Connections the session can take now.
+    #[must_use]
+    pub fn available(&self) -> usize {
+        self.semaphore.available_permits()
+    }
+
+    async fn acquire(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.semaphore).acquire_owned().await.ok()
+    }
+
+    fn try_acquire(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.semaphore).try_acquire_owned().ok()
+    }
+}
+
+/// Takes the session's permit for one fetch, if it has a cap.
+async fn connection_permit(cap: Option<&ConnectionCap>) -> Option<OwnedSemaphorePermit> {
+    match cap {
+        Some(cap) => cap.acquire().await,
+        None => None,
+    }
+}
+
 /// Decoded bytes all readers sharing it may hold, from before a segment's request until
 /// the reader moves past it. Waiters are served first come, first served; a segment
 /// larger than the whole budget waits until nothing else is held.
@@ -397,6 +457,19 @@ struct Fetch {
     hedged: bool,
     /// When its racing duplicate started, for how long a win took.
     hedge_at: Option<Instant>,
+    /// The duplicate was started for a body that went silent on a provider that still
+    /// answers other requests, so its win says nothing against that provider.
+    silent: bool,
+}
+
+/// Whether a segment's bytes may reach the reader before the article has fully decoded and
+/// any posted CRC has been checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArticleDelivery {
+    /// Bytes stream in as they arrive, so a segment is readable before it completes.
+    Streamed,
+    /// Nothing is served until the whole article decoded and its posted CRC matched.
+    Whole,
 }
 
 struct Partial {
@@ -512,7 +585,11 @@ pub struct SegmentReader {
     prewarm: bool,
     /// Background-priority reads that fail instead of filling, padding or cutting.
     strict: bool,
+    /// Whether segments stream in as they arrive or only once verified.
+    delivery: ArticleDelivery,
     budget: Option<Budget>,
+    /// Connections this session may use at once; `None` is unlimited.
+    cap: Option<ConnectionCap>,
     cache: Option<Arc<Cache>>,
     /// Segments ahead of the reader whose stalled fetch is raced by a duplicate.
     read_ahead_hedges: u32,
@@ -597,7 +674,9 @@ impl SegmentReader {
             prefetch,
             prewarm: true,
             strict: false,
+            delivery: ArticleDelivery::Streamed,
             budget: None,
+            cap: None,
             cache: None,
             read_ahead_hedges: DEFAULT_READ_AHEAD_HEDGES,
             end,
@@ -683,6 +762,24 @@ impl SegmentReader {
         self
     }
 
+    /// Serves an article only once it has fully decoded and its posted CRC matched, never
+    /// its partial body. For readers whose bytes outlive a failed read, such as FUSE with
+    /// the kernel page cache. Prefetch, hedging and gap handling stay as they are. Streams
+    /// already in flight stop, and the ranges they served stay for the divergence check.
+    #[must_use]
+    pub fn with_whole_articles(mut self) -> Self {
+        self.delivery = ArticleDelivery::Whole;
+        for partial in self
+            .pending
+            .iter_mut()
+            .filter_map(|fetch| fetch.partial.as_mut())
+        {
+            partial.stopped = true;
+            partial.wanted.store(false, Ordering::Relaxed);
+        }
+        self
+    }
+
     /// Reads bulk work (an embedded subtitle extraction, #473): one segment in flight, no
     /// prewarm or hedging, never the gating lane a blocked player owns (#386), and no
     /// budget permit while another reader waits for one, so a player always goes first.
@@ -702,11 +799,27 @@ impl SegmentReader {
         self
     }
 
+    /// Caps the connections this session uses at once, shared by every reader built from
+    /// the same `cap` (#569). The global pool still bounds all sessions together.
+    #[must_use]
+    pub fn with_connection_cap(mut self, cap: Option<ConnectionCap>) -> Self {
+        self.cap = cap;
+        self
+    }
+
     /// Serves and keeps segments through `cache`, shared with other readers.
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<Cache>) -> Self {
         self.cache = Some(cache);
         self
+    }
+
+    /// The file's length as this reader serves it now: the posted length once a quorum
+    /// measured the run (from the geometry cache at open or adopted while reading), else
+    /// the layout's. A late measurement changes it.
+    #[must_use]
+    pub fn effective_len(&self) -> u64 {
+        self.file_len()
     }
 
     /// Limits read-ahead to bytes before `end`, where the caller's range stops. Reads
@@ -819,6 +932,15 @@ impl SegmentReader {
             return start;
         }
         self.layout.start(index)
+    }
+
+    /// Segment `index`'s message id, when the layout has one for it.
+    fn message_id(&self, index: usize) -> Option<&str> {
+        self.layout
+            .segments
+            .get(index)
+            .map(|segment| segment.message_id.as_str())
+            .filter(|id| !id.is_empty())
     }
 
     /// Segment `index`'s size: the posted one once a quorum measured it or the run.
@@ -1031,7 +1153,7 @@ impl SegmentReader {
         // The segment being read is always fetched, even past the range end.
         let end = self.end.max(read_index + 1).min(self.layout.segments.len());
         while self.next < end && self.next - self.head < ahead {
-            let (client, layout, cache, hole, index, strict, bulk, budget) = (
+            let (client, layout, cache, hole, index, strict, bulk, budget, cap) = (
                 Arc::clone(&self.client),
                 Arc::clone(&self.layout),
                 self.cache.clone(),
@@ -1040,6 +1162,7 @@ impl SegmentReader {
                 self.strict,
                 self.bulk,
                 self.budget.clone(),
+                self.cap.clone(),
             );
             if !strict
                 && !client.may_repair(match &hole.omitted {
@@ -1071,6 +1194,7 @@ impl SegmentReader {
                     hedge: None,
                     hedged: false,
                     hedge_at: None,
+                    silent: false,
                 });
                 self.next += 1;
                 continue;
@@ -1107,27 +1231,9 @@ impl SegmentReader {
             let probe = self.probe(index, wait.clone(), false);
             probe.step(Step::Queued);
             // Bodies stream in once armed below, so a segment is readable before it
-            // fully arrives; strict reads never stream.
-            let (progress, partial) = if strict {
-                (None, None)
-            } else {
-                let wanted = Arc::new(AtomicBool::new(false));
-                let (tx, rx) = mpsc::unbounded_channel();
-                let progress = Progress {
-                    tx,
-                    wanted: Arc::clone(&wanted),
-                    demand: Arc::clone(&demand),
-                    watch: self.watch.clone(),
-                };
-                let partial = Partial {
-                    rx,
-                    chunks: VecDeque::new(),
-                    wanted,
-                    served: Vec::new(),
-                    stopped: false,
-                };
-                (Some(progress), Some(partial))
-            };
+            // fully arrives; strict and whole-article reads never stream.
+            let (progress, partial) =
+                self.partial_fetch(false, Arc::clone(&demand), self.watch.clone());
             self.pending.push_back(Fetch {
                 task: tokio::spawn(async move {
                     // Waiting for publication must not hold memory needed to drain other readers.
@@ -1147,6 +1253,8 @@ impl SegmentReader {
                     } else {
                         Step::Budgeted
                     });
+                    // Taken after the budget, so a fetch waiting for memory holds no connection.
+                    let connection = connection_permit(cap.as_ref()).await;
                     let started = Instant::now();
                     let source = match &cache {
                         Some(cache) => Source::Shared(cache),
@@ -1162,6 +1270,7 @@ impl SegmentReader {
                         strict,
                     )
                     .await?;
+                    drop(connection);
                     Ok(((data, permit, filled), started.elapsed()))
                 }),
                 started: Instant::now(),
@@ -1173,6 +1282,7 @@ impl SegmentReader {
                 hedge: None,
                 hedged: false,
                 hedge_at: None,
+                silent: false,
             });
             self.next += 1;
         }
@@ -1283,29 +1393,97 @@ impl SegmentReader {
             if racing >= MAX_READ_AHEAD_HEDGES {
                 return;
             }
-            if !self.pending.get(position).is_some_and(stalled) {
+            let silent = if self.pending.get(position).is_some_and(stalled) {
+                false
+            } else if self.silent_transfer(position) {
+                true
+            } else {
                 continue;
-            }
+            };
             let index = self.head + position;
             let size = u32::try_from(self.seg_size(index)).unwrap_or(u32::MAX);
-            if !self.client.can_hedge(size, self.stalled_provider(position)) {
+            // A provider that answers other requests is not asked to be avoided: the
+            // duplicate may take another connection of it. The silent connection holds a
+            // request, so a hedge, which never pipelines, cannot land on it.
+            let avoid = if silent {
+                None
+            } else {
+                self.stalled_provider(position)
+            };
+            if !self
+                .client
+                .can_hedge_for(self.message_id(index), size, avoid)
+            {
                 continue;
             }
-            self.spawn_hedge(position);
+            self.spawn_hedge(position, avoid, silent);
             racing += 1;
         }
+    }
+
+    /// Whether the read-ahead body at `position` started arriving and then went quiet on
+    /// a provider that is still alive: no byte for [`READ_AHEAD_SILENCE`] (or the hedge
+    /// delay, if longer), and no download limit holding it back. A slow body keeps sending
+    /// bytes, so it is never raced.
+    fn silent_transfer(&self, position: usize) -> bool {
+        let Some(fetch) = self.pending.get(position) else {
+            return false;
+        };
+        if fetch.hedge.is_some() || fetch.task.is_finished() {
+            return false;
+        }
+        let Some(view) = fetch.wait.as_ref().map(|wait| wait.view()) else {
+            return false;
+        };
+        view.stage == Stage::Transfer
+            && !view.joined
+            && view.provider.is_some()
+            && view.connection.is_some()
+            && view.quiet >= self.hedge_delay().max(READ_AHEAD_SILENCE)
+            && self.provider_alive(position, &view)
+    }
+
+    /// Whether the provider a silent body is on served one of the next two segments
+    /// through another connection after the silence began: the provider works and this
+    /// connection does not. Without it the provider may just be slow, and a duplicate
+    /// would only compete with the fetch for its bandwidth.
+    fn provider_alive(&self, position: usize, silent: &infinidysk_core::wait::WaitView) -> bool {
+        (position + 1..=position + 2).any(|later| {
+            self.pending.get(later).is_some_and(|fetch| {
+                if !fetch.task.is_finished() {
+                    return false;
+                }
+                let Some(done) = fetch.wait.as_ref().map(|wait| wait.view()) else {
+                    return false;
+                };
+                done.stage == Stage::Done
+                    && !done.joined
+                    && done.provider == silent.provider
+                    && done.connection.is_some()
+                    && done.connection != silent.connection
+                    // It finished after the silence began, not before.
+                    && done.elapsed < silent.quiet
+            })
+        })
     }
 
     /// Serves a read-ahead segment from a hedge that beat its fetch: the fetch is dropped
     /// and its bytes wait for the reader in its place.
     fn serve_hedged(&mut self, position: usize, data: Bytes, filled: bool) {
         let index = self.head + position;
+        // The fetch the hedge beat stalled on this provider: tell its circuit (#738).
+        let stalled = self.stalled_provider(position);
         let Some(fetch) = self.pending.get_mut(position) else {
             return;
         };
         let took = fetch.hedge_at.take().map_or(0, elapsed_ns);
         fetch.hedge = None;
         fetch.hedged = true;
+        // A body that went silent on a provider that serves other requests is a dead
+        // connection, not a failing provider: its rescue is not counted against it (#738).
+        if let Some(provider) = stalled.filter(|_| !fetch.silent) {
+            self.client.note_hedge_rescue(provider);
+        }
         fetch.task.abort();
         fetch.task = tokio::spawn(async move { Ok(((data, None, filled), Duration::ZERO)) });
         self.note(Event::HedgeWon {
@@ -1332,12 +1510,19 @@ impl SegmentReader {
     }
 
     /// Starts a duplicate request racing the fetch at `position` of the window, asking a
-    /// provider other than the one that fetch stalled on.
-    fn spawn_hedge(&mut self, position: usize) {
+    /// provider other than the one that fetch stalled on, if `avoid` names it. `silent`
+    /// marks a race for a body that went quiet on a working provider.
+    fn spawn_hedge(&mut self, position: usize, avoid: Option<u16>, silent: bool) {
         let index = self.head + position;
-        // The provider the fetch is stuck on answers the same again: the race only helps
-        // when it asks another source.
-        let avoid = self.stalled_provider(position);
+        // A hedge is a second connection: with none free under the cap, the fetch it would
+        // race keeps running alone.
+        let connection = match &self.cap {
+            Some(cap) => match cap.try_acquire() {
+                Some(permit) => Some(permit),
+                None => return,
+            },
+            None => None,
+        };
         let demand = self
             .pending
             .get(position)
@@ -1368,7 +1553,7 @@ impl SegmentReader {
                 cache: cache.as_ref(),
                 avoid,
             };
-            fetch(
+            let result = fetch(
                 &client,
                 source,
                 &layout.segments[index],
@@ -1377,12 +1562,15 @@ impl SegmentReader {
                 &hole,
                 false,
             )
-            .await
+            .await;
+            drop(connection);
+            result
         });
         match self.pending.get_mut(position) {
             Some(fetch) => {
                 fetch.hedge = Some(hedge);
                 fetch.hedge_at = Some(Instant::now());
+                fetch.silent = silent;
             }
             None => hedge.abort(),
         }
@@ -1414,30 +1602,55 @@ impl SegmentReader {
         }
     }
 
+    /// The progress channel and [`Partial`] of a fetch that streams its body in, or
+    /// `(None, None)` for a reader that serves only whole verified articles or fails on
+    /// anything not exactly as posted. `armed` starts the stream at once.
+    fn partial_fetch(
+        &self,
+        armed: bool,
+        demand: Arc<Demand>,
+        watch: Option<Arc<Watch>>,
+    ) -> (Option<Progress>, Option<Partial>) {
+        if self.strict || self.delivery == ArticleDelivery::Whole {
+            return (None, None);
+        }
+        let wanted = Arc::new(AtomicBool::new(armed));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let progress = Progress {
+            tx,
+            wanted: Arc::clone(&wanted),
+            demand,
+            watch,
+        };
+        let partial = Partial {
+            rx,
+            chunks: VecDeque::new(),
+            wanted,
+            served: Vec::new(),
+            stopped: false,
+        };
+        (Some(progress), Some(partial))
+    }
+
     /// Replaces the head fetch with a new one that streams in and skips the budget, as a
     /// fetch the reader waits on may.
     fn refetch_head(&mut self) {
-        let (client, layout, cache, hole, index) = (
+        let (client, layout, cache, hole, index, cap) = (
             Arc::clone(&self.client),
             Arc::clone(&self.layout),
             self.cache.clone(),
             self.hole(self.head),
             self.head,
+            self.cap.clone(),
         );
         let wait = Some(Arc::new(Wait::default()));
         let probe = self.probe(index, wait.clone(), false);
         probe.step(Step::Queued);
-        let wanted = Arc::new(AtomicBool::new(true));
-        let (tx, rx) = mpsc::unbounded_channel();
-        let progress = Progress {
-            tx,
-            wanted: Arc::clone(&wanted),
-            // The reader is blocked on this refetch from the start (#386).
-            demand: Demand::blocking(),
-            watch: self.watch.clone(),
-        };
+        // The reader is blocked on this refetch from the start (#386).
+        let (progress, partial) = self.partial_fetch(true, Demand::blocking(), self.watch.clone());
         let task = tokio::spawn(async move {
             probe.step(Step::Bypassed);
+            let connection = connection_permit(cap.as_ref()).await;
             let started = Instant::now();
             let source = match &cache {
                 Some(cache) => Source::Shared(cache),
@@ -1448,11 +1661,12 @@ impl SegmentReader {
                 source,
                 &layout.segments[index],
                 Some(&probe),
-                Some(progress),
+                progress,
                 &hole,
                 false,
             )
             .await?;
+            drop(connection);
             Ok(((data, None, filled), started.elapsed()))
         });
         self.recheck = None;
@@ -1472,12 +1686,9 @@ impl SegmentReader {
             task,
             started: Instant::now(),
             waited: true,
-            partial: Some(Partial {
-                rx,
+            partial: partial.map(|partial| Partial {
                 chunks: carried,
-                wanted,
-                served: Vec::new(),
-                stopped: false,
+                ..partial
             }),
             urgent: None,
             demand: Demand::blocking(),
@@ -1485,6 +1696,7 @@ impl SegmentReader {
             hedge: None,
             hedged: false,
             hedge_at: None,
+            silent: false,
         };
         if raced {
             self.note_lost_hedge(index);
@@ -1574,9 +1786,11 @@ impl SegmentReader {
             }
         }
         let size = u32::try_from(self.seg_size(self.head)).unwrap_or(u32::MAX);
-        let can_hedge = self
-            .client
-            .can_hedge(size, view.and_then(|view| view.provider));
+        let can_hedge = self.client.can_hedge_for(
+            self.message_id(self.head),
+            size,
+            view.and_then(|view| view.provider),
+        );
         let hedge_delay = self.hedge_delay();
         let due = started + hedge_delay;
         // No reply yet, or a body that stopped arriving: either way the provider, not the
@@ -1600,7 +1814,8 @@ impl SegmentReader {
             && ((now >= due && (later || (held_up && can_hedge))) || (cold_race && can_hedge))
         {
             self.cold = None;
-            self.spawn_hedge(0);
+            let avoid = self.stalled_provider(0);
+            self.spawn_hedge(0, avoid, false);
             cx.waker().wake_by_ref();
             return Poll::Pending;
         }
@@ -1626,6 +1841,10 @@ impl SegmentReader {
             .pop_front()
             .expect("the front fetch holds the hedge that won");
         head.hedge = None;
+        // The fetch the hedge beat stalled on this provider: tell its circuit (#738).
+        if let Some(provider) = head.wait.as_ref().and_then(|wait| wait.view().provider) {
+            self.client.note_hedge_rescue(provider);
+        }
         head.task.abort();
         self.diverged =
             diverged(head.partial.as_ref(), &(data.clone(), None, filled)).then_some(self.head);
@@ -1776,6 +1995,19 @@ impl SegmentReader {
             self.schedule(relocated);
             return self.read_into(cx, buf);
         }
+        // `pos` is below the file's end, yet the segment `locate` names for it starts
+        // after `pos` or ends before it: the geometry moved under the bytes this reader
+        // holds (a quorum healed the run mid-read). Answering EOF here looks like a
+        // clean end of data and loses the cause — a head read reports only "ended
+        // before any byte" (#916) — so name the state.
+        tracing::warn!(
+            segment = index,
+            position = self.pos,
+            start,
+            bytes = data.len(),
+            file_len = self.file_len(),
+            "no segment serves the read position; answering end of data"
+        );
         Poll::Ready(Ok(()))
     }
 
@@ -1997,20 +2229,35 @@ async fn fetch(
                 .and_then(|gaps| gaps.posted_expect(hole.index))
         })
         .flatten();
-    let expect = healed.or_else(|| {
-        segment.expect.filter(|_| {
-            segment.trusted
-                || hole
-                    .gaps
-                    .as_ref()
-                    .is_none_or(|gaps| gaps.validates(hole.index))
+    // A strict read always enforces the layout, even if earlier playback stopped
+    // checking an untrusted guess: only normal playback may retry without it.
+    let expect = if strict {
+        segment.expect
+    } else {
+        healed.or_else(|| {
+            segment.expect.filter(|_| {
+                segment.trusted
+                    || hole
+                        .gaps
+                        .as_ref()
+                        .is_none_or(|gaps| gaps.validates(hole.index))
+            })
         })
-    });
-    // Placed by offset on trusted runs, as before; the size decides below.
-    let placed = segment.expect.filter(|_| segment.trusted);
+    };
+    let allow_unplaced = !strict && !segment.trusted;
+    // An untrusted layout whose size is a lower bound (`at_least`) vouches only for a
+    // prefix of the article: a strict read keeps those bytes and drops the rest.
+    let strict_prefix = strict
+        && !segment.trusted
+        && expect.is_some_and(|e| {
+            e.min_len != 0 && u64::from(e.min_len) == segment.size && e.max_len == u32::MAX
+        });
     let repaired = match &hole.omitted {
         Some(key) => client.repaired_omitted(key).await,
+        None if strict => client.repaired(id, expect).await,
         None => {
+            // Placed by offset on trusted runs, as before; the size decides below.
+            let placed = segment.expect.filter(|_| segment.trusted);
             client
                 .repaired(id, placed.map(|expect| Expect::at(expect.offset)))
                 .await
@@ -2025,7 +2272,10 @@ async fn fetch(
     // A repair that misses an untrusted guess is a copy as posted: a provider copy that
     // fits is preferred, and the repair plays when no provider has one.
     let mut as_posted = None;
-    if let Some(body) = repaired {
+    if let Some(mut body) = repaired {
+        if strict_prefix {
+            body.data.truncate(size);
+        }
         if body.data.len() == size {
             if let Some(gaps) = &hole.gaps {
                 gaps.repaired(hole.index);
@@ -2070,8 +2320,12 @@ async fn fetch(
             drop(sweep.take());
         }
         match body {
+            Ok(mut data) if strict_prefix => {
+                data.truncate(size);
+                Ok((data, false))
+            }
             // No provider has a copy that fits an untrusted guess: play one as posted.
-            Err(error) if !segment.trusted => match &*error {
+            Err(error) if allow_unplaced => match &*error {
                 Error::Placement(placement) => {
                     // A quorum measured the posted geometry: expect this segment
                     // where it is posted, so the first provider's copy fits at once.
@@ -2122,7 +2376,7 @@ async fn fetch(
                     .await
                 {
                     // As above: no copy fits an untrusted guess, so play one as posted.
-                    Err(Error::Placement(placement)) if !segment.trusted => {
+                    Err(Error::Placement(placement)) if allow_unplaced => {
                         if adopt(hole, &placement) {
                             size = usize::try_from(posted_size(hole)).unwrap_or(usize::MAX);
                             let healed = hole

@@ -54,8 +54,29 @@ impl Key {
 pub(crate) const TABLES: &[(&str, Key)] = &[
     ("blobs", Key::One("id")),
     ("repair_patches", Key::One("id")),
+    ("repair_patch_copies", Key::One("patch_id")),
+    ("repair_bucket", Key::One("id")),
+    ("repair_bucket_sets", Key::One("id")),
+    ("repair_bucket_recovery", Key::Two("set_ref", "exponent")),
+    ("repair_bucket_inventory", Key::One("id")),
     ("items", Key::One("id")),
     ("queue", Key::One("id")),
+    // #571 (migration 0037): jobs forwarded to an external SABnzbd, and deletes still owed to it.
+    ("sab_forwards", Key::One("job_id")),
+    ("sab_forward_deletes", Key::One("external_id")),
+    // #570 (migration 0038): scoped tokens of the NNTP listener.
+    ("nntp_tokens", Key::One("id")),
+    // #794 (migration 0040): per-person access tokens of the addon and the Newznab adapter.
+    ("addon_tokens", Key::One("id")),
+    ("passkeys", Key::One("id")),
+    // #828 (migration 0044): addresses blocked after repeated failed sign-ins.
+    ("ip_blocks", Key::One("address")),
+    // #830 (migration 0045): devices an account has signed in from.
+    ("login_devices", Key::One("id")),
+    ("watchlist_sources", Key::One("source_id")),
+    ("watchlist_items", Key::Two("source_id", "item_key")),
+    // #580 (migration 0039): releases an indexer feed has listed.
+    ("feed_items", Key::Two("category", "guid")),
     ("repair_jobs", Key::One("id")),
     ("repair_coverage", Key::Two("job_id", "item_id")),
     ("legacy_repair_articles", Key::One("hash")),
@@ -394,6 +415,7 @@ impl Db {
         let (hw, totals) = {
             let mut snap = pool.begin().await?;
             if !has_changes(&mut snap).await? {
+                let _ = snap.rollback().await;
                 return Err(Error::NotCapturing);
             }
             let hw: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM pg_sync_changes")
@@ -490,6 +512,7 @@ impl Db {
         let pool = self.sqlite()?;
         let mut snap = pool.begin().await?;
         if !has_changes(&mut snap).await? {
+            let _ = snap.rollback().await;
             return Err(Error::NotCapturing);
         }
         let tables = load_tables(target).await?;

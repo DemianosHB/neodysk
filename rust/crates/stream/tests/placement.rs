@@ -106,6 +106,28 @@ fn reports() -> (Report, Seen) {
     (report, seen)
 }
 
+/// Log events a test emitted, to assert a diagnostic names its state.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logs {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        self.0.lock().unwrap().push(fields.0);
+    }
+}
+
+#[derive(Default)]
+struct Fields(String);
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        write!(self.0, "{} = {:?} ", field.name(), value).unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_wrong_article_on_one_provider_is_replaced_by_the_one_that_fits() {
     let (data, articles) = file(4);
@@ -731,5 +753,52 @@ async fn a_reader_with_another_expectation_is_not_failed_by_a_shared_fetch() {
         here.await.unwrap().unwrap(),
         data,
         "the copy the first passed over fits the second"
+    );
+}
+
+#[tokio::test]
+async fn a_heal_past_held_bytes_logs_why_the_read_ends() {
+    use tracing_subscriber::prelude::*;
+    let logs = Logs::default();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_test_writer()
+            .finish()
+            .with(logs.clone()),
+    );
+    let (data, articles) = file(3);
+    // One provider forms no quorum, so the claimed layout stands until the test heals
+    // it. Every article decodes to SIZE bytes; the layout claims 900 per segment.
+    let a = LoopbackServer::start(articles).await.unwrap();
+    let gaps = Arc::new(Gaps::default());
+    let mut reader = SegmentReader::new(client(&[&a]), layout(&[900; 3], false, 0..2700), 1)
+        .with_gaps(Arc::clone(&gaps));
+    // The first read fetches segment 0 and aligns the article to the claimed 900 bytes.
+    let mut head = vec![0; 900];
+    reader.read_exact(&mut head).await.unwrap();
+    assert_eq!(head, &data[..900]);
+    // The posted geometry arrives from elsewhere, as direct play shares it through the
+    // geometry cache (#358): the run is 3 x 1000 bytes, not 3 x 900.
+    let cache = Arc::new(GeometryCache::new(Duration::from_secs(60)));
+    cache.store(
+        "file",
+        HealedGeometry {
+            part_len: SIZE as u64,
+            file_size: u64::try_from(data.len()).unwrap(),
+            segments: 3,
+        },
+    );
+    gaps.share_geometry(&cache, "file");
+    // Position 900 sits inside the posted first segment (0..1000), but the bytes this
+    // reader holds end at 900. The read cannot serve it; a silent EOF would look like
+    // a clean end of data, so the state must be named (#916).
+    let mut byte = [0; 1];
+    assert_eq!(reader.read(&mut byte).await.unwrap(), 0);
+    let lines = logs.0.lock().unwrap().clone();
+    assert!(
+        lines.iter().any(|line| {
+            line.contains("no segment serves the read position") && line.contains("position = 900")
+        }),
+        "the diagnostic names the state, got {lines:?}"
     );
 }

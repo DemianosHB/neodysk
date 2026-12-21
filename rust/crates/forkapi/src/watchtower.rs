@@ -20,8 +20,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Form, FromRequest as _, Query, Request, State};
 use axum::http::StatusCode;
@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 use infinidysk_core::episode::episode_code;
 use infinidysk_core::gate::BenchmarkGate;
+use infinidysk_core::redact;
 use infinidysk_db::Db;
 use infinidysk_db::watchtower::{
     self, KIND_MANUAL, KIND_STREMIO_CATALOG, KIND_URL_LIST, ListSourceRow, STATE_EXPANDER,
@@ -51,7 +52,9 @@ use infinidysk_stream::GeometryCache;
 
 use crate::search::Search;
 use crate::warden::Warden;
-use crate::{ForkContext, NotifyKind, NzbFetchRequest, VerdictDto, WatchtowerView};
+use crate::{
+    ForkContext, NotifyKind, NzbFetchError, NzbFetchRequest, NzbMiss, VerdictDto, WatchtowerView,
+};
 
 /// v1 `WatchtowerService.CycleInterval`.
 const CYCLE_INTERVAL: Duration = Duration::from_secs(20);
@@ -61,8 +64,9 @@ const ADMISSION_POLL: Duration = Duration::from_secs(10);
 const CYCLE_WATCHDOG: Duration = Duration::from_mins(15);
 /// How often a paused watchtower loop rechecks the benchmark gate.
 const GATE_POLL: Duration = Duration::from_millis(500);
-/// v1 `WatchtowerService.NzbFetchTimeout`.
-const NZB_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+/// Budget for the watchtower's NZB fetch. v1 used 15 s, which a large NZB from a public
+/// indexer exceeds (#693); no user waits on this path, so it matches the server NZB route.
+const NZB_FETCH_TIMEOUT: Duration = Duration::from_mins(1);
 /// v1 `ListSourceEnumerator.FetchTimeout`.
 const LIST_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// v1 `ListSourceEnumerator.MaxCatalogPages`.
@@ -945,6 +949,9 @@ pub struct Watchtower {
     /// Posted geometry provider quorums measured, keyed by file content hash; shared
     /// with the vfs so direct play's adhoc opens start pre-healed (#358, #360).
     pub geometry: Arc<GeometryCache>,
+    /// The vfs that reads the warmed releases' first and last segment for their
+    /// `OpenSubtitles` hash (#942); unset in tests that do not read segments.
+    vfs: OnceLock<Arc<infinidysk_vfs::Vfs>>,
     pub warden: Arc<Warden>,
     pub enumerator: ListSourceEnumerator,
     pub episodes: EpisodeEnumerator,
@@ -978,6 +985,7 @@ pub async fn build(
         db,
         search,
         geometry,
+        vfs: OnceLock::new(),
         warden,
         enumerator: ListSourceEnumerator::new(max_bytes),
         episodes: EpisodeEnumerator::new(),
@@ -989,6 +997,25 @@ pub async fn build(
 
 fn now() -> i64 {
     Timestamp::now().as_second()
+}
+
+/// Computes the `OpenSubtitles` hash of the file a warmed release streams, once its geometry
+/// is measured: two segment reads through an unstored reader, so no playback session shows
+/// (#942). A packed release has no plain file and gets none.
+async fn warm_subtitle_hash(vfs: &infinidysk_vfs::Vfs, nzb_bytes: &[u8]) {
+    let Some(file) = crate::play::plain_stream_file(nzb_bytes) else {
+        return;
+    };
+    if vfs
+        .warm_subtitle_hash(&file.meta, &file.name, &file.key)
+        .await
+        .is_some()
+    {
+        debug!(
+            key = file.key,
+            "watchtower: computed the subtitle hash of a warmed release"
+        );
+    }
 }
 
 impl Watchtower {
@@ -2028,26 +2055,44 @@ impl Watchtower {
         let grab_cap = wt.grab_cap_per_resolve() as usize;
         let sample = wt.verify_sample_count();
         let verify_timeout = Duration::from_secs(u64::from(wt.verify_timeout_seconds()));
+        let play_mark_ttl =
+            Duration::from_secs(u64::from(s.play.stall_negative_marking_ttl_minutes()) * 60);
 
         let mut shortlist: Vec<WtPointer> = Vec::new();
+        // NZB bytes and responder host per shortlist entry, so every shortlisted release
+        // can be pre-healed for direct play, not just the winner: a stall failover swaps
+        // to a backup mid-stream, and that swap should start with the NZB cached, the
+        // verification done and the geometry measured.
+        let mut shortlist_warm: Vec<(Arc<Vec<u8>>, Option<String>)> = Vec::new();
         let mut winner_bytes: Option<Vec<u8>> = None;
         let mut responder_host: Option<String> = None;
         let mut grabs = 0usize;
         let mut known_dead = 0usize;
         let mut verified_dead = 0usize;
         let mut timed_out = 0usize;
+        let mut play_marked = 0usize;
 
         for c in &filtered {
             if shortlist.len() >= depth || grabs >= grab_cap || ct.is_cancelled() {
                 break;
             }
             let fp = preferred::warden_fingerprint(c.size, c.poster.as_deref(), c.usenet_date);
+            // Play-path marks are advisory, but a release the player keeps stalling on or
+            // abandoning after its head is not worth a grab either (#382, #646).
             if self.ctx.preflight_is_failed(
                 &c.nzb_url,
                 Duration::from_secs(u64::from(s.play.candidate_negative_cache_ttl_minutes()) * 60),
             ) || self.warden.is_dead_anywhere(fp.as_deref()).await
             {
                 known_dead += 1;
+                continue;
+            }
+            if (s.play.stall_negative_marking_enabled
+                && self.ctx.preflight_is_stalled(&c.nzb_url, play_mark_ttl))
+                || (s.play.abandon_marking_enabled
+                    && self.ctx.preflight_is_abandoned(&c.nzb_url, play_mark_ttl))
+            {
+                play_marked += 1;
                 continue;
             }
             let Some(bytes) = self.fetch_nzb(&s, c, ct).await else {
@@ -2094,6 +2139,7 @@ impl Watchtower {
                 winner_bytes = Some(bytes.as_ref().clone());
                 responder_host = outcome.responder_host.clone();
             }
+            shortlist_warm.push((Arc::clone(&bytes), outcome.responder_host.clone()));
             shortlist.push(ptr);
         }
 
@@ -2130,7 +2176,7 @@ impl Watchtower {
             }
             item.next_check_at = Some(now + i64::from(wt.unavailable_retry_seconds()));
             item.updated_at = now;
-            debug!(key = %item.key, candidates = filtered.len(), known_dead, verified_dead, timed_out, "watchtower: unavailable");
+            debug!(key = %item.key, candidates = filtered.len(), known_dead, verified_dead, timed_out, play_marked, "watchtower: unavailable");
             self.db
                 .update_wanted(&item)
                 .await
@@ -2149,16 +2195,17 @@ impl Watchtower {
                 .update_wanted(&item)
                 .await
                 .map_err(|e| e.to_string())?;
-            if let Some(bytes) = &winner_bytes {
+            let verified_ttl = Duration::from_secs(u64::from(s.preflight.ttl_seconds()));
+            for (ptr, (bytes, host)) in shortlist.iter().zip(&shortlist_warm) {
                 self.spawn_geometry_measure(bytes, verify_timeout, ct);
+                self.ctx.preflight_set_verified(
+                    &ptr.nzb_url,
+                    Some(bytes.as_ref().clone()),
+                    VerdictDto::Available,
+                    host.clone(),
+                    verified_ttl,
+                );
             }
-            self.ctx.preflight_set_verified(
-                &shortlist[0].nzb_url,
-                winner_bytes,
-                VerdictDto::Available,
-                responder_host,
-                Duration::from_secs(u64::from(s.preflight.ttl_seconds())),
-            );
             info!(key = %item.key, title = %shortlist[0].title, size = shortlist[0].size, count = shortlist.len(), "watchtower: ready");
             self.ctx.notify(
                 NotifyKind::WatchtowerFound,
@@ -2292,6 +2339,26 @@ impl Watchtower {
         }
         let sample = wt.verify_sample_count();
         let verify_timeout = Duration::from_secs(u64::from(wt.verify_timeout_seconds()));
+        // A play-path mark on the winner (stall or head-only abandonment, #382/#646) is
+        // advisory, not a dead verdict: skip straight to promoting a backup instead of
+        // re-verifying a release the player already gave up on. Only a provider answer
+        // may mark a release dead (#658).
+        let play_mark_ttl =
+            Duration::from_secs(u64::from(s.play.stall_negative_marking_ttl_minutes()) * 60);
+        let winner_marked = (s.play.stall_negative_marking_enabled
+            && self
+                .ctx
+                .preflight_is_stalled(&shortlist[0].nzb_url, play_mark_ttl))
+            || (s.play.abandon_marking_enabled
+                && self
+                    .ctx
+                    .preflight_is_abandoned(&shortlist[0].nzb_url, play_mark_ttl));
+        if winner_marked {
+            debug!(key = %item.key, title = %shortlist[0].title, "watchtower: keep-fresh found the winner play-marked; promoting backup");
+            shortlist.remove(0);
+            self.promote_backup(item, &mut shortlist, now, ct).await?;
+            return Ok(());
+        }
         let outcome = self
             .ctx
             .preflight_verify(&winner_nzb, "stat", sample, verify_timeout, ct)
@@ -2374,6 +2441,7 @@ impl Watchtower {
                         outcome.responder_host,
                         Duration::from_secs(u64::from(s.preflight.ttl_seconds())),
                     );
+                    self.spawn_geometry_measure(&bytes, verify_timeout, ct);
                     info!(key = %item.key, title = %ptr.title, "watchtower: promoted backup");
                     return Ok(());
                 }
@@ -2446,6 +2514,7 @@ impl Watchtower {
                 return None;
             }
         }
+        let started = Instant::now();
         let result = self
             .ctx
             .nzb_fetch(
@@ -2470,7 +2539,15 @@ impl Watchtower {
                     .await;
                 Some(Arc::new(bytes))
             }
-            _ => None,
+            Err(NzbFetchError::Cancelled) => None,
+            Ok(None) => {
+                warn_nzb_fetch_failed(&c.indexer_name, &c.nzb_url, started, NzbMiss::NoNzb);
+                None
+            }
+            Err(NzbFetchError::Failed(miss)) => {
+                warn_nzb_fetch_failed(&c.indexer_name, &c.nzb_url, started, miss);
+                None
+            }
         }
     }
 
@@ -2482,12 +2559,17 @@ impl Watchtower {
         let Some(key) = self.ctx.geometry_key(nzb_bytes) else {
             return;
         };
+        let vfs = self.vfs.get().cloned();
+        let bytes = nzb_bytes.to_vec();
         if self.geometry.get(&key).is_some() {
+            // Measured before: only the hash can still be missing.
+            if let Some(vfs) = vfs {
+                tokio::spawn(async move { warm_subtitle_hash(&vfs, &bytes).await });
+            }
             return;
         }
         let ctx = Arc::clone(&self.ctx);
         let geometry = Arc::clone(&self.geometry);
-        let bytes = nzb_bytes.to_vec();
         let ct = ct.clone();
         tokio::spawn(async move {
             if let Some((key, healed)) = ctx.preflight_measure_geometry(&bytes, timeout, &ct).await
@@ -2500,8 +2582,17 @@ impl Watchtower {
                     segments = healed.segments,
                     "watchtower: pre-healed posted geometry"
                 );
+                if let Some(vfs) = vfs {
+                    warm_subtitle_hash(&vfs, &bytes).await;
+                }
             }
         });
+    }
+
+    /// Hands the watchtower the vfs it reads warmed releases through, for their
+    /// `OpenSubtitles` hash (#942).
+    pub fn set_vfs(&self, vfs: Arc<infinidysk_vfs::Vfs>) {
+        let _ = self.vfs.set(vfs);
     }
 
     /// v1 `WatchtowerStore.TryWarmCacheAsync`: warm the preflight cache from a ready
@@ -2526,30 +2617,124 @@ impl Watchtower {
         let Ok(Some(item)) = self.db.wanted_by_key(key).await else {
             return false;
         };
-        if item.state != STATE_READY || item.winner_nzb.is_none() {
+        if item.state != STATE_READY {
             return false;
         }
-        let Some(winner) = read_pointers(&item.shortlist).into_iter().next() else {
-            return false;
+        let pointers = read_pointers(&item.shortlist);
+        let mut warmed = false;
+        for (i, ptr) in pointers.iter().enumerate() {
+            if ptr.verdict != "available" {
+                continue;
+            }
+            // Only the winner's NZB is stored on the item; the other pointers warm
+            // verdict-only, and never overwrite a cache entry that already carries bytes.
+            // A winner without stored bytes is skipped entirely: setting it verified with
+            // `None` would clobber a cache entry that still holds the NZB.
+            let bytes = if i == 0 {
+                if item.winner_nzb.is_none() {
+                    continue;
+                }
+                item.winner_nzb.clone()
+            } else if self.ctx.preflight_cache_get(&ptr.nzb_url).is_some() {
+                continue;
+            } else {
+                None
+            };
+            if i == 0
+                && let Some(winner_bytes) = &item.winner_nzb
+            {
+                let timeout = Duration::from_secs(u64::from(
+                    self.view().await.watchtower.verify_timeout_seconds(),
+                ));
+                self.spawn_geometry_measure(winner_bytes, timeout, &CancellationToken::new());
+            }
+            self.ctx.preflight_set_verified(
+                &ptr.nzb_url,
+                bytes,
+                VerdictDto::Available,
+                item.responder_host.clone(),
+                ttl,
+            );
+            warmed = true;
+        }
+        if warmed {
+            debug!(key, "watchtower: warmed cache");
+        }
+        warmed
+    }
+}
+
+/// A play-path mark on a release, fed back into the wanted list: a serving stall (#382)
+/// or a head-only abandonment (#646). Advisory only — never a dead verdict (#658).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayMark {
+    Stalled,
+    Abandoned,
+}
+
+impl PlayMark {
+    fn verdict_label(self) -> &'static str {
+        match self {
+            Self::Stalled => "stalled",
+            Self::Abandoned => "abandoned",
+        }
+    }
+}
+
+/// Sets `verdict` on the shortlist pointer with `nzb_url`; returns its position, so the
+/// caller knows whether the winner (index 0) was demoted.
+fn demote_pointer(shortlist: &mut [WtPointer], nzb_url: &str, verdict: &str) -> Option<usize> {
+    let pos = shortlist.iter().position(|p| p.nzb_url == nzb_url)?;
+    verdict.clone_into(&mut shortlist[pos].verdict);
+    Some(pos)
+}
+
+impl Watchtower {
+    /// Play feedback: the play path just marked `nzb_url` stalled or head-only-abandoned.
+    /// Demote it in every wanted shortlist that holds it and nudge a demoted winner to its
+    /// next check now, so keep-fresh promotes a backup. Advisory only: the release is
+    /// never marked dead or failed here — only a provider answer may do that (#658).
+    pub async fn note_play_mark(&self, nzb_url: &str, mark: PlayMark) {
+        if !self.view().await.watchtower.enabled {
+            return;
+        }
+        let items = match self.db.wanted_shortlist_contains(nzb_url).await {
+            Ok(items) => items,
+            Err(e) => {
+                warn!(
+                    reason = "wanted_shortlist_lookup_failed",
+                    error = %e,
+                    "watchtower: play-mark demotion skipped"
+                );
+                return;
+            }
         };
-        if winner.verdict != "available" {
-            return false;
+        let now = now();
+        for mut item in items {
+            let mut shortlist = read_pointers(&item.shortlist);
+            let Some(pos) = demote_pointer(&mut shortlist, nzb_url, mark.verdict_label()) else {
+                continue;
+            };
+            item.shortlist = write_pointers(&shortlist);
+            item.updated_at = now;
+            if pos == 0 {
+                item.next_check_at = Some(now);
+            }
+            let _permit = self.db.write_permit().await;
+            match self.db.update_wanted(&item).await {
+                Ok(()) => {
+                    debug!(key = %item.key, mark = mark.verdict_label(), winner = pos == 0, "watchtower: demoted a release after a play mark");
+                }
+                Err(e) => {
+                    warn!(
+                        reason = "wanted_update_failed",
+                        error = %e,
+                        key = %item.key,
+                        "watchtower: play-mark demotion skipped"
+                    );
+                }
+            }
         }
-        if let Some(bytes) = &item.winner_nzb {
-            let timeout = Duration::from_secs(u64::from(
-                self.view().await.watchtower.verify_timeout_seconds(),
-            ));
-            self.spawn_geometry_measure(bytes, timeout, &CancellationToken::new());
-        }
-        self.ctx.preflight_set_verified(
-            &winner.nzb_url,
-            item.winner_nzb,
-            VerdictDto::Available,
-            item.responder_host,
-            ttl,
-        );
-        debug!(key, title = %winner.title, "watchtower: warmed cache");
-        true
     }
 }
 
@@ -2631,6 +2816,7 @@ async fn require_api_key(
 ) -> Response {
     let allowed = state
         .ctx
+        .auth()
         .api_key_allowed(req.headers(), req.extensions(), req.uri().query())
         .await;
     if allowed {
@@ -3578,6 +3764,20 @@ async fn discover_catalogs(State(state): State<Arc<Watchtower>>, req: Request) -
     }
 }
 
+/// One warning for a watchtower NZB fetch that ended without an NZB (#693): `elapsed_ms`
+/// next to `budget_seconds` shows whether the indexer was slow or refused.
+fn warn_nzb_fetch_failed(indexer: &str, nzb_url: &str, started: Instant, miss: NzbMiss) {
+    warn!(
+        indexer,
+        url = %redact::credentials(nzb_url),
+        reason = miss.reason(),
+        elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        budget_seconds = NZB_FETCH_TIMEOUT.as_secs(),
+        cause = miss.hint(),
+        "watchtower: the NZB could not be fetched from the indexer"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3732,6 +3932,39 @@ mod tests {
             read_strings("[\"a\",\"b\"]"),
             vec!["a".to_owned(), "b".to_owned()]
         );
+    }
+
+    fn ptr(url: &str) -> WtPointer {
+        WtPointer {
+            nzb_url: url.to_owned(),
+            indexer_name: "idx".to_owned(),
+            indexer_user_agent: "ua".to_owned(),
+            proxy_url: None,
+            title: "Release".to_owned(),
+            size: 42,
+            grabs: None,
+            poster: None,
+            usenet_date: None,
+            verdict: "available".to_owned(),
+            last_verified_at_unix: None,
+        }
+    }
+
+    #[test]
+    fn demote_pointer_marks_only_the_matching_entry_and_reports_its_position() {
+        let mut list = vec![ptr("https://nzb/1"), ptr("https://nzb/2")];
+        assert_eq!(
+            demote_pointer(&mut list, "https://nzb/2", "stalled"),
+            Some(1)
+        );
+        assert_eq!(list[0].verdict, "available");
+        assert_eq!(list[1].verdict, "stalled");
+        assert_eq!(
+            demote_pointer(&mut list, "https://nzb/1", "abandoned"),
+            Some(0)
+        );
+        assert_eq!(list[0].verdict, "abandoned");
+        assert_eq!(demote_pointer(&mut list, "https://nzb/3", "stalled"), None);
     }
 
     #[test]
@@ -4204,5 +4437,39 @@ mod tests {
             request.contains("P4835"),
             "SPARQL should query P4835: {request}"
         );
+    }
+
+    #[test]
+    fn a_failed_nzb_fetch_warns_once_and_the_budget_outlasts_a_slow_indexer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tracing_subscriber::layer::SubscriberExt;
+
+        #[derive(Clone, Default)]
+        struct Warnings(Arc<AtomicUsize>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if *event.metadata().level() == tracing::Level::WARN {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        // #693: a large NZB from a public indexer took 15.5 s, more than v1's 15 s.
+        assert!(NZB_FETCH_TIMEOUT >= Duration::from_secs(30));
+        let warnings = Warnings::default();
+        let subscriber = tracing_subscriber::registry().with(warnings.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            warn_nzb_fetch_failed(
+                "idx",
+                "https://indexer.invalid/get?apikey=k",
+                Instant::now(),
+                NzbMiss::NoNzb,
+            );
+        });
+        assert_eq!(warnings.0.load(Ordering::Relaxed), 1);
     }
 }

@@ -8,13 +8,18 @@ import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
 import { ago, bucketTime, bytes, clock, duration, fixed, longDuration, millis, num, pct, rate, seconds, share, stamp, utcHour } from "../format";
 import type { MessageKey } from "../i18n";
+import { parseImportReport } from "../import-report";
 import { deliveryLabel } from "../lib/delivery";
+import { playbacks } from "../lib/playbacks";
+import { caller } from "../lib/sessions";
+import { ProbeBadge } from "../components/probe";
 import { nextReset, usageBar } from "../lib/indexer";
 import { copyText, useSettings } from "../settings";
 import { isFirstRun, SKIPPED_KEY } from "../setup";
 import { cn } from "@/lib/utils";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -176,6 +181,10 @@ export function Overview() {
   return (
     <>
       <PageHeader title={t("overview.title")} />
+      <Imported />
+      <Leftovers />
+      <WriterError error={live.data?.writer_error ?? history.data?.writer_error} />
+      <Attention live={live.data} />
       {!starNoticeDismissed && (
         <Alert className="mb-6">
           <Star className="text-primary" />
@@ -203,10 +212,6 @@ export function Overview() {
           </AlertDescription>
         </Alert>
       )}
-      <Imported />
-      <Leftovers />
-      <WriterError error={live.data?.writer_error ?? history.data?.writer_error} />
-      <Attention live={live.data} />
       <div className="space-y-6">
         {live.isPending ? (
           <Card title={t("overview.now.title")}>
@@ -272,8 +277,8 @@ function Attention({ live }: { live?: Live }) {
     arr?.instances.flatMap((i) => i.queue_issues.flatMap((issue) => (issue.kind === "partial_queue" ? [{ name: i.name, total: issue.total }] : []))) ?? [];
   const down = live?.providers.filter((p) => p.open_for_ms != null) ?? [];
   const items: { id: string; to: string; tone: Tone; text: ReactNode }[] = [];
-  if (actionNeeded > 0) items.push({ id: "action-needed", to: "/health", tone: "warning", text: t("overview.attention.action_needed", { count: actionNeeded }) });
-  if (arrIssues > 0) items.push({ id: "arr-issues", to: "/queue", tone: "warning", text: t("overview.attention.arr_issues", { count: arrIssues }) });
+  if (actionNeeded > 0) items.push({ id: "action-needed", to: "/health#health-attention", tone: "warning", text: t("overview.attention.action_needed", { count: actionNeeded }) });
+  if (arrIssues > 0) items.push({ id: "arr-issues", to: "/queue#arr-issues", tone: "warning", text: t("overview.attention.arr_issues", { count: arrIssues }) });
   for (const q of partialQueues) {
     items.push({
       id: `partial-${q.name}`,
@@ -345,9 +350,9 @@ function Imported() {
   return (
     <Alert className="mb-6">
       <Info />
-      <AlertTitle>{t("overview.upgrade.imported_title")}</AlertTitle>
+      <AlertTitle>{t("overview.upgrade.completed_title")}</AlertTitle>
       <AlertDescription>
-        {t("overview.upgrade.imported_description")}
+        {t("overview.upgrade.completed_description")}
         <div className="mt-2 flex gap-2">
           <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
             {t("overview.upgrade.view_report")}
@@ -408,6 +413,28 @@ function Leftovers() {
   );
 }
 
+const reportCounts: Record<"directories" | "files" | "nzbs" | "history" | "queued", MessageKey> = {
+  directories: "overview.import_report.count.directories",
+  files: "overview.import_report.count.files",
+  nzbs: "overview.import_report.count.nzbs",
+  history: "overview.import_report.count.history",
+  queued: "overview.import_report.count.queued",
+};
+
+/** A collapsible group in the import report, with a meta-label trigger. */
+function ReportGroup({ title, count, defaultOpen, children }: { title: ReactNode; count?: number; defaultOpen?: boolean; children: ReactNode }) {
+  return (
+    <Collapsible defaultOpen={defaultOpen} className="group/report">
+      <CollapsibleTrigger className="hover:text-foreground relative flex w-full items-start gap-2 rounded-sm py-1 text-left">
+        <ChevronRight className="text-muted-foreground mt-0.5 size-3.5 shrink-0 transition-transform group-data-[state=open]/report:rotate-90" aria-hidden />
+        <span className="min-w-0 flex-1">{title}</span>
+        {count !== undefined && <span className="text-muted-foreground tabular-nums">{num(count)}</span>}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="pt-1 pb-2 pl-5.5">{children}</CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 export function ImportReportDialog({
   text,
   open,
@@ -420,17 +447,74 @@ export function ImportReportDialog({
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const parsed = parseImportReport(text);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{t("overview.import_report.title")}</DialogTitle>
-          <DialogDescription>{t("overview.import_report.description")}</DialogDescription>
+          <DialogDescription>{t("overview.import_report.summary")}</DialogDescription>
         </DialogHeader>
-        {/* The server writes the report, and users paste it into support issues. */}
-        <pre lang="en" className="bg-muted/50 max-h-[60vh] overflow-auto rounded-md border p-3 font-mono text-xs whitespace-pre-wrap">
-          {text}
-        </pre>
+        {parsed && (
+          <>
+            <Tiles tiles={(["directories", "files", "nzbs", "history", "queued"] as const).map((id) => [t(reportCounts[id]), num(parsed.counts[id])])} />
+            {parsed.other.length > 0 && (
+              <div lang="en" className="space-y-1 break-words">
+                {parsed.other.map((line, i) => (
+                  <p key={i}>{line}</p>
+                ))}
+              </div>
+            )}
+            {parsed.notes.length > 0 && (
+              <section>
+                <h3 className="text-muted-foreground mb-1 text-xs font-medium tracking-wide uppercase">{t("overview.import_report.notes")}</h3>
+                <ul lang="en" className="list-disc space-y-1 pl-5 break-words marker:text-muted-foreground">
+                  {parsed.notes.map((note, i) => (
+                    <li key={i}>{note}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {/* Text the parser does not read (above) may say what was left behind, so only a report with none claims nothing was. */}
+            {(parsed.nothingLeftBehind || parsed.skipped.length > 0 || parsed.omitted.length > 0) && (
+              <section>
+                <h3 className="text-muted-foreground mb-1 text-xs font-medium tracking-wide uppercase">{t("overview.import_report.not_carried_over")}</h3>
+                {parsed.nothingLeftBehind ? (
+                  <p className="text-muted-foreground">{t("overview.import_report.nothing_left_behind")}</p>
+                ) : (
+                  <div className="divide-y">
+                    {parsed.skipped.map((group, i) => (
+                      <ReportGroup key={i} title={<span lang="en" className="break-words">{group.reason}</span>} count={group.count}>
+                        <ul className="max-h-48 space-y-0.5 overflow-auto font-mono text-xs break-all">
+                          {group.paths.map((path, j) => (
+                            <li key={j}>{path}</li>
+                          ))}
+                        </ul>
+                      </ReportGroup>
+                    ))}
+                    {parsed.omitted.length > 0 && (
+                      <ReportGroup title={t("overview.import_report.queued_jobs")} count={parsed.omitted.length}>
+                        <ul lang="en" className="max-h-48 space-y-0.5 overflow-auto font-mono text-xs break-all">
+                          {parsed.omitted.map((line, j) => (
+                            <li key={j}>{line}</li>
+                          ))}
+                        </ul>
+                      </ReportGroup>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+          </>
+        )}
+        {/* The server writes the report, and users paste it into support issues. Unparsed, it is all there is. */}
+        {parsed ? (
+          <ReportGroup title={<span className="text-muted-foreground text-xs font-medium tracking-wide uppercase">{t("overview.import_report.full_report")}</span>}>
+            <RawReport text={text} />
+          </ReportGroup>
+        ) : (
+          <RawReport text={text} />
+        )}
         {/* DESIGN.md › Code, logs and long text: users paste this report into support issues, so it offers Copy. */}
         <DialogFooter>
           <Button
@@ -448,6 +532,14 @@ export function ImportReportDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function RawReport({ text }: { text: string }) {
+  return (
+    <pre lang="en" className="bg-muted/50 max-h-[60vh] overflow-auto rounded-md border p-3 font-mono text-xs whitespace-pre-wrap">
+      {text}
+    </pre>
   );
 }
 
@@ -520,12 +612,26 @@ function Now({ live }: { live: Live }) {
           <span>{t("overview.now.title")}</span>
         </Status>
       }
+      action={
+        <nav aria-label={t("overview.now.diagnose")} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <span className="text-muted-foreground">{t("overview.now.diagnose")}</span>
+          {[
+            ["/watchdog", t("layout.nav.watchdog")],
+            ["/system#sessions", t("overview.now.sessions")],
+          ].map(([to, label]) => (
+            <Link key={to} to={to!} className="text-foreground relative underline underline-offset-4 after:absolute after:-inset-y-2 after:inset-x-0">
+              {label}
+            </Link>
+          ))}
+        </nav>
+      }
     >
       <Tiles
         flush
         tiles={[
           [
-            t("overview.now.active_reads"),
+            // It counts open files: a paused player keeps one open at 0 B/s.
+            t("overview.now.open_files"),
             num(live.reads.length),
             <>
               {t("overview.now.busy_connections", { count: busy })}
@@ -552,6 +658,7 @@ function Now({ live }: { live: Live }) {
           ],
         ]}
       />
+      <Viewers />
       {live.reads.length === 0 ? (
         <p className="text-muted-foreground mt-4 border-t pt-4">{t("overview.now.empty")}</p>
       ) : (
@@ -600,6 +707,68 @@ function Now({ live }: { live: Live }) {
         </Table>
       )}
     </Card>
+  );
+}
+
+/** "2:03" or "1:02:03" for a position in milliseconds. */
+const hms = (ms: number) => {
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const mm = String(Math.floor((total % 3600) / 60)).padStart(h > 0 ? 2 : 1, "0");
+  const ss = String(total % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+};
+
+/**
+ * Who is watching on the configured Plex, Jellyfin and Emby servers: viewer, device, playing or
+ * paused, and where the viewer is (#792). The server asks the media servers on request, at most
+ * every 10 seconds, so the page asks only while it is open; with no media server it shows nothing.
+ */
+function Viewers() {
+  const { t } = useTranslation();
+  const report = useQuery({
+    queryKey: ["playback"],
+    queryFn: () => body(api.GET("/api/v1/playback")),
+    refetchInterval: 10_000,
+  }).data;
+  if (!report || (report.sessions.length === 0 && report.unknown.length === 0)) return null;
+  return (
+    <div className="mt-4 border-t pt-4">
+      <h3 className="text-muted-foreground mb-2 text-sm font-medium">{t("overview.viewers.title")}</h3>
+      <ul className="space-y-2">
+        {report.sessions.map((v, i) => {
+          const done = v.duration_ms > 0 ? Math.min(100, (v.position_ms / v.duration_ms) * 100) : 0;
+          return (
+            <li key={`${v.server_id}-${i}`} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <Status tone={v.state === "paused" ? "warning" : v.state === "buffering" ? "muted" : "success"}>
+                <span className="font-medium">{v.user || t("overview.viewers.unknown_user")}</span>
+              </Status>
+              <span className="text-muted-foreground text-xs">
+                {v.state === "paused" ? t("overview.viewers.paused") : v.state === "buffering" ? t("overview.viewers.buffering") : t("overview.viewers.playing")}
+                {" · "}
+                {v.device} · {v.server}
+              </span>
+              <span className="flex items-center gap-2">
+                {v.duration_ms > 0 && (
+                  <span className="bg-muted h-1.5 w-28 flex-none overflow-hidden rounded-full">
+                    <span className="bg-primary block h-full" style={{ width: `${done}%` }} />
+                  </span>
+                )}
+                <span className="text-muted-foreground text-xs tabular-nums">
+                  {hms(v.position_ms)}
+                  {v.duration_ms > 0 && ` / ${hms(v.duration_ms)}`}
+                </span>
+              </span>
+            </li>
+          );
+        })}
+        {report.unknown.map((u) => (
+          <li key={u.server_id} className="text-warning-text text-xs">
+            {t("overview.viewers.unavailable", { server: u.server, reason: u.reason })}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -660,7 +829,11 @@ const Windowed = memo(function Windowed({ history: h, span }: { history: History
             t("overview.reads.stalls"),
             stalledReads,
             totals.read_ms > 0
-              ? t("overview.totals.stall_time", { time: seconds(totals.stall_ms), share: share(totals.stall_ms, totals.read_ms) })
+              ? t("overview.totals.stall_time", {
+                  // Totals grow to hours over long windows; below a minute the tenths still matter.
+                  time: totals.stall_ms < 60_000 ? seconds(totals.stall_ms) : longDuration(totals.stall_ms),
+                  share: share(totals.stall_ms, totals.read_ms),
+                })
               : t("overview.totals.seeks", { count: totals.seeks }),
             trend(p.map((x) => x.stalls), "var(--color-warning)", { bars: true }),
           ],
@@ -830,7 +1003,7 @@ const Activity = memo(function Activity({ history: h, span }: { history: History
       </div>
       <div
         ref={plot}
-        className="focus-visible:ring-ring/50 relative min-w-0 touch-pan-y rounded-sm outline-none focus-visible:ring-[3px]"
+        className="relative min-w-0 touch-pan-y rounded-sm"
         tabIndex={0}
         role="group"
         aria-label={t("overview.activity.chart_label")}
@@ -877,7 +1050,7 @@ const Activity = memo(function Activity({ history: h, span }: { history: History
         {at && hover != null && (
           <div
             ref={tip}
-            className="bg-popover text-popover-foreground pointer-events-none absolute top-2 z-10 w-max max-w-full rounded-md border px-3 py-2 font-mono text-xs shadow-md"
+            className="bg-popover text-popover-foreground pointer-events-none absolute top-2 z-10 w-max max-w-full rounded-md border px-3 py-2 text-xs tabular-nums shadow-md"
           >
             <div className="mb-1 font-medium">
               {start(at.ts)}
@@ -1100,17 +1273,7 @@ function resetText(t: TFunction, resetAtMs: number, resetHourUtc: number | null 
 
 type Read = Schemas["RecentRead"];
 
-/** Players reopen the file on every seek; reopens by one program within this gap are one playback. */
-const SAME_PLAYBACK_MS = 120_000;
-const program = (r: Read) => `${r.delivery} ${r.client.replace(/ \(pid [^)]*\)/, "")}`;
-
-/** A FUSE caller's process name and, apart, the ids behind it; only the name when the process is hidden. */
-const caller = (client: string) => {
-  const m = /^(.+?) \((pid [^)]*)\) · (uid .*)$/.exec(client);
-  return m ? { name: m[1]!, ids: `${m[2]} · ${m[3]}` } : { name: client };
-};
-
-function Client({ client }: { client: string }) {
+export function Client({ client }: { client: string }) {
   const { t } = useTranslation();
   const { name, ids } = caller(client);
   if (!ids) return name || t("overview.reads.unknown_client");
@@ -1119,19 +1282,6 @@ function Client({ client }: { client: string }) {
       {name} <InfoTip label={t("overview.reads.process_details")}>{ids}</InfoTip>
     </>
   );
-}
-
-/** `reads` newest first; each playback keeps that order. */
-function playbacks(reads: Read[]) {
-  const groups: { latest: Read; oldest: Read; reads: Read[] }[] = [];
-  for (const r of reads) {
-    const group = groups.find((g) => g.oldest.path === r.path && program(g.oldest) === program(r) && g.oldest.opened_at - r.closed_at <= SAME_PLAYBACK_MS);
-    if (group) {
-      group.reads.push(r);
-      group.oldest = r;
-    } else groups.push({ latest: r, oldest: r, reads: [r] });
-  }
-  return groups;
 }
 
 const sum = (reads: Read[], key: "served" | "stalls" | "stall_ms" | "seeks") => reads.reduce((n, r) => n + r[key], 0);
@@ -1152,7 +1302,15 @@ const Reads = memo(function Reads({ reads }: { reads: Read[] }) {
     });
   return (
     <section>
-      <h2 className="mb-3 font-medium">{t("overview.reads.title")}</h2>
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className="mr-auto font-medium">{t("overview.reads.title")}</h2>
+        <Link
+          to="/system#sessions"
+          className="text-muted-foreground hover:text-foreground inline-flex h-6 items-center text-xs underline-offset-4 hover:underline"
+        >
+          {t("overview.reads.all_sessions")}
+        </Link>
+      </div>
       {reads.length === 0 ? (
         <Empty title={t("overview.reads.empty")} />
       ) : (
@@ -1176,11 +1334,12 @@ const Reads = memo(function Reads({ reads }: { reads: Read[] }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {all.slice(0, limit).flatMap(({ latest, oldest, reads: g }) => {
-                // Keyed by the oldest read so an open playback stays open as new reads join it.
-                const key = `${oldest.opened_at}-${oldest.path}-${oldest.closed_at}`;
+              {all.slice(0, limit).flatMap(({ key, latest, reads: opens, probes, all: g }) => {
+                // The key comes from the oldest read that is not short, so an open playback stays open as reads and probes join it.
+                if (opens.length === 0) return [<ReadRow key={key} read={latest} probe />];
                 if (g.length === 1) return [<ReadRow key={key} read={latest} />];
                 const expanded = open.has(key);
+                // A probe is the start of a playback, so its first byte counts in the median.
                 const waits = g.flatMap((r) => (r.first_byte_ms == null ? [] : [r.first_byte_ms])).sort((a, b) => a - b);
                 const stalls = sum(g, "stalls");
                 return [
@@ -1199,7 +1358,8 @@ const Reads = memo(function Reads({ reads }: { reads: Read[] }) {
                           </span>
                           <span className="text-muted-foreground block text-xs whitespace-normal wrap-anywhere">
                             {deliveryLabel(t, latest.delivery)} · {caller(latest.client).name || t("overview.reads.unknown_client")} ·{" "}
-                            {t("overview.reads.opens", { count: g.length })}
+                            {t("overview.reads.opens", { count: opens.length })}
+                            {probes.length > 0 && <> · {t("overview.reads.probes", { count: probes.length })}</>}
                             <span className="sm:hidden"> · {ago(latest.closed_at)}</span>
                             {stalls > 0 && <span className="text-warning-text sm:hidden"> · {t("overview.reads.stall_count", { count: stalls })}</span>}
                           </span>
@@ -1223,7 +1383,7 @@ const Reads = memo(function Reads({ reads }: { reads: Read[] }) {
                     <TableCell className={cn("hidden text-right tabular-nums sm:table-cell", stalls > 0 && "text-warning-text")}>{stallText(stalls, sum(g, "stall_ms"))}</TableCell>
                     <TableCell className="hidden text-right tabular-nums md:table-cell">{num(sum(g, "seeks"))}</TableCell>
                   </TableRow>,
-                  ...(expanded ? g.map((r) => <ReadRow key={`${key}-${r.opened_at}-${r.closed_at}`} read={r} nested />) : []),
+                  ...(expanded ? g.map((r) => <ReadRow key={`${key}-${r.opened_at}-${r.closed_at}`} read={r} nested probe={r.short} />) : []),
                 ];
               })}
             </TableBody>
@@ -1251,11 +1411,11 @@ const Reads = memo(function Reads({ reads }: { reads: Read[] }) {
   );
 });
 
-function ReadRow({ read: r, nested }: { read: Read; nested?: boolean }) {
+function ReadRow({ read: r, nested, probe }: { read: Read; nested?: boolean; probe?: boolean }) {
   const { t } = useTranslation();
   const pid = /\(pid (\d+)/.exec(r.client)?.[1];
   return (
-    <TableRow className={cn(nested && "bg-muted/30")}>
+    <TableRow className={cn(nested && "bg-muted/30", probe && "text-muted-foreground")}>
       <TableCell className={cn("w-full max-w-0", nested && "pl-9")}>
         {nested ? (
           <div className="text-muted-foreground text-xs">
@@ -1264,6 +1424,12 @@ function ReadRow({ read: r, nested }: { read: Read; nested?: boolean }) {
             {/* `pid` is the technical name of a process ID. */}
             {pid && ` · pid ${pid}`}
             {r.end_reason === "eof" && <> · {t("overview.reads.to_the_end")}</>}
+            {probe && (
+              <>
+                {" "}
+                <ProbeBadge />
+              </>
+            )}
           </div>
         ) : (
           <div className="flex min-w-0 items-start gap-1.5">
@@ -1276,6 +1442,12 @@ function ReadRow({ read: r, nested }: { read: Read; nested?: boolean }) {
               <div className="text-muted-foreground text-xs whitespace-normal wrap-anywhere">
                 {deliveryLabel(t, r.delivery)} · <Client client={r.client} />
                 {r.end_reason === "eof" && <> · {t("overview.reads.to_the_end")}</>}
+                {probe && (
+                  <>
+                    {" "}
+                    <ProbeBadge />
+                  </>
+                )}
                 <span className="sm:hidden"> · {ago(r.closed_at)}</span>
                 {r.stalls > 0 && <span className="text-warning-text sm:hidden"> · {t("overview.reads.stall_count", { count: r.stalls })}</span>}
               </div>

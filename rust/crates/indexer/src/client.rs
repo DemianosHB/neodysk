@@ -287,7 +287,7 @@ fn parse_non_neg_int(raw: Option<&str>) -> Option<i32> {
 /// we accept RFC 2822 (the NNTP/RSS standard) and leave anything else as `None`. The
 /// leading weekday is optional in RFC 2822 and some indexers send a wrong one, so it is
 /// stripped before parsing (jiff validates it, .NET did not).
-fn parse_timestamp(raw: &str) -> Option<Timestamp> {
+pub(crate) fn parse_timestamp(raw: &str) -> Option<Timestamp> {
     let raw = raw.trim();
     if raw.is_empty() {
         return None;

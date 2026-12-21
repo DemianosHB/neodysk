@@ -22,12 +22,17 @@ PR CI runs these jobs in parallel:
 | Job | What it runs |
 | --- | --- |
 | `lint` | `cargo fmt --check` and `cargo clippy --workspace --all-targets -D warnings` |
-| `test` | `cargo nextest run --workspace` on SQLite |
+| `test` | `cargo nextest run --workspace` on SQLite, split into 3 shards (`--partition count:N/3`) that run in parallel |
 | `test-postgres` | only the tests that reach PostgreSQL (selected by `.github/scripts/postgres-test-filter.sh`), against a PostgreSQL 17 service |
 | `deny` | `cargo deny` |
 | `ui` | `npm audit`, oxlint, the UI build and tests, the i18n check |
+| `e2e` | the Playwright browser tests in `rust/ui/e2e` against the real debug binary |
 
 PRs that only change `rust/ui/` or `rust/docs/` skip the Rust jobs. PRs do not run a release build: clippy type-checks the workspace and the test job builds it, and the Docker workflow builds the release binary on tags. A PostgreSQL test is found by the `INFINIDYSK_TEST_POSTGRES_URL` it reads, so keep such a test in the file (or a module below the file) that reads the variable.
+
+`rust/.config/nextest.toml` configures the `test` job (and a local `cargo nextest run`): the slowest tests carry a higher `priority`, so they start first and the run does not end on one that began late; and `slow-timeout` (30 s period, terminated after four) kills a hung test instead of holding the job. A test that waits on the Arr tasks starts the app with a shortened `arr::Timing` (`Boot::arr_timing`) instead of waiting in real time; production always runs `Timing::default()`. The backup crash tests (`crash_every_step`) run the children of several crash points side by side, each on its own fixture, and check them in step order; no crash point is skipped. When you add a test that takes more than about 20 seconds, shorten it first and add it to the priority list only if it cannot get shorter.
+
+Documentation has its own check: `rust-docs-links.yml` runs `python3 .github/scripts/check-doc-links.py` on every PR that touches a Markdown file and fails on a broken wiki page name, heading anchor or repository path. It is offline, so external sites cannot make it flaky.
 
 PR jobs only restore their caches. `.github/workflows/rust-ci-cache.yml` rebuilds them on every push to `rust`, where every PR can read them; a cache saved inside a PR would be visible to that PR alone.
 
@@ -45,14 +50,14 @@ cargo run --release --locked -p infinidysk-bench -- --scenario par2-
 
 ## Fuzzing
 
-The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, NZB archives, indexer XML, yEnc, archive headers) have [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets in [`rust/fuzz/`](../fuzz), a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
+The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, NZB archives, indexer XML, yEnc, NNTP article bodies, archive headers) have [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets in [`rust/fuzz/`](https://github.com/DemianosHB/neodysk/tree/rust/rust/fuzz), a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
 
 ```sh
 cd rust/fuzz
 cargo +nightly fuzz run nzb_parse -- -max_total_time=60   # any target works
 ```
 
-Targets: `nzb_parse`, `nzb_bz2`, `nzb_container`, `indexer_xml`, `yenc_decode`, `archive_sniff`, `archive_headers`, `par2_scan`, `par2_packets`. Under `cfg(fuzzing)` the archive header CRC checks accept every checksum so mutations reach the parsers behind them. The seed corpus lives in `fuzz/corpus/`; commit new interesting inputs there. PR CI only builds the targets (`.github/workflows/rust-fuzz-build.yml`, on PRs that touch `rust/fuzz/`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer as an artifact.
+Targets: `nzb_parse`, `nzb_bz2`, `nzb_container`, `indexer_xml`, `yenc_decode`, `nntp_body`, `nntp_listener_cmd`, `archive_sniff`, `archive_headers`, `nested_archive` (the nesting cap and cycle guard), `par2_scan`, `par2_packets`. Under `cfg(fuzzing)` the archive header CRC checks accept every checksum so mutations reach the parsers behind them. The seed corpus lives in `fuzz/corpus/`; commit new interesting inputs there. PR CI only builds the targets (`.github/workflows/rust-fuzz-build.yml`, on PRs that touch `rust/fuzz/`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer as an artifact.
 
 ## Security scanning
 
@@ -71,6 +76,12 @@ Besides the compile and test checks, these run on their own workflows, so a scan
 `cargo audit` covers the crates. Trivy covers what the image adds on top — the `ubuntu:26.04` base, `ffmpeg`, `fuse3` and `postgresql-client` — which no cargo check can see. The scan after a release reports only, because a newly published advisory must not block a release that is already promoted; the weekly rescan of the newest `v2*` image is where a finding turns the run red. Both use `--ignore-unfixed`, so only advisories that have a fix are reported.
 
 The runtime stage upgrades the base image's packages at build time (`apt-get upgrade` in `rust/Dockerfile`) and removes the base image's unused `pebble` binary, so a published image carries the Ubuntu security updates published since the base image was built. A build reuses that layer from the cache: the packages are as old as the last build that ran the step. `ARG PACKAGES_REFRESHED` in the Dockerfile is the dated cache key — move the date to make every later build run the upgrade again, which the weekly `rust-image-scan.yml` findings call for. Before a release, dispatch `rust-docker-build-push.yml` with an empty tag once so the `rust-dev` image carries a refreshed package layer and the release build reuses it.
+
+## AI code review
+
+PR-Agent ([`the-pr-agent/pr-agent`](https://github.com/the-pr-agent/pr-agent)) reviews every non-draft PR against `rust` that comes from a branch of this repository. It runs from `.github/workflows/pr-agent.yml` and uses DeepSeek V4.1 Flash on Mistral's API (Mistral Small as fallback) with the maintainer's API key (`MISTRAL_API_KEY` secret). It posts a review and code suggestions on open, reopen, ready-for-review and every new push; it does not rewrite the PR description. The review rules (which paths to skip, the `rust/AGENTS.md` rules to check) live in `.pr_agent.toml` at the repository root.
+
+Maintainers and collaborators can ask for more in a PR comment: `/review`, `/improve`, `/describe` or `/ask <question>`. Comments from anyone else are ignored, so outside contributors cannot spend the API budget. The workflow runs on `pull_request`, because GitHub blocks `pull_request_target` in public repositories by default. PRs from forks get no secrets there, so they are not reviewed automatically: a maintainer comments `/review` (and `/improve`) on them instead. The workflow never checks out or runs PR code.
 
 ## UI development
 
@@ -91,6 +102,21 @@ npm run build && npm test
 ```
 
 The linter is [oxlint](https://oxc.rs/docs/guide/usage/linter) rather than ESLint: `typescript-eslint` needs the JavaScript compiler API (`createSourceFile` and friends), and `typescript@7` ships only a launcher for the native binary. The rules that fail the run are the security-relevant ones — `no-eval`, `no-new-func`, `no-script-url`, `react/no-danger`, `react/no-danger-with-children`, `react/rules-of-hooks`, `unicorn/no-document-cookie`. Everything else the linter knows about reports as a warning, so pre-existing findings do not block a PR. `npm audit --omit=dev --audit-level=high` runs in the same job and fails on a high or critical advisory in a production dependency, because only those reach the bundle.
+
+### Browser tests (Playwright)
+
+`rust/ui/e2e` drives the real UI against the real server: every test starts its own `infinidysk` binary on a temporary config directory (SQLite, no FUSE mount) and a small static server that serves `ui/dist` and proxies `/api`, so a flow can set up an instance without leaking into the next test. The suites cover the first-run wizard, Settings (providers, persisted and masked settings), sign-in and lockout, and an axe accessibility check of the main pages. The provider connection check is stubbed in the browser, so no test talks to Usenet. PR CI runs them in the `e2e` job and uploads the report, traces and screenshots when a test fails.
+
+```sh
+cd rust && cargo build -p infinidysk      # the tests start rust/target/debug/infinidysk (INFINIDYSK_BIN overrides)
+cd ui && npm ci && npm run build          # the tests serve ui/dist
+npx playwright install chromium           # once; CHROMIUM_PATH=<chrome binary> uses a browser you already have
+npm run test:e2e                          # add `-- e2e/auth.spec.ts` for one file, `--ui` to debug
+```
+
+The screenshots on the docs and the website come from the same harness: `npm run screenshots` (in `rust/ui`, same prerequisites) starts a throw-away instance, fills it with made-up providers and activity, and writes dark-theme PNGs to `site/public/screenshots/`. The docs reference them by their `https://neodysk.stream/screenshots/<name>.png` URL, so they render in the wiki and on the site alike. Regenerate them when a page they show changes visibly, and keep real media or release names out of the made-up data.
+
+A UI PR that fixes a flow bug adds or extends a test here. An accessibility finding the axe check reports is fixed in the same PR.
 
 UI changes follow [`rust/DESIGN.md`](https://github.com/DemianosHB/neodysk/blob/rust/rust/DESIGN.md) (amend it in the same commit when the design changes) and every page must stay usable on mobile.
 

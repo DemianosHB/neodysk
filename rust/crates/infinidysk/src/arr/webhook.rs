@@ -62,6 +62,7 @@ async fn receive(
         admin: infinidysk_webdav::Credential {
             user: USER.to_owned(),
             password: key,
+            hash_key: String::new(),
         },
         read_only: None,
     });
@@ -132,14 +133,7 @@ impl Discovery {
         if bases.is_empty() {
             return Ok(None);
         }
-        let public = self
-            .config
-            .read()
-            .await
-            .settings()
-            .network
-            .public_url
-            .clone();
+        let public = self.config.read().await.settings().network.public_address();
         let base = match (public.is_empty(), bases.len()) {
             (false, _) => public,
             (true, 1) => bases.into_iter().next().unwrap_or_default(),
@@ -344,12 +338,17 @@ impl Discovery {
             );
         }
         let _writing = db.write_permit().await;
+        let mut followed = 0;
         for &(i, id) in &moves {
-            db.refile_owner(arr.id, &owners[i], id)
+            if db
+                .refile_owner(arr.id, &owners[i], id)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())?
+            {
+                followed += 1;
+            }
         }
-        Ok(moves.len())
+        Ok(followed)
     }
 
     fn delivered(&self, instance: Uuid, error: Option<String>) {
@@ -361,6 +360,33 @@ impl Discovery {
 
     async fn apply(&self, db: &Db, arr: &Arr, body: &[u8]) -> Result<(), Failure> {
         let event = webhook::parse(body).map_err(|e| Failure::Drop(e.to_string()))?;
+        if arr.profile.link_only() {
+            // A path-only delete may refer to the previous occupant of a reused path.
+            // Only the pointer on disk can establish the new owner.
+            match event {
+                Event::Imported {
+                    download_id: Some(id),
+                    files,
+                    replaced,
+                    ..
+                } => {
+                    if let Ok(job) = Uuid::parse_str(&id) {
+                        let adoption = self
+                            .adopt_pointers(arr, &files, Some(JobId(job)), &replaced)
+                            .await
+                            .map_err(Failure::Retry)?;
+                        // ponytail: a scan finds only events its leagues list; persist the
+                        // unreadable pointers if league-less events must recover too. (#353)
+                        if !adoption.complete(arr) {
+                            self.request_reconcile(arr.id);
+                        }
+                    }
+                }
+                Event::Renamed(_) | Event::Reconcile => self.request_reconcile(arr.id),
+                _ => {}
+            }
+            return Ok(());
+        }
         match event {
             Event::Test | Event::Ignored => {}
             Event::Imported {
@@ -475,6 +501,7 @@ impl Discovery {
                     .await
                     .map_err(|e| Failure::Retry(e.to_string()))?;
                 }
+                self.imported_into(&file.path);
                 self.imported
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -542,3 +569,6 @@ mod tests {
         assert_eq!(rel("/mnt/tv/Job/"), None);
     }
 }
+
+#[cfg(test)]
+mod sportarr;

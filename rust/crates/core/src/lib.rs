@@ -9,6 +9,8 @@ pub mod matroska;
 pub mod media;
 mod meta;
 pub mod name;
+pub mod password;
+pub mod proxy;
 pub mod redact;
 pub mod repair;
 pub mod secret;
@@ -27,7 +29,7 @@ use uuid::Uuid;
 
 pub use meta::{
     ArchiveFile, Codec, FileMeta, FilePart, MultipartFile, NzbFile, Par2Proof, Run, Segment,
-    Segments, Slice, SlicedFile,
+    Segments, Slice, SlicedFile, lzma2_dictionary,
 };
 
 // Temporary A/B switches so one image runs every benchmark arm; each is

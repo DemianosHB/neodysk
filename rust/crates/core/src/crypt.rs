@@ -1,6 +1,7 @@
 //! AES-CBC decryption of encrypted archive members (RAR4, RAR5, 7z). No padding:
 //! callers trim to the plaintext length the archive records.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use aes::cipher::{Array, BlockCipherDecrypt, KeyInit};
@@ -12,7 +13,7 @@ use crate::Slice;
 pub const BLOCK: usize = 16;
 
 /// A derived archive key. `Debug` never prints the key bytes.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Key {
     /// RAR4.
     Aes128([u8; 16]),
@@ -173,7 +174,8 @@ impl Chains {
     /// plaintext length, ciphertext coverage and bounds.
     pub fn from_slices(slices: &[Slice]) -> Result<Self, ChainError> {
         let block = BLOCK as u64;
-        let (mut keys, mut ciphers) = (Vec::new(), Vec::new());
+        // Indexed by key, so many distinct keys stay linear; a repeated key shares one cipher.
+        let (mut keys, mut ciphers) = (HashMap::new(), Vec::new());
         let (mut chains, mut at, mut size) = (Vec::new(), 0u64, 0u64);
         for slice in slices {
             let skip = u64::from(slice.skip);
@@ -197,14 +199,10 @@ impl Chains {
             let next_size = size
                 .checked_add(slice.crypt.size - skip)
                 .ok_or(ChainError::Overflow)?;
-            let cipher = keys
-                .iter()
-                .position(|k| *k == &slice.crypt.key)
-                .unwrap_or_else(|| {
-                    keys.push(&slice.crypt.key);
-                    ciphers.push(Cipher::new(&slice.crypt.key));
-                    ciphers.len() - 1
-                });
+            let cipher = *keys.entry(&slice.crypt.key).or_insert_with(|| {
+                ciphers.push(Cipher::new(&slice.crypt.key));
+                ciphers.len() - 1
+            });
             chains.push(Chain {
                 at,
                 start: size,

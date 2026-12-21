@@ -8,6 +8,20 @@ Only one server may run on a config folder: at startup a server takes an exclusi
 
 The container reads `PUID`, `PGID` and `TZ`. The maintenance window follows `TZ`.
 
+Besides the application settings, the server reads a few **process variables** at boot. They are not settings: the UI does not show them and a restart applies a change.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `INFINIDYSK_CONFIG_DIR` | `/config` | The config directory. Must be an absolute path; neodysk creates it when missing and needs to write in it. |
+| `INFINIDYSK_LISTEN` | `0.0.0.0:3000` | The address and port of the web UI and API. The HTTPS and NNTP listeners bind on the same address with their own ports. |
+| `INFINIDYSK_DATABASE_URL` | the URL in `database.toml`, else `infinidysk.sqlite` in the config directory | The database. A `postgres://` URL selects PostgreSQL (see [Database](#database)). |
+| `INFINIDYSK_METRICS_PATH` | `metrics.sqlite` in the config directory | Where the metrics database lives. |
+| `INFINIDYSK_LOG_DIR` | `logs` in the config directory | Where the log files are written. A slow or stalled log folder (NFS, a full disk) no longer blocks playback: lines queue to a writer thread, and a `warn` with `dropped=<n>` marks lines the file is missing. |
+| `INFINIDYSK_FFPROBE` | `ffprobe` on `PATH` | The `ffprobe` binary used to probe media. |
+| `INFINIDYSK_TRACE_MINUTES` | `0` (off) | Turns on detailed tracing for this many minutes after boot. |
+| `INFINIDYSK_API_DOCS` | `false` | Serves the interactive API docs at `/api/v1/docs` (see [API reference](API-Reference)). |
+| `INFINIDYSK_ADMIN_USERNAME` and `INFINIDYSK_ADMIN_PASSWORD` | unset | Create the admin account at boot when none exists yet, so nobody can claim a fresh install that is already reachable ([Quick start](Quick-Start#2-first-run)). Set both; the password needs at least 8 characters. Once an admin exists they are ignored. |
+
 Application settings can also be set via environment variables with a double-underscore path separator, e.g.:
 
 ```
@@ -28,13 +42,15 @@ Each provider has:
 
 - a **priority level** — providers with the same priority form one pool; the next level is tried only after the current level misses (cascade routing is always on, edited with a drag-and-drop priority editor in the UI). A provider whose last 20 served workloads of a kind were all misses is asked last within its level for that workload for two minutes, so playback stops paying a round trip to a provider that never serves it
 - an optional **download speed limit**
-- optional **per-provider quotas** (hit limits per fixed UTC hour or rolling 24 h)
+- an optional **download quota** in GB (decimal, as providers sell them), for plans with a data cap: **monthly**, reset at 00:00 UTC on a reset day you pick (shorter months reset on their last day), or **block**, a prepaid block that only resets when you press **Reset usage** on the provider. Usage is tracked either way and shows on the Providers page (`GET /api/v1/provider-usage`, reset with `POST /api/v1/providers/{id}/usage/reset`)
 
 A provider whose quota is used up is skipped, not blamed: missing articles are still
 looked for on the other providers, and a provider that answers "not found" or serves a
 corrupt copy is believed. Only when every provider that could still have an article is
 over its quota does a fetch report that the download quota is spent, which playback
 treats as a temporary outage and retries later instead of filling a gap with zeros.
+
+**Saving provider settings** never takes a provider over its connection limit. A save that changes a provider replaces its connection pool: the old sockets finish the requests they are answering, say `QUIT` and close, and the new pool counts them against the provider's limit until they have, so the provider sees no `502 Too many connections` and no limit pause. Requests that were waiting on the old pool follow the new settings, and the warm connections (`min_connections`) are opened again once the old sockets have closed.
 
 ## Network / proxy
 
@@ -82,27 +98,33 @@ Above 85 % one warning is logged (at most one per start and per save) naming the
 
 **Recommendations** is a page of its own in the sidebar, between **System** and **Settings**. A server-side analyzer (`GET /api/v1/settings/recommendations`) checks the saved settings against best practices and reports each finding with a stable rule id and the exact change that would apply it:
 
+- **Setup** (first-run checks): a provider is configured, every provider can connect (read from the live connection state, no new login), an indexer is configured, the disk cache folder is writable (only while the disk cache is on), the addon URL is set (once a profile exists) and a search profile exists. A passing check stays on the page as **Done**; a missing one is a warning.
+- **Security**: an empty SAB API key, admin API key or WebDAV password, sign-in turned off, and password sign-in turned off while no SSO is set up.
+- **Providers**: a quota that is 90 % used or more, TLS off (the fix also moves port 119 to 563), a very deep pipeline, a single provider, and all providers on one backbone or one priority.
+- **Performance**: the estimated memory use is above the host or container limit (the fix switches the preset), per-provider connection counts far above the default, and a missing or oversized total connection cap. While a provider is itself over the limit the cap waits, so applying one row never leaves another stale.
 - recommended-but-off toggles (for example clearing Arr queue entries that can never be imported, or probing STRM imports with ffprobe),
-- per-provider connection counts far above the default, with the memory multiplier (connections × articles in flight per connection), and a missing or oversized total connection cap,
-- numeric settings far above their default (more than 5×) or below it.
+- numeric settings outside a curated range (`LIMITS` in the analyzer: for example `queue.concurrency` above 10, `webdav.idle_timeout_seconds` below 60 or `warden.quorum` below 2), with the default offered back. A setting that is not in the table never gets a finding, and a lowered value inside its range is left alone.
 
-The analyzer only reports; it never changes config by itself. **Enable** on a recommendation sends that change through the same revision-checked settings save as the settings page (`PATCH /api/v1/settings`), so applying is always a deliberate click and a stale page is refused instead of overwriting newer changes. A default or automatic value never produces a recommendation.
+Findings are grouped by area, warnings first. Each one carries a reason, a link to the setting it concerns and a button that names its action (**Enable**, **Reset to default** or **Apply**); when the server refuses a change, its message is shown. **Check again** reruns the analysis and the page shows when it last ran. Each finding shows a before → after preview of what it changes, and the toast after applying it has **Undo**, which saves the old values back. **Apply N safe changes** applies every open finding that only restores a default or switches on a recommended option in one revision-checked `PATCH`. **Ignore** and **Snooze 7 days** (stored on the server, `POST /api/v1/settings/recommendations/ignore`) keep a finding listed but out of the count until **Bring back** (`…/unignore`). `GET /api/v1/settings/recommendations?severity=warning` (or `info`) returns only that severity. A new warning also sends a `recommendation.warning` [notification](Notifications#new-recommendation-warnings). Every finding has a stable `key` (the rule id plus the provider or setting it is about).
 
-The findings stay off the settings themselves: the **Settings** page keeps only its own sections and carries a small **Recommendations** button in its header with the number of open findings, and the sidebar entry carries the same count, toned as a warning while at least one finding is a warning. An empty page says that every checked setting matches the best practice.
+The analyzer only reports; it never changes config by itself. The button sends the change through the same revision-checked settings save as the settings page (`PATCH /api/v1/settings`), so applying is always a deliberate click and a stale page is refused instead of overwriting newer changes. A default or automatic value never produces a recommendation.
+
+The findings stay off the settings themselves: the **Settings** page keeps only its own sections and carries a small **Recommendations** button in its header with the number of open findings, and the sidebar entry carries the same count, toned as a warning while at least one finding is a warning. Passing checks are not counted. An empty page says that every checked setting matches the best practice.
 
 ## Notifications
 
-Outbound notifications for health, repair, watchtower and import events are configured in **Settings → Extras → Notifications** as a list of webhooks (`notifications.webhooks[]`). Each webhook has a name, URL, format, enable toggle, subscribed events (empty = all) and an optional secret.
+Outbound notifications for health, repair, watchtower and import events are configured in **Settings → Extras → Notifications** as a list of webhooks (`notifications.webhooks[]`). Each webhook has a name, URL, format, enable toggle, subscribed events (empty = all except `queue.import.completed`) and an optional secret.
 
-- **Formats**: `generic` (JSON `{event, title, message, timestamp, item?}`), `gotify` (`{title, message, priority}`), `ntfy` (plain text with `Title`)
-- **Events**: `health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `provider.unreachable`, `takedown`, `write.rejected`
-- **Secret**: signs generic payloads as `X-Signature: sha256=HMAC(secret, body)`; for ntfy sent as `Authorization: Bearer`. Never included in payloads or logs; payloads carry job/file ids only.
+- **Formats**: `generic` (JSON `{event, title, message, timestamp, item?}`), `gotify` (`{title, message, priority}`), `ntfy` (plain text with `Title`), `discord`, `slack`, `telegram` and `pushover` (see [Notifications](Notifications)); `recipient` holds the Telegram chat id or Pushover user key, the URL of `discord`/`slack`/`telegram` and the Pushover user key are treated as secrets
+- **Events**: `health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `queue.forwarded`, `queue.import.completed`, `media.scan.failed`, `provider.unreachable`, `provider.recovered`, `takedown`, `write.rejected`, `recommendation.warning`, `backup.remote.failed`, `ip.blocked`, `ip.unblocked`, `login.new_device`
+- **Secret**: signs generic payloads as `X-Signature: sha256=HMAC(secret, body)`; for ntfy sent as `Authorization: Bearer`, for Pushover it is the application token. Never included in payloads or logs; payloads carry job/file ids only.
 - **Delivery**: best-effort, 3 attempts with backoff, never blocks playback or repair; the last attempt per webhook is shown in the UI with a test button. Webhook URLs follow the same SSRF rules as NZB fetches: link-local/cloud-metadata always refused, private/loopback only with `network.fetch_allow_private` (**Settings → System → Network**). The NZB-fetch allowlist does not apply to webhook hosts.
+- **Media servers** (`notifications.media_servers[]`): Plex, Jellyfin or Emby servers (`{id, name, type: plex|jellyfin|emby, url, token, scan_mode: full|paths, path_map: [{from, to}]}`, empty by default) asked to rescan after an import completes: `full` (default) rescans everything, at most once per server in 10 minutes; `paths` refreshes only the imported folders, within 30 seconds, with `path_map` rewriting our folder prefixes to the ones the server sees. The token is a secret (masked in the API). See [Notifications → Media server scans](Notifications#media-server-scans). env: `INFINIDYSK__NOTIFICATIONS__MEDIA_SERVERS` (whole list as JSON).
 - env: `INFINIDYSK__NOTIFICATIONS__WEBHOOKS` (whole list as JSON), e.g. `INFINIDYSK__NOTIFICATIONS__WEBHOOKS=[{"id":"...","url":"https://...","format":"gotify","enabled":true,"events":[],"secret":""}]`
 
 ## Access, accounts and WebDAV
 
-Accounts have **roles** (Settings → System → Access): `admin` (full access, the default for existing accounts after upgrading) and **read-only** (200 on read routes, 403 on mutating routes and on `/api/v1/settings/keys/`). Deleting an account or changing its password ends its sessions fail-closed. The admin API key and the local-network sign-in bypass stay admin-only; SAB API auth is unchanged. SSO role mapping: `auth.oidc.role_claim` + `auth.oidc.admin_role` map a claim (string or list) to a role, failing closed to read-only when no mapping matches.
+Accounts have **roles** (Settings → System → Access): `admin` (full access, the default for existing accounts after upgrading) **user** (read routes, plus an allow-list of writes: add, pause and delete queue entries, `POST /api/v1/queue/from-url`, re-check and replace files, PAR2 verify and repair, retry a failed download, pin and unpin; 403 on every other mutating route and on `/api/v1/settings/keys/`) and **read-only** (200 on read routes, 403 on mutating routes and on `/api/v1/settings/keys/`). Deleting an account or changing its password ends its sessions fail-closed. The admin API key and the local-network sign-in bypass stay admin-only; SAB API auth is unchanged. SSO role mapping: `auth.oidc.role_claim` + `auth.oidc.admin_role` (+ optional `auth.oidc.user_role`) map a claim (string or list) to a role, failing closed to read-only when no mapping matches.
 
 Media servers can use a dedicated **read-only WebDAV credential** (Settings → Platform → WebDAV): `webdav.read_only_user` / `webdav.read_only_password` (empty user = off). It may browse and stream but gets 403 on `PUT`/`DELETE`/`MKCOL`, with a body that says the share is read-only; every refused write also logs one warning and fires a `write.rejected` notification, at most once per path and client in 10 minutes. env: `INFINIDYSK__WEBDAV__READ_ONLY_USER` / `INFINIDYSK__WEBDAV__READ_ONLY_PASSWORD`.
 
@@ -114,7 +136,13 @@ Indexers (Newznab, or Prowlarr via pull-sync) are managed in **Settings → Extr
 
 ## Experiments
 
-Experimental features are toggled in **Settings → System → Experiments** and usually need a restart. Currently: **PAR2 repair** (repair-first with provider failover second; see the upstream 2.x docs for the health/PAR2 behavior and [Features](Features) for the fork's read-ahead variant). Saved repair articles live in `repairs/` inside the config folder, capped at 4 GB. Limits are fixed: one repair runs at a time, with 256 MB working memory, 100 GB decoded source reads and one hour per attempt, and release sets up to 16 GB. A failed attempt retries after six hours, up to three attempts. A file found damaged beyond repair is not retried, and unsupported compression and missing passwords fail directly. Every reconstructed source passes full checksum verification before neodysk publishes it, and all sets of one job publish together.
+Experimental features are toggled in **Settings → System → Experiments** and usually need a restart. Currently: **Keep PAR2 repairs in S3-compatible storage** (`par2-bucket`; set up through the `par2_bucket` section in the [Settings reference](Settings-Reference) and the `/health/par2/bucket` API; committed repairs are copied to the bucket and read back, and a repair missing locally is read from the bucket; when the local repair store runs short of room, the least recently read local files whose bucket copy was just read back and verified are removed, the repair itself stays; **detach** (`POST /health/par2/bucket/detach`) restores every repair kept only in the bucket and then unbinds it, leaving the objects in the bucket; SQLite backups fetch bucket-only repairs from the bucket and embed them, so a backup is complete without the bucket (it fails if one cannot be fetched; see [Updates and backups](Updates-and-Backups)); **Settings → Health** shows the bucket section while the experiment is on (connection test, keys that are never shown again, pause or resume uploads, detach), the Library health page lists what the bucket references, a file's details show which of its repaired articles sit on disk, in the bucket or both, and Stats counts the bucket's transfers apart from provider traffic; neodysk never deletes objects in the bucket; with **Save recovery data** on, a repair also keeps the PAR2 set index and up to 16 recovery packets per set it read anyway, and a later repair of the same source reads them from the bucket before asking providers; if the bucket cannot be read when a repair needs that data, the job waits and retries with growing pauses instead of failing), **PAR2 repair** (repair-first with provider failover second; see the upstream 2.x docs for the health/PAR2 behavior and [Features](Features) for the fork's read-ahead variant). Saved repair articles live in `repairs/` inside the config folder, capped at 4 GB. Limits are fixed: one repair runs at a time, with 256 MB working memory, 100 GB decoded source reads and one hour per attempt, and release sets up to 16 GB. A failed attempt retries after six hours, up to three attempts. A file found damaged beyond repair is not retried, and unsupported compression and missing passwords fail directly. Every reconstructed source passes full checksum verification before neodysk publishes it, and all sets of one job publish together.
+
+How PAR2 repair fits in once it is on: replacement through the Arr comes first, and PAR2 repair is the fallback when no replacement is found; files that health checks find degraded are repaired before they fail. **Health** lists pending jobs (cancel them there) and the latest 20 results. **Explorer → file details** offers **Check availability** and **Repair with PAR2**, separately from **Repair via Arr**, and the Library health page's **Scan library** runs one availability pass over every file, with progress and a stop button.
+
+Availability checks use small NNTP `STAT` requests plus first, middle and last article body spot checks: they need no PAR2 proof and never download a whole file to hash it, so an "available" result does not prove every byte is intact. Availability and repair have separate workers, so a reconstruction does not block cheap checks; availability leaves provider connections free, yields when playback starts and resumes without spending an attempt. Playback always keeps priority over repair.
+
+When a new repair needs room in `repairs/`, the least recently read repairs are removed and their files go back to health checks. A saved SQLite copy (left after a switch to PostgreSQL or a restore undo) keeps the repairs it still references; neodysk only frees repairs no saved copy uses, and pauses cleanup when it cannot read such a copy. Health then shows which copy it is, why it could not be read and how to resolve it (Settings → Database or Settings → Backups where that screen manages the copy, otherwise by hand on disk); neodysk never deletes a saved copy on its own, and retries every minute while cleanup is paused. Repairs for articles an NZB omits need a saved PAR2 recovery-set identity and trusted byte ranges; repair recovers missing proofs from the original NZB when it can. Backups cover the repair data together with the database (see [Database](#database)); how saved 1.x repair data migrates is in [Upgrade from 1.x](Upgrade-from-1x).
 
 **Delete downloads from file managers** (`client-delete`, off by default, applies after a restart) lets a client delete a finished download under `/content/<category>/<job>` or a file in it, over WebDAV and on the `mount.fuse` mount, for example from Windows Explorer or the macOS Finder. The tree is read-only otherwise. With the experiment on:
 
@@ -123,7 +151,7 @@ Experimental features are toggled in **Settings → System → Experiments** and
 - Categories an Arr downloads into are refused with `403`, including the category a download's history row names, so a renamed category cannot be used as a loophole. While an Arr has not answered its download-client check yet, a delete answers `503` with `Retry-After: 60` instead of guessing.
 - A download an Arr imported is refused with `403`, and so is a file that is being streamed right now (`423 Locked`) until the reader lets go.
 - Deletes are permanent. Deleting a job folder also removes its history entry; deleting its files one by one keeps the folder and the history entry until the folder itself goes.
-- WebDAV must have a login (`webdav.password`): without one anyone who reaches the port could delete, so deletes are refused there. The FUSE mount is protected by the mount's own permissions (`PUID`/`PGID`).
+- WebDAV must have a login (`webdav.password`): without one anyone who reaches the port could delete, so deletes are refused there. Saved WebDAV passwords are stored as an HMAC, not as text (see [Security](Security-and-Responsible-Use)): the settings page never shows them again, so a lost password is replaced by entering a new one. The FUSE mount is protected by the mount's own permissions (`PUID`/`PGID`).
 
 **Releasing unused memory when idle** is no longer an experiment: on Linux the process returns unused heap pages to the OS once it has been idle for two minutes and the allocator overhead above its live allocations exceeds 64 MB, at most once every ten minutes. It keeps the segment cache and the metadata cache and logs the observed drop in MB; the history is in the support pack (see [Troubleshooting](Troubleshooting#memory)).
 
@@ -135,16 +163,17 @@ Only the entry goes: the download files, the files the unlinked-file cleanup rec
 
 ## Database
 
-SQLite by default, PostgreSQL supported; the UI can move an existing SQLite install to PostgreSQL.
+SQLite by default, PostgreSQL supported; the UI can move an existing SQLite install to PostgreSQL. After the switch, neodysk keeps the old file as `infinidysk.sqlite.pre-postgres`. Once PostgreSQL works for you, **Settings → System → Database** can delete that copy. The button is blocked while another SQLite file or journal sits in the config folder or `database.toml` does not match the running database. After the delete, a marker file (`infinidysk.sqlite.pre-postgres.retired`) makes neodysk refuse to start empty if `database.toml` is ever lost; restore it, or restore a SQLite database, to continue. Repairs that only the deleted copy referenced can then be cleaned up.
 
 Built-in backup and restore covers **both** databases:
 
-- **SQLite**: the backup job copies the database file as-is.
+- **SQLite**: the backup job copies the database file as-is. With `maintenance.backup.passphrase` set, the copy is written as an `age` file (`<name>.sqlite.age`) and the plain file is removed; restore decrypts it before the usual check. The PostgreSQL dump is encrypted the same way (`<name>.sql.age`); the `.repairs` folder beside it stays plain.
 - **PostgreSQL**: the backup job runs `pg_dump` (the image ships `postgresql-client`) and keeps each dump together with a copy of the `repairs/` folder as a matched pair (`<name>.sql` + `<name>.repairs`), stamped and rotated like SQLite backups. Restore verifies dump and repairs pair, dumps the current database to an undo copy before opening it, loads the backup with `psql --single-transaction`, and swaps the matching `repairs/` folder back; undo reloads the undo copy. The maintenance window schedules PostgreSQL backups like SQLite ones, and the settings panel shows them with a Database column and a pg_dump on/off switch (`maintenance.backup.postgres`, env `INFINIDYSK__MAINTENANCE__BACKUP__POSTGRES`). Missing `pg_dump`/`psql` or a dump/repairs mismatch shows one clear reason plus the next step in the UI.
 
 Missing repair bytes after a restore keep the existing health-recheck semantics: affected files go back to health checks.
 
 ## Reference
 
+- Every setting with its default and environment variable: [Settings reference](Settings-Reference)
 - Upstream settings reference: [infinidysk.com/v2/reference/settings](https://www.infinidysk.com/v2/reference/settings/)
 - Provider docs: [infinidysk.com/v2/install/providers](https://www.infinidysk.com/v2/install/providers/)

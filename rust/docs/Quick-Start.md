@@ -2,6 +2,10 @@
 
 A new install of the Rust 2.x line (branch `rust`). Coming from 1.x? See [Upgrade from 1.x](Upgrade-from-1x) instead.
 
+Only want to press play in a Stremio-based app, without Sonarr, Radarr or a media server? Follow [Streaming only](Streaming-Only) instead of steps 3 and 4 below.
+
+On **Unraid**, **TrueNAS SCALE** or **Synology**? Those boxes install from a template or an app catalog instead of a compose file — follow [NAS platforms](NAS-Platforms), then come back at step 2.
+
 Not sure what you need first (accounts, hardware, costs)? See [Prerequisites](Prerequisites) and [System requirements](System-Requirements). New to the terms? The [Glossary](Glossary) explains them.
 
 ## 1. Run the container
@@ -13,9 +17,13 @@ curl -fsSLO https://raw.githubusercontent.com/DemianosHB/neodysk/rust/rust/deplo
 docker compose up -d
 ```
 
-The ready-to-run template [`rust/deploy/docker-compose.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.yml) carries every volume, device and permission neodysk needs, with a comment per variable. Its image tag defaults to `latest`; pin a release with `NEODYSK_TAG`, for example `NEODYSK_TAG=v2.5.0 docker compose up -d` (the current version is in [`rust/version.txt`](https://github.com/DemianosHB/neodysk/blob/rust/rust/version.txt)).
+The ready-to-run template [`rust/deploy/docker-compose.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.yml) carries every volume, device and permission neodysk needs, with a comment per variable. Its image tag defaults to `latest`; pin a release with `NEODYSK_TAG`, for example `NEODYSK_TAG=v2.7.0 docker compose up -d` (the current version is in [`rust/version.txt`](https://github.com/DemianosHB/neodysk/blob/rust/rust/version.txt)).
 
-Available tags: `latest` (the newest stable `v2.x.y` release), `v2.x.y` (pin a specific version), `v2.x.y-beta.N` (pre-releases), `rust-dev` (manual workflow run on `rust`). Linux x64 and arm64.
+Available tags: `latest` (the newest published tag — pre-releases move it too), `v2.x.y` (pin a specific version; the way to stay on stable releases), `v2.x.y-beta.N` (pre-releases), `rust-dev` (manual workflow run on `rust`). Linux x64 and arm64. How versions are cut: [What's new → Versioning](Whats-New#versioning).
+
+Hosting on a managed platform such as Elfhosted instead of your own Docker host? Use the template [`rust/deploy/docker-compose.elfhosted.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.elfhosted.yml) and follow [Elfhosted and managed hosting](Elfhosted).
+
+Hosting somewhere that cannot pass `/dev/fuse` or `SYS_ADMIN` into a container? Use [`rust/deploy/docker-compose.webdav-only.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.webdav-only.yml) and follow [WebDAV-only operation](WebDAV-Only): the library is then served over WebDAV on port 3000 instead of a mount.
 
 ### What each part of the template does
 
@@ -26,6 +34,7 @@ Available tags: `latest` (the newest stable `v2.x.y` release), `v2.x.y` (pin a s
 | `PUID` / `PGID` | Owner IDs for files neodysk creates (use your user's IDs, `id -u` / `id -g`) |
 | `TZ` | Your time zone; the nightly maintenance window follows it |
 | `ports: "3000:3000"` | Makes the web UI reachable at `http://<host>:3000` (UI, download-client API and file share all use this port) |
+| `ports: "3443:3443"` (optional, commented out) | Only with HTTPS switched on: the web UI over HTTPS at `https://<host>:3443` (see [HTTPS and certificates](HTTPS-and-Certificates)) |
 | `./config:/config` | neodysk's settings and database live here on your disk — back this folder up (see [Updates and backups](Updates-and-Backups)) |
 | `/mnt:/mnt:rshared` | Lets the virtual library folder be visible to the host and other containers |
 | `/sys/devices/virtual/bdi` | Kernel tuning for smooth streaming |
@@ -40,25 +49,31 @@ Available tags: `latest` (the newest stable `v2.x.y` release), `v2.x.y` (pin a s
 
 Open `http://<host>:3000` and create the admin account. A fresh install then opens the **setup wizard**: provider login with a live connection test, an optional indexer, the performance preset, and the addon manifest URL with a copy button. Every step saves on its own, **Skip setup** leaves it for later (the pages under **Settings** do the same thing), and an install that already has a provider or a search profile never shows the wizard — a restore goes straight to the app.
 
+![The setup wizard's provider step, filled in and tested](https://neodysk.stream/screenshots/setup-provider.png)
+
+
 > [!WARNING]
-> Create the admin account **before** exposing the port to an untrusted network: until an admin exists, anyone who reaches the page can create one.
+> Create the admin account **before** exposing the port to an untrusted network: until an admin exists, anyone who reaches the page can create one. To skip that step, set `INFINIDYSK_ADMIN_USERNAME` and `INFINIDYSK_ADMIN_PASSWORD` on the container: neodysk creates the admin at boot ([Configuration](Configuration#environment-variables)).
 
 ## 3. Connect your Arr apps
 
-Add neodysk in Sonarr/Radarr/… as a **SABnzbd** download client pointing at `http://<host>:3000` with the API key from the neodysk UI. The category and import path are configured there as usual; neodysk imports the releases as symlinks (Plex and apps on the mount host) or STRM files (Emby, Jellyfin, Kodi). Step-by-step: [Connect Arr apps](Connect‐Arr‐Apps).
+Add neodysk in Sonarr/Radarr/… as a **SABnzbd** download client pointing at `http://<host>:3000` with the API key from the neodysk UI. The category and import path are configured there as usual; neodysk imports the releases as symlinks (Plex and apps on the mount host) or STRM files (Emby, Jellyfin, Kodi). Step-by-step: [Connect Arr apps](Connect-Arr-Apps).
 
 ## 4. Point your media server at the library
 
 - **FUSE mount:** `/mnt/infinidysk` on the host (requires `/dev/fuse`, `SYS_ADMIN`, the `rshared` mount propagation shown above).
-- **WebDAV:** `http://<host>:3000` as a WebDAV share for players on other machines.
+- **WebDAV:** `http://<host>:3000` as a WebDAV share for players on other machines (no `/webdav` prefix; `/content` is the completed-downloads tree). Without a mount at all, see [WebDAV-only operation](WebDAV-Only).
 
-Files are streamed from your providers on first read; playback starts without waiting for a full download.
+Files are streamed from your providers on first read; playback starts without waiting for a full download. Which mode fits your media server, and what to set for it: [Media servers](Media-Servers).
 
 ## Next steps
 
 - Day-to-day use (watching, requesting, searching): [Everyday usage](Everyday-Usage)
+- Keeping the container current: [Updates and backups](Updates-and-Backups) — back up `/config`, pin a release tag, or let Diun or Watchtower do the update
 - Providers and priorities: [Configuration](Configuration) and the upstream [provider docs](https://www.infinidysk.com/v2/install/providers/)
-- Connect Arr apps: [Connect Arr apps](Connect‐Arr‐Apps) and the upstream [connect-arr docs](https://www.infinidysk.com/v2/install/connect-arr/)
-- Play via Stremio-based addons (Nuvio, Streamio, AiOstreams): [Stremio addons](Stremio‐Addons)
+- Set up Plex, Jellyfin, Emby or Kodi: [Media servers](Media-Servers)
+- Connect Arr apps: [Connect Arr apps](Connect-Arr-Apps) and the upstream [connect-arr docs](https://www.infinidysk.com/v2/install/connect-arr/)
+- Stream without Arr apps (click to playback): [Streaming only](Streaming-Only)
+- Play via Stremio-based addons (Nuvio, Streamio, AiOstreams): [Stremio addons](Stremio-Addons)
 - All settings: upstream [settings reference](https://www.infinidysk.com/v2/reference/settings/) and [Configuration](Configuration)
 - Docker details: upstream [docker install docs](https://www.infinidysk.com/v2/install/docker/)

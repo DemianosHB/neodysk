@@ -1,0 +1,202 @@
+---
+import { readFileSync } from "node:fs";
+import Marketing from "../../layouts/Marketing.astro";
+
+const install = `mkdir -p neodysk && cd neodysk
+curl -fsSLO https://raw.githubusercontent.com/DemianosHB/neodysk/rust/rust/deploy/docker-compose.yml
+# set PUID, PGID and TZ in the file first
+docker compose up -d`;
+
+const version = readFileSync("../rust/version.txt", "utf8").trim();
+
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "neodysk",
+  description:
+    "Ein Usenet-basiertes virtuelles Dateisystem. Sonarr und Radarr binden es als SABnzbd-Downloadclient ein, und dein Medienserver streamt daraus, ohne herunterzuladen.",
+  operatingSystem: "Linux",
+  applicationCategory: "MultimediaApplication",
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  license: "https://opensource.org/license/mit",
+  url: "https://neodysk.stream/de/",
+  codeRepository: "https://github.com/DemianosHB/neodysk",
+  softwareVersion: version,
+  downloadUrl: "https://github.com/DemianosHB/neodysk/releases",
+  screenshot: "https://neodysk.stream/screenshots/overview.png",
+};
+---
+<Marketing
+  title="neodysk: Usenet zu Plex, Jellyfin und Emby streamen, ohne Download"
+  description="neodysk ist ein selbst gehostetes virtuelles Usenet-Dateisystem. Sonarr, Radarr, Plex, Jellyfin und Emby streamen direkt daraus, nichts landet auf der Platte."
+  path="/de/"
+  jsonLd={jsonLd}
+>
+  <section class="hero">
+    <div class="wrap">
+      <h1>Deine Mediathek,<br /><span class="grad">direkt aus Usenet gestreamt.</span></h1>
+      <p class="lead">
+        Für Sonarr und Radarr sieht neodysk wie ein SABnzbd-Downloadclient aus, für Plex,
+        Jellyfin und Emby wie ein normales Verzeichnis. Dateien erscheinen sofort und
+        streamen von deinen Anbietern, sobald du auf Play drückst. Es wird nichts zuerst
+        auf die Platte heruntergeladen.
+      </p>
+      <div class="install">
+        <pre id="install"><code>{install}</code></pre>
+        <button type="button" id="copy" aria-label="Installationsbefehle kopieren">Kopieren</button>
+      </div>
+      <p class="note">Ein Container, Port 3000. Öffne ihn, lege das Admin-Konto an und folge dem Einrichtungsassistenten. Auf Unraid, TrueNAS SCALE oder Synology installierst du ihn stattdessen über deine Plattform: <a href="/de/docs/nas-platforms/">NAS-Plattformen</a>.</p>
+      <div class="actions">
+        <a class="btn primary" href="/de/docs/quick-start/">Schnellstart</a>
+        <a class="btn" href="https://github.com/DemianosHB/neodysk">GitHub</a>
+        <a class="btn" href="/de/switching/">Umstieg von einem anderen Setup</a>
+      </div>
+      <aside class="responsible" aria-label="Verantwortungsvoller Umgang">
+        <p>
+          <strong>neodysk ist nicht für das Streamen illegaler Inhalte gedacht.</strong>{" "}
+          Es ist ein universelles, selbst gehostetes Werkzeug, das mit deinen eigenen
+          Usenet-Konten arbeitet und keine Inhalte hostet. Du bist verantwortlich für das,
+          worauf du zugreifst: Nutze es nur mit Inhalten, die du in deinem Rechtsraum legal
+          herunterladen und streamen darfst.{" "}
+          <a href="/de/docs/security-and-responsible-use/">Hinweise zum verantwortungsvollen Umgang</a>{" "}
+          und den <a href="https://github.com/DemianosHB/neodysk#legal-and-responsible-use">rechtlichen Hinweis</a>.
+        </p>
+      </aside>
+
+      <figure class="shot">
+        <img src="/screenshots/overview.png" alt="Die neodysk-Übersichtsseite: zwei Dateien werden gerade gelesen und ein Tag aus Wiedergabe, Importen und Integritätsprüfungen" width="1440" height="900" loading="lazy" />
+        <figcaption>Die Übersichtsseite, mit erfundenen Daten.</figcaption>
+      </figure>
+
+      <div class="flowwrap"><svg class="flow" viewBox="0 0 960 220" role="img" aria-label="Sonarr und Radarr fordern eine Datei an. neodysk lässt sie in einem Verzeichnis erscheinen. Plex, Jellyfin oder Emby lesen das Verzeichnis. Daten streamen bei Bedarf vom Usenet-Anbieter.">
+        <defs>
+          <linearGradient id="fg" x1="0" x2="1"><stop offset="0" stop-color="#0194f7" /><stop offset="1" stop-color="#23a336" /></linearGradient>
+          <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#139c8f" /></marker>
+        </defs>
+        <g font-family="Geist Variable, system-ui, sans-serif" font-size="17" fill="#f2f6fb" text-anchor="middle">
+          <rect x="10" y="30" width="230" height="70" rx="12" fill="#0c1730" stroke="#1b2638" />
+          <text x="125" y="62" font-weight="600">Sonarr / Radarr</text>
+          <text x="125" y="84" fill="#8d9ab0" font-size="14">fügt einen SABnzbd-Client hinzu</text>
+
+          <rect x="365" y="20" width="230" height="90" rx="14" fill="#0c1730" stroke="url(#fg)" stroke-width="2" />
+          <text x="480" y="60" font-weight="700" font-size="20">neodysk</text>
+          <text x="480" y="84" fill="#8d9ab0" font-size="14">virtuelles Verzeichnis, kein Download</text>
+
+          <rect x="720" y="30" width="230" height="70" rx="12" fill="#0c1730" stroke="#1b2638" />
+          <text x="835" y="62" font-weight="600">Plex / Jellyfin / Emby</text>
+          <text x="835" y="84" fill="#8d9ab0" font-size="14">liest das Verzeichnis</text>
+
+          <rect x="365" y="160" width="230" height="50" rx="12" fill="#0c1730" stroke="#1b2638" />
+          <text x="480" y="191" font-weight="600">Dein Usenet-Anbieter</text>
+        </g>
+        <g stroke="#139c8f" stroke-width="2" fill="none" marker-end="url(#ar)">
+          <path d="M240 65 H360" />
+          <path d="M600 65 H715" />
+          <path d="M480 160 V115" stroke-dasharray="5 5" />
+        </g>
+        <g font-family="Geist Variable, system-ui, sans-serif" font-size="13" fill="#8d9ab0">
+          <text x="300" y="55" text-anchor="middle">Anfrage</text>
+          <text x="658" y="55" text-anchor="middle">Play</text>
+          <text x="492" y="140">streamt bei Bedarf</text>
+        </g>
+      </svg></div>
+    </div>
+  </section>
+
+  <section class="alt" id="why">
+    <div class="wrap">
+      <h2>Warum neodysk</h2>
+      <div class="grid">
+        <div class="card"><h3>Kein Download</h3><p>Die Mediathek streamt direkt von deinen Usenet-Anbietern, Medien belegen also keinen Speicherplatz.</p></div>
+        <div class="card"><h3>Ein Container</h3><p>Ein einzelnes Rust-Binary mit eingebautem FUSE-Mount und WebDAV. Es gibt keinen rclone-Sidecar.</p></div>
+        <div class="card"><h3>Drop-in-SABnzbd-Client</h3><p>Sonarr, Radarr, Lidarr und andere Arr-Apps binden es als SABnzbd-Downloadclient ein. Kein Plugin nötig.</p></div>
+        <div class="card"><h3>Dateien bleiben abspielbar</h3><p>Integritätsprüfungen und PAR2-Reparatur finden und beheben beschädigte Dateien mit der Zeit.</p></div>
+        <div class="card"><h3>Wiedergabe hat Vorrang</h3><p>Durchsatz und Prefetch haben Vorrang vor dem Speicherverbrauch, damit ein Stream startet und läuft.</p></div>
+        <div class="card"><h3>Streamen ohne Arr-Apps</h3><p>Füge das Addon einem Stremio-basierten Player hinzu, suche, drücke Play. Kein Sonarr, Radarr oder Medienserver nötig. <a href="/de/docs/streaming-only/">Zur Anleitung</a>.</p></div>
+        <div class="card"><h3>Probleme, die du lösen kannst</h3><p>Ein Fehler zeigt einen klaren Grund und einen nächsten Schritt, und eine Lese-Trace zeigt, wo die Wiedergabe hängen blieb.</p></div>
+      </div>
+      <p style="margin-top:1.5rem"><a href="/de/how-it-works/">So funktioniert es →</a></p>
+    </div>
+  </section>
+
+  <section id="more">
+    <div class="wrap">
+      <h2>Mehr als Streaming</h2>
+      <p class="lead">Alles Folgende ist eingebaut und bleibt aus, bis du es einschaltest.</p>
+      <div class="grid">
+        <div class="card"><h3>Watchlists und Anfragen</h3><p>Titel auf einer Trakt-, MDBList- oder Plex-Watchlist und freigegebene Overseerr- oder Jellyseerr-Anfragen werden gesucht und vorbereitet, für 4K mit eigenem Profil. Keine Arr-App nötig. <a href="/de/docs/watchlists/">Mehr</a>.</p></div>
+        <div class="card"><h3>Benachrichtigungen</h3><p>Discord, Slack, Telegram, Pushover, Gotify, ntfy oder jeder Webhook melden fehlgeschlagene Integritätsprüfungen, Reparaturen, gescheiterte Importe und einen Anbieter, der ausfällt oder wieder da ist. <a href="/de/docs/notifications/">Mehr</a>.</p></div>
+        <div class="card"><h3>Backups und Anmeldung</h3><p>Geplante Backups, wahlweise verschlüsselt, mit Wiederherstellung in der Oberfläche. Lokale Konten bekommen Zwei-Faktor-Anmeldung und Passkeys, SSO läuft über OIDC. <a href="/de/docs/updates-and-backups/">Mehr</a>.</p></div>
+        <div class="card"><h3>Mediathek-Scans</h3><p>Nach einem Import können Plex, Jellyfin und Emby nur den geänderten Ordner scannen. <a href="/de/docs/media-servers/">Mehr</a>.</p></div>
+        <div class="card"><h3>SABnzbd-Fallback</h3><p>Ein Release, das sich nicht streamen lässt, etwa ein komplettes Disc-Image, geht an ein zweites SABnzbd, statt zu scheitern. <a href="/de/docs/everyday-usage/#forward-unstreamable-nzbs-to-another-sabnzbd">Mehr</a>.</p></div>
+        <div class="card"><h3>Monitoring</h3><p>Prometheus-Metriken und ein kleiner Status-Endpunkt für Home Assistant und Uptime-Monitore. <a href="/de/docs/monitoring-api/">Mehr</a>.</p></div>
+        <div class="card"><h3>Klick zum Abspielen</h3><p>Das beste Release streamt direkt von Usenet und wechselt bei einem Hänger zu einem anderen. Favoriten lassen sich auf die Platte pinnen und spielen dann von dort. <a href="/de/docs/direct-play-and-failover/">Mehr</a>.</p></div>
+        <div class="card"><h3>Geführte Einrichtung</h3><p>Ein Einrichtungsassistent beim ersten Start und eine Empfehlungsseite, die deine Einstellungen prüft und eine Korrektur erst auf Klick anwendet. <a href="/de/docs/quick-start/">Mehr</a>.</p></div>
+      </div>
+      <p style="margin-top:1.5rem"><a href="/de/docs/features/">Alle Funktionen →</a></p>
+    </div>
+  </section>
+
+  <section class="alt" id="switching">
+    <div class="wrap">
+      <h2>Schon etwas anderes im Einsatz?</h2>
+      <p class="lead">Deine Arr-Apps und dein Medienserver bleiben. Du änderst den Downloadclient und woher der Medienserver liest.</p>
+      <div class="grid">
+        <div class="card"><h3>SABnzbd mit Downloads</h3><p>Binde neodysk in jedem Arr als zweiten SABnzbd-Client ein und höre auf, deine Platten zu füllen.</p><a class="more" href="/de/switching/#sabnzbd">Umstieg von Downloads →</a></div>
+        <div class="card"><h3>Ein rclone-Mount</h3><p>neodysk hat den Mount eingebaut. Behalte rclone nur, wenn du willst.</p><a class="more" href="/de/switching/#rclone">Umstieg von rclone →</a></div>
+        <div class="card"><h3>altmount oder nzbdav</h3><p>Ein Importer liest eine gestoppte altmount-Installation, und alte Links spielen weiter.</p><a class="more" href="/de/switching/#altmount">Umstieg von altmount oder nzbdav →</a></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="compare">
+    <div class="wrap">
+      <h2>Wie es im Vergleich abschneidet</h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th></th><th>neodysk</th><th>SABnzbd-Downloads</th><th>Mount mit rclone</th></tr></thead>
+          <tbody>
+            <tr><td>Speicherplatz für Medien</td><td class="yes">Keiner</td><td class="no">Die ganze Mediathek</td><td class="yes">Keiner</td></tr>
+            <tr><td>Wiedergabe vor vollständiger Datei</td><td class="yes">Ja</td><td class="no">Nein</td><td class="yes">Ja</td></tr>
+            <tr><td>Extra-Container für den Mount</td><td class="yes">Nein</td><td class="yes">Nicht nötig</td><td class="no">rclone</td></tr>
+            <tr><td>Eingebaute Indexer-Suche</td><td class="yes">Ja</td><td class="no">Nein</td><td class="no">Nein</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="margin-top:1.5rem"><a href="/de/compare/">Vollständiger Vergleich →</a></p>
+    </div>
+  </section>
+
+  <section class="alt" id="fork">
+    <div class="wrap">
+      <div class="prose">
+      <h2>Ein Fork, mit Dank</h2>
+      <p>
+        neodysk ist ein Fork von <a href="https://github.com/infinidysk/infinidysk">infinidysk</a>.
+        Der Streaming-Kern, die SABnzbd-kompatible API und die Rust-2.x-Basis kommen vom
+        infinidysk-Team. Danke, dass ihr das gebaut und als Open Source veröffentlicht habt.
+        Dieser Fork legt Indexer-Suche, Suchprofile, ein Stremio-kompatibles Addon, eine
+        Wunschliste, direktes Play, Anpinnen auf Platte, Untertitel und mehr darauf. Was
+        sich unterscheidet, steht auf <a href="/de/neodysk-vs-infinidysk/">neodysk vs infinidysk</a>,
+        und das Originalprojekt findest du auf der <a href="https://www.infinidysk.com/">infinidysk-Website</a>.
+      </p>
+      </div>
+    </div>
+  </section>
+
+  <script is:inline>
+    (function () {
+      var b = document.getElementById("copy");
+      var p = document.getElementById("install");
+      var copy = "Kopieren", copied = "Kopiert";
+      if (b && b.textContent) copy = b.textContent.trim();
+      if (!b || !p || !navigator.clipboard) { if (b) b.hidden = true; return; }
+      b.addEventListener("click", function () {
+        navigator.clipboard.writeText(p.textContent.trim()).then(function () {
+          b.textContent = copied;
+          setTimeout(function () { b.textContent = copy; }, 1800);
+        });
+      });
+    })();
+  </script>
+</Marketing>

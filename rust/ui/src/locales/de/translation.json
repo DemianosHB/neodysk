@@ -89,23 +89,28 @@
       "password": "Melde dich mit dem Admin-Konto aus der Einrichtung an.",
       "setup": "Lege das Admin-Konto an, um die Einrichtung abzuschließen.",
       "sso": "Melde dich über deinen Identitätsanbieter an.",
-      "sso_or_password": "Melde dich mit {{name}} oder dem Admin-Konto an."
+      "sso_or_password": "Melde dich mit {{name}} oder dem Admin-Konto an.",
+      "totp": "Gib den Code aus deiner Authenticator-App ein."
     },
     "error": {
       "exists": "Es gibt bereits ein Admin-Konto. Lade die Seite neu, um dich anzumelden.",
+      "expired": "Die Anmeldung ist abgelaufen. Gib dein Passwort noch einmal ein.",
       "server": "<server>{{message}}</server>.",
       "server_log": "<server>{{message}}</server>. Details stehen im Serverprotokoll.",
       "unreachable": "Server nicht erreichbar. Prüfe, ob neodysk läuft, und versuche es dann erneut.",
-      "wrong": "Benutzername oder Passwort falsch. Beim Benutzernamen wird zwischen Groß- und Kleinschreibung unterschieden."
+      "wrong": "Benutzername oder Passwort falsch. Beim Benutzernamen wird zwischen Groß- und Kleinschreibung unterschieden.",
+      "wrong_code": "Falscher oder schon benutzter Code. Codes wechseln alle 30 Sekunden.",
+      "passkey": "Der Passkey wurde nicht akzeptiert.",
+      "passkey_browser": "Der Browser konnte keinen Passkey verwenden."
     },
     "failed": {
       "cause": "Fehlerursache",
-      "description": "Deine C#-Daten wurden nicht geändert. Bis der Import gelingt, antworten der Download-Client und WebDAV mit „nicht verfügbar“, sodass deine Arrs und Medienserver warten, statt eine leere Bibliothek zu sehen.",
       "hint": "Behebe zuerst die Ursache, zum Beispiel einen nicht erreichbaren Anbieter oder einen fehlenden Ordner. Eine große Installation braucht einige Minuten; ein Neustart versucht es ebenfalls erneut.",
+      "import_description": "Deine Quelldaten wurden nicht geändert. Bis der Import gelingt, antworten der Download-Client und WebDAV mit „nicht verfügbar“, sodass deine Arrs und Medienserver warten, statt eine leere Bibliothek zu sehen.",
+      "import_title": "Import fehlgeschlagen",
       "retry": "Import erneut versuchen",
       "retrying": "Wird importiert…",
-      "tab": "Upgrade fehlgeschlagen",
-      "title": "Upgrade von deiner C#-Installation fehlgeschlagen"
+      "tab": "Upgrade fehlgeschlagen"
     },
     "mismatch": "Die Passwörter stimmen nicht überein.",
     "or": "oder",
@@ -127,6 +132,9 @@
       "setup": "Einrichtung",
       "sign_in": "Anmelden"
     },
+    "throttled": {
+      "message": "Zu viele Anmeldeversuche. Versuch es in {{time}} erneut."
+    },
     "title": {
       "setup": "Willkommen bei <wordmark />",
       "sign_in": "Bei <wordmark /> anmelden"
@@ -144,8 +152,8 @@
       "estimating": "Wird geschätzt…",
       "finishing": "Import wird abgeschlossen",
       "phase": {
-        "checking": "Dateien aus 1.x werden geprüft",
-        "copying": "PostgreSQL-Daten aus 1.x werden kopiert",
+        "checking_source": "Quelldateien werden geprüft",
+        "copying_source": "PostgreSQL-Daten werden kopiert",
         "directories": "Ordner werden geschrieben",
         "files": "Dateien werden importiert",
         "nzbs": "NZBs werden gespeichert"
@@ -166,7 +174,17 @@
         "nzbs": "NZBs insgesamt"
       }
     },
-    "username": "Benutzername"
+    "username": "Benutzername",
+    "totp": {
+      "back": "Anderes Konto verwenden",
+      "code": "Code",
+      "hint": "Der 6-stellige Code aus deiner Authenticator-App oder einer deiner Wiederherstellungscodes.",
+      "submit": "Bestätigen"
+    },
+    "passkey": {
+      "hint": "Nutzt den Benutzernamen oben. Ein Passkey ersetzt Passwort und Code.",
+      "sign_in": "Passkey verwenden"
+    }
   },
   "backups": {
     "action": {
@@ -185,7 +203,8 @@
       "incomplete_tip": "Die Datei ist kürzer, als ihr Header angibt.",
       "newer": "Neuere Version",
       "newer_tip": "Von einer neueren neodysk-Version erstellt; diese Version kann es nicht wiederherstellen.",
-      "unchecked": "Nicht geprüft"
+      "unchecked": "Nicht geprüft",
+      "failed_reason": "Die Prüfung ist fehlgeschlagen: <reason>{{reason}}</reason>"
     },
     "delete": {
       "confirm": "Backup löschen",
@@ -226,7 +245,12 @@
       "kind": "Art",
       "pinned": "Angeheftet",
       "size": "Größe",
-      "title": "Gespeicherte Backups"
+      "title": "Gespeicherte Backups",
+      "upload_hint": "„Backup hochladen“ nimmt eine .sqlite-Datei aus einem Backup-Download. Sie erscheint in dieser Liste, und die Wiederherstellung prüft sie zuerst.",
+      "repairs_one": "{{count, number}} Reparaturdateien · {{size}}",
+      "repairs_other": "{{count, number}} Reparaturdateien · {{size}}",
+      "repairs_over_one": "{{count, number}} Reparaturdateien · {{size}}, mehr als die normalen {{quota}}",
+      "repairs_over_other": "{{count, number}} Reparaturdateien · {{size}}, mehr als die normalen {{quota}}"
     },
     "not_applied": "neodysk wurde neu gestartet, aber die Wiederherstellung wurde nicht übernommen. Prüfe die Protokolle.",
     "note": {
@@ -234,11 +258,48 @@
       "save": "Notiz speichern",
       "title": "Notiz bearbeiten"
     },
+    "remote": {
+      "title": "Externe Kopie",
+      "kind": "Backups kopieren nach",
+      "kind_hint": "Jedes neue Backup wird nach dem Speichern hierher hochgeladen, und die ältesten Kopien über „Aufzubewahrende Kopien“ hinaus werden dort entfernt. Nur SQLite.",
+      "kind_off": "Nirgendwohin (nur lokal)",
+      "kind_s3": "S3-kompatibler Bucket",
+      "kind_webdav": "WebDAV-Ordner",
+      "s3_endpoint": "Endpunkt",
+      "s3_endpoint_hint": "Basis-URL des Dienstes, zum Beispiel https://s3.eu-central-1.amazonaws.com.",
+      "s3_region": "Region",
+      "s3_region_hint": "Signatur-Region. Leer lassen für us-east-1, das die meisten kompatiblen Dienste akzeptieren.",
+      "s3_bucket": "Bucket",
+      "s3_prefix": "Ordner im Bucket",
+      "s3_prefix_hint": "Leer lassen, um das Wurzelverzeichnis des Buckets zu nutzen.",
+      "s3_access_key": "Zugriffsschlüssel-ID",
+      "s3_secret_key": "Geheimer Zugriffsschlüssel",
+      "dav_url": "Ordner-URL",
+      "dav_url_hint": "Der Ordner muss existieren, zum Beispiel https://nas.example/backups.",
+      "dav_username": "Benutzername",
+      "dav_password": "Passwort",
+      "no_passphrase": "Es ist keine Passphrase gesetzt, daher verlässt die Kopie diesen Rechner als lesbare Datei mit deinen Provider-Zugängen und API-Schlüsseln. Lege oben eine Verschlüsselungs-Passphrase fest.",
+      "test": "Verbindung testen",
+      "test_hint": "Nutzt die gespeicherten Einstellungen. Lädt eine kleine Datei hoch und entfernt sie wieder.",
+      "test_ok": "Der Remote-Server hat die Testdatei akzeptiert.",
+      "last_ok": "Letzte Kopie hochgeladen {{time}}.",
+      "last_failed": "Die letzte Kopie ist fehlgeschlagen: {{reason}}",
+      "last_none": "Seit dem Start wurde keine Kopie hochgeladen."
+    },
     "restore": {
       "confirm": "Wiederherstellen",
       "message": "{{name}} vom {{date}} wiederherstellen? neodysk startet mit diesem Backup neu. Einstellungen, Anmeldedaten, Downloads und Verlauf kehren zum damaligen Stand zurück; alles seitdem Hinzugefügte ist weg, und damals eingereihte Importe starten erneut. Du meldest dich mit dem damaligen Passwort an. Die aktuelle Datenbank bleibt als Rückgängig-Kopie erhalten und ersetzt eine frühere Rückgängig-Kopie. Führe danach „Tote Links entfernen“ aus, um Bibliothekslinks zu Downloads zu bereinigen, die seit dem Backup hinzugekommen sind.",
+      "passphrase": "Backup-Passphrase",
+      "passphrase_hint": "Leer lassen, um die in den Einstellungen gespeicherte Passphrase zu nutzen. Nötig, wenn dieses Backup mit einer anderen verschlüsselt wurde.",
       "title": "Dieses Backup wiederherstellen?",
-      "word": "wiederherstellen"
+      "word": "wiederherstellen",
+      "repairs_one": "Es stellt außerdem {{count, number}} Reparaturdateien ({{size}}) wieder her.",
+      "repairs_other": "Es stellt außerdem {{count, number}} Reparaturdateien ({{size}}) wieder her.",
+      "repairs_expand_one": "Es stellt {{count, number}} Reparaturdateien ({{size}}) wieder her, mehr als die normalen {{quota}} Reparaturspeicher, wie du bestätigt hast.",
+      "repairs_expand_other": "Es stellt {{count, number}} Reparaturdateien ({{size}}) wieder her, mehr als die normalen {{quota}} Reparaturspeicher, wie du bestätigt hast.",
+      "repairs_unknown": "Diese Version hat das Backup noch nicht geprüft, daher ist die Größe seiner Reparaturdateien unbekannt. Sind es mehr als die normalen {{quota}} Reparaturspeicher, bricht die Wiederherstellung ab, bevor sich etwas ändert. Prüfe das Backup zuerst, um die Größe zu sehen.",
+      "unmeasured_failed": "Falls {{name}} mehr als die normalen {{quota}} Reparaturdateien enthält, prüfe es, um sie zu messen, stelle es dann erneut wieder her und bestätige den größeren Reparaturspeicher.",
+      "verify_first": "Backup prüfen"
     },
     "storage": {
       "dir": "Backup-Ordner",
@@ -247,6 +308,8 @@
       "keep_hint": "Geplante und manuelle Backups. Angeheftete, hochgeladene und hinzugefügte Backups zählen nicht.",
       "need": "Etwa {{each}} pro Kopie, {{total}} insgesamt.",
       "need_free": "Etwa {{each}} pro Kopie, {{total}} insgesamt; {{free}} frei.",
+      "passphrase": "Passphrase für die Verschlüsselung",
+      "passphrase_hint": "Neue Backups werden mit dieser Passphrase verschlüsselt (age). Leer lassen für unverschlüsselte Dateien. Bewahre sie sicher auf: ohne sie lässt sich ein verschlüsseltes Backup nicht wiederherstellen.",
       "title": "Speicher"
     },
     "task": {
@@ -275,8 +338,7 @@
       "failed_unreachable": "Hochladen von {{name}} fehlgeschlagen: Der Upload hat neodysk nicht erreicht.",
       "file": "Backup-Datei",
       "hint": "Ein Reverse-Proxy kann die Upload-Größe begrenzen. Du kannst die Datei auch in den Backup-Ordner kopieren; dann erscheint sie in dieser Liste.",
-      "progress": "{{name}} wird hochgeladen",
-      "tip": "Eine .sqlite-Datei aus einem Backup-Download. Sie erscheint in der Liste; die Wiederherstellung prüft sie zuerst."
+      "progress": "{{name}} wird hochgeladen"
     },
     "wait": {
       "reload": "neodysk startet neu, sobald es bereit ist; diese Seite lädt ihre Daten dann neu.",
@@ -285,6 +347,17 @@
       "step": "<step>{{step}}</step>.",
       "step_progress": "<step>{{step}}</step>: {{done}} / {{total}}.",
       "undoing": "Wiederherstellung wird rückgängig gemacht"
+    },
+    "expand": {
+      "confirm": "Erweitern und fortfahren",
+      "title": "Reparaturspeicher für diese Wiederherstellung erweitern?",
+      "message_one": "Dieses Backup enthält {{count, number}} Reparaturdateien ({{size}}), {{over}} mehr als die normalen {{quota}} Reparaturspeicher. Die Wiederherstellung schreibt alle, der Reparaturspeicher wächst also über seine normale Größe hinaus. neodysk prüft vor dem Neustart, ob der Datenträger genug Platz hat.",
+      "message_other": "Dieses Backup enthält {{count, number}} Reparaturdateien ({{size}}), {{over}} mehr als die normalen {{quota}} Reparaturspeicher. Die Wiederherstellung schreibt alle, der Reparaturspeicher wächst also über seine normale Größe hinaus. neodysk prüft vor dem Neustart, ob der Datenträger genug Platz hat."
+    },
+    "estimate": {
+      "download": "Reparaturen, die nur im Bucket liegen, werden zuerst in die Kopie heruntergeladen: etwa {{size}}. Kann der Bucket nicht gelesen werden, bricht das Backup ab und das letzte gute bleibt erhalten.",
+      "space": "Diese Kopie braucht etwa {{size}} freien Platz im Backup-Ordner.",
+      "unknown": "Die Größe dieser Kopie und eines Downloads aus dem Reparatur-Bucket konnte nicht geschätzt werden."
     }
   },
   "common": {
@@ -339,7 +412,8 @@
       "confirm": "Umzug abbrechen",
       "message": "neodysk hört auf zu kopieren und leert die PostgreSQL-Datenbank wieder. Es läuft weiter mit SQLite.",
       "pending": "Wird abgebrochen…",
-      "title": "Umzug abbrechen?"
+      "title": "Umzug abbrechen?",
+      "button": "Umzug abbrechen"
     },
     "copy": {
       "button": "Nach PostgreSQL kopieren",
@@ -359,7 +433,14 @@
       "synced": "Zuletzt synchronisiert",
       "target": "Nach <target>{{target}}</target>"
     },
-    "not_now": "Nicht jetzt",
+    "rollback": {
+      "delete": "SQLite-Kopie löschen",
+      "deleted": "SQLite-Kopie gelöscht",
+      "hint": "infinidysk hat <code>{{file}}</code> beim Wechsel zu PostgreSQL behalten. Behalte diese Kopie und ihre Reparaturdateien, falls du zu SQLite zurückkehren möchtest.",
+      "label": "Gespeicherte SQLite-Kopie ({{size}})",
+      "message": "Mit dieser Kopie kannst du nicht mehr zu SQLite zurückkehren. Die Bereinigung kann Reparaturdateien löschen, die nur diese Kopie braucht. Sichere PostgreSQL und den Reparaturordner zusammen, bevor du fortfährst.",
+      "title": "SQLite-Kopie löschen?"
+    },
     "sqlite": "Gespeichert in <code>{{path}}</code>. Kopiere die Datenbank nach PostgreSQL, um stattdessen einen Datenbankserver zu nutzen.",
     "stage": {
       "copying": "Wird kopiert",
@@ -378,7 +459,9 @@
       "hint": "postgres://user:password@host:5432/database. Verwende eine neue, leere Datenbank. Füge ?sslmode=require für einen Server auf einem anderen Rechner hinzu. Sonderzeichen im Passwort müssen URL-kodiert (Prozentkodierung) sein.",
       "label": "PostgreSQL-URL",
       "ready": "Bereit",
-      "test": "Verbindung testen"
+      "test": "Verbindung testen",
+      "hide": "URL verbergen",
+      "reveal": "URL anzeigen"
     }
   },
   "explorer": {
@@ -387,7 +470,9 @@
       "download": "Herunterladen",
       "play": "Abspielen",
       "recheck_health": "Integrität erneut prüfen",
-      "remove": "Entfernen"
+      "remove": "Entfernen",
+      "pin_folder": "Alles darin anpinnen",
+      "unpin_folder": "Alles darin entpinnen"
     },
     "column": {
       "added": "Hinzugefügt",
@@ -482,7 +567,9 @@
       "no_match": "Keine Datei passt mit diesen Filtern zu „{{term}}“.",
       "no_match_filters": "Keine Datei passt zu diesen Filtern.",
       "showing_one": "{{count, number}} Treffer · Anzeige {{first, number}}–{{last, number}}",
-      "showing_other": "{{count, number}} Treffer · Anzeige {{first, number}}–{{last, number}}"
+      "showing_other": "{{count, number}} Treffer · Anzeige {{first, number}}–{{last, number}}",
+      "matching_one": "{{count, number}} Treffer",
+      "matching_other": "{{count, number}} Treffer"
     },
     "loading": "Wird geladen…",
     "media": {
@@ -521,7 +608,15 @@
     },
     "pin": {
       "pinned": "Angeheftet; wird in den Platten-Cache vorgeladen",
-      "unpinned": "Gelöst; die zwischengespeicherten Teile können wieder verdrängt werden"
+      "unpinned": "Gelöst; die zwischengespeicherten Teile können wieder verdrängt werden",
+      "folder_done_one": "{{count, number}} Datei angepinnt ({{size}}); wird in den Festplatten-Cache vorgeladen",
+      "folder_done_other": "{{count, number}} Dateien angepinnt ({{size}}); werden in den Festplatten-Cache vorgeladen",
+      "folder_skipped_one": "{{count, number}} Datei passte nicht ins Pin-Budget oder in den freien Platz und bleibt ungepinnt. Angepinnt: {{pinned, number}} ({{size}}).",
+      "folder_skipped_other": "{{count, number}} Dateien passten nicht ins Pin-Budget oder in den freien Platz und bleiben ungepinnt. Angepinnt: {{pinned, number}} ({{size}}).",
+      "folder_more_one": " und {{count, number}} weitere",
+      "folder_more_other": " und {{count, number}} weitere",
+      "folder_unpinned_one": "{{count, number}} Datei gelöst; die zwischengespeicherten Teile können wieder verdrängt werden",
+      "folder_unpinned_other": "{{count, number}} Dateien gelöst; die zwischengespeicherten Teile können wieder verdrängt werden"
     },
     "reads": {
       "first_byte": "erstes Byte im Stream {{time}} (Median)",
@@ -587,6 +682,79 @@
       "label": "Ansicht",
       "list": "Liste",
       "tree": "Baum"
+    },
+    "unpin_folder": {
+      "title": "Alles darin entpinnen?",
+      "message": "Jede angepinnte Datei in „{{name}}“ wird nicht mehr auf der Festplatte gehalten. Es wird nichts gelöscht; die zwischengespeicherten Teile können wieder verdrängt werden.",
+      "confirm": "Entpinnen"
+    }
+  },
+  "feeds": {
+    "add": "Feed hinzufügen",
+    "add_dialog": {
+      "description": "Der Feed wird im eingestellten Intervall abgefragt. Releases, deren Titel die Filter besteht, erscheinen hier; heruntergeladen wird erst, wenn du sie einreihst.",
+      "title": "Feed für {{category}} hinzufügen"
+    },
+    "any": "alle",
+    "category": "Kategorie",
+    "column": {
+      "feed": "Feed",
+      "filters": "Filter",
+      "interval": "Intervall",
+      "polled": "Letzte Abfrage",
+      "published": "Veröffentlicht",
+      "release": "Release",
+      "size": "Größe"
+    },
+    "description": "Releases aus den RSS-Feeds deiner Indexer. Nichts wird automatisch geladen: Reihe die gewünschten selbst ein.",
+    "enqueue": "Einreihen",
+    "every_one": "Alle {{count}} Minute",
+    "every_other": "Alle {{count}} Minuten",
+    "exclude": "Ausschließen",
+    "field": {
+      "exclude": "Ausschluss-Muster",
+      "include": "Einschluss-Muster",
+      "interval": "Abfrageintervall (Minuten)",
+      "url": "Feed-URL"
+    },
+    "hint": {
+      "exclude": "Releases, deren Titel zu diesem regulären Ausdruck passt, werden nie gelistet. Groß- und Kleinschreibung wird ignoriert.",
+      "include": "Nur Releases, deren Titel zu diesem regulären Ausdruck passt, werden gelistet. Leer lassen, um alle zu listen. Groß- und Kleinschreibung wird ignoriert.",
+      "interval": "Mindestens {{min}} Minuten, damit der Indexer nicht überlastet wird.",
+      "url": "Ein RSS-2.0- oder Atom-Feed. Falls der Indexer einen API-Key braucht, gehört er in die Adresse."
+    },
+    "include": "Einschließen",
+    "listed_one": "{{count}} Release gelistet",
+    "listed_other": "{{count}} Releases gelistet",
+    "matches": {
+      "empty": {
+        "body": "Neue Releases, die die Filter bestehen, erscheinen hier nach der nächsten Abfrage.",
+        "title": "Keine neuen Releases"
+      },
+      "title": "Neue Releases"
+    },
+    "next": "Nächste {{when}}",
+    "none": "keine",
+    "not_polled": "Noch nicht abgefragt",
+    "placeholder": {
+      "url": "https://indexer.example/rss?apikey=…"
+    },
+    "remove": "Feed entfernen",
+    "remove_dialog": {
+      "confirm": "Entfernen",
+      "message": "Den Feed von {{host}} nicht mehr beobachten? Bereits eingereihte Releases bleiben in der Warteschlange.",
+      "title": "Feed entfernen"
+    },
+    "sources": {
+      "empty": {
+        "body": "Füge den RSS- oder Atom-Feed eines Indexers hinzu, um dessen neue Releases hier zu sehen.",
+        "title": "Kein Feed für diese Kategorie"
+      },
+      "title": "Feeds"
+    },
+    "title": "Feeds",
+    "toast": {
+      "enqueued": "Release eingereiht"
     }
   },
   "health": {
@@ -601,7 +769,6 @@
       "unchecked": "Info zu „Ungeprüft“"
     },
     "adhoc": {
-      "description": "Direkt aus Usenet gestreamt und nie importiert, deshalb zählt kein Integritätsstatus sie und keine Bibliotheksliste zeigt sie.",
       "open_one": "{{count, number}} läuft gerade",
       "open_other": "{{count, number}} laufen gerade",
       "recent_one": "{{count, number}} beendet",
@@ -609,7 +776,8 @@
       "served": "{{size}} ausgeliefert",
       "stalled_one": "{{count, number}} mit {{seconds}} s Wartezeit",
       "stalled_other": "{{count, number}} mit {{seconds}} s Wartezeit",
-      "title": "Direktwiedergabe"
+      "title": "Direktwiedergabe",
+      "scope": "Direkt aus Usenet gestreamt und nie importiert, daher zählt kein Integritätsstatus sie und keine Bibliotheksliste zeigt sie. Wiedergabefehler untersuchst du im <wd>Watchdog</wd> und unter <ss>Sitzungen</ss>."
     },
     "attention": {
       "count_one": "{{count, number}} Datei",
@@ -636,7 +804,8 @@
       "showing_one": "{{count, number}} Datei · Anzeige {{first, number}}–{{last, number}}",
       "showing_other": "{{count, number}} Dateien · Anzeige {{first, number}}–{{last, number}}",
       "title": "Eingreifen nötig",
-      "unowned_deleted": "Eine Datei, die kein Arr importiert hat, wird gelöscht, wenn sie noch defekt ist."
+      "unowned_deleted": "Eine Datei, die kein Arr importiert hat, wird gelöscht, wenn sie noch defekt ist.",
+      "replace_off_about": "Warum keine Ersatzvorschläge angeboten werden"
     },
     "check": {
       "damaged": "Defekter Container",
@@ -688,7 +857,6 @@
       "unowned_maybe_many": "Dateien, die kein Arr importiert hat, werden gelöscht, wenn die Integritätseinstellungen das vorsehen.",
       "unowned_maybe_single": "Hat kein Arr diese Datei importiert, wird sie gelöscht, wenn die Integritätseinstellungen das vorsehen."
     },
-    "description": "Artikelprüfungen bei deinen Anbietern aus den letzten 30 Tagen",
     "disabled": {
       "description": "Dateien werden nicht nach Zeitplan geprüft. Neue Dateien bleiben ungeprüft und werden nicht analysiert, es sei denn, die Stichprobe beim Import steht auf 100 %: Dann ist jeder Import die erste Prüfung einer Datei. Erneute Prüfungen, die du startest, und Probleme, die bei der Wiedergabe auffallen, werden weiterhin behandelt.",
       "locked": "Die Umgebungsvariable <code>{{variable}}</code> schaltet sie aus; entferne die Variable, um sie wieder einzuschalten.",
@@ -786,11 +954,11 @@
       "title": "Bibliotheksbereinigung angehalten"
     },
     "rejected": {
-      "description": "Die Integritätsprüfung hat ein Arr gebeten, diese zu ersetzen. Eine NZB mit demselben Namen oder denselben Artikeln wird nicht importiert, bis die Sperre abläuft, damit das Arr ein anderes Release wählt.",
       "expires": "Läuft ab",
       "rejected": "Abgelehnt",
       "release": "Release",
       "shown": "{{shown, number}} von {{total, number}}",
+      "summary": "Die Integritätsprüfung hat ein Arr gebeten, diese Releases zu ersetzen. Bis die Sperre abläuft, lehnt die Warteschlange eine NZB ab, wenn die erste Artikel-ID einer Datei mit einer gespeicherten ID übereinstimmt. Stimmt nur der Name überein, prüft die Warteschlange jeden Artikel auf Verfügbarkeit.",
       "title": "Abgelehnte Releases"
     },
     "repair": {
@@ -834,14 +1002,19 @@
       "suspect": "Verdächtig",
       "unchecked": "Ungeprüft"
     },
-    "title": "Integrität"
+    "heading": "Dateiprüfung",
+    "scope": "Prüfungen von Artikeln und Bibliotheksdateien bei deinen Anbietern aus den letzten 30 Tagen. Warum eine Wiedergabe fehlschlug, siehst du im <wd>Watchdog</wd> und unter <ss>Sitzungen</ss>."
   },
   "layout": {
     "account": {
       "auth_off": "Anmeldung deaktiviert",
       "sign_out": "Abmelden",
       "menu": "{{name}}, Design und Sprache",
-      "menu_auth_off": "Anmeldung deaktiviert, Design und Sprache"
+      "menu_auth_off": "Anmeldung deaktiviert, Design und Sprache",
+      "local_no_sign_in": "Keine Anmeldung im LAN",
+      "menu_local_no_sign_in": "Keine Anmeldung im LAN, Design und Sprache",
+      "menu_no_sign_in": "Keine Anmeldung nötig, Design und Sprache",
+      "no_sign_in": "Keine Anmeldung nötig"
     },
     "count": {
       "action_needed_one": "Bei {{count, number}} Datei ist Eingreifen nötig",
@@ -863,7 +1036,7 @@
     },
     "nav": {
       "explorer": "Explorer",
-      "health": "Integrität",
+      "feeds": "Feeds",
       "overview": "Übersicht",
       "queue": "Warteschlange",
       "recommendations": "Empfehlungen",
@@ -872,7 +1045,9 @@
       "stats": "Statistik",
       "system": "System",
       "watchdog": "Watchdog",
-      "watchtower": "Watchtower"
+      "watchtower": "Watchtower",
+      "watchlists": "Merklisten",
+      "library_health": "Dateiprüfung"
     },
     "new_build": {
       "pending": "In diesem Tab läuft noch die vorherige Version. Beim nächsten Seitenwechsel wird er neu geladen.",
@@ -885,7 +1060,8 @@
       "files_open_one": "{{count, number}} Datei geöffnet",
       "files_open_other": "{{count, number}} Dateien geöffnet",
       "warm_one": "{{count, number}} bereit",
-      "warm_other": "{{count, number}} bereit"
+      "warm_other": "{{count, number}} bereit",
+      "warm_label": "Bereite Verbindungen"
     },
     "page_error": {
       "reload": "Seite neu laden",
@@ -904,10 +1080,18 @@
       "link": "neodysk {{version}}. System",
       "link_channel": "neodysk-Build {{version}} ({{channel}}). System",
       "link_channel_update": "neodysk-Build {{version}} ({{channel}}). System. Update verfügbar",
-      "link_update": "neodysk {{version}}. System. Update verfügbar"
+      "link_update": "neodysk {{version}}. System. Update verfügbar",
+      "update_available": "Update verfügbar"
+    },
+    "nav_group": {
+      "operate": "Betrieb",
+      "automate": "Automatisierung",
+      "diagnose": "Diagnose",
+      "more": "Weiteres"
     }
   },
   "library": {
+    "altmount_reminder": "Prüfe die Wiedergabe migrierter Elemente, bevor du die altmount-Kompatibilität beendest oder deine altmount-Konfigurationssicherung entfernst.",
     "banner": {
       "converting": {
         "strm": "Bibliothek wird in STRM-Dateien umgewandelt",
@@ -932,6 +1116,17 @@
       "rewritten": "An Ort und Stelle umgeschrieben",
       "title": "Umwandlung der Bibliothek",
       "waiting": "Warten auf einen Rescan"
+    },
+    "imported_paths": {
+      "stop_confirm": "Nicht mehr akzeptieren",
+      "stop_decypharr": "Prüfe zuerst die Wiedergabe. Alle noch vorhandenen Symlinks aus Decypharr funktionieren dann nicht mehr, und du kannst die umgeschriebenen Links nicht mehr zurückrollen.",
+      "stop_label": "Jetzt nicht mehr akzeptieren",
+      "stop_title": "Symlinks aus {{source}} nicht mehr akzeptieren?"
+    },
+    "imported_strm": {
+      "stop_confirm": "Nicht mehr akzeptieren",
+      "stop_label": "Jetzt nicht mehr akzeptieren",
+      "stop_title": "STRM-Links aus {{source}} nicht mehr akzeptieren?"
     },
     "key": {
       "revoke_confirm": "Widerrufen",
@@ -1030,11 +1225,47 @@
       "waiting_retry": "Wartet: neuer Versuch in Kürze"
     },
     "toast": {
+      "altmount_paths_stopped": "Symlinks aus altmount funktionieren nicht mehr",
+      "altmount_strm_stopped": "STRM-Links aus altmount funktionieren nicht mehr",
       "checking": "Bibliothek wird geprüft",
+      "decypharr_paths_stopped": "Symlinks aus Decypharr werden nicht mehr akzeptiert",
+      "decypharr_strm_stopped": "STRM-Links aus Decypharr werden nicht mehr abgespielt",
       "legacy_stopped": "Frühere Links funktionieren nicht mehr",
       "revoked": "Vorherige Schlüssel widerrufen",
       "started": "Umwandlung gestartet",
       "stopping": "Wird nach der aktuellen Datei gestoppt"
+    },
+    "imported": {
+      "heading": "Importierte Links, die noch akzeptiert werden",
+      "description": "Links im Format des Tools, aus dem du importiert hast, funktionieren weiter, während neodysk deine Bibliothek umschreibt. Jede Art wird für sich abgeschaltet.",
+      "paths": {
+        "plain_one": "{{count, number}} Nutzung. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
+        "plain_other": "{{count, number}} Nutzungen. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
+        "stops_on_one": "{{count, number}} Nutzung. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+        "stops_on_other": "{{count, number}} Nutzungen. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+        "used_one": "{{count, number}} Nutzung, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
+        "used_other": "{{count, number}} Nutzungen, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
+        "used_stops_on_one": "{{count, number}} Nutzung, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+        "used_stops_on_other": "{{count, number}} Nutzungen, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden."
+      },
+      "strm": {
+        "plain_one": "{{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+        "plain_other": "{{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+        "stops_on_one": "{{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+        "stops_on_other": "{{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+        "used_one": "{{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+        "used_other": "{{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+        "used_stops_on_one": "{{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+        "used_stops_on_other": "{{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden."
+      },
+      "stop_altmount_paths": "Spiele zuerst ein migriertes Element ab, um die Wiedergabe zu prüfen. Nicht umgeschriebene Symlinks aus altmount lassen sich sofort nicht mehr abspielen, und `import-rollback` ist nicht mehr möglich, sobald beide altmount-Optionen beendet sind.",
+      "stop_strm": "Spiele zuerst ein migriertes Element ab, um die Wiedergabe zu prüfen. Nicht umgeschriebene STRM-Dateien aus {{source}} lassen sich sofort nicht mehr abspielen, und der STRM-Rollback endet.",
+      "title": {
+        "altmount_paths": "altmount-Symlinks",
+        "altmount_strm": "altmount-STRM-Links",
+        "decypharr_paths": "Decypharr-Symlinks",
+        "decypharr_strm": "Decypharr-STRM-Links"
+      }
     }
   },
   "maintenance": {
@@ -1056,7 +1287,9 @@
       "review": "Prüfen",
       "run_now": "Jetzt ausführen",
       "save_first": "Speichere zuerst diese Einstellungen",
-      "save_first_to_run": "Speichere zuerst diese Einstellungen, um die Aufgabe auszuführen."
+      "save_first_to_run": "Speichere zuerst diese Einstellungen, um die Aufgabe auszuführen.",
+      "how_it_works": "So funktioniert es",
+      "waits_for_other": "Ein anderer Job läuft. „Jetzt ausführen“ und „Probelauf“ warten, bis er fertig ist."
     },
     "jobs": {
       "backup_database": {
@@ -1066,7 +1299,17 @@
         "run_now": "Datenbank jetzt sichern?",
         "schedule": "Täglich ausführen: Datenbank sichern",
         "tip": "Kopiert die SQLite-Bibliotheksdatenbank (Einstellungen, Anmeldedaten, Downloads, Verlauf und Dateidetails) und verifizierte Reparaturbytes, während neodysk weiterläuft. Jede Kopie wird geprüft und erhält eine SHA-256-Prüfsumme. Nach einer erfolgreichen Kopie werden die ältesten geplanten und manuellen Backups über „Zu behaltende Kopien“ hinaus gelöscht; angeheftete, hochgeladene und hinzugefügte Backups bleiben. Fehlt im Backup-Ordner Platz für die Kopie plus eine Reserve, stoppt die Aufgabe, ohne etwas zu löschen. Sie läuft als erste im Wartungsfenster, vor den Aufgaben, die löschen. Das eingebaute Sichern und Wiederherstellen unterstützt nur SQLite. Bei PostgreSQL stoppst du neodysk, erstellst mit pg_dump einen Datenbank-Dump und kopierst das Reparaturverzeichnis in deinem Konfigurationsordner (standardmäßig /config/repairs) als zusammengehöriges Paar. Zum Wiederherstellen lädst du den Dump in eine neue, leere Datenbank, prüfst, dass der Import ohne Fehler abgeschlossen wurde, und stellst dann diese Datenbank und das passende Reparaturverzeichnis wieder an ihren Platz, bevor du neodysk neu startest. Ein Dump allein kann die Reparaturbytes nicht wiederherstellen. Beim Start werden fehlende Reparaturen zur erneuten Prüfung markiert.",
-        "title": "Datenbank sichern"
+        "title": "Datenbank sichern",
+        "how": "So funktioniert es: Datenbank sichern",
+        "rules": {
+          "checksum": "Jede Kopie wird geprüft und erhält eine SHA-256-Prüfsumme.",
+          "order": "Der Job läuft zuerst im Zeitfenster, vor den Jobs, die löschen.",
+          "postgres": "Das eingebaute Backup und die Wiederherstellung unterstützen nur SQLite. Bei PostgreSQL listet diese Seite die Schritte, um von Hand zu sichern und wiederherzustellen.",
+          "prune": "Nach einer guten Kopie werden die ältesten geplanten und manuellen Backups über „Aufzubewahrende Kopien“ hinaus gelöscht; angeheftete, hochgeladene und hinzugefügte Backups bleiben.",
+          "room": "Der Job bricht ab, ohne etwas zu löschen, wenn im Backup-Ordner der Platz für die Kopie plus Reserve fehlt.",
+          "what": "Kopiert die SQLite-Bibliotheksdatenbank (Einstellungen, Logins, Downloads, Verlauf und Dateidetails) und geprüfte Reparaturbytes, während neodysk weiterläuft."
+        },
+        "why": "Er läuft vor den Jobs, die löschen, damit eine frische Kopie existiert, falls du deren Arbeit rückgängig machen willst."
       },
       "compact_database": {
         "about": "Info zu „Datenbank komprimieren“",
@@ -1075,7 +1318,15 @@
         "run_now": "Datenbank jetzt komprimieren?",
         "schedule": "Täglich ausführen: Datenbank komprimieren",
         "tip": "Läuft in jedem Wartungsfenster, sobald mindestens 25 % und 100 MB einer Datenbankdatei frei werden können; „Jetzt ausführen“ gibt auch kleinere Mengen frei. Die Aufgabe umfasst die Bibliotheksdatenbank und den Metrikspeicher und überspringt eine Datei, wenn auf ihrer Festplatte kein Platz für die doppelte Größe oder im Temp-Ordner kein Platz für ihre Größe ist. Sie wartet, solange Importe laufen, und Schreibvorgänge warten, solange sie läuft. Eine PostgreSQL-Datenbank wird übersprungen; PostgreSQL gibt Speicherplatz selbst frei.",
-        "title": "Datenbank komprimieren"
+        "title": "Datenbank komprimieren",
+        "how": "So funktioniert es: Datenbank verkleinern",
+        "rules": {
+          "postgres": "Eine PostgreSQL-Datenbank wird übersprungen; PostgreSQL gibt Platz selbst frei.",
+          "scope": "Er umfasst die Bibliotheksdatenbank und den Metrikspeicher und überspringt eine Datei, wenn auf ihrem Datenträger der Platz für das Doppelte ihrer Größe oder im Temp-Ordner der Platz für ihre Größe fehlt.",
+          "threshold": "Läuft in jedem Zeitfenster, sobald mindestens 25 % und 100 MB einer Datenbankdatei freigegeben werden können; „Jetzt ausführen“ gibt jede Menge frei.",
+          "waits": "Er wartet, solange Importe laufen, und Schreibvorgänge warten, solange er läuft."
+        },
+        "why": "Eine Datenbankdatei behält den Platz gelöschter Daten, bis sie verkleinert wird."
       },
       "remove_dead_links": {
         "about": "Info zu „Tote Links entfernen“",
@@ -1084,7 +1335,16 @@
         "run_now": "Tote Links jetzt entfernen?",
         "schedule": "Täglich ausführen: Tote Links entfernen",
         "tip": "Ein Link ist tot, wenn die Datei, auf die er verweist, aus neodysk gelöscht wurde, zum Beispiel durch eine Integritätsprüfung. Die Aufgabe entfernt den Link und lässt dann jedes Sonarr oder Radarr, das ihn führt, diese Datei verwerfen und nach den überwachten Episoden oder dem Film suchen. Suchen zählen zum selben Limit wie bei Integritätsprüfungen; ein Link, dessen Medien zuletzt zu oft gesucht wurden, wartet auf einen späteren Lauf. Die Aufgabe stoppt ohne Änderungen, wenn ein Bibliotheksordner nicht lesbar ist oder ein Arr nicht antwortet. Sind mehr als 5 % der Links tot, wartet sie auf deine Prüfung der Liste. Im Bericht kannst du außerdem einen gelisteten Link erneut suchen lassen: Der Link bleibt, gesendet wird nur die Suche.",
-        "title": "Tote Links entfernen"
+        "title": "Tote Links entfernen",
+        "how": "So funktioniert es: Tote Links entfernen",
+        "rules": {
+          "limit": "Suchen zählen zum selben Limit wie Gesundheitsprüfungen; ein Link, dessen Medium zuletzt zu oft gesucht wurde, wartet auf einen späteren Lauf.",
+          "meaning": "Ein Link ist tot, wenn die Datei, auf die er zeigt, aus neodysk gelöscht wurde, zum Beispiel durch eine Gesundheitsprüfung.",
+          "review": "Sind mehr als 5 % der Links tot, wartet der Job darauf, dass du die Liste prüfst.",
+          "search": "Der Job entfernt den Link, dann lässt er jedes Sonarr oder Radarr, das ihn listet, die Datei verwerfen und nach den überwachten Episoden oder dem Film suchen.",
+          "stops": "Er bricht ab, ohne etwas zu ändern, wenn ein Bibliotheksordner nicht lesbar ist oder ein Arr nicht antwortet."
+        },
+        "why": "Ein Link auf eine gelöschte Datei spielt nichts ab, darum entfernt der Job ihn und lässt das Arr das Medium neu suchen."
       },
       "remove_unlinked": {
         "about": "Info zu „Unverknüpfte Dateien entfernen“",
@@ -1092,7 +1352,17 @@
         "confirm": "Dateien, die ein Lauf vor mindestens 20 Stunden als unverknüpft erkannt hat, werden aus neodysk gelöscht und lassen sich nicht zurückholen. Erstmals als unverknüpft erkannte Dateien warten auf einen späteren Lauf. Starte zuerst einen Probelauf, um die Liste zu sehen.",
         "schedule": "Täglich ausführen: Nicht verknüpfte Dateien entfernen",
         "tip": "Eine Datei ist unverknüpft, wenn kein Symlink und keine STRM-Datei in deinen Bibliotheksordnern auf sie verweist und sie nicht mehr im Download-Verlauf steht. Dateien, die du nur über den Mount oder WebDAV abspielst, gelten als unverknüpft. Eine Datei wird erst entfernt, wenn zwei Läufe im Abstand von mindestens 20 Stunden sie beide als unverknüpft erkannt haben; fehlt ein Bibliotheksordner bei einem Lauf, kostet das also nichts. Ein Probelauf listet auf, was entfernt würde, ohne etwas zu löschen oder zu vermerken. Die Aufgabe stoppt, ohne etwas zu löschen, wenn ein Bibliotheksordner leer oder nicht lesbar ist oder ein Arr-Stammordner außerhalb deiner Bibliotheksordner liegt. Sie wartet auf deine Prüfung der Liste, wenn mehr als 90 % der geprüften Dateien neu unverknüpft sind, wenn seit dem letzten Lauf ein Bibliotheksordner aus den Einstellungen entfernt wurde oder wenn mehr als 20 Dateien neu unverknüpft sind und diese mehr als 10 % der Dateien ausmachen, die der letzte Lauf als verknüpft erkannt hat; mit der Bestätigung beginnt für diese Dateien die 20-stündige Wartezeit. Nach dem Entfernen eines Bibliotheksordners beginnt die Wartezeit jeder Datei von vorn.",
-        "title": "Unverknüpfte Dateien entfernen"
+        "title": "Unverknüpfte Dateien entfernen",
+        "how": "So funktioniert es: Unverlinkte Dateien entfernen",
+        "rules": {
+          "dry_run": "Ein Probelauf listet auf, was entfernt würde, ohne etwas zu löschen oder zu speichern.",
+          "folder_removed": "Wird ein Bibliotheksordner entfernt, beginnt die Wartezeit jeder Datei von vorn.",
+          "meaning": "Eine Datei ist unverlinkt, wenn kein Symlink oder keine STRM-Datei in deinen Bibliotheksordnern auf sie zeigt und sie nicht mehr im Download-Verlauf steht. Dateien, die du nur vom Mount oder über WebDAV abspielst, zählen als unverlinkt.",
+          "review": "Er wartet auf deine Prüfung der Liste, wenn mehr als 90 % der geprüften Dateien neu unverlinkt sind, wenn seit dem letzten Lauf ein Bibliotheksordner aus den Einstellungen entfernt wurde oder wenn mehr als 20 Dateien neu unverlinkt sind und das mehr als 10 % der Dateien ausmacht, die der letzte Lauf als verlinkt fand. Mit der Bestätigung beginnt die 20-Stunden-Wartezeit für diese Dateien.",
+          "stops": "Der Job bricht ab, ohne zu löschen, wenn ein Bibliotheksordner leer oder nicht lesbar ist oder wenn ein Arr-Stammordner außerhalb deiner Bibliotheksordner liegt.",
+          "two_runs": "Eine Datei wird nur entfernt, wenn zwei Läufe im Abstand von mindestens 20 Stunden sie beide als unverlinkt fanden; ein Bibliotheksordner, der bei einem Lauf fehlt, kostet also nichts."
+        },
+        "why": "Zwei Läufe im Abstand von mindestens 20 Stunden müssen eine Datei beide als unverlinkt finden; ein Bibliotheksordner, der bei einem Lauf fehlt, kostet also nichts."
       },
       "remove_unread_downloads": {
         "about": "Info zu „Ungelesene Downloads entfernen“",
@@ -1101,7 +1371,41 @@
         "run_now": "Ungelesene Downloads jetzt entfernen?",
         "schedule": "Täglich ausführen: Ungelesene Downloads entfernen",
         "tip": "Für Downloads, die kein Arr importiert, etwa solche, die du von Hand hinzufügst und über den Mount oder WebDAV abspielst. Ein Download wird samt Verlauf entfernt, sobald keine seiner Dateien für die eingestellte Zahl an Tagen über FUSE oder WebDAV abgespielt wurde. Als Wiedergabe zählt, wenn ein einzelnes Öffnen einer Datei 10 MB oder 1 % der Datei liest, je nachdem, was kleiner ist; Wiedergabezeiten werden höchstens einmal pro Tag und Datei gespeichert, ein Download bleibt also mindestens einen Tag länger als eingestellt. In Ordnern, die ein aktiviertes Arr nutzt, kommen nur Downloads infrage, die ein Streaming-Client mit dem Schlüssel für ungelesene Downloads aus Einstellungen › Download-Client hinzugefügt hat. Wenn du Kategorieordner angibst, prüft die Bereinigung nur diese Ordner. Ein Download bleibt vollständig erhalten, wenn eine seiner Dateien geöffnet ist, von einem Arr importiert wurde oder aus deinen Bibliotheksordnern verlinkt ist, oder wenn der Verlauf eines anderen Downloads in ihn verweist. Links zählen nach dem Stand des letzten Lesens deiner Bibliotheksordner, kurz bevor der Lauf etwas entfernt, und Arr-Kategorien nach der letzten Prüfung des jeweiligen Arr; ein danach angelegter Link oder eine danach angelegte Kategorie hält einen Download also nicht. Jeder Lauf entfernt höchstens 100 Downloads, die ältesten zuerst. Wiedergabezeiten werden ab dem ersten Start einer Version mit dieser Aufgabe erfasst und nach einer Wiederherstellung erneut von vorn; bis ein ganzer Zeitraum erfasst ist, entfernt ein Lauf nichts und nennt, ab wann er es kann. Eine Wiedergabe kurz vor einem Absturz wird eventuell nicht gespeichert. Ist der Verlauf gelöscht, gilt als Abschlusszeit des Downloads der Zeitpunkt, an dem sein Ordner angelegt wurde.",
-        "title": "Ungelesene Downloads entfernen"
+        "title": "Ungelesene Downloads entfernen",
+        "blurb_days": "Löscht infrage kommende Downloads, wenn sie die unten eingestellten Tage lang niemand abgespielt hat.",
+        "confirm_period": "Downloads, die im ungelesenen Zeitraum niemand abgespielt hat, werden samt Verlauf aus neodysk gelöscht und lassen sich nicht zurückholen. Mach zuerst einen Probelauf, um die Liste zu sehen.",
+        "how": "So funktioniert es: Ungelesene Downloads entfernen",
+        "rules": {
+          "arr_folders": "In Ordnern, die ein aktiviertes Arr nutzt, kommen nur Downloads infrage, die ein Streaming-Client mit dem Schlüssel für die Bereinigung ungelesener Downloads aus Einstellungen › Download-Client hinzugefügt hat. Listest du Kategorieordner auf, prüft die Bereinigung nur diese Ordner.",
+          "cap": "Jeder Lauf entfernt höchstens 100 Downloads, die ältesten zuerst.",
+          "crash": "Eine Wiedergabe kurz vor einem Absturz wird eventuell nicht gespeichert.",
+          "finish_time": "Ist der Verlauf gelöscht, gilt als Fertigstellungszeit des Downloads, wann sein Ordner angelegt wurde.",
+          "links_as_of": "Links zählen mit dem Stand des letzten Lesens deiner Bibliotheksordner, kurz bevor der Lauf etwas entfernt, und Arr-Kategorien mit dem Stand der letzten Prüfung des jeweiligen Arr; ein Link oder eine Kategorie, die danach entsteht, bewahrt einen Download nicht.",
+          "play_counts": "Eine Wiedergabe zählt, wenn ein einzelnes Öffnen einer Datei 10 MB oder 1 % der Datei liest, je nachdem, was kleiner ist. Wiedergabezeiten werden höchstens einmal am Tag pro Datei gespeichert, ein Download bleibt also mindestens einen Tag länger als eingestellt.",
+          "played": "Ein Download geht samt Verlauf, wenn keine seiner Dateien in den eingestellten Tagen über FUSE oder WebDAV abgespielt wurde.",
+          "recording": "Wiedergabezeiten werden ab dem ersten Start einer Version mit diesem Job aufgezeichnet und nach einer Wiederherstellung von vorn. Bis ein ganzer ungelesener Zeitraum aufgezeichnet ist, entfernt ein Lauf nichts und nennt, ab wann er es kann.",
+          "scope": "Für Downloads, die kein Arr importiert, etwa von Hand hinzugefügte, die du vom Mount oder über WebDAV abspielst.",
+          "stays": "Ein Download bleibt ganz, wenn eine seiner Dateien geöffnet ist, von einem Arr importiert wurde oder aus deinen Bibliotheksordnern verlinkt ist, oder wenn der Verlauf eines anderen Downloads in ihn zeigt."
+        },
+        "why": "Kein Arr räumt Downloads auf, die es nicht importiert hat, darum entfernt dieser Job sie, sobald sie niemand mehr abspielt."
+      },
+      "fetch_recovery_data": {
+        "title": "Wiederherstellungsdaten holen",
+        "why": "Hält PAR2-Wiederherstellungsdaten in deinem Reparatur-Bucket, damit eine spätere Reparatur sie auch nach Ablauf der geposteten PAR2-Dateien noch hat.",
+        "how": "So funktioniert es: Wiederherstellungsdaten holen",
+        "about": "Über Wiederherstellungsdaten holen",
+        "blurb": "Lädt zusätzliche PAR2-Wiederherstellungsdaten aus Usenet und bewahrt sie in deinem Reparatur-Bucket für spätere Reparaturen auf. Es repariert selbst nichts.",
+        "confirm": "Lädt PAR2-Wiederherstellungsdaten von deinen Usenet-Anbietern in deinen Reparatur-Bucket, bis das Budget aufgebraucht ist. Importe, Wiedergabe und Reparaturen haben Vorrang. Abbrechen beendet den Lauf, bereits Gespeichertes bleibt.",
+        "schedule": "Täglich ausführen: Wiederherstellungsdaten holen",
+        "run_now": "Wiederherstellungsdaten jetzt holen?",
+        "rules": {
+          "needs": "Es braucht PAR2-Reparatur, einen getesteten Reparatur-Bucket mit aktivierten Uploads, Wiederherstellungsdaten speichern und ein Download-Budget.",
+          "keeps": "Je PAR2-Set bewahrt es einen geprüften Set-Index und bis zu 16 Wiederherstellungspakete auf.",
+          "order": "Es besucht zuerst neue Importe und macht dann bei älteren dort weiter, wo der letzte Lauf aufgehört hat. Es läuft als Letztes im Fenster.",
+          "skips": "Es überspringt Sets, die mehrdeutig, unvollständig oder zu groß sind, sowie Sets ohne Slice-Prüfsummen. Eine übersprungene Quelle ist kein fehlgeschlagener Import.",
+          "stops": "Ein Lauf endet am Download-Budget, bei Abbrechen oder am Ende des Fensters und behält, was er gespeichert hat. NZB-Erkennung und Wiederholungen zählen zum Budget.",
+          "dry_run": "Ein Probelauf liest nur den lokalen Katalog und lädt nichts herunter."
+        }
       }
     },
     "jobs_heading": "Aufgaben",
@@ -1136,7 +1440,12 @@
       "total_files_other": "{{count, number}} Dateien",
       "total_links_one": "{{count, number}} Link",
       "total_links_other": "{{count, number}} Links",
-      "unread_confirm_note": "Gelöscht werden nur aufgelistete Downloads, die beim Bestätigen noch infrage kommen, samt ihrem Verlauf: noch ungelesen und außerhalb von Arr-Ordnern, außer sie wurden mit dem Schlüssel für ungelesene Downloads hinzugefügt."
+      "unread_confirm_note": "Gelöscht werden nur aufgelistete Downloads, die beim Bestätigen noch infrage kommen, samt ihrem Verlauf: noch ungelesen und außerhalb von Arr-Ordnern, außer sie wurden mit dem Schlüssel für ungelesene Downloads hinzugefügt.",
+      "confirm": {
+        "downloads": "Aufgelistete Downloads, die noch infrage kommen, werden samt Verlauf aus neodysk gelöscht und lassen sich nicht zurückholen.",
+        "files": "Gelöschte Dateien lassen sich nicht zurückholen.",
+        "links": "Jeder aufgelistete Link wird entfernt, und die Arrs, die ihn listen, suchen sein Medium neu."
+      }
     },
     "review": {
       "note_later_one": "{{count, number}} Datei wird entfernt, sobald 20 Stunden vergangen sind, seit ein Lauf sie erstmals als unverknüpft erkannt hat.",
@@ -1164,7 +1473,12 @@
       "title": "Letzte Läufe",
       "waiting_one": "{{count, number}} wartet",
       "waiting_other": "{{count, number}} warten",
-      "wrote": "{{size}} geschrieben"
+      "wrote": "{{size}} geschrieben",
+      "shown": "{{shown, number}} von {{total, number}}",
+      "recovery_estimate_one": "etwa {{count, number}} Paket · {{size}}",
+      "recovery_estimate_other": "etwa {{count, number}} Pakete · {{size}}",
+      "recovery_saved_one": "{{count, number}} Paket gespeichert · {{size}} Budget verbraucht",
+      "recovery_saved_other": "{{count, number}} Pakete gespeichert · {{size}} Budget verbraucht"
     },
     "schedule": {
       "always": "Läuft immer täglich",
@@ -1227,6 +1541,9 @@
         "removed_other": "{{count, number}} Downloads entfernt ({{size}}).",
         "would_remove_one": "{{count, number}} Download würde entfernt ({{size}}).",
         "would_remove_other": "{{count, number}} Downloads würden entfernt ({{size}})."
+      },
+      "recovery": {
+        "none": "Es wurde keine Schätzung aufgezeichnet."
       }
     },
     "trigger": {
@@ -1253,6 +1570,118 @@
       "open_until": "Jetzt offen bis {{end}}.",
       "start": "Fensterbeginn",
       "to": "bis"
+    },
+    "delete_unread": {
+      "confirm": "Ungelesene Downloads löschen",
+      "title": "Ungelesene Downloads jetzt löschen?",
+      "word": "löschen"
+    },
+    "recovery": {
+      "budget": "Download-Budget pro Lauf (MB)",
+      "budget_hint": "Mindestens 36 MB, damit ein großer Artikel passt. 0 schaltet Downloads aus. Erkennung und Wiederholungen zählen zum Budget.",
+      "dry_run_first": "Zuerst einen Probelauf machen, um die Schätzung zu sehen",
+      "preview_first": "Mache zuerst einen Probelauf. Er liest nur den lokalen Katalog, lädt nichts herunter und liefert die Schätzung, die Jetzt ausführen und Täglich ausführen brauchen.",
+      "estimate": {
+        "no_sized_packets": "Es werden keine Wiederherstellungspakete bekannter Größe gebraucht.",
+        "no_sources": "Keine NZB-Quellen vorhanden.",
+        "packets_one": "Etwa {{count, number}} Wiederherstellungspaket ({{size}}) wird noch gebraucht.",
+        "packets_other": "Etwa {{count, number}} Wiederherstellungspakete ({{size}}) werden noch gebraucht.",
+        "sets_one": "{{count, number}} bekanntes PAR2-Set: {{complete, number}} vollständig, {{unindexed, number}} ohne gespeicherten Index.",
+        "sets_other": "{{count, number}} bekannte PAR2-Sets: {{complete, number}} vollständig, {{unindexed, number}} ohne gespeicherten Index.",
+        "sources_one": "Von {{count, number}} NZB-Quelle haben {{covered, number}} einen Index und 16 Wiederherstellungspakete für jedes Set.",
+        "sources_other": "Von {{count, number}} NZB-Quellen haben {{covered, number}} einen Index und 16 Wiederherstellungspakete für jedes Set.",
+        "uncertain": "Die Downloads beim Anbieter können höher ausfallen: NZB-Erkennung, Wiederholungen und Artikel-Overhead zählen mit. Paketzahlen sagen nicht, ob eine Datei reparierbar bleibt.",
+        "unknown_sources_one": "{{count, number}} Quelle hat noch keine bekannten PAR2-Sets: Ein Lauf liest zuerst ihre NZB, daher fehlt sie in dieser Schätzung.",
+        "unknown_sources_other": "{{count, number}} Quellen haben noch keine bekannten PAR2-Sets: Ein Lauf liest zuerst ihre NZBs, daher fehlen sie in dieser Schätzung.",
+        "unsized_one": "{{count, number}} weiteres Paket {{in_sets}} hat eine unbekannte Größe.",
+        "unsized_other": "{{count, number}} weitere Pakete {{in_sets}} haben eine unbekannte Größe.",
+        "unsized_in_sets_one": "in {{count, number}} Set ohne Index",
+        "unsized_in_sets_other": "in {{count, number}} Sets ohne Index"
+      },
+      "note": {
+        "budget": "Jeder Lauf hat ein Budget von {{size}} für geschätzten Usenet-Verkehr. Eine unterbrochene Übertragung kann für einen Artikel das volle Kontingent verbrauchen. Dein Anbieter misst den Verkehr eventuell anders.",
+        "costs": "Downloads zählen auf deine Anbieter-Kontingente, und gespeicherte Pakete erhöhen, was dein Bucket-Anbieter berechnet. Gespeicherte Wiederherstellungsdaten können einer späteren Reparatur helfen, garantieren sie aber nicht.",
+        "estimated": "Geschätzt {{time}}:",
+        "no_budget": "Bei einem Download-Budget von 0 läuft der Job nicht."
+      },
+      "run": {
+        "budget_exhausted": "Das restliche Budget reicht für keinen weiteren Artikel. Der nächste Lauf macht hier weiter.",
+        "downloaded": "{{used}} vom Budget von {{budget}} verbraucht.",
+        "partial": "Der nächste Lauf behält die bereits gespeicherten Daten.",
+        "saved_indexes_one": "{{count, number}} PAR2-Set-Index gespeichert.",
+        "saved_indexes_other": "{{count, number}} PAR2-Set-Indizes gespeichert.",
+        "saved_no_packets": "Keine Wiederherstellungspakete gespeichert.",
+        "saved_packets_one": "{{count, number}} Wiederherstellungspaket gespeichert.",
+        "saved_packets_other": "{{count, number}} Wiederherstellungspakete gespeichert.",
+        "skipped_one": "{{count, number}} Quelle übersprungen: mehrdeutige, unvollständige oder zu große Sets oder Sets ohne Slice-Prüfsummen. Das Überspringen lässt keinen Import fehlschlagen.",
+        "skipped_other": "{{count, number}} Quellen übersprungen: mehrdeutige, unvollständige oder zu große Sets oder Sets ohne Slice-Prüfsummen. Das Überspringen lässt keinen Import fehlschlagen.",
+        "visited_one": "{{count, number}} von {{total, number}} NZB-Quellen besucht.",
+        "visited_other": "{{count, number}} von {{total, number}} NZB-Quellen besucht."
+      },
+      "schedule": {
+        "confirm": "Täglich ausführen",
+        "message": "Er läuft in jedem täglichen Fenster, bis das Budget, das Fensterende oder die Arbeit aufgebraucht ist. Er startet, sobald du die Einstellungen speicherst.",
+        "title": "Wiederherstellungsdaten täglich holen?"
+      }
+    }
+  },
+  "nntp": {
+    "toast": {
+      "deleted": "Token gelöscht",
+      "revoked": "Token widerrufen"
+    },
+    "tokens": {
+      "add": "Token hinzufügen",
+      "add_dialog": {
+        "description": "Mit einem Token meldet sich ein externer Client, etwa SABnzbd oder NZBGet, am NNTP-Listener an, ohne Ihre Anbieter-Zugangsdaten zu kennen."
+      },
+      "column": {
+        "last_used": "Zuletzt verwendet",
+        "limit": "Verbindungen",
+        "name": "Token"
+      },
+      "create": "Token erstellen",
+      "created": "Erstellt {{when}}",
+      "delete": "Token löschen",
+      "delete_dialog": {
+        "confirm": "Token löschen",
+        "message": "Das Token „{{name}}“ wird aus der Liste entfernt. Ein widerrufenes Token bleibt widerrufen; ein nicht widerrufenes Token funktioniert nicht mehr.",
+        "title": "Dieses Token löschen?"
+      },
+      "description": "Jeder externe Client bekommt ein eigenes Token, sodass Sie eines abschalten können, ohne die anderen anzufassen.",
+      "empty": {
+        "body": "Erstellen Sie ein Token und tragen Sie es in Ihrem Client als Benutzernamen oder Passwort des NNTP-Servers ein.",
+        "title": "Noch keine Token"
+      },
+      "enable": "Token {{name}} aktivieren",
+      "field": {
+        "limit": "Verbindungslimit",
+        "name": "Name"
+      },
+      "hint": {
+        "limit": "Höchstzahl gleichzeitiger Verbindungen dieses Tokens. 0 bedeutet kein eigenes Limit; die Gesamtgrenze des Listeners gilt weiter."
+      },
+      "never_used": "Nie",
+      "no_limit": "Kein Limit",
+      "placeholder": {
+        "name": "SABnzbd auf dem Medienserver"
+      },
+      "revoke": "Token widerrufen",
+      "revoke_dialog": {
+        "confirm": "Token widerrufen",
+        "message": "Das Token „{{name}}“ funktioniert ab der nächsten Anmeldung nicht mehr. Das lässt sich nicht rückgängig machen; erstellen Sie stattdessen ein neues Token.",
+        "title": "Dieses Token widerrufen?"
+      },
+      "revoked": "Widerrufen",
+      "secret": {
+        "copy": "Token kopieren",
+        "description": "Kopieren Sie das Token jetzt in Ihren NNTP-Client.",
+        "done": "Fertig",
+        "label": "Token",
+        "title": "Ihr neues Token",
+        "warning": "Das Token wird nur dieses eine Mal angezeigt. Gespeichert wird nur ein Hash, ein verlorenes Token kann daher nicht erneut angezeigt werden."
+      },
+      "title": "Token"
     }
   },
   "notifications": {
@@ -1289,10 +1718,19 @@
     "event": {
       "health_failed": "Integritätsprüfung fehlgeschlagen",
       "health_repaired": "Datei repariert",
+      "import_completed_grouped": "Import abgeschlossen (30 Sekunden gebündelt)",
       "import_failed": "Import fehlgeschlagen",
+      "ip_blocked": "Adresse nach Fehlversuchen gesperrt",
+      "ip_unblocked": "Adresse entsperrt",
+      "login_new_device": "Anmeldung von einem neuen Gerät",
+      "media_scan_failed": "Scan des Medienservers fehlgeschlagen",
       "par2_failed": "PAR2-Reparatur fehlgeschlagen",
       "par2_succeeded": "PAR2-Reparatur erfolgreich",
+      "provider_recovered": "Anbieter wieder erreichbar",
       "provider_unreachable": "Anbieter nicht erreichbar",
+      "queue_forwarded": "An SABnzbd weitergeleitet",
+      "backup_remote_failed": "Externe Backup-Kopie fehlgeschlagen",
+      "recommendation_warning": "Neue Warnung in den Empfehlungen",
       "takedown": "Takedown erkannt",
       "watchtower_found": "Watchtower hat ein Release gefunden",
       "watchtower_grab_failed": "Watchtower konnte kein Release holen",
@@ -1303,13 +1741,19 @@
       "events": "Ereignisse (keine Auswahl = alle)",
       "format": "Format",
       "name": "Name",
+      "recipient_pushover": "User-Key",
+      "recipient_telegram": "Chat-ID",
       "secret": "Geheimnis (optional)",
       "url": "URL"
     },
     "format": {
+      "discord_hint": "Eine Discord-Webhook-URL (Servereinstellungen, Integrationen, Webhooks). Die URL ist der Zugang und wird nach dem Speichern maskiert angezeigt.",
       "generic_hint": "Jeder Webhook-Empfänger: {event, title, message, timestamp, item?}",
       "gotify_hint": "Die Nachrichten-URL eines Gotify-Servers, einschließlich seines App-Tokens",
-      "ntfy_hint": "Die Topic-URL eines ntfy-Servers; das Geheimnis wird zum Zugriffstoken"
+      "ntfy_hint": "Die Topic-URL eines ntfy-Servers; das Geheimnis wird zum Zugriffstoken",
+      "pushover_hint": "https://api.pushover.net/1/messages.json. Trage dein Application-Token als Geheimnis und unten deinen User-Key ein.",
+      "slack_hint": "Eine Incoming-Webhook-URL von Slack oder Mattermost. Die URL ist der Zugang und wird nach dem Speichern maskiert angezeigt.",
+      "telegram_hint": "Die sendMessage-URL deines Bots, https://api.telegram.org/bot gefolgt von seinem Token und /sendMessage, sowie unten die Chat-ID. Die URL wird nach dem Speichern maskiert angezeigt."
     },
     "intro": "Webhooks werden über Ereignisse aus Integritätsprüfung, Reparatur, Watchtower und Import sowie über abgelehnte Schreibversuche auf der schreibgeschützten Freigabe benachrichtigt. Die Zustellung erfolgt nach bestem Bemühen und blockiert nie Importe oder Wiedergabe. URLs auf lokale oder private Adressen brauchen zuerst <setting>Netzwerk → NZBs von lokalen Adressen holen</setting>; Link-Local- und Cloud-Metadata-Adressen werden immer abgelehnt.",
     "never_sent": "nie gesendet",
@@ -1326,7 +1770,8 @@
       "test_failed": "Test fehlgeschlagen: {{error}}",
       "test_failed_unknown": "Test fehlgeschlagen. Der Server hat keinen Grund genannt."
     },
-    "unnamed": "Unbenannter Webhook"
+    "unnamed": "Unbenannter Webhook",
+    "action_for": "{{action}}: {{name}}"
   },
   "overview": {
     "activity": {
@@ -1405,8 +1850,20 @@
     "import_report": {
       "copied": "Kopiert",
       "copy": "Kopieren",
-      "description": "Was beim Upgrade von C# übernommen wurde und was zurückgeblieben ist.",
-      "title": "Importbericht"
+      "summary": "Was der Import übernommen hat und was zurückgeblieben ist.",
+      "title": "Importbericht",
+      "count": {
+        "directories": "Ordner",
+        "files": "Dateien",
+        "history": "Verlaufseinträge",
+        "nzbs": "NZBs",
+        "queued": "Jobs in der Warteschlange"
+      },
+      "full_report": "Vollständiger Bericht",
+      "not_carried_over": "Nicht übernommen",
+      "notes": "Hinweise",
+      "nothing_left_behind": "Alle Dateien und Jobs in der Warteschlange wurden übernommen.",
+      "queued_jobs": "Jobs in der Warteschlange"
     },
     "indexers": {
       "column": {
@@ -1470,9 +1927,13 @@
       "warm_one": "{{count, number}} bereit",
       "warm_other": "{{count, number}} bereit",
       "warm_about": "Info zu bereiten Verbindungen",
-      "warm_tip": "Offene Verbindungen, die auf Arbeit warten; eine Wiedergabe nutzt sie ohne neuen Handshake."
+      "warm_tip": "Offene Verbindungen, die auf Arbeit warten; eine Wiedergabe nutzt sie ohne neuen Handshake.",
+      "open_files": "Offene Dateien",
+      "diagnose": "Wiedergabe analysieren:",
+      "sessions": "Sitzungen"
     },
     "reads": {
+      "all_sessions": "Alle Sitzungen",
       "closed": "Geschlossen",
       "closed_at": "geschlossen um {{time}}",
       "empty": "Noch keine abgeschlossenen Lesevorgänge",
@@ -1482,6 +1943,11 @@
       "opened_at": "Geöffnet um {{time}}",
       "opens_one": "{{count, number}} Zugriff",
       "opens_other": "{{count, number}} Zugriffe",
+      "probe": "Probe",
+      "probe_about": "Was ist eine Probe?",
+      "probe_tip": "Ein kurzer Zugriff mit weniger als 10 MB oder 1 % der Datei. Ein Player prüft damit meist die Datei, bevor er sie abspielt.",
+      "probes_one": "{{count, number}} Probe",
+      "probes_other": "{{count, number}} Proben",
       "process_details": "Prozessdetails",
       "read": "Gelesen",
       "seeks": "Sprünge",
@@ -1546,15 +2012,23 @@
       "unhealthy_other": "{{count, number}} nicht intakt"
     },
     "upgrade": {
+      "completed_description": "Prüfe den Bericht auf übersprungene Dateien und Einstellungen, die deine Aufmerksamkeit brauchen.",
+      "completed_title": "Import abgeschlossen",
       "dismiss": "Ausblenden",
       "done": "Fertig",
-      "imported_description": "Deine Dateien, dein Verlauf, deine Warteschlange und deine Einstellungen wurden übernommen. Der Bericht zeigt, was zurückgeblieben ist und woher leere Werte stammen.",
-      "imported_title": "Aus deiner C#-Installation importiert",
       "leftovers_description": "Sobald du geprüft hast, dass 2.x deine Bibliothek abspielt, sieh dir die 1.x-Daten unter System an. System zeigt, welche Pfade du löschen kannst, und schätzt ihre Größe.",
       "leftovers_title": "Einige 1.x-Daten liegen noch in deinem Konfigurationsordner",
       "view_import_report": "Importbericht ansehen",
       "view_on_system": "Unter System ansehen",
       "view_report": "Bericht ansehen"
+    },
+    "viewers": {
+      "buffering": "puffert",
+      "paused": "pausiert",
+      "playing": "spielt",
+      "title": "Zuschauer",
+      "unavailable": "{{server}} hat seine Sitzungen nicht gemeldet: {{reason}}",
+      "unknown_user": "Unbekannter Zuschauer"
     },
     "window": {
       "all": "Gesamt",
@@ -1569,6 +2043,7 @@
       "check_title": "Artikelverfügbarkeit prüfen?",
       "label": "Artikelverfügbarkeit und PAR2-Reparatur",
       "needs_nzb": "Die Rekonstruktion braucht die Original-NZB. Verfügbarkeitsprüfungen brauchen keinen PAR2-Nachweis.",
+      "refresh_pending": "Eine gespeicherte Reparatur wartet darauf, dass der FUSE-Mount aktualisiert wird.",
       "repair": "Mit PAR2 reparieren",
       "repair_message": "Dabei kann ein vollständiger Wiederherstellungssatz gelesen werden; verifizierte Ersatzartikel werden in deinem Konfigurationsordner gespeichert. Vorhandene Bibliothekspfade bleiben unverändert.",
       "repair_title": "Originalartikel reparieren?"
@@ -1600,6 +2075,21 @@
         "verified": "Verfügbarkeit von {{file}}: verifiziert"
       },
       "verify_unknown": "Verfügbarkeit von {{file}}: <state>{{state}}</state>"
+    },
+    "cleanup_paused": {
+      "open_backups": "Backup-Einstellungen öffnen",
+      "open_database": "Datenbank-Einstellungen öffnen",
+      "read_cutover": "infinidysk konnte die Datenbankkopie von vor dem PostgreSQL-Wechsel unter <code>{{path}}</code> nicht lesen, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
+      "read_previous_sqlite": "infinidysk konnte die frühere SQLite-Datenbank unter <code>{{path}}</code> nicht lesen, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
+      "read_undo": "infinidysk konnte die Datenbank für das Rückgängigmachen der Wiederherstellung unter <code>{{path}}</code> nicht lesen, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
+      "resolve_backups": "Prüfe die Datei, mögliche -wal- oder -journal-Begleitdateien und die Ordnerrechte. Wenn du die Wiederherstellung nicht mehr rückgängig machen willst, lösche die Rückgängig-Kopie unter Einstellungen → Backups. infinidysk löscht Kopien zum Zurückgehen nie automatisch.",
+      "resolve_database": "Prüfe die Datei, mögliche -wal- oder -journal-Begleitdateien und die Rechte des Konfigurationsordners. Wenn du nicht mehr zu SQLite zurückgehen willst, lösche die gespeicherte Kopie unter Einstellungen → Datenbank. infinidysk löscht Kopien zum Zurückgehen nie automatisch.",
+      "resolve_manual": "Prüfe die Datei, mögliche -wal- oder -journal-Begleitdateien und die Ordnerrechte. Verschiebe oder entferne die gespeicherte Kopie nur von Hand, wenn du sie nicht mehr zum Zurückgehen brauchst. infinidysk löscht Kopien zum Zurückgehen nie automatisch.",
+      "resolve_sync": "Prüfe den Datenträger und die Ordnerrechte, damit infinidysk bestätigen kann, dass die entfernte Kopie zum Zurückgehen auf dem Datenträger wirklich weg ist. infinidysk löscht Kopien zum Zurückgehen nie automatisch.",
+      "sync_cutover": "infinidysk konnte nicht auf dem Datenträger bestätigen, dass die Datenbankkopie von vor dem PostgreSQL-Wechsel unter <code>{{path}}</code> weg ist, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
+      "sync_previous_sqlite": "infinidysk konnte nicht auf dem Datenträger bestätigen, dass die frühere SQLite-Datenbank unter <code>{{path}}</code> weg ist, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
+      "sync_undo": "infinidysk konnte nicht auf dem Datenträger bestätigen, dass die Datenbank für das Rückgängigmachen der Wiederherstellung unter <code>{{path}}</code> weg ist, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
+      "title": "Die Reparatur-Bereinigung ist pausiert"
     },
     "enable_hint": "Aktiviere zuerst die PAR2-Reparatur unter <link>Einstellungen → Experimente</link> und starte neu.",
     "jobs": {
@@ -1662,6 +2152,122 @@
       "cancel_requested": "Abbruch angefordert",
       "check_queued": "Verfügbarkeitsprüfung eingereiht",
       "repair_queued": "PAR2-Reparatur eingereiht"
+    },
+    "bucket": {
+      "access": {
+        "connecting": "Verbinde …",
+        "experiment_off": "Experiment aus",
+        "mismatch": "Einstellungen zeigen woandershin",
+        "needs_write_test": "Schreibtest nötig",
+        "off": "Zugriff aus",
+        "paused": "Uploads pausiert",
+        "reconnect": "Neu verbinden nötig",
+        "unavailable": "Nicht verfügbar",
+        "unbound": "Nicht verbunden",
+        "uploading": "Uploads an"
+      },
+      "bucket_only": "Nur in einem Bucket",
+      "bucket_only_articles_one": "{{count, number}} reparierter Artikel {{from_sources}}",
+      "bucket_only_articles_other": "{{count, number}} reparierte Artikel {{from_sources}}",
+      "detail": {
+        "detaching": "Ein Trennen holt Reparaturen zurück auf die Platte. Uploads bleiben pausiert, bis es endet.",
+        "mismatch": "Die gespeicherten Einstellungen zeigen auf einen anderen Bucket als den, an den dieser Server gebunden ist. Es wird nichts gelesen oder geschrieben, bis sie wieder passen.",
+        "needs_write_test": "Lesen funktioniert. Teste die Verbindung und speichere die Bucket-Einstellungen, um Uploads fortzusetzen.",
+        "off": "Der Bucket-Zugriff ist in den Einstellungen aus. Die gespeicherten Verweise bleiben für den Fall, dass er wieder eingeschaltet wird.",
+        "paused": "Lesen funktioniert. Neue Reparaturen bleiben auf der Platte, bis Uploads fortgesetzt werden.",
+        "reconnect": "Teste die Verbindung und speichere die Bucket-Einstellungen, um neu zu verbinden.",
+        "unavailable": "neodysk versucht es weiter. Bis die Verbindung steht, können Reparaturen, die nur im Bucket liegen, nicht gelesen werden und es wird nichts hochgeladen.",
+        "unbound": "Teste die Verbindung und speichere die Bucket-Einstellungen, um zu verbinden."
+      },
+      "elsewhere": "Bei einem früheren Bucket zurückgelassen",
+      "elsewhere_count_one": "{{count, number}} Set-Index oder Wiederherstellungspaket",
+      "elsewhere_count_other": "{{count, number}} Set-Indizes und Wiederherstellungspakete",
+      "failed_copies": "Fehlgeschlagene Kopien",
+      "from_sources_one": "aus {{count, number}} NZB-Quelle",
+      "from_sources_other": "aus {{count, number}} NZB-Quellen",
+      "indexes": "PAR2-Set-Indizes",
+      "last_verified": "Zuletzt geprüft",
+      "patches": "Reparierte Artikel",
+      "pause": "Uploads pausieren",
+      "pausing": "Pausiere …",
+      "pending_uploads": "Warten auf Upload",
+      "problem": {
+        "absence_unclear": "Ohne Create-only-Schreibvorgänge muss ein fehlendes Objekt als fehlend gelesen werden, wird aber als Zugriff verweigert gelesen. Erlaube das Auflisten unter dem Präfix oder nutze Speicher mit bedingten Schreibvorgängen.",
+        "ambiguous": "Der Speicherdienst gab eine unklare Antwort, deshalb wurde nichts angenommen.",
+        "capacity": "Das Speicherkonto ist voll oder über seinem Kontingent.",
+        "clock": "Der Speicherdienst hat die Zeit der Anfrage abgelehnt. Stelle die Uhr dieses Computers richtig.",
+        "credentials": "Der Speicherdienst hat die Zugriffsschlüssel-ID oder den geheimen Zugriffsschlüssel abgelehnt.",
+        "mismatch": "Das Objekt im Bucket enthält andere Bytes als erwartet.",
+        "missing": "Das Objekt fehlt im Bucket.",
+        "network": "Die Verbindung zum Speicherdienst brach während der Anfrage ab.",
+        "no_bucket": "Der Bucket existiert an diesem Endpunkt nicht. Prüfe Bucket-Namen, Region und Adressierung.",
+        "permission": "Der Schlüssel darf das nicht. Erlaube Lesen und Schreiben von Objekten unter dem Präfix in diesem Bucket.",
+        "redirect": "Der Speicherdienst hat die Anfrage umgeleitet, Umleitungen werden nicht verfolgt. Prüfe Endpunkt und Region.",
+        "region": "Der Speicherdienst erwartet eine andere Region. Setze die Region, in der der Bucket erstellt wurde.",
+        "rejected": "Der Speicherdienst hat die Anfrage abgelehnt.",
+        "server": "Der Speicherdienst meldete einen internen Fehler. Versuche es später erneut.",
+        "settings": "Die Einstellungen sind unvollständig oder ungültig.",
+        "throttled": "Der Speicherdienst begrenzt Anfragen. Versuche es später erneut.",
+        "timeout": "Der Speicherdienst hat nicht rechtzeitig geantwortet.",
+        "tls": "Die sichere Verbindung zum Speicherdienst ist fehlgeschlagen.",
+        "tls_expired": "Das Zertifikat des Speichers ist abgelaufen oder noch nicht gültig. Prüfe das Zertifikat und die Uhr dieses Computers.",
+        "tls_name": "Das Zertifikat des Speichers passt nicht zum Hostnamen. Bei Virtual-Hosted-Adressierung beginnt der Name mit dem Bucket; versuche Path-Style-Adressierung.",
+        "tls_untrusted": "Dem Zertifikat des Speichers wird nicht vertraut. Nutze ein Zertifikat einer öffentlichen Stelle oder füge deren CA zu den vertrauenswürdigen Zertifikaten des Systems hinzu.",
+        "too_large": "Das Objekt im Bucket ist größer als erwartet.",
+        "unreachable": "Verbindung zum Speicher-Endpunkt nicht möglich. Prüfe Adresse, Port und eine Firewall.",
+        "unsupported": "Der Speicherdienst unterstützt diese Anfrage nicht."
+      },
+      "recovery": "Wiederherstellungspakete",
+      "referenced": "Belegter Speicher, gezählt aus dem Katalog dieses Servers. Der Anbieter rechnet womöglich mehr ab, etwa alte Objektversionen und Objekte, auf die nichts verweist.",
+      "resume": "Uploads fortsetzen",
+      "resuming": "Setze fort …",
+      "stored_one": "{{count, number}} Objekt · {{size}}",
+      "stored_other": "{{count, number}} Objekte · {{size}}",
+      "title": "Reparatur-Bucket",
+      "toast": {
+        "paused": "Uploads pausiert",
+        "resumed": "Uploads fortgesetzt"
+      },
+      "unreadable_one": "{{count, number}} reparierter Artikel liegt nur in einem Bucket, den neodysk gerade nicht lesen kann.",
+      "unreadable_other": "{{count, number}} reparierte Artikel liegen nur in einem Bucket, den neodysk gerade nicht lesen kann."
+    },
+    "coverage": {
+      "both_one": "{{count, number}} reparierter Artikel auf der Platte und im Bucket",
+      "both_other": "{{count, number}} reparierte Artikel auf der Platte und im Bucket",
+      "bucket_only_one": "{{count, number}} reparierter Artikel nur im Bucket",
+      "bucket_only_other": "{{count, number}} reparierte Artikel nur im Bucket",
+      "depends_on_bucket": "Zum Lesen dieser ganzen Datei wird der Reparatur-Bucket gebraucht.",
+      "detached_one": "{{count, number}} reparierter Artikel nur in einem früheren Bucket",
+      "detached_other": "{{count, number}} reparierte Artikel nur in einem früheren Bucket",
+      "failed_one": "{{count, number}} Bucket-Kopie ist beim letzten Upload oder bei der Prüfung fehlgeschlagen. neodysk versucht es erneut.",
+      "failed_other": "{{count, number}} Bucket-Kopien sind beim letzten Upload oder bei der Prüfung fehlgeschlagen. neodysk versucht es erneut.",
+      "index": {
+        "elsewhere": "Index nur bei einem früheren Bucket gespeichert",
+        "missing": "Index nicht gespeichert",
+        "saved": "Index im Bucket gespeichert"
+      },
+      "index_verified": "Index geprüft {{time}}",
+      "issue": {
+        "bucket_detached": "Einige reparierte Artikel liegen nur in einem Bucket, mit dem diese Installation gerade nicht verbunden ist.",
+        "bucket_off": "Einige reparierte Artikel liegen nur im Bucket, und der Bucket-Zugriff ist aus.",
+        "bucket_unavailable": "Einige reparierte Artikel liegen nur im Bucket, und neodysk ist gerade nicht damit verbunden.",
+        "conflicting_repairs": "Zwei gespeicherte Reparaturen eines Artikels unterscheiden sich, deshalb schlagen Lesezugriffe auf diesen Artikel fehl."
+      },
+      "last_verified": "Bucket-Kopien zuletzt geprüft {{time}}",
+      "local_only_one": "{{count, number}} reparierter Artikel nur auf der Platte",
+      "local_only_other": "{{count, number}} reparierte Artikel nur auf der Platte",
+      "mapping_partial_one": "{{count, number}} Artikel hat keinen bekannten geposteten Bereich, daher ist sein Reparaturstatus unbekannt.",
+      "mapping_partial_other": "{{count, number}} Artikel haben keinen bekannten geposteten Bereich, daher ist ihr Reparaturstatus unbekannt.",
+      "mapping_unknown": "Wo die gespeicherten Reparaturen dieser Datei liegen, kann gerade nicht gelesen werden.",
+      "none": "Kein Artikel, den diese Datei liest, nutzt gerade eine gespeicherte Reparatur.",
+      "on_disk_one": "{{count, number}} reparierter Artikel auf der Platte gespeichert",
+      "on_disk_other": "{{count, number}} reparierte Artikel auf der Platte gespeichert",
+      "recovery_packets_one": "{{saved, number}} von {{count, number}} Wiederherstellungspaket gespeichert",
+      "recovery_packets_other": "{{saved, number}} von {{count, number}} Wiederherstellungspaketen gespeichert",
+      "set": "PAR2-Set {{number, number}}",
+      "title": "Gespeicherte Reparaturen, die diese Datei liest",
+      "without_set_one": "{{count, number}} gepostete Datei, die diese Datei liest, nennt kein PAR2-Set",
+      "without_set_other": "{{count, number}} gepostete Dateien, die diese Datei liest, nennen kein PAR2-Set"
     }
   },
   "performance": {
@@ -1840,7 +2446,11 @@
     "trace_again": "Lese-Trace erneut aufzeichnen",
     "trace_hint": "Schaltet den Lese-Trace für 15 Minuten ein und lädt neu, damit diese Wiedergabe aufgezeichnet wird",
     "unsupported_format": "Der Browser kann dieses Format nicht abspielen ({{message}}).",
-    "yes": "ja"
+    "yes": "ja",
+    "stream_failed": "Der Server konnte den Stream nicht senden (HTTP {{status}}).",
+    "stream_failed_detail": "Der Server konnte den Stream nicht senden (HTTP {{status}}): <server>{{detail}}</server>",
+    "stream_failed_hint": "Schließe den Player und öffne ihn erneut, um es noch einmal zu versuchen. Schlägt es wieder fehl, nennen die Logs auf der Seite System den Grund.",
+    "stream_unreachable": "Der Server hat die Stream-Anfrage nicht beantwortet."
   },
   "preview": {
     "access": {
@@ -1914,7 +2524,8 @@
       "failing": "Keine Verbindung möglich",
       "login_rejected": "Anmeldung abgelehnt",
       "paused": "Pausiert",
-      "waiting": "Noch nicht verbunden"
+      "waiting": "Noch nicht verbunden",
+      "about": "Über den Verbindungsstatus von {{name}}"
     },
     "connection_hint": {
       "connected": "Angemeldet; die letzte Verbindung wurde problemlos geöffnet.",
@@ -1998,7 +2609,21 @@
       "speed_socks5": "<rate>{{rate}}</rate> über SOCKS5 {{when}}",
       "speed_test": "Geschwindigkeitstest für {{name}}",
       "speed_title": "Letzter Geschwindigkeitstest {{when}}",
-      "twin": "Gleicher Backbone wie {{name}}: hilft bei dessen Ausfällen, nicht bei fehlenden Artikeln"
+      "twin": "Gleicher Backbone wie {{name}}: hilft bei dessen Ausfällen, nicht bei fehlenden Artikeln",
+      "move_down": "Eine Ebene nach unten",
+      "move_new": "Auf eine neue Ebene",
+      "move_up": "Eine Ebene nach oben",
+      "speed_productive_one": "{{count, number}} produktive Verbindung",
+      "speed_productive_other": "{{count, number}} produktive Verbindungen",
+      "speed_reserved_one": "{{count, number}} Verbindung für Wiedergabe reserviert",
+      "speed_reserved_other": "{{count, number}} Verbindungen für Wiedergabe reserviert",
+      "speed_configured_one": "{{count, number}} konfigurierte Verbindung",
+      "speed_configured_other": "{{count, number}} konfigurierte Verbindungen",
+      "speed_depth": "bei Tiefe {{depth, number}}",
+      "speed_limit": "Limit {{rate}}",
+      "speed_limit_ignored": "Downloadlimit ignoriert",
+      "speed_repeats_one": "{{count, number}} wiederholter Artikel",
+      "speed_repeats_other": "{{count, number}} wiederholte Artikel"
     },
     "sheet": {
       "add_anyway": "Trotzdem hinzufügen",
@@ -2046,7 +2671,9 @@
       "title_edit": "{{name}} bearbeiten",
       "tls": "TLS verwenden",
       "use_custom": "Eigenen Server verwenden",
-      "username": "Benutzername"
+      "username": "Benutzername",
+      "profile_required": "Wähle deinen Anbieter. Für einen anderen Server wähle „Eigener Server“.",
+      "test_needs_server": "Wähle einen Anbieter oder gib einen Hostnamen ein, um die Anmeldung zu testen."
     },
     "test": {
       "already_fastest": "Tiefe {{depth, number}} ist bereits die schnellste.",
@@ -2057,11 +2684,11 @@
         "ssl_other": "Port {{port}} übernehmen (SSL) · {{count, number}} Verbindungen"
       },
       "combo": {
-        "failed": "fehlgeschlagen",
         "plain_one": "{{port}} unverschlüsselt · {{count, number}} Verbindung",
         "plain_other": "{{port}} unverschlüsselt · {{count, number}} Verbindungen",
         "ssl_one": "{{port}} SSL · {{count, number}} Verbindung",
         "ssl_other": "{{port}} SSL · {{count, number}} Verbindungen",
+        "skipped": "übersprungen",
         "unchanged": "Die gespeicherten Einstellungen entsprechen bereits der besten Kombination."
       },
       "combos_more_one": "{{count, number}} weitere Kombination gemessen",
@@ -2069,16 +2696,11 @@
       "connections_testing_one": "{{count, number}} Verbindung beim Testen",
       "connections_testing_other": "{{count, number}} Verbindungen beim Testen",
       "depth": "Tiefe {{depth, number}}",
-      "description_speed": "Lädt Testartikel mit den gespeicherten Einstellungen des Anbieters: 5 Sekunden zum Aufwärmen, dann 20 Sekunden Messung. Stoppt, wenn eine Wiedergabe startet. Die Daten werden auf das Kontingent des Anbieters angerechnet; eine schnelle Leitung kann mehrere GB verbrauchen.",
-      "description_tune": "Probiert Port-/Sicherheits-Kombinationen (SSL 563/443/993, unverschlüsselt 119) mal Verbindungszahlen (4/8/16/32, begrenzt durch das Konto) durch und danach die Pipeline-Tiefen 1, 4, 8 und 16, je 13 Sekunden pro Messung; Ports, die der Anbieter nicht unterstützt, werden übersprungen. Speichert die schnellste Tiefe; die beste Kombination wird nur mit „Anwenden“ übernommen. Stoppt, wenn eine Wiedergabe startet. Die Daten werden auf das Kontingent des Anbieters angerechnet; eine schnelle Leitung kann mehrere GB verbrauchen.",
+      "description_tune_skipping": "Probiert Port-/Sicherheits-Kombinationen (SSL 563/443/993, unverschlüsselt 119) mal Verbindungszahlen (4/8/16/32, begrenzt durch das Konto) und danach die Pipeline-Tiefen 1, 4, 8 und 16 mit der empfohlenen Kombination, je 13 Sekunden pro Messung. Für jede Messung müssen alle angefragten Verbindungen authentifiziert sein; ein nicht unterstützter Port oder einer, der die Verbindung zurücksetzt, wird übersprungen, Konto-, Login- und wiederholte Timeout-Fehler brechen die Abstimmung aber ab. Alle aktivierten Provider-Pools werden währenddessen geleert und danach wiederhergestellt. Speichert die schnellste Tiefe; die beste Kombination wird nur mit „Anwenden“ übernommen. Stoppt, wenn eine Wiedergabe startet. Die Daten werden auf das Kontingent des Anbieters angerechnet; eine schnelle Leitung kann mehrere GB verbrauchen.",
       "direct": "Direkt",
-      "downloaded": "{{size}} in {{time}}",
-      "failed_one": "{{count, number}} fehlgeschlagen",
-      "failed_other": "{{count, number}} fehlgeschlagen",
-      "left": "noch {{time}}",
       "not_saved": "Beste Tiefe {{depth, number}}; nicht gespeichert.",
       "plain_warning": "Unverschlüsselte Verbindung ohne TLS: Anmeldung und alle Artikeldaten werden unverschlüsselt gesendet.",
-      "proxied": "Dieser Test nutzt deinen SOCKS5-Proxy. Der Proxy kann den gemessenen Durchsatz beeinflussen.",
+      "proxied": "Dieser Test verwendet deinen SOCKS5-Proxy. Der Proxy kann den gemessenen Durchsatz beeinflussen.",
       "saved": "Tiefe {{depth, number}} gespeichert (vorher {{was, number}}).",
       "start_speed": "Geschwindigkeitstest starten",
       "start_tune": "Automatische Abstimmung starten",
@@ -2089,25 +2711,126 @@
         "done": "Fertig",
         "failed": "Fehlgeschlagen",
         "pending": "Wartet",
-        "running": "Läuft"
-      },
-      "status": {
-        "done_one": "{{size}} in {{took}} · {{count, number}} Verbindung · Tiefe {{depth}}",
-        "done_other": "{{size}} in {{took}} · {{count, number}} Verbindungen · Tiefe {{depth}}",
-        "failed_one": "{{size}} in {{took}} · {{count, number}} Verbindung · Tiefe {{depth}} · {{failed, number}} fehlgeschlagen",
-        "failed_other": "{{size}} in {{took}} · {{count, number}} Verbindungen · Tiefe {{depth}} · {{failed, number}} fehlgeschlagen",
-        "left_one": "{{size}} in {{took}} · {{count, number}} Verbindung · Tiefe {{depth}} · noch {{left}} s",
-        "left_other": "{{size}} in {{took}} · {{count, number}} Verbindungen · Tiefe {{depth}} · noch {{left}} s",
-        "warming_one": "{{size}} in {{took}} · {{count, number}} Verbindung · Tiefe {{depth}} · Aufwärmen",
-        "warming_other": "{{size}} in {{took}} · {{count, number}} Verbindungen · Tiefe {{depth}} · Aufwärmen"
+        "running": "Läuft",
+        "stopping": "Wird gestoppt"
       },
       "stop": "Stoppen",
       "title_speed": "Geschwindigkeitstest",
       "title_speed_named": "Geschwindigkeitstest für {{name}}",
-      "title_tune": "Pipeline automatisch abstimmen",
       "title_tune_named": "Verbindungen abstimmen: {{name}}",
       "via_socks5": "Über SOCKS5",
-      "warming": "Aufwärmen"
+      "allow_block": "Block-Kontingent verbrauchen",
+      "allow_block_hint": "Dieser Anbieter oder ein wahrscheinlich gemeinsames Konto hat ein Block-Kontingent. Der Test verbraucht davon bis zum Budget.",
+      "allow_block_required": "Bestätige das Verbrauchen des Block-Kontingents oder brich den Test ab.",
+      "body_time": "Body",
+      "body_time_tip": "Die Body-Zeit zählt nur das Warten auf Daten aus dem Socket und schließt Downloadlimit-Pausen und Dekodierung aus.",
+      "budget": "Budget",
+      "budget_at_most_one": "Bis zu {{count, number}} Byte. Der Test kann vor diesem Limit stoppen.",
+      "budget_at_most_other": "Bis zu {{count, number}} Bytes. Der Test kann vor diesem Limit stoppen.",
+      "budget_below_in_flight_one": "Dieses Budget lässt keinen Spielraum über die {{size}} hinaus, die für {{count, number}} Verbindung bei Tiefe {{depth, number}} im Flug reserviert sind. Erhöhe das Budget oder verringere die Tiefe.",
+      "budget_below_in_flight_other": "Dieses Budget lässt keinen Spielraum über die {{size}} hinaus, die für {{count, number}} Verbindungen bei Tiefe {{depth, number}} im Flug reserviert sind. Erhöhe das Budget oder verringere Verbindungen oder Tiefe, sofern nicht weniger Verbindungen geöffnet werden.",
+      "budget_held": "Das verbleibende Kontingent begrenzt es auf {{size}}.",
+      "budget_invalid": "Gib eine Größe über 0 MB mit höchstens 6 Nachkommastellen ein.",
+      "budget_reserve_hint": "Der Test reserviert vor jeder Anfrage Platz für die Antwort. Er stoppt, wenn die nächste Antwort nicht mehr hineinpasst.",
+      "count": {
+        "configured": "Konfiguriert",
+        "peak_open": "Maximal offen",
+        "reserved": "Für Wiedergabe reserviert",
+        "sustained": "Daten geliefert",
+        "tested": "Getestet",
+        "tip": "Maximal offen umfasst auch die für die Wiedergabe reservierten Verbindungen. „Daten geliefert“ zählt die getesteten Verbindungen, die im Messfenster einen Artikel abgeschlossen haben. Ein noch nicht erreichter Wert zeigt „–“.",
+        "title": "Verbindungen"
+      },
+      "description_window": "Lädt Testartikel mit den gespeicherten Verbindungen und der Tiefe des Anbieters: 2 Sekunden Aufwärmen, dann 10 Sekunden Messung. Die Wiedergabe stoppt den Test. Er ändert keine Einstellungen; die Daten belasten das Kontingent des Anbieters.",
+      "disabled_provider": "Dieser Anbieter ist deaktiviert. Der Test öffnet eigene Verbindungen, die die Wiedergabe nie verwendet.",
+      "elapsed": "{{time}} verstrichen",
+      "estimate": "Geschätzter Download",
+      "estimate_about": "Etwa {{size}}",
+      "estimate_download_tip": "Lasse über dieser Schätzung Platz für ausstehende Antworten und das Schließen der Verbindungen.",
+      "estimate_unknown_comparable": "Kein vergleichbarer aktueller Speed",
+      "evidence": {
+        "explicit": "Der Anbieter hat eine Verbindung mit einer Verbindungslimit-Meldung abgelehnt. Das eigene Limit des Kontos kann abweichen.",
+        "suspected": "Eine Verbindung wurde ohne klaren Grund abgelehnt oder geschlossen. Das kann ein Verbindungslimit sein oder etwas anderes."
+      },
+      "gone": "Dieser Test ist nicht mehr verfügbar. Ein Neustart oder ein neuerer Test hat ihn ersetzt.",
+      "ignore_limit": "Downloadlimit für diesen Test ignorieren",
+      "ignore_limit_unavailable_hint": "Speedtests messen auf den Produktions-Workern, deren Verbindungen das geteilte Downloadlimit nutzen; es kann für diesen Test nicht ignoriert werden.",
+      "in_flight": "Im Flug reserviert",
+      "in_flight_floor_tip_one": "Obergrenze für den Bedarf vor der Messung: eine volle Pipeline für {{count, number}} getestete Verbindung bei Tiefe {{depth, number}}, ein weiterer Artikel und das Schließen. Für den 12-sekündigen Download braucht das Budget Spielraum darüber.",
+      "in_flight_floor_tip_other": "Obergrenze für den Bedarf vor der Messung: eine volle Pipeline für {{count, number}} getestete Verbindungen bei Tiefe {{depth, number}}, je ein weiterer Artikel und das Schließen. Für den 12-sekündigen Download braucht das Budget Spielraum darüber.",
+      "limit": "Downloadlimit",
+      "limit_ignored_run": "Downloadlimit ignoriert",
+      "limited_to": "Begrenzt auf {{rate}}",
+      "longest_silence": "Längste Stille {{time}}",
+      "no_limit": "Kein Downloadlimit",
+      "no_preview": "Die Testeinstellungen dieses Anbieters sind nicht verfügbar. Speichere den Anbieter und versuche es erneut.",
+      "no_quota": "Kein Kontingent",
+      "percentiles": "p50 {{p50}} · p90 {{p90}} · p99 {{p99}}",
+      "phase": {
+        "cleaning_up": "Letzte Antworten lesen und Verbindungen schließen",
+        "measuring": "Messung",
+        "opening": "Verbindungen werden geöffnet",
+        "preparing": "Test-NZB wird heruntergeladen",
+        "queued": "Wartet auf den Start",
+        "waiting": "Wartet auf die Pause von Importen und Hintergrundarbeiten",
+        "warming_up": "Wird aufgewärmt"
+      },
+      "progress": "Fortschritt des Speedtests",
+      "quota_below_in_flight_one": "Das verbleibende Kontingent ({{quota}}) lässt keinen Spielraum über die {{size}} hinaus, die für {{count, number}} Verbindung bei Tiefe {{depth, number}} im Flug reserviert sind. Der Test kann früh stoppen.",
+      "quota_below_in_flight_other": "Das verbleibende Kontingent ({{quota}}) lässt keinen Spielraum über die {{size}} hinaus, die für {{count, number}} Verbindungen bei Tiefe {{depth, number}} im Flug reserviert sind. Der Test kann früh stoppen.",
+      "quota_used_up": "Das Kontingent ist aufgebraucht. Setze den Verbrauch zurück oder warte auf die nächste Periode, um einen Test zu starten.",
+      "rate_checking": "Ergebnis wird geprüft…",
+      "rate_none": "Keine verifizierte Geschwindigkeit",
+      "rate_result": "Gemessene Geschwindigkeit",
+      "rate_tip": "Die Geschwindigkeit bezieht sich auf die 10-sekündige Messung; die Downloadsumme enthält auch Setup und Cleanup.",
+      "rate_warming": "Wird aufgewärmt…",
+      "rate_window": "Bisheriger Messzeitraum",
+      "reason": {
+        "article_missing": "Der Anbieter hat einen Testartikel nicht.",
+        "budget_full": "Für die nächste Anfrage war kein Budget mehr frei.",
+        "busy": "Importe, Hintergrundarbeiten oder ein anderer Test haben die Anbieter belegt.",
+        "cancelled": "Du hast den Test gestoppt.",
+        "connect": "Es konnte keine Verbindung zum Anbieter geöffnet werden.",
+        "connection_lost": "Eine Testverbindung wurde geschlossen.",
+        "idle_connections": "Eine getestete Verbindung hat im Messfenster keinen Artikel abgeschlossen.",
+        "incomplete": "Das Messfenster wurde nicht vollständig durchlaufen.",
+        "internal": "Der Test ist unerwartet fehlgeschlagen.",
+        "invalid_reply": "Eine Antwort war beschädigt oder nicht in der richtigen Reihenfolge.",
+        "no_progress": "Im Messfenster kamen keine Daten an.",
+        "playback": "Die Wiedergabe wurde gestartet, daher wurde der Test gestoppt.",
+        "quota_no_room": "Ein Kontingent dieses Anbieters oder eines wahrscheinlich gemeinsamen Kontos hat keinen Platz für die nächste Anfrage.",
+        "settings_changed": "Die Einstellungen wurden während des Tests geändert.",
+        "shutdown": "neodysk wurde beendet.",
+        "test_nzb": "Die Test-NZB konnte nicht heruntergeladen oder gelesen werden.",
+        "time_limit": "Der Test hat sein 90-Sekunden-Limit erreicht."
+      },
+      "received": "{{size}} von {{budget}} Budget heruntergeladen",
+      "remaining_quota": "Verbleibendes Kontingent",
+      "remaining_quota_tip": "Das kleinste Restkontingent dieses Anbieters und wahrscheinlich kontogemeinsamer Anbieter. Die Nutzung durch andere Apps des Kontos ist unbekannt.",
+      "repeats_one": "{{count, number}} wiederholter Artikel",
+      "repeats_other": "{{count, number}} wiederholte Artikel",
+      "route": "Route",
+      "stall_count_one": "{{count, number}} Aussetzer",
+      "stall_count_other": "{{count, number}} Aussetzer",
+      "stalls_tip": "Eine Verbindung hat einen Aussetzer, wenn sie während des Wartens auf eine Antwort mindestens eine Sekunde lang keine Daten empfängt.",
+      "stalls_title": "Aussetzer und Stille",
+      "status_wait": "Wartezeit auf Status",
+      "status_wait_tip": "Diese Wartezeit beginnt, wenn die Anfrage vorn in der Warteschlange steht, und ist null, wenn die Statuszeile bereits angekommen ist.",
+      "stop_failed": "Der Anbietertest konnte nicht gestoppt werden: <error>{{error}}</error>",
+      "stopping": "Wird gestoppt…",
+      "up_to": "Bis zu {{size}}",
+      "warning": {
+        "cleanup_unverified": "Eine Verbindung hat ihr Schließen nicht bestätigt. Diese Geschwindigkeit wird nicht gespeichert.",
+        "not_stored": "Die Geschwindigkeit wurde verifiziert, konnte aber nicht gespeichert werden.",
+        "reduced_capacity": "Es wurden weniger Verbindungen geöffnet als konfiguriert. Die Geschwindigkeit gilt nur für die geöffneten Verbindungen.",
+        "repeated_articles": "Einige Testartikel wurden erneut heruntergeladen; der Anbieter hat sie möglicherweise aus einem Cache geliefert.",
+        "single_connection": "Nur eine Verbindung war nutzbar; der Test hielt daher nur eine Anfrage im Flug. Diese Geschwindigkeit wird nicht gespeichert.",
+        "wire_stalls": "Eine getestete Verbindung empfing mindestens eine Sekunde lang keine Daten, während Anfragen auf sie warteten."
+      },
+      "speed_saved": "Als neuester Speed dieses Anbieters gespeichert.",
+      "speed_not_saved": "Nicht gespeichert. Der vorherige Speed bleibt erhalten.",
+      "speed_not_saved_none": "Nicht gespeichert. Für diesen Anbieter gibt es noch keinen gespeicherten Speed.",
+      "speed_depth": "Tiefe {{depth, number}}"
     },
     "test_running": "Test läuft",
     "usage": {
@@ -2115,11 +2838,31 @@
       "of_cap": "{{used}} von {{cap}}",
       "resets": "wird am {{date}} zurückgesetzt",
       "since": "{{used}} seit {{date}}"
-    }
+    },
+    "dnd": {
+      "cancelled_fallback": "Verschieben abgebrochen. {{name}} bleibt in Ausweichstufe {{level, number}}.",
+      "cancelled_primary": "Verschieben abgebrochen. {{name}} bleibt in Primär.",
+      "instructions": "Drücke die Leertaste, um den Provider aufzunehmen. Verschiebe ihn mit den Pfeiltasten auf eine andere Ebene und lege ihn mit der Leertaste ab, oder brich mit Escape ab.",
+      "moved_fallback": "{{name}} nach Ausweichstufe {{level, number}} verschoben.",
+      "moved_new": "{{name}} auf eine neue Ausweichstufe verschoben.",
+      "moved_primary": "{{name}} nach Primär verschoben.",
+      "over_fallback": "{{name}} ist über Ausweichstufe {{level, number}}.",
+      "over_new": "{{name}} ist über dem Bereich für eine neue Ausweichstufe.",
+      "over_none": "{{name}} ist über keiner Ebene.",
+      "over_primary": "{{name}} ist über Primär.",
+      "start_fallback": "{{name}} aus Ausweichstufe {{level, number}} aufgenommen.",
+      "start_primary": "{{name}} aus Primär aufgenommen.",
+      "stays_fallback": "{{name}} bleibt in Ausweichstufe {{level, number}}.",
+      "stays_primary": "{{name}} bleibt in Primär."
+    },
+    "last_test": "Letzter Anbietertest"
   },
   "queue": {
     "action": {
       "download_nzb": "NZB herunterladen",
+      "mark_finished_seen_hint": "Beendete Importe auf allen Seiten in diesem Browser ausblenden. Mit Suche oder Statusfilter findest du sie wieder.",
+      "mark_seen": "Alle als gesehen markieren",
+      "mark_seen_about": "Info zum Als-gesehen-Markieren",
       "pause": "Pausieren",
       "remove": "Entfernen",
       "remove_history_message": "Die importierten Dateien bleiben erhalten; nur der Verlaufseintrag wird entfernt.",
@@ -2170,6 +2913,13 @@
       "label": "Status"
     },
     "finished_at": "Beendet am {{time}}",
+    "forwarded": {
+      "deletes_body": "SABnzbd hat sie noch nicht bestätigt; sie werden wiederholt, bis es das tut.",
+      "deletes_title_one": "{{count, number}} Löschung wartet noch auf SABnzbd",
+      "deletes_title_other": "{{count, number}} Löschungen warten noch auf SABnzbd",
+      "reason": "An SABnzbd weitergeleitet: {{reason}}",
+      "via": "über SABnzbd"
+    },
     "importing": {
       "estimating": "<step>{{step}}</step>. Restzeit wird geschätzt",
       "progress": "Importfortschritt",
@@ -2211,17 +2961,37 @@
       "description": "Bis du sie fortsetzt, startet kein neuer Import; laufende Importe werden abgeschlossen.",
       "title": "Die Warteschlange ist pausiert"
     },
+    "plays": {
+      "closed": "Geschlossen",
+      "description": "Releases, die ohne Import direkt von Usenet gestreamt wurden. Sie stehen nicht im Verlauf oben.",
+      "duration": "Dauer",
+      "release": "Release",
+      "seeks": "Sprünge",
+      "served": "Geliefert",
+      "stalls": "Hänger",
+      "title": "Direktwiedergaben"
+    },
     "quiet": {
-      "description": "Fehlgeschlagene Importe, die älter als einen Tag sind, werden hier ausgeblendet.",
-      "show_failed": "Fehlgeschlagene Importe anzeigen",
-      "title": "Nichts in den letzten 24 Stunden"
+      "hidden_finished": "Diese Ansicht blendet als gesehen markierte beendete Importe und Fehlschläge, die älter als einen Tag sind, aus.",
+      "no_new_imports": "Keine neuen Importe",
+      "show_completed": "Abgeschlossene Importe anzeigen",
+      "show_failed": "Fehlgeschlagene Importe anzeigen"
     },
     "resume_queue": "Warteschlange fortsetzen",
     "retry": "Erneut versuchen",
     "search": "Namen suchen",
+    "seen": {
+      "hidden": "Als gesehen markierte beendete Importe sind in diesem Browser ausgeblendet.",
+      "show_all": "Alle anzeigen"
+    },
     "status": {
       "completed": "Abgeschlossen",
       "failed": "Fehlgeschlagen",
+      "forwarded_downloading": "Bei SABnzbd {{percent}}",
+      "forwarded_finishing": "Wird bei SABnzbd abgeschlossen",
+      "forwarded_queued": "Bei SABnzbd eingereiht",
+      "forwarded_retrying": "Senden an SABnzbd, neuer Versuch am {{time}}",
+      "forwarded_sending": "Wird an SABnzbd gesendet",
       "importing": "Wird importiert",
       "paused": "Pausiert",
       "queued": "Eingereiht",
@@ -2230,21 +3000,42 @@
     },
     "title": "Warteschlange",
     "toast": {
-      "queued_again": "Erneut eingereiht"
+      "finished_seen_not_saved": "Beendete Importe bleiben nur ausgeblendet, bis du die Warteschlange verlässt. Erlaube dieser Website, Daten zu speichern, oder gib Browser-Speicher frei, damit sie ausgeblendet bleiben.",
+      "marked_finished_seen": "Beendete Importe als gesehen markiert",
+      "queued_again": "Erneut eingereiht",
+      "undo": "Rückgängig"
     }
   },
   "recommendations": {
+    "action": {
+      "enable": "Aktivieren",
+      "open": "Einstellung öffnen",
+      "reset": "Auf Standard zurücksetzen",
+      "set": "Übernehmen"
+    },
     "applied": "Empfehlung übernommen",
+    "apply_aria": "Übernehmen: {{finding}}",
+    "area": {
+      "other": "Weitere Einstellungen",
+      "performance": "Leistung",
+      "providers": "Anbieter",
+      "security": "Sicherheit",
+      "setup": "Einrichtung"
+    },
+    "check_again": "Erneut prüfen",
+    "checked": "Geprüft um {{time}}",
     "count_one": "{{count, number}} Empfehlung",
     "count_other": "{{count, number}} Empfehlungen",
     "description": "Bei jedem Aufruf dieser Seite gegen Best Practices geprüft. Übernimmst du eine Empfehlung, wird genau die genannte Änderung gespeichert, und der Rest deiner Einstellungen bleibt unverändert.",
     "empty": {
       "action": "Einstellungen öffnen",
-      "hint": "Jede Einstellung, die die Analyse prüft, entspricht den Best Practices.",
+      "hint": "Jede Einstellung, die die Analyse prüft, entspricht den Best Practices. Zuletzt geprüft um {{time}}.",
       "title": "Keine Empfehlungen"
     },
-    "enable": "Aktivieren",
-    "failed": "Die Empfehlung konnte nicht übernommen werden",
+    "failed": "Die Empfehlung konnte nicht übernommen werden: {{message}}",
+    "ignore": "Ignorieren",
+    "ignore_aria": "Ignorieren: {{finding}}",
+    "open_aria": "Einstellung öffnen: {{finding}}",
     "rules": {
       "arr": {
         "remove_unimportable": {
@@ -2256,29 +3047,130 @@
           "off": "Analysiere jeden STRM-Import nach Abschluss einmal mit ffprobe und schreibe die .nfo des Medienservers daneben."
         }
       },
+      "media_servers": {
+        "full_scan": "Deine Medienserver scannen nach einem Import alles, obwohl deine Arr-Apps neodysk schon melden, welcher Ordner sich geändert hat. Stelle den Scan-Modus des Servers auf „Nur der importierte Ordner“, dann wird nur dieser Ordner innerhalb von Sekunden aktualisiert.",
+        "incomplete": "Bei einem Medienserver in den Benachrichtigungen fehlt die URL oder der Token, daher kann er nach einem Import nicht zum Scannen aufgefordert werden. Trage beides ein oder entferne ihn."
+      },
       "network": {
         "max_connections": {
-          "high": "Das Gesamt-Verbindungslimit ({{cap, number}}) liegt über dem, was deine Anbieter zusammen öffnen ({{total, number}}); senke es auf {{total, number}}.",
-          "unset": "Es ist kein Gesamt-Verbindungslimit gesetzt, während deine Anbieter zusammen {{total, number}} Verbindungen öffnen; begrenze sie auf {{total, number}}."
+          "high": "Das Gesamt-Verbindungslimit ({{cap, number}}) liegt über dem, was deine Anbieter zusammen öffnen ({{total, number}}), und begrenzt daher nichts. Senke es auf {{total, number}}.",
+          "unset": "Es ist kein Gesamt-Verbindungslimit gesetzt, während deine Anbieter zusammen {{total, number}} Verbindungen öffnen. Ein Limit verhindert, dass Lastspitzen Router oder Speicher erschöpfen; begrenze sie auf {{total, number}}."
         }
       },
+      "notifications": {
+        "webhook_incomplete": "Bei einem {{format}}-Benachrichtigungs-Webhook fehlt etwas, damit er zustellen kann ({{missing}}). Öffne ihn unter Benachrichtigungen und ergänze es oder entferne ihn."
+      },
       "numeric": {
-        "value_below_default": "{{path}} ist {{value, number}} und liegt unter dem Standard von {{default, number}}.",
-        "value_too_high": "{{path}} ist {{value, number}} und liegt weit über dem Standard von {{default, number}}."
+        "value_too_high": "{{path}} ist {{value, number}} und liegt weit über dem Standard von {{default, number}}. Sehr hohe Werte können den Speicher erschöpfen oder Anbieter überlasten.",
+        "value_too_low": "{{path}} ist {{value, number}} und liegt unter dem sicheren Minimum. Setze es auf den Standard von {{default, number}} zurück, sofern du es nicht bewusst gesenkt hast."
+      },
+      "performance": {
+        "memory_budget": "Die Leistungseinstellungen brauchen etwa {{estimated_mb, number}} MB und damit mehr als den sicheren Anteil der {{limit_mb, number}} MB, die dieser Server nutzen darf. Der Prozess kann beendet werden, wenn der Speicher ausgeht. Wechsle die Voreinstellung zu {{preset}}."
       },
       "provider": {
         "max_connections": {
           "high": "{{name}} öffnet {{connections, number}} Verbindungen mit je {{depth, number}} Artikeln in Arbeit, sodass viele Artikel gleichzeitig im Speicher liegen; {{recommended, number}} Verbindungen sind der Standard."
+        },
+        "pipeline_depth": {
+          "high": "{{name}} fordert auf jeder Verbindung {{depth, number}} Artikel gleichzeitig an, was viele Artikel im Speicher hält. Standard sind {{recommended, number}}."
+        },
+        "quota": {
+          "low": "{{name}} hat {{percent, number}} % des Kontingents verbraucht ({{used_gb, number}} von {{cap_gb, number}} GB). Ist es aufgebraucht, gehen Anfragen an deine anderen Anbieter, bis es zurückgesetzt wird."
+        },
+        "tls": {
+          "off": "{{name}} verbindet ohne TLS, daher laufen Benutzername und Passwort im Klartext durchs Netz."
         }
       },
-      "unknown": "Der Server hat eine Empfehlung gemeldet, die diese Oberfläche noch nicht kennt."
+      "providers": {
+        "no_backup": "Nur ein Anbieter ist aktiv. Fehlt ihm ein Artikel, gibt es keinen Ersatz; füge einen zweiten Anbieter auf einem anderen Backbone hinzu.",
+        "same_backbone": "Alle aktiven Anbieter teilen einen Backbone, sie haben also dieselben Artikel und sichern sich umsonst gegenseitig ab. Füge einen Anbieter auf einem anderen Backbone hinzu.",
+        "same_priority": "Alle aktiven Anbieter haben dieselbe Priorität, bilden also einen Pool, und keiner dient als Ersatz. Gib dem Ersatzanbieter eine höhere Prioritätsnummer."
+      },
+      "security": {
+        "addon_profile_tokens": {
+          "shared": "Profil-Links öffnen das Add-on für jeden, der sie hat, und lassen sich nicht einzeln widerrufen. Da es jetzt persönliche Zugangslinks gibt, aktiviere „Zugangslinks verlangen“, damit nur diese funktionieren."
+        },
+        "auth_api_key": {
+          "empty": "Der Admin-API-Schlüssel ist leer. Skripte können sich dann nicht sicher anmelden; erzeuge einen Schlüssel, bevor du die Admin-API nutzt."
+        },
+        "auth_mode": {
+          "local": "Die Anmeldung entfällt für Adressen, zu denen das Docker-Bridge-Netzwerk gehört, ein kompromittierter Container dort steuert also diesen Server. Verlange eine Anmeldung oder begrenze die lokalen Netzwerke auf dein eigenes Netzwerk.",
+          "open": "Die Anmeldung ist aus, daher steuert jeder, der diesen Server erreicht, ihn. Verlange eine Anmeldung."
+        },
+        "headers": {
+          "off": "Der Server sendet keine Sicherheits-Header, und der Reverse-Proxy davor vielleicht auch nicht. Schalte sie ein oder setze sie am Proxy."
+        },
+        "ip_block": {
+          "off": "Die Adress-Sperrliste ist aus, deshalb wird eine Adresse, die ständig Passwörter errät, nie gesperrt, sondern nur gebremst. Schalte sie ein."
+        },
+        "local_login": {
+          "off": "Die Anmeldung mit Passwort ist ausgeschaltet, aber es ist kein SSO eingerichtet, sie bleibt also trotzdem an. Schalte sie ein oder richte zuerst SSO ein."
+        },
+        "login_alert": {
+          "off": "Der Alarm für Anmeldungen von einem neuen Gerät oder einer neuen Adresse ist aus, ein gestohlenes Passwort fällt daher erst auf, wenn sein Besitzer nachsieht. Schalte ihn ein."
+        },
+        "nntp_plaintext": {
+          "on": "Der NNTP-Listener erlaubt die Anmeldung ohne Verschlüsselung, dadurch läuft das Token im Klartext über das Netzwerk. Schalte das aus und nutze STARTTLS oder den verschlüsselten Port."
+        },
+        "oidc_user_role": {
+          "same": "Die SSO-Benutzerrolle ist dieselbe wie die Admin-Rolle, und Admin hat Vorrang, daher kann sich niemand als einfacher Benutzer anmelden. Gib der Benutzerrolle einen eigenen Wert."
+        },
+        "sab_api_key": {
+          "empty": "Der API-Schlüssel des Download-Clients ist leer, daher kann jeder, der diesen Server erreicht, Downloads hinzufügen. Erzeuge einen Schlüssel."
+        },
+        "webdav_password": {
+          "empty": "Das WebDAV-Passwort ist leer, daher kann jeder, der den Server erreicht, deine Bibliothek lesen. Lege ein Passwort fest."
+        },
+        "admin_totp": {
+          "off": "Das Admin-Konto hat weder eine Authenticator-App noch einen Passkey, und neodysk ist für den Zugriff über HTTPS oder eine öffentliche URL eingerichtet. Lege einen Passkey an oder schalte die Zwei-Faktor-Anmeldung unter Einstellungen → Zugang ein."
+        },
+        "backup_remote": {
+          "unencrypted": "Backups werden extern kopiert, aber es ist keine Backup-Passphrase gesetzt. Ein Backup enthält Provider-Zugänge und API-Schlüssel, daher verlässt eine lesbare Kopie diesen Rechner. Lege eine Passphrase unter Einstellungen → System → Wartung → Backups fest."
+        }
+      },
+      "setup": {
+        "addon_url_set": "Lege die öffentliche URL dieses Servers fest. Addon-Stream-Links werden daraus gebaut, und Player außerhalb dieses Rechners können sie sonst nicht öffnen.",
+        "cache_writable": "Der Ordner des Festplatten-Caches {{dir}} ist nicht beschreibbar, daher kann der Cache nichts speichern. Korrigiere die Rechte oder wähle einen anderen Ordner.",
+        "indexer_configured": "Füge einen Indexer hinzu und aktiviere ihn. Suche und Addon finden Releases über Indexer.",
+        "profile_chosen": "Lege ein Suchprofil an. Addons und Such-Clients erreichen deine Indexer über ein Profil.",
+        "provider_configured": "Füge einen Usenet-Anbieter hinzu und aktiviere ihn. Ohne ihn kann nichts geladen oder gestreamt werden.",
+        "provider_reachable": "{{name}} kann keine Verbindung aufbauen: {{error}}. Von ihm werden keine Artikel geholt, bis das funktioniert."
+      },
+      "unknown": "Der Server hat eine Empfehlung gemeldet, die diese Oberfläche noch nicht kennt.",
+      "watchlists": {
+        "decline_given_up": {
+          "on": "Eine Watchlist lehnt Anfragen in Overseerr oder Jellyseerr von selbst ab, sobald kein Release gefunden wird. Die Person, die sie gestellt hat, sieht die Ablehnung, und neodysk kann sie nicht rückgängig machen. Schalte es aus, wenn du jede Anfrage erst ansehen willst."
+        },
+        "preflight": {
+          "off": "Eine Merkliste soll Titel vorbereiten, aber Preflight ist aus, daher wird nichts vorbereitet. Schalte Preflight ein."
+        },
+        "profile_4k": {
+          "same": "Eine Watchlist sucht 4K-Anfragen mit demselben Profil wie normale, sodass für eine 4K-Anfrage eine Version ohne 4K eingereiht werden könnte. Wähle ein Profil, das 4K-Releases sucht."
+        },
+        "user_profile": {
+          "missing": "Eine Watchlist ordnet einen Overseerr- oder Jellyseerr-Nutzer einem Suchprofil zu, das es nicht mehr gibt, daher schlagen die Anfragen dieses Nutzers fehl. Wähle ein anderes Profil für den Nutzer."
+        }
+      }
+    },
+    "safe": {
+      "apply_one": "{{count}} sichere Änderung übernehmen",
+      "apply_other": "{{count}} sichere Änderungen übernehmen",
+      "hint_one": "{{count}} Empfehlung stellt einen Standard wieder her oder schaltet eine empfohlene Option ein.",
+      "hint_other": "{{count}} Empfehlungen stellen Standards wieder her oder schalten empfohlene Optionen ein."
     },
     "severity": {
+      "done": "Erledigt",
       "info": "Tipp",
       "warning": "Warnung"
     },
+    "snooze": "7 Tage ausblenden",
+    "snooze_aria": "7 Tage ausblenden: {{finding}}",
     "stale": "Die Einstellungen wurden inzwischen geändert; sie wurden neu geladen",
-    "title": "Empfehlungen"
+    "title": "Empfehlungen",
+    "undo": "Rückgängig",
+    "undone": "Änderung rückgängig gemacht",
+    "unignore": "Wieder anzeigen",
+    "unignore_aria": "Wieder anzeigen: {{finding}}"
   },
   "search": {
     "aria": "Indexer durchsuchen",
@@ -2317,6 +3209,25 @@
         "panel": "Admin-API",
         "spec": "OpenAPI-Spezifikation öffnen"
       },
+      "ip_block": {
+        "duration_hint": "0 sperrt, bis du sie hier aufhebst.",
+        "duration_minutes": "Sperre dauert (Minuten)",
+        "empty": "Keine Adresse ist gesperrt.",
+        "enabled": "Adressen nach wiederholten Fehlversuchen sperren",
+        "enabled_hint": "Die zweite Schutzstufe nach der Anmeldebremse: Eine Adresse, die immer wieder scheitert, wird länger abgewiesen, auch nach einem Neustart. Jede fehlgeschlagene Anmeldung steht zusätzlich als Zeile im Log, die fail2ban und CrowdSec lesen können.",
+        "failures_one": "{{count}} fehlgeschlagene Anmeldung",
+        "failures_other": "{{count}} fehlgeschlagene Anmeldungen",
+        "panel": "Gesperrte Adressen",
+        "threshold": "Fehlgeschlagene Anmeldungen bis zur Sperre",
+        "unblock": "{{address}} entsperren",
+        "unblock_confirm": "Entsperren",
+        "unblock_message": "Diese Adresse kann sich sofort wieder anmelden.",
+        "unblock_title": "{{address}} entsperren?",
+        "unblocked": "Adresse entsperrt",
+        "until": "Bis {{when}}",
+        "until_lifted": "Bis zur Aufhebung",
+        "window_minutes": "Fehlversuche zählen innerhalb von (Minuten)"
+      },
       "local_login": {
         "label": "Passwort-Anmeldung",
         "off": "Aus: Anmeldung nur über SSO. Ist dein Identitätsanbieter ausgefallen, setze INFINIDYSK__AUTH__LOCAL_LOGIN=true und starte neu.",
@@ -2325,13 +3236,32 @@
         "sso_off": "Immer an, solange SSO aus ist.",
         "unproven": "Zum Ausschalten melde dich zuerst mit den gespeicherten Einstellungen per SSO an."
       },
+      "local_networks": {
+        "add": "Netzwerk hinzufügen",
+        "empty": "Keine. Jede private und Link-lokale Adresse gilt als lokal.",
+        "hint": "Nur diese Adressen oder CIDR-Bereiche überspringen die Anmeldung, zum Beispiel <code>192.168.1.0/24</code>. Leer lassen, um jeder privaten Adresse zu vertrauen, auch allen Containern einer Docker-Bridge.",
+        "item": "Lokales Netzwerk {{index, number}}",
+        "label": "Lokale Netzwerke",
+        "remove": "Lokales Netzwerk {{index, number}} entfernen"
+      },
+      "login_alert": {
+        "admins_only": "Nur das Admin-Konto überwachen",
+        "admins_only_hint": "Schalte das aus, um auch die anderen Konten zu überwachen.",
+        "enabled": "Bei Anmeldung von einem neuen Gerät alarmieren",
+        "enabled_hint": "Sendet eine Benachrichtigung, wenn sich ein Konto von einer Adresse oder einem Browser anmeldet, den es noch nicht benutzt hat. Braucht einen Benachrichtigungskanal unter Benachrichtigungen; abonniere dort das Ereignis „Anmeldung von einem neuen Gerät“. Fehlgeschlagene Anmeldungen lösen ihn nie aus.",
+        "known_ip_only": "Nur bei neuer Adresse alarmieren",
+        "known_ip_only_hint": "Bleibt still, wenn eine bekannte Adresse sich mit einem neuen Browser anmeldet.",
+        "min_interval_hint": "Höchstens ein Alarm pro Konto in dieser Zeit, damit ein Scanner mit gültigem Passwort deine Kanäle nicht überflutet. 0 sendet jeden Alarm.",
+        "min_interval_seconds": "Pause zwischen Alarmen (Sekunden)",
+        "panel": "Anmelde-Alarme"
+      },
       "mode": {
         "disabled": "Nie",
         "disabled_description": "Jeder, der neodysk erreicht, kann Einstellungen ändern und Schlüssel anzeigen.",
         "disabled_warning": "Nur hinter einer eigenen Authentifizierung verwenden.",
         "label": "Anmeldung verlangen",
         "local": "Außer im lokalen Netzwerk",
-        "local_description": "Jeder in deinem lokalen Netzwerk kann Einstellungen ändern und Schlüssel anzeigen. Ein Reverse-Proxy muss X-Forwarded-For setzen, sonst gilt jeder Besucher als lokal.",
+        "local_description": "Jeder in deinem lokalen Netzwerk kann Einstellungen ändern und Schlüssel anzeigen. In Docker gilt jeder Container im selben Bridge-Netzwerk als lokal. Ein Reverse-Proxy muss X-Forwarded-For setzen, sonst gilt jeder Besucher als lokal.",
         "required": "Immer",
         "required_description": "Alle melden sich an, egal, von wo aus sie sich verbinden."
       },
@@ -2367,25 +3297,78 @@
         "redirect_uri_hint": "Trage genau diese Adresse bei deinem Identitätsanbieter ein. Bleibt das Feld leer, wird <code>{{callback}}</code> verwendet, wenn der Server dieselbe Adresse sieht; hinter einem TLS-Proxy setze die öffentliche URL oder trage den Proxy unter „Vertrauenswürdige Proxys“ ein.",
         "role_claim": "Claim für die Rolle",
         "role_claim_hint": "Claim im ID-Token, der die Rolle bestimmt: ein String oder eine Liste von Strings. Leer meldet alle schreibgeschützt an.",
+        "user_role": "Benutzerrolle",
+        "user_role_hint": "Der Wert im Rollen-Claim, der als Benutzer anmeldet. Benutzer können suchen, einreihen und Dateien reparieren, aber keine Einstellungen ändern. Leer schaltet das aus; passen beide, gewinnt die Admin-Rolle.",
         "scopes": "Scopes",
         "username_claim": "Claim für den Benutzernamen",
         "username_claim_hint": "Ersatzweise werden preferred_username, email und dann sub verwendet."
       },
       "users": {
-        "add": "Schreibgeschützten Benutzer hinzufügen",
-        "created": "Schreibgeschütztes Konto erstellt",
+        "add": "Benutzer hinzufügen",
+        "created": "Konto erstellt",
         "delete": "{{name}} löschen",
         "delete_confirm": "Löschen",
         "delete_message": "Seine Sitzungen enden sofort; das lässt sich nicht rückgängig machen.",
         "delete_title": "{{name}} löschen?",
         "deleted": "Konto gelöscht; seine Sitzungen enden",
-        "hint": "Schreibgeschützte Konten durchsuchen die Oberfläche und streamen über WebDAV, können aber weder Einstellungen noch Warteschlange, Integrität oder Benutzer ändern.",
-        "new": "Neuer schreibgeschützter Benutzer",
+        "hint": "Schreibgeschützte Konten durchsuchen die Oberfläche und streamen über WebDAV, können aber nichts ändern. Benutzer können zusätzlich suchen, einreihen und Dateien neu prüfen oder ersetzen, sehen und ändern aber weder Einstellungen, Schlüssel, Anbieter noch Konten.",
+        "new": "Neuer Benutzer",
         "panel": "Benutzer",
         "password": "Passwort",
         "role_admin": "Admin",
+        "role": "Rolle",
         "role_read_only": "Schreibgeschützt",
-        "username": "Benutzername"
+        "role_user": "Benutzer",
+        "totp": "2FA",
+        "totp_reset": "Zwei-Faktor-Anmeldung und Passkeys von {{name}} zurücksetzen",
+        "totp_reset_confirm": "Zurücksetzen",
+        "totp_reset_done": "Zwei-Faktor-Anmeldung und Passkeys entfernt; die Sitzungen des Kontos enden",
+        "totp_reset_message": "Das Konto meldet sich nur mit dem Passwort an, bis es Zwei-Faktor-Anmeldung oder einen Passkey wieder einrichtet. Seine Sitzungen enden.",
+        "totp_reset_title": "Zwei-Faktor-Anmeldung und Passkeys von {{name}} zurücksetzen?",
+        "username": "Benutzername",
+        "passkeys_one": "{{count}} Passkey",
+        "passkeys_other": "{{count}} Passkeys"
+      },
+      "totp": {
+        "code": "Code",
+        "code_hint": "Der 6-stellige Code, den die App gerade zeigt.",
+        "confirm": "Einschalten",
+        "enrol_description": "Scanne den QR-Code mit einer Authenticator-App oder tippe den Schlüssel dort ein. Gib dann den Code ein, den die App zeigt.",
+        "hint": "Fragt nach dem Passwort einen Code aus einer Authenticator-App ab. Gilt nicht für SSO, API-Schlüssel und die Anmeldung im lokalen Netz.",
+        "label": "Zwei-Faktor-Authentifizierung",
+        "off_code_hint": "Ein aktueller Code aus der App oder ein unbenutzter Wiederherstellungscode.",
+        "off_description": "Zur Anmeldung genügt danach wieder das Passwort. Alle anderen Sitzungen dieses Kontos werden abgemeldet.",
+        "on_one": "Eingeschaltet. Noch 1 Wiederherstellungscode.",
+        "on_other": "Eingeschaltet. Noch {{count}} Wiederherstellungscodes.",
+        "qr": "QR-Code für deine Authenticator-App",
+        "recovery_description": "Bewahre sie sicher auf. Jeder meldet dich einmal an, falls du deinen Authenticator verlierst. Sie werden nicht noch einmal angezeigt.",
+        "recovery_saved": "Ich habe sie gespeichert",
+        "recovery_title": "Wiederherstellungscodes",
+        "secret": "Oder tippe diesen Schlüssel in die App ein:",
+        "turn_off": "Ausschalten",
+        "turn_on": "Zwei-Faktor-Anmeldung einschalten",
+        "turned_off": "Zwei-Faktor-Anmeldung ist aus"
+      },
+      "passkeys": {
+        "add": "Passkey hinzufügen",
+        "add_description": "Gib ihm einen Namen, damit du deine Geräte unterscheiden kannst, und bestätige mit deinem Passwort. Danach fordert dich der Browser auf, den Passkey zu erstellen.",
+        "added": "Passkey hinzugefügt",
+        "browser_failed": "Der Browser konnte den Passkey nicht erstellen.",
+        "create": "Passkey erstellen",
+        "created": "Hinzugefügt {{when}}",
+        "hint": "Melde dich mit Fingerabdruck, Gesicht, Geräte-PIN oder Sicherheitsschlüssel an. Ein Passkey ersetzt Passwort und Zwei-Faktor-Code. Passkeys gehören zum Hostnamen {{host}}; ändert sich die Adresse, funktionieren sie nicht mehr, und das Passwort meldet weiterhin an.",
+        "insecure": "Passkeys brauchen eine sichere Adresse: HTTPS oder localhost. Öffne neodysk über eine davon, um einen Passkey anzulegen oder zu verwenden.",
+        "label": "Passkeys",
+        "last_used": "Zuletzt verwendet {{when}}",
+        "name": "Name",
+        "name_hint": "Zum Beispiel das Gerät, auf dem er liegt.",
+        "never_used": "Nie verwendet",
+        "no_host": "Passkeys brauchen einen Hostnamen, keine IP-Adresse. Lege die öffentliche URL unter Netzwerk fest oder öffne neodysk über seinen Namen.",
+        "remove": "{{name}} entfernen",
+        "remove_confirm": "Entfernen",
+        "remove_message": "Er kann sich nicht mehr anmelden. Alle anderen Sitzungen dieses Kontos werden abgemeldet.",
+        "remove_title": "{{name}} entfernen?",
+        "removed": "Passkey entfernt"
       }
     },
     "address": {
@@ -2463,6 +3446,11 @@
         "discard": "Deine ungespeicherten Änderungen unter Netzwerk gehen verloren.",
         "title": "Netzwerk"
       },
+      "nntp": {
+        "description": "Der NNTP-Listener und die eingeschränkten, widerrufbaren Token für externe NNTP-Clients",
+        "discard": "Deine ungespeicherten Änderungen am NNTP-Zugang gehen verloren.",
+        "title": "NNTP-Zugang"
+      },
       "notifications": {
         "description": "Ausgehende Webhooks (Gotify, ntfy oder beliebiger JSON-Empfänger) für Integritäts-, Reparatur-, Watchtower- und Import-Ereignisse",
         "discard": "Deine ungespeicherten Änderungen unter Benachrichtigungen gehen verloren.",
@@ -2513,6 +3501,11 @@
         "discard": "Deine ungespeicherten Änderungen unter Warden gehen verloren.",
         "title": "Warden"
       },
+      "tls": {
+        "description": "Die Weboberfläche per HTTPS ausliefern und das Zertifikat wählen, das auch der NNTP-Listener nutzt",
+        "discard": "Deine ungespeicherten Änderungen an HTTPS und Zertifikaten gehen verloren.",
+        "title": "HTTPS und Zertifikate"
+      },
       "watchtower": {
         "description": "Automatische Grabs: Listenquellen, Expander, Auflösen und Frischhalten",
         "discard": "Deine ungespeicherten Änderungen unter Watchtower gehen verloren.",
@@ -2556,7 +3549,8 @@
       "automation": "Automatisierung",
       "extras": "Extras",
       "platform": "Plattform",
-      "system": "System"
+      "system": "System",
+      "streaming": "Wiedergabe & Streaming"
     },
     "health": {
       "auto_repair": "Defekte Dateien automatisch ersetzen",
@@ -2675,8 +3669,14 @@
       "strategy": {
         "current": "Aktuell",
         "label": "Importmethode",
+        "note_both": "Der Arr bekommt den Symlink-Ordner im Mount, und jedes Video erhält zusätzlich eine STRM-Datei im Verzeichnis für fertige STRM-Dateien, die ein Medienserver direkt liest. Deine Bibliotheksordner behalten ihre Symlinks, daher wird beim Umstellen zwischen dieser Methode und Symlinks nichts umgewandelt.",
         "note_strm": "Jedes Video wird zu einer kleinen Datei mit einem Wiedergabelink zu neodysk, sodass Medienserver keinen Mount brauchen. Untertitel aus dem Release werden daneben kopiert. Beim Umstellen erscheint zuerst eine Vorschau, dann werden die Dateien in deinen Bibliotheksordnern umgewandelt.",
         "note_symlinks": "Symlinks zeigen in den Mount, daher muss er hier und auf dem Host des Medienservers eingehängt sein (<settings_link>Einstellungen → Mount</settings_link>). Beim Umstellen erscheint zuerst eine Vorschau, dann werden die Dateien in deinen Bibliotheksordnern umgewandelt.",
+        "both": {
+          "blurb": "Plex über den Mount und Jellyfin oder Kodi über STRM-Dateien",
+          "switch": "Beides verwenden",
+          "title": "Beides gleichzeitig"
+        },
         "strm": {
           "blurb": "Emby, Jellyfin oder Kodi ohne den Mount",
           "switch": "Auf STRM-Dateien umstellen",
@@ -2720,7 +3720,12 @@
       "status_unmounted": "Nicht eingehängt"
     },
     "nav": {
-      "category": "Einstellungsbereich"
+      "category": "Einstellungsbereich",
+      "search": "Einstellungen durchsuchen",
+      "search_clear": "Suche löschen",
+      "results_one": "{{count, number}} Kategorie gefunden",
+      "results_other": "{{count, number}} Kategorien gefunden",
+      "no_results": "Keine Einstellungen passen zu „{{query}}“."
     },
     "network": {
       "fetch_allow_hosts": "Erlaubte NZB-Hosts",
@@ -2752,6 +3757,20 @@
       "public_url_about": "Info zu öffentlicher URL",
       "public_url_hint": "Die Adresse, über die Arrs und Browser neodysk erreichen, etwa die HTTPS-Adresse deines Reverse-Proxys. STRM-Dateien brauchen sie.",
       "public_url_tip": "Wird für Arr-Webhooks und in STRM-Wiedergabelinks verwendet. Wenn leer, nutzen Webhooks die Adresse, die jedes Arr bereits für seinen SABnzbd-Client verwendet.",
+      "security_headers": {
+        "baseline": "Standard",
+        "baseline_description": "Kein Sniffing, kein Einbetten, ein strenger Referrer und HSTS bei HTTPS-Verbindungen.",
+        "hint": "HTTP-Header, die der Server jeder Antwort hinzufügt, für Setups ohne gehärteten Reverse-Proxy. Ein Header, den dein Proxy oder eine Seite schon setzt, bleibt erhalten. Gilt sofort.",
+        "label": "Sicherheits-Header",
+        "off": "Aus",
+        "off_description": "Keine hinzufügen. Dein Reverse-Proxy setzt sie.",
+        "strict": "Streng",
+        "strict_description": "Standard, dazu Same-Origin-Ressourcenfreigabe und HSTS-Preload."
+      },
+      "url_base": "URL-Basis",
+      "url_base_about": "Info zur URL-Basis",
+      "url_base_hint": "Nur für einen Reverse-Proxy, der neodysk in einem Unterordner bereitstellt, etwa /neodysk/. Beginnt und endet mit einem Schrägstrich; / bedient die Wurzel. Eine Änderung gilt nach einem Neustart.",
+      "url_base_tip": "Alle Adressen liegen unter diesem Pfad: die Weboberfläche, die API, WebDAV, die SABnzbd-API sowie die Addon- und Wiedergabelinks. Richte deine Arrs und Medienserver auf den Host plus diesen Pfad. Die öffentliche URL darf den Ordner nennen oder weglassen.",
       "socks5": "Ausgehender SOCKS5-Proxy",
       "socks5_about": "Über ausgehenden SOCKS5-Proxy",
       "socks5_bypass": "Proxy-Ausnahmen",
@@ -2797,6 +3816,10 @@
         "hint": "1–200, Standard 10.",
         "label": "Maximale Kandidaten"
       },
+      "max_connections_per_stream": {
+        "hint": "Verbindungen, die eine einzelne Wiedergabe gleichzeitig nutzen darf, zusätzlich zum globalen Anbieter-Pool, damit ein Stream die anderen nicht aushungert. 0 bedeutet unbegrenzt (Standard); ab 1 ist jeder Stream begrenzt, das Vorauslesen bleibt innerhalb der Grenze.",
+        "label": "Verbindungen pro Stream (0 = unbegrenzt)"
+      },
       "native_nzb": {
         "hint": "Listet zusätzlich je Release einen Eintrag mit nzbUrl, fileIdx und fileMustInclude, für Player mit eigener Usenet-Engine (Nuvio, Stremio). Standardmäßig aus: solche Player brauchen eigenen Provider-Zugang, alle anderen Clients nutzen weiter die Play-URL.",
         "label": "Native NZB-Streams"
@@ -2804,6 +3827,10 @@
       "negative_cache": {
         "hint": "1–1440, Standard 5.",
         "label": "Negativ-Cache für Kandidaten (Minuten)"
+      },
+      "nzb_fetch": {
+        "hint": "Wie lange ein Play-Klick auf die NZB eines Releases vom Indexer wartet. Große Releases brauchen oft deutlich über 10 Sekunden: 3–120, Standard 30. Begrenzt auf das gesamte Play-Budget minus 5 Sekunden.",
+        "label": "Zeitlimit für den NZB-Download (Sekunden)"
       },
       "nzb_url_source": {
         "hint": "Neodysk liefert die NZB selbst, dann bleibt der Indexer-API-Key hier; die Indexer-URL reicht die Kandidaten-URL unverändert durch, das spart eine Anfrage, gibt dem Player aber den Indexer-Key.",
@@ -2865,6 +3892,18 @@
         "light": "Leicht",
         "off": "Aus",
         "standard": "Standard"
+      },
+      "parallel_checks": {
+        "hint": "Kandidaten, die pro Runde gleichzeitig geprüft werden. Mehr findet tote Releases schneller, verbraucht aber mehr vom Download-Limit der Indexer: 1–10, Standard 3.",
+        "label": "Parallele Prüfungen"
+      },
+      "stream_deadline": {
+        "hint": "Spätestens so lange nach der Anfrage des Players antwortet die Stream-Liste. Unter dem Zeitlimit deines Addon-Hosts halten (AIOStreams: 6 s): 1000–5500, Standard 4000.",
+        "label": "Frist der Stream-Liste (ms)"
+      },
+      "stream_wait": {
+        "hint": "Wie lange die Stream-Liste auf die laufende Prüfung wartet, damit tote Releases schon in der ersten Antwort fehlen. 0 antwortet sofort: 0–5000, Standard 2000.",
+        "label": "Wartezeit der Stream-Liste (ms)"
       },
       "ttl": {
         "hint": "Wie lange ein Ergebnis der Vorabprüfung wiederverwendet wird: 10–1800, Standard 120.",
@@ -3013,6 +4052,23 @@
       "url_base": "URL-Basis",
       "url_base_empty": "Keine. Lass die URL-Basis im Arr leer."
     },
+    "sab_fallback": {
+      "api_key": "API-Schlüssel",
+      "api_key_copy": "API-Schlüssel kopieren",
+      "categories": "Weitergeleitete Kategorien",
+      "categories_hint": "NZBs dieser Kategorien, die der Streaming-Import nicht verarbeiten kann (Disc-Abbilder, nicht streambare Archive), gehen an das externe SABnzbd. Jede muss eine der Kategorien oben sein. Leer schaltet die Weiterleitung aus.",
+      "intro": "Gibt NZBs, die sich nicht streamen lassen, an ein weiteres SABnzbd weiter, das sie herunterlädt, damit die Arr-Apps ihre Dateien trotzdem bekommen.",
+      "local_dir": "Fertig-Ordner auf diesem Host",
+      "local_dir_hint": "Derselbe Ordner, wie dieser Host ihn sieht, zum Beispiel dort, wo er eingehängt ist. NeoDysk stellt ihn schreibgeschützt unter /forwarded bereit und gibt den Arr-Apps diese Pfade.",
+      "poll": "Abfrageintervall (Sekunden)",
+      "poll_hint": "Wie oft das externe SABnzbd nach dem Fortschritt gefragt wird.",
+      "remote_dir": "Fertig-Ordner bei SABnzbd",
+      "remote_dir_hint": "Der Ordner, wie ihn das externe SABnzbd meldet; der Anfang der Pfade, die es für fertige Jobs nennt.",
+      "title": "SABnzbd-Fallback",
+      "url": "URL",
+      "url_hint": "Basisadresse des externen SABnzbd, zum Beispiel http://sabnzbd:8080.",
+      "url_placeholder": "http://sabnzbd:8080"
+    },
     "save": {
       "discard": "Verwerfen",
       "done": "Einstellungen gespeichert",
@@ -3037,6 +4093,10 @@
         "hint": "Abfragen bei TVmaze, Wikidata, Kitsu und Anime-Listen für Suche und Profile.",
         "label": "Resolver für externe IDs"
       },
+      "result_cache": {
+        "hint": "Wie lange ein Suchergebnis wiederverwendet wird, wenn dasselbe Profil denselben Inhalt erneut abfragt: 0–300, Standard 30, 0 = aus. Spart Indexer-Abfragen; eine geänderte Indexer-Auswahl oder Qualitätssortierung wirkt nach dieser Zeit.",
+        "label": "Cache für Suchergebnisse (Sekunden)"
+      },
       "retrieval_agent": {
         "hint": "Wird beim Herunterladen von NZBs gesendet; Standard SABnzbd/5.1.0.",
         "label": "User-Agent für den NZB-Abruf"
@@ -3054,6 +4114,48 @@
       "reveal_failed": "Der Schlüssel konnte nicht angezeigt werden"
     },
     "title": "Einstellungen",
+    "nntp_listener": {
+      "enabled": "NNTP-Listener",
+      "enabled_hint": "Externe Clients wie SABnzbd oder NZBGet laden über deine Provider herunter. Sie melden sich mit einem Token aus der Liste unten an. Erfordert einen Neustart.",
+      "idle": "Leerlauf-Zeitlimit (Sekunden)",
+      "idle_hint": "Eine Verbindung, die so lange nichts sendet, wird geschlossen.",
+      "max_connections": "Maximale Verbindungen",
+      "max_connections_hint": "Offene Verbindungen über alle Tokens. Sie werden getrennt von den Verbindungslimits deiner Provider gezählt, die sich die Downloads aber weiterhin teilen.",
+      "plaintext": "Anmeldung ohne Verschlüsselung erlauben",
+      "plaintext_hint": "Aus: Clients müssen vor der Anmeldung mit STARTTLS auf TLS wechseln oder den verschlüsselten Port nutzen. Schalte das nur in einem vertrauenswürdigen Netz ein, denn das Token läuft dann im Klartext darüber.",
+      "port": "Port",
+      "port_hint": "Hier verbinden sich die Clients. Sie können mit STARTTLS auf TLS wechseln. Erfordert einen Neustart.",
+      "tls_port": "Verschlüsselter Port",
+      "tls_port_hint": "Ein zweiter Port, an dem jede Verbindung verschlüsselt beginnt (NNTPS, meist 563). 0 lässt ihn aus. Erfordert einen Neustart."
+    },
+    "tls": {
+      "cert_file": "Zertifikatsdatei",
+      "cert_file_hint": "PEM-Datei mit der Zertifikatskette Ihrer CA, Serverzertifikat zuerst. Leer lassen, um das von neodysk selbst erzeugte Zertifikat zu nutzen. Die Datei wird bei Änderungen neu gelesen, eine Verlängerung braucht also keinen Neustart.",
+      "certificate": {
+        "download": "Zertifikat herunterladen",
+        "error": "Die eingestellten Dateien sind nicht in Gebrauch:",
+        "expires": "Gültig bis",
+        "fingerprint": "SHA-256-Fingerabdruck",
+        "from_files": "Dieses Zertifikat stammt aus Ihren Dateien. Die HTTPS-Weboberfläche und der NNTP-Listener zeigen es beide.",
+        "generated": "Dieses Zertifikat hat neodysk selbst erzeugt und selbst signiert, daher warnen Browser und Clients, bis Sie ihm vertrauen. Die HTTPS-Weboberfläche und der NNTP-Listener zeigen es beide.",
+        "names": "Gilt für",
+        "title": "Verwendetes Zertifikat"
+      },
+      "https": "HTTPS-Weboberfläche",
+      "https_about": "Über die HTTPS-Weboberfläche",
+      "https_hint": "Weboberfläche, API und WebDAV zusätzlich zu HTTP auch per HTTPS ausliefern. Braucht einen Neustart.",
+      "https_tip": "HTTP bleibt auf seinem eigenen Port. Nutzen Sie das Zertifikat unten oder das selbst signierte, das neodysk von allein erzeugt.",
+      "key_file": "Schlüsseldatei",
+      "key_file_hint": "PEM-Datei mit dem privaten Schlüssel zur Zertifikatsdatei. Setzen Sie beide Dateien oder keine.",
+      "names": "Weitere Zertifikatsnamen",
+      "names_add": "Name hinzufügen",
+      "names_empty": "Keine. Das erzeugte Zertifikat gilt für localhost und die öffentliche URL.",
+      "names_hint": "Hostnamen und Adressen, für die das erzeugte Zertifikat gelten soll, damit Clients, die darüber verbinden, keine Namensabweichung melden. Wird ignoriert, wenn du Zertifikatsdateien setzt.",
+      "names_item": "Zertifikatsname {{index, number}}",
+      "names_remove": "Zertifikatsname {{index, number}} entfernen",
+      "port": "HTTPS-Port",
+      "port_hint": "Standard 3443. Braucht einen Neustart."
+    },
     "watchtower": {
       "auto_throughput": "Automatische Durchsatz-Staffelung",
       "cap_keep": {
@@ -3123,6 +4225,128 @@
         "user_hint": "Ein zweites WebDAV-Login, das stöbern und streamen, aber niemals hochladen oder löschen kann. Leer schaltet es aus."
       },
       "user": "Benutzername"
+    },
+    "par2_bucket": {
+      "bucket": "Bucket",
+      "bucket_hint": "Ein privater Bucket. Schalte die Versionierung ein, damit ein ersetztes Objekt wiederhergestellt werden kann.",
+      "connection": "Bucket-Verbindung",
+      "detach": {
+        "button": "Bucket trennen",
+        "checking": "Prüfe, was aus dem Bucket zurückkommt …",
+        "confirm": "Bucket trennen",
+        "description": "Reparaturen, die nur im Bucket liegen, kommen zurück auf die Platte, dann nutzt neodysk den Bucket nicht mehr. Im Bucket wird nichts gelöscht.",
+        "detaching": "Trenne …",
+        "done": "Getrennt. Die Reparaturen sind zurück auf der Platte.",
+        "done_toast": "Bucket getrennt",
+        "expand": "Lokalen Reparaturspeicher auf {{size}} wachsen lassen, über die normalen {{quota}} hinaus",
+        "expand_unknown": "Lokalen Reparaturspeicher über die normalen {{quota}} hinaus wachsen lassen, falls diese Reparaturen es brauchen. Seine aktuelle Größe kann nicht gelesen werden.",
+        "failed": "Trennen gestoppt",
+        "failed_hint": "Der Bucket bleibt gebunden, Uploads und Verdrängung bleiben pausiert. Reparaturen, die schon zurück auf der Platte sind, bleiben dort. Trenne erneut, um fortzusetzen.",
+        "grows": "Der lokale Reparaturspeicher wächst auf {{size}}. Seine normale Größe ist {{quota}}.",
+        "hint": "Holt Reparaturen, die nur im Bucket liegen, zurück auf die Platte und nutzt den Bucket dann nicht mehr. Im Bucket wird nichts gelöscht.",
+        "left_one": "{{count, number}} gespeicherter PAR2-Index oder gespeichertes Wiederherstellungspaket bleibt im Bucket. Reparaturen nutzen es nicht mehr.",
+        "left_other": "{{count, number}} gespeicherte PAR2-Indizes und Wiederherstellungspakete bleiben im Bucket. Reparaturen nutzen sie nicht mehr.",
+        "none": "Keine Reparatur liegt nur im Bucket. Das Trennen beendet die Nutzung sofort und lädt nichts herunter.",
+        "pause": "Uploads, Verdrängung und Sammeln von Wiederherstellungsdaten pausieren zuerst. Stoppt das Trennen, bleibt der Bucket gebunden und pausiert, und du kannst erneut trennen, um fortzusetzen.",
+        "paused": "Uploads und Verdrängung bleiben pausiert, bis das Trennen endet.",
+        "progress_one": "{{restored, number}} von {{count, number}} reparierten Artikel zurück auf der Platte · {{size}} heruntergeladen",
+        "progress_other": "{{restored, number}} von {{count, number}} reparierten Artikeln zurück auf der Platte · {{size}} heruntergeladen",
+        "progress_label": "Reparaturen zurück auf der Platte",
+        "restore_one": "{{count, number}} reparierter Artikel liegt nur im Bucket. Das Trennen lädt {{download}} herunter und fügt {{size}} zum lokalen Reparaturspeicher hinzu.",
+        "restore_other": "{{count, number}} reparierte Artikel liegen nur im Bucket. Das Trennen lädt {{download}} herunter und fügt {{size}} zum lokalen Reparaturspeicher hinzu.",
+        "retry": "Erneut trennen",
+        "started": "Hole Reparaturen aus dem Bucket zurück",
+        "then_choose": "Die Bucket-Einstellungen bleiben gespeichert, wie sie sind. Schalte danach den Bucket-Speicher hier aus, um sie nicht mehr zu nutzen.",
+        "then_off": "Am Ende wird der Bucket-Speicher in diesen Einstellungen ausgeschaltet.",
+        "title": "Bucket trennen?",
+        "turn_off": "Bucket-Speicher ausschalten",
+        "turn_off_dirty": "Der Bucket-Speicher ist in den gespeicherten Einstellungen noch an. Speichere oder verwirf zuerst deine Änderungen, dann schalte ihn aus.",
+        "turn_off_hint": "Der Bucket-Speicher ist in den gespeicherten Einstellungen noch an. Schalte ihn aus, um diese Einstellungen nicht mehr zu nutzen, oder teste und speichere, um den Bucket erneut zu binden.",
+        "turn_off_locked": "Eine Umgebungsvariable hält den Bucket-Speicher an. Ändere sie, um diese Einstellungen nicht mehr zu nutzen.",
+        "turned_off": "Bucket-Speicher ausgeschaltet",
+        "unreadable_one": "{{count, number}} reparierter Artikel konnte nicht zurückgelesen werden. Er bleibt im Bucket.",
+        "unreadable_other": "{{count, number}} reparierte Artikel konnten nicht zurückgelesen werden. Sie bleiben im Bucket."
+      },
+      "endpoint": "Endpunkt",
+      "endpoint_hint": "Die https://-Adresse des Dienstes, ohne Bucket und ohne Pfad. neodysk verbindet sich direkt damit, nicht über den Anbieter-Proxy, daher sieht der Dienst die IP-Adresse dieses Servers.",
+      "key_id": "Zugriffsschlüssel-ID",
+      "keys": {
+        "clear": "Gespeicherte Schlüssel löschen",
+        "env_moved": "Dieser Schlüssel stammt aus einer Umgebungsvariable und geht nur an den Bucket, für den er gesetzt wurde. Setze die Ziel-Variablen, um ihn woandershin zu richten.",
+        "moved": "Das Bucket-Ziel hat sich geändert: Gib Zugriffsschlüssel-ID und Geheimnis erneut ein.",
+        "rekeyed": "Eine neue Zugriffsschlüssel-ID braucht ihren geheimen Zugriffsschlüssel erneut."
+      },
+      "keys_hint": "Der Schlüssel muss Objekte unter dem Präfix lesen und schreiben können. Er braucht keine Berechtigung zum Auflisten, Löschen oder Erstellen von Buckets.",
+      "off": {
+        "bucket_only_one": "{{count, number}} reparierter Artikel liegt nur im Bucket. neodysk kann ihn nicht lesen, solange der Bucket-Speicher aus ist. Im Bucket wird nichts gelöscht.",
+        "bucket_only_other": "{{count, number}} reparierte Artikel liegen nur im Bucket. neodysk kann sie nicht lesen, solange der Bucket-Speicher aus ist. Im Bucket wird nichts gelöscht.",
+        "confirm": "Ausschalten",
+        "none": "Die letzte Prüfung fand keine Reparaturen, die nur im Bucket liegen. Das Ausschalten stoppt Uploads und Bucket-Lesezugriffe. Im Bucket wird nichts gelöscht.",
+        "title": "Bucket-Speicher ausschalten?",
+        "unknown": "Reparaturen, die nur im Bucket liegen, können nicht gelesen werden, solange der Bucket-Speicher aus ist. Im Bucket wird nichts gelöscht."
+      },
+      "on": {
+        "backup": "Jedes SQLite-Backup braucht dann etwa {{size}} freien Platz und lädt jede Reparatur herunter, die nur im Bucket liegt.",
+        "costs": "Speicher, alte Versionen, Anfragen, Prüflesezugriffe und Downloads können bei deinem Anbieter Geld kosten. neodysk fügt keine Verschlüsselung hinzu: Wer den Bucket lesen kann, kann lesen, was darin liegt. neodysk löscht nie Objekte im Bucket.",
+        "nothing": "Keine gespeicherten Reparaturen warten auf den Upload.",
+        "unknown": "Die Upload-Größe konnte nicht geschätzt werden.",
+        "upload_one": "Das Einschalten lädt {{count, number}} gespeicherten reparierten Artikel ({{size}}) hoch und liest ihn einmal zur Prüfung zurück ({{read}}).",
+        "upload_other": "Das Einschalten lädt {{count, number}} gespeicherte reparierte Artikel ({{size}}) hoch und liest jeden einmal zur Prüfung zurück ({{read}}).",
+        "upload_rest_one": "{{count, number}} gespeicherter reparierter Artikel ist noch nicht im Bucket. Das Einschalten lädt ihn hoch ({{size}}) und liest ihn einmal zur Prüfung zurück ({{read}}).",
+        "upload_rest_other": "{{count, number}} gespeicherte reparierte Artikel sind noch nicht im Bucket. Das Einschalten lädt sie hoch ({{size}}) und liest jeden einmal zur Prüfung zurück ({{read}})."
+      },
+      "path_style": "Path-Style-Adressierung",
+      "path_style_hint": "Setzt den Bucket in den Pfad statt in den Hostnamen. Für eine IP-Adresse nötig.",
+      "prefix": "Präfix",
+      "prefix_hint": "Der Ordner für die Objekte dieses Servers. Gib jedem Server seinen eigenen.",
+      "reconnect": {
+        "button": "Bucket neu verbinden",
+        "done": "Bucket neu verbunden",
+        "hint": "Der Test war erfolgreich. Verbinde neu, um die gespeicherten Einstellungen wieder zu nutzen."
+      },
+      "recovery": "Wiederherstellungsdaten speichern",
+      "recovery_hint": "Behält PAR2-Wiederherstellungsdaten, die eine Reparatur ohnehin gelesen hat, für Schäden, die nach dem Ablauf der Volumes auftreten. Lädt nichts zusätzlich aus Usenet herunter.",
+      "recovery_needs_repair": "Speichert nichts, bis das Experiment PAR2-Reparatur an ist.",
+      "recovery_needs_store": "Schalte zuerst „Reparaturen in meinem Bucket speichern“ ein.",
+      "region": "Region",
+      "region_hint": "Nutze us-east-1 oder auto, wenn der Dienst keine Regionen hat.",
+      "secret": "Geheimer Zugriffsschlüssel",
+      "state": {
+        "connecting": "Verbinde …",
+        "disabled": "Läuft nicht",
+        "label": "Bucket-Zugriff",
+        "mismatch": "Einstellungen zeigen auf einen anderen Bucket",
+        "off": "Aus",
+        "off_bound": "Gespeicherte Reparaturen im Bucket warten, bis er zurückkommt.",
+        "paused": "Uploads pausiert",
+        "ready": "Verbunden",
+        "reconnect": "Testen und neu verbinden",
+        "unavailable": "Nicht verfügbar, neuer Versuch läuft",
+        "unbound": "Verbindung testen und speichern",
+        "untested": "Uploads warten auf einen neuen Verbindungstest."
+      },
+      "step": {
+        "absent_read": "Fehlendes Objekt lesen",
+        "create_only": "Create-only-Schreibvorgang",
+        "failed": "Fehlgeschlagen · {{time}}",
+        "passed": "Bestanden · {{time}}",
+        "plain_write": "Einfacher Schreibvorgang",
+        "read_back": "Zurücklesen",
+        "repeat_create": "Create-only-Schreibvorgang wiederholen"
+      },
+      "store": "Reparaturen in meinem Bucket speichern",
+      "store_hint": "Kopiert geprüfte Reparaturen in deinen S3-kompatiblen Bucket, damit sie die PAR2-Volumes überdauern. Importe warten nie auf einen Upload.",
+      "test": {
+        "conditional": "Der Dienst unterstützt Create-only-Schreibvorgänge, ein Upload ersetzt also nie ein Objekt.",
+        "failed": "Verbindung fehlgeschlagen · {{time}}",
+        "hint": "Schreibt zwei kleine Objekte unter probe/ und liest sie zurück. Speichert nichts.",
+        "ignored": "Der Dienst ignoriert Create-only-Schreibvorgänge. neodysk liest jedes Objekt vor dem Schreiben, was nur sicher ist, solange dieses Präfix einen Schreiber hat.",
+        "needed": "Teste die Bucket-Verbindung mit diesen Einstellungen, bevor du speicherst.",
+        "passed": "Verbindung funktioniert · {{time}}",
+        "rejected": "Der Dienst lehnt Create-only-Schreibvorgänge ab. neodysk liest jedes Objekt vor dem Schreiben, was nur sicher ist, solange dieses Präfix einen Schreiber hat.",
+        "stale": "Die Einstellungen wurden seit diesem Test gespeichert. Teste erneut."
+      },
+      "title": "PAR2-Bucket"
     }
   },
   "stats": {
@@ -3189,8 +4413,6 @@
       "busy_avg_tip": "Durchschnittliche Datenrate, während Daten empfangen werden.",
       "circuit_trips_one": "{{count, number}} Auslösung des Circuit Breakers",
       "circuit_trips_other": "{{count, number}} Auslösungen des Circuit Breakers",
-      "connect_failures_one": "{{count, number}} Verbindungsfehler",
-      "connect_failures_other": "{{count, number}} Verbindungsfehler",
       "description": {
         "all": "Anfragen an jeden Anbieter, gesamter Zeitraum",
         "day": "Anfragen an jeden Anbieter, letzte 24 h",
@@ -3215,13 +4437,19 @@
       "recovered_other": "{{count, number}} aufgefangen",
       "recovered_about": "Info zu aufgefangenen Fehlern",
       "recovered_tip": "Fehlgeschlagene Versuche, die ein erneuter Versuch oder ein anderer Anbieter aufgefangen hat.",
+      "hedge_rescued_one": "{{count, number}} durch Doppelanfrage gerettet",
+      "hedge_rescued_other": "{{count, number}} durch Doppelanfrage gerettet",
+      "hedge_rescued_about": "Info zu Doppelanfrage-Rettungen",
+      "hedge_rescued_tip": "Anfragen, die bei diesem Anbieter hingen und von einer parallelen Anfrage an einen anderen Anbieter zuerst beantwortet wurden. Fünf innerhalb von zwei Minuten pausieren diesen Anbieter wie wiederholte Fehler.",
       "removed": "Entfernt",
       "settings": "Einstellungen",
       "title": "Anbieter",
       "trip_count_one": "{{count, number}} Auslösung",
       "trip_count_other": "{{count, number}} Auslösungen",
       "trips_about": "Info zu Auslösungen",
-      "trips_tip": "Auslösungen des Circuit Breakers und Verbindungen, die nicht aufgebaut werden konnten."
+      "trips_tip": "Auslösungen des Circuit Breakers und Verbindungen, die nicht aufgebaut werden konnten.",
+      "connect_failure_count_one": "{{count, number}} Verbindungsfehler",
+      "connect_failure_count_other": "{{count, number}} Verbindungsfehler"
     },
     "quiet": {
       "all": "Noch keine Lesevorgänge oder Anbieter-Anfragen.",
@@ -3264,10 +4492,10 @@
       "saves_one": "<n>{{count, number}}</n> <unit>Rettung</unit>",
       "saves_other": "<n>{{count, number}}</n> <unit>Rettungen</unit>",
       "share": "{{share}} aller Anfragen brauchten einen zweiten Anbieter",
-      "title": "Rettungen durch Backup-Anbieter",
       "up": "Gestiegen",
       "vs_previous": "ggü. Vorzeitraum",
-      "why": "Gründe für Fehltreffer"
+      "why": "Gründe für Fehltreffer",
+      "fallback_title": "Rettungen durch Ausweichstufen"
     },
     "share": "Anteil",
     "title": "Statistik",
@@ -3295,10 +4523,39 @@
       "latency_tip": "Dauer der Anfragen: Median, dann 95. Perzentil.",
       "title": "Nach Workload",
       "workload": "Workload"
+    },
+    "bucket": {
+      "bucket_only": "Nur in einem Bucket",
+      "bucket_only_sources_one": "Artikel aus {{count, number}} NZB-Quelle",
+      "bucket_only_sources_other": "Artikel aus {{count, number}} NZB-Quellen",
+      "description": "Übertragungen seit dem Start dieser Verbindung, getrennt von den Anbieterstatistiken und dem Zeitfenster",
+      "description_offline": "Gerade nicht verbunden, daher werden keine Übertragungen gezählt. Getrennt von den Anbieterstatistiken",
+      "downloaded": "Heruntergeladen",
+      "downloaded_hint": "Vollständige Objekte, Prüfungen eingeschlossen",
+      "failed_copies_one": "{{count, number}} fehlgeschlagene Kopie",
+      "failed_copies_other": "{{count, number}} fehlgeschlagene Kopien",
+      "indexes": "PAR2-Set-Indizes",
+      "last_success": "Letzter Erfolg",
+      "objects_one": "{{count, number}} Objekt",
+      "objects_other": "{{count, number}} Objekte",
+      "patches": "Reparierte Artikel",
+      "recovery": "Wiederherstellungspakete",
+      "title": "Reparatur-Bucket",
+      "uploaded": "Hochgeladen",
+      "uploaded_hint": "Vom Bucket bestätigt",
+      "waiting": "Warten auf Upload"
     }
   },
   "system": {
     "api_docs": "API-Browser öffnen",
+    "cold_starts": {
+      "declared": "{{size}} angegeben",
+      "elapsed_one": "{{count, number}} Sekunde",
+      "elapsed_other": "{{count, number}} Sekunden",
+      "hint": "Releases, deren Archiv gelesen wird, bevor das erste Byte laufen kann. Das läuft weiter, wenn ein Player aufgibt, der nächste Versuch findet das Ergebnis.",
+      "phase_inspecting-archive": "Archiv wird gelesen",
+      "title": "Wird vorbereitet"
+    },
     "description": "Version, Status von Mount und Festplatten-Cache, CPU- und Speichernutzung, Lese-Traces und aktuelle Protokolle",
     "disk": {
       "evictions_about": "Info zur Verdrängung",
@@ -3403,13 +4660,15 @@
     "sessions": {
       "actions": "Aktionen",
       "attempts": "Anbieter-Versuche",
+      "client": "Client",
       "closed": "geschlossen",
       "delivery": "Zugriff",
       "details": "Sitzungsdetails",
+      "details_short": "Details",
       "dropped_one": "{{count, number}} Ereignis aus der Mitte dieses Lesevorgangs wurde verworfen; die Summen umfassen nur, was behalten wurde.",
       "dropped_other": "{{count, number}} Ereignisse aus der Mitte dieses Lesevorgangs wurden verworfen; die Summen umfassen nur, was behalten wurde.",
-      "empty_body": "Öffne eine Datei über den Mount, WebDAV oder einen Player, um sie hier zu sehen.",
-      "empty_title": "Noch keine Sitzungen",
+      "empty_body": "Öffne eine Datei über den Mount, WebDAV oder einen Player, um sie hier zu sehen. Beendete Zugriffe bleiben 24 Stunden gelistet.",
+      "empty_title": "Keine Zugriffe in den letzten 24 Stunden",
       "failed": "Fehlgeschlagene Versuche",
       "file": "Datei",
       "first_byte": "Erstes Byte",
@@ -3417,9 +4676,10 @@
       "hedges": "Hedge-Ausweichversuche",
       "hedges_lost": "verloren",
       "hedges_won": "gewonnen",
-      "hint": "Aktuelle und letzte Dateizugriffe – FUSE, WebDAV und Wiedergabe-URLs des Addons",
+      "hint": "Offene Zugriffe und die neuesten 100 beendeten Zugriffe der letzten 24 Stunden – FUSE, WebDAV und Wiedergabe-URLs des Addons",
       "open": "offen",
       "opened": "Geöffnet",
+      "path": "Pfad",
       "pending": "Ausstehende FUSE-Lesevorgänge",
       "player": "Player",
       "position": "Position",
@@ -3490,7 +4750,8 @@
       "failed": "fehlgeschlagen ({{reason}})",
       "not_found": "nicht gefunden",
       "retrieved": "abgerufen",
-      "unfinished": "nicht beendet"
+      "unfinished": "nicht beendet",
+      "failed_server": "fehlgeschlagen (<server>{{reason}}</server>)"
     },
     "page": {
       "export": "Für Fehlerbericht exportieren",
@@ -3612,7 +4873,8 @@
       "provider": "Anbieter {{index}}",
       "segment": "Segment",
       "served": "Ausgeliefert nach {{time}}",
-      "stalled": "Leser hing {{time}}"
+      "stalled": "Leser hing {{time}}",
+      "row": "Zeiten von Segment {{segment}}"
     }
   },
   "update": {
@@ -3756,12 +5018,14 @@
     }
   },
   "watchdog": {
+    "attempt": "Versuch {{position}}",
     "clear": "Löschen",
     "clear_all": "Alle löschen",
     "clear_message_one": "{{count, number}} angezeigten Eintrag löschen? Einträge werden mit der Zeit auch automatisch entfernt.",
     "clear_message_other": "Alle {{count, number}} angezeigten Einträge löschen? Einträge werden mit der Zeit auch automatisch entfernt.",
     "clear_title": "Watchdog-Einträge löschen",
     "column": {
+      "attempt": "Versuch",
       "candidate": "Kandidat",
       "indexer": "Indexer",
       "outcome": "Ergebnis",
@@ -3771,9 +5035,30 @@
       "took": "Dauer",
       "when": "Wann"
     },
+    "detail": {
+      "attempted": "Versucht am",
+      "click_id": "Klick-ID",
+      "fail_reason": "Fehlergrund",
+      "provider_host": "Anbieter-Host"
+    },
+    "details": "Details",
     "empty": "Noch keine Watchdog-Einträge — sie erscheinen, wenn eine Wiedergabe Kandidaten prüft oder einreiht.",
+    "group": {
+      "no_winner": "Kein Gewinner",
+      "summary_one": "{{count, number}} Versuch, {{failed, number}} fehlgeschlagen",
+      "summary_other": "{{count, number}} Versuche, {{failed, number}} fehlgeschlagen",
+      "winner": "Gewinner ausgewählt"
+    },
     "hint": "Einträge halten jeden Wiedergabeversuch fest (Vorabprüfung, Warteschlange, Ausweichen). Anbieter erscheinen mit ihrem hinterlegten Namen.",
+    "legend": {
+      "candidate": "Eine Quelle, die der Watchdog dafür geprüft oder versucht hat, in der Reihenfolge der Versuche.",
+      "requested": "Der Release, der für den Klick ausgewählt wurde.",
+      "term_winner": "Gewinner",
+      "winner": "Der Kandidat, den der Watchdog ausgewählt hat. Das belegt nicht, dass etwas abgespielt wurde."
+    },
     "limit": "Anzahl",
+    "no_failures": "Keine Klicks mit fehlgeschlagenem Versuch.",
+    "only_failures": "Nur Fehler",
     "outcome": {
       "budget_timeout": "Zeitbudget überschritten",
       "cancelled": "Abgebrochen",
@@ -3786,6 +5071,9 @@
       "queue_failed": "Warteschlange fehlgeschlagen",
       "streamed": "Gestreamt"
     },
+    "pause": "Aktualisierung pausieren",
+    "refresh_live": "Aktualisiert automatisch",
+    "refresh_paused": "Aktualisierung pausiert",
     "shown_one": "{{count, number}} angezeigt",
     "shown_other": "{{count, number}} angezeigt",
     "title": "Watchdog",
@@ -3995,5 +5283,270 @@
       "profiles": "Suchprofile öffnen"
     },
     "docs": "Dokumentation zu diesem Schritt öffnen"
+  },
+  "media_servers": {
+    "add": "Medienserver hinzufügen",
+    "column": {
+      "scan": "Scan",
+      "server": "Server",
+      "type": "Typ"
+    },
+    "delete": {
+      "confirm": "Entfernen",
+      "message": "Dieser Server wird nach Importen nicht mehr zum Scannen aufgefordert.",
+      "title": "Medienserver entfernen?"
+    },
+    "description": "Plex, Jellyfin und Emby bemerken Importe nicht von selbst, weil die Dateien hinter dem Mount liegen. Die hier eingetragenen Server werden nach einem Import zum Scannen aufgefordert, entweder alles höchstens alle 10 Minuten oder nur der importierte Ordner innerhalb von 30 Sekunden.",
+    "dialog": {
+      "description": "Der Server wird zum Scannen aufgefordert, wenn ein Import abgeschlossen ist. Fehlgeschlagene Scans erscheinen als Warnung und lassen nie einen Import scheitern.",
+      "edit": "{{name}} bearbeiten"
+    },
+    "edit": "Bearbeiten",
+    "empty": {
+      "body": "Nach einem Import wird kein Server kontaktiert. Füge einen hinzu, damit deine Bibliothek aktuell bleibt.",
+      "title": "Keine Medienserver"
+    },
+    "error": {
+      "required": "URL und Token sind erforderlich."
+    },
+    "field": {
+      "name": "Name",
+      "path_map": "Pfadzuordnung",
+      "path_map_hint": "Eine pro Zeile als „unser Pfad => Pfad des Servers“, zum Beispiel /data/media => /media. Nur nötig, wenn der Server die Ordner unter einem anderen Pfad sieht.",
+      "scan_mode": "Scan nach einem Import",
+      "scan_mode_hint": "„Nur der importierte Ordner“ aktualisiert die Ordner, in die deine Arr-Apps importieren, und braucht deshalb den Arr-Webhook, den neodysk einrichtet. Ein Plex-Ordner, den keine Bibliothek enthält, löst einen vollständigen Scan aus.",
+      "token": "Token oder API-Schlüssel",
+      "token_hint": "Plex: dein X-Plex-Token. Jellyfin und Emby: ein API-Schlüssel aus dem Dashboard. Er wird maskiert gespeichert und nie protokolliert.",
+      "type": "Typ",
+      "url": "URL"
+    },
+    "scan_mode": {
+      "full": "Alles",
+      "full_option": "Alles (höchstens alle 10 Minuten)",
+      "paths": "Importierter Ordner",
+      "paths_option": "Nur der importierte Ordner (innerhalb von 30 Sekunden)"
+    },
+    "test": "URL und Token prüfen",
+    "title": "Medienserver",
+    "toast": {
+      "removed": "Medienserver entfernt",
+      "saved": "Medienserver gespeichert",
+      "test_failed": "Prüfung fehlgeschlagen: {{error}}",
+      "test_ok": "Der Medienserver hat URL und Token akzeptiert"
+    },
+    "unnamed": "Unbenannter Server"
+  },
+  "addon_access": {
+    "title": "Addon-Zugang",
+    "description": "Ein Addon-Link pro Person. Widerrufst du einen Link, verliert nur diese Person den Zugang; alle anderen funktionieren weiter.",
+    "add": "Link hinzufügen",
+    "create": "Link erstellen",
+    "require": "Zugangslinks verlangen",
+    "require_hint": "Lehnt die gemeinsamen Profil-Links ab, sodass nur persönliche Zugangslinks das Addon öffnen. Aktiviere das, sobald alle ihren eigenen Link haben.",
+    "revoked": "Widerrufen",
+    "created": "Erstellt {{when}}",
+    "never_used": "Nie benutzt",
+    "profile_missing": "Profil entfernt",
+    "revoke": "Widerrufen",
+    "revoke_named": "{{name}} widerrufen",
+    "delete": "Löschen",
+    "delete_named": "{{name}} löschen",
+    "column": {
+      "label": "Person",
+      "profile": "Profil",
+      "last_used": "Zuletzt benutzt"
+    },
+    "empty": {
+      "title": "Noch keine Zugangslinks",
+      "body": "Erstelle für jede Person einen Link. Ihre Addon-URL funktioniert nicht mehr, sobald du sie widerrufst, und niemand sonst ist betroffen."
+    },
+    "field": {
+      "label": "Für wen?",
+      "profile": "Suchprofil"
+    },
+    "placeholder": {
+      "label": "z. B. Anna"
+    },
+    "hint": {
+      "profile": "Das Profil, mit dem dieser Link sucht."
+    },
+    "add_dialog": {
+      "description": "Erstellt eine Addon-URL für eine Person. Suchen und Wiedergaben darüber erscheinen unter diesem Namen."
+    },
+    "revoke_dialog": {
+      "title": "Diesen Link widerrufen?",
+      "message": "Der Addon-Link von {{name}} funktioniert sofort nicht mehr, auch bereits ausgegebene Wiedergabe-Links nicht. Andere Links sind nicht betroffen.",
+      "confirm": "Widerrufen"
+    },
+    "delete_dialog": {
+      "title": "Diesen Link löschen?",
+      "message": "Entfernt den Link von {{name}} aus der Liste. Ein widerrufener Link ist ohnehin schon unbrauchbar.",
+      "confirm": "Löschen"
+    },
+    "secret": {
+      "title": "Addon-Link erstellt",
+      "description": "Füge diese URL in Stremio für diese Person hinzu.",
+      "warning": "Nur jetzt wird der vollständige Link angezeigt. Kopiere ihn jetzt.",
+      "label": "Addon-URL",
+      "copy": "URL kopieren",
+      "done": "Fertig"
+    },
+    "toast": {
+      "revoked": "Link widerrufen",
+      "deleted": "Link gelöscht"
+    }
+  },
+  "watchlists": {
+    "title": "Merklisten",
+    "add": "Merkliste hinzufügen",
+    "no_profile": {
+      "title": "Noch kein Suchprofil",
+      "body": "Eine Merkliste sucht mit einem Suchprofil. Lege zuerst eines unter Einstellungen → Extras → Profile an."
+    },
+    "empty": {
+      "title": "Keine Merklisten",
+      "hint": "Füge eine Trakt-, Plex- oder MDBList-Liste oder Overseerr bzw. Jellyseerr hinzu, dann werden neue Titel und Anfragen für dich gefunden."
+    },
+    "kind": {
+      "trakt": "Trakt",
+      "mdblist": "MDBList",
+      "plex": "Plex",
+      "seerr": "Overseerr / Jellyseerr"
+    },
+    "action": {
+      "preflight": "Vorbereiten (Preflight)",
+      "enqueue": "In die Bibliothek einreihen"
+    },
+    "every_one": "Alle {{count}} Minute",
+    "every_other": "Alle {{count}} Minuten",
+    "enabled": "{{name}} ein- oder ausschalten",
+    "on": "An",
+    "connect": "Verbinden",
+    "disconnect": "Trennen",
+    "run": "Jetzt ausführen",
+    "remove": "Entfernen",
+    "show_titles": "Titel zeigen",
+    "hide_titles": "Titel ausblenden",
+    "not_connected": "Noch nicht verbunden",
+    "running": "Läuft…",
+    "not_run": "Noch nicht gelaufen",
+    "last_run": "Zuletzt {{when}}",
+    "next": "Nächster Lauf {{when}}",
+    "counts": "Titel nach Zustand",
+    "state": {
+      "ready": "Bereit",
+      "queued": "Eingereiht",
+      "pending": "Wartet",
+      "not_found": "Noch nicht gefunden",
+      "error": "Fehlgeschlagen",
+      "gave_up": "Aufgegeben",
+      "skipped": "Übersprungen",
+      "declined": "Abgelehnt"
+    },
+    "items": {
+      "empty": "Noch keine Titel. Sie erscheinen nach dem ersten Lauf.",
+      "title": "Titel",
+      "state": "Zustand",
+      "detail": "Details",
+      "retry": "Erneut versuchen",
+      "decline": "Ablehnen"
+    },
+    "toast": {
+      "running": "Die Merkliste läuft jetzt",
+      "retry": "Der Titel wird beim nächsten Lauf erneut versucht",
+      "new_token": "Neues Webhook-Token erstellt. Füge es in Overseerr oder Jellyseerr ein.",
+      "declined": "Die Anfrage wurde in Overseerr oder Jellyseerr abgelehnt"
+    },
+    "remove_dialog": {
+      "title": "Diese Merkliste entfernen?",
+      "message": "{{name}} und was sie über ihre Titel gespeichert hat, werden entfernt. Bereits eingereihte Releases bleiben.",
+      "confirm": "Entfernen"
+    },
+    "connect_dialog": {
+      "title": "{{name}} verbinden",
+      "description": "Öffne den Link, melde dich bei Trakt an und gib den Code ein. Dieses Fenster schließt sich von selbst, sobald Trakt zugestimmt hat.",
+      "waiting": "Warte darauf, dass du den Code bestätigst…",
+      "denied": "Der Code wurde abgelehnt. Schließe das Fenster und versuche es erneut.",
+      "expired": "Der Code ist abgelaufen. Schließe das Fenster und versuche es erneut.",
+      "done": "{{name}} ist verbunden",
+      "description_plex": "Öffne plex.tv/link, melde dich bei Plex an und gib den Code ein. Dieses Fenster schließt sich von selbst, sobald Plex zugestimmt hat."
+    },
+    "add_dialog": {
+      "title": "Merkliste hinzufügen",
+      "description": "Neue Titel auf der Liste werden mit dem Suchprofil gefunden. Es wird nichts eingereiht, solange du diese Aktion nicht wählst."
+    },
+    "field": {
+      "kind": "Dienst",
+      "name": "Name",
+      "client_id": "Trakt-Client-ID",
+      "client_secret": "Trakt-Client-Secret",
+      "trakt_list": "Liste",
+      "api_key": "MDBList-API-Schlüssel",
+      "mdblist_list": "Liste",
+      "profile": "Suchprofil",
+      "action": "Was mit jedem Titel geschieht",
+      "category": "Kategorie",
+      "interval": "Minuten zwischen den Läufen",
+      "limit": "Titel pro Lauf",
+      "backlog": "Auch die Titel bearbeiten, die schon auf der Liste stehen",
+      "backlog_requests": "Auch die Anfragen bearbeiten, die vor dem Hinzufügen genehmigt wurden",
+      "seerr_api_key": "Overseerr/Jellyseerr-API-Schlüssel",
+      "seerr_url": "Overseerr/Jellyseerr-Adresse",
+      "profile_4k": "Suchprofil für 4K-Anfragen",
+      "decline_given_up": "Aufgegebene Anfragen ablehnen"
+    },
+    "hint": {
+      "trakt_app": "Registriere deine eigene App unter trakt.tv/oauth/applications (Redirect-URI urn:ietf:wg:oauth:2.0:oob) und trage ihre Client-ID und das Secret ein.",
+      "trakt_list": "Leer für deine Merkliste oder der Slug einer deiner Listen.",
+      "mdblist_list": "user/name der Liste oder ihre ID.",
+      "profile": "Das Profil, dessen Indexer und Filter die Releases finden.",
+      "preflight": "Sucht und prüft die besten Releases, damit das Addon den Titel als bereit zeigt. Preflight muss eingeschaltet sein. Es wird nichts heruntergeladen.",
+      "enqueue": "Reiht das beste Release in die Bibliothek ein, wie die Suchseite.",
+      "interval": "Mindestens {{min}}.",
+      "limit": "Verhindert, dass eine lange Liste die Indexer-Limits aufbraucht.",
+      "backlog": "Aus: nur Titel, die nach dem ersten Lesen der Liste dazukommen. An: die ganze Liste, einige Titel pro Lauf.",
+      "plex": "Liest die Merkliste deines Plex-Kontos. Drücke nach dem Hinzufügen auf Verbinden und bestätige den Code unter plex.tv/link. Mehr ist nicht nötig.",
+      "backlog_requests": "Aus: nur Anfragen, die nach dem ersten Lesen genehmigt werden. An: auch die zuvor genehmigten Anfragen, einige pro Lauf.",
+      "seerr": "Genehmigte Film- und Serienanfragen werden wie Titel auf einer Liste gesucht: ein Eintrag pro Film und pro angefragter Staffel. Ohne 4K-Profil werden 4K-Anfragen übersprungen. Sein Webhook kann einen Lauf starten, sobald eine Anfrage genehmigt ist.",
+      "seerr_api_key": "Einstellungen → Allgemein → API-Schlüssel in Overseerr oder Jellyseerr.",
+      "seerr_url": "Die Adresse, unter der neodysk es erreicht, mit Port.",
+      "profile_4k": "In 4K gestellte Anfragen werden mit diesem Profil gesucht. Ohne Profil werden sie übersprungen, weil das normale Profil eine 4K-Kopie nicht von einer anderen unterscheiden kann.",
+      "decline_given_up": "Wurde nach allen Versuchen kein Release gefunden, wird die Anfrage in Overseerr oder Jellyseerr abgelehnt, damit die Person es erfährt. Sie sieht die Ablehnung, und neodysk kann sie nicht rückgängig machen."
+    },
+    "hook": {
+      "copy_token": "Webhook-Token kopieren",
+      "copy_url": "Webhook-URL kopieren",
+      "new_token": "Neues Token",
+      "reveal_token": "Webhook-Token anzeigen",
+      "setup": "Optional. Öffne in Overseerr oder Jellyseerr Einstellungen → Benachrichtigungen → Webhook, füge URL und Token ein und schalte „Anfrage genehmigt“ und „Anfrage automatisch genehmigt“ ein. Ohne ihn werden die Anfragen in jedem Abfrageintervall gelesen.",
+      "title": "Webhook",
+      "token": "Authorization-Header",
+      "token_hint": "Füge das Token so ein, wie es ist, oder als Bearer gefolgt vom Token.",
+      "url": "Webhook-URL"
+    },
+    "intro": "Titel auf einer Trakt-, Plex- oder MDBList-Liste oder die genehmigten Anfragen von Overseerr oder Jellyseerr werden mit einem Suchprofil gesucht und dann vorbereitet, damit das Addon sie als bereit zeigt, oder in die Bibliothek eingereiht.",
+    "test": {
+      "button": "Verbindung testen",
+      "failed": "Verbindung fehlgeschlagen: {{reason}}",
+      "ok_one": "Verbunden. Overseerr oder Jellyseerr meldet {{count, number}} genehmigte Anfrage.",
+      "ok_other": "Verbunden. Overseerr oder Jellyseerr meldet {{count, number}} genehmigte Anfragen."
+    },
+    "profile_4k": {
+      "none": "Keines, 4K-Anfragen überspringen"
+    },
+    "decline_dialog": {
+      "confirm": "Anfrage ablehnen",
+      "message": "Die Anfrage wird in Overseerr oder Jellyseerr abgelehnt. Die Person, die sie gestellt hat, sieht das, und neodysk kann es nicht rückgängig machen. Eine Anfrage für mehrere Staffeln wird nur abgelehnt, wenn für jede Staffel aufgegeben wurde.",
+      "title": "Diese Anfrage ablehnen?"
+    },
+    "user_profiles": {
+      "default": "Standardprofil",
+      "for_user": "Profil für {{name}}",
+      "hint": "Anfragen eines Nutzers mit einem Profil hier werden damit gesucht. Alle anderen nutzen das Profil oben. 4K-Anfragen nutzen das 4K-Profil.",
+      "load": "Nutzer laden",
+      "none": "Die Instanz hat keine Nutzer.",
+      "title": "Profile pro Nutzer",
+      "unknown": "Nutzer #{{id}}"
+    }
   }
 }
