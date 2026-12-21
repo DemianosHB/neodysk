@@ -5,7 +5,7 @@
 //! [`UnbufferedClientConnection::process_tls_records`] in place, eliminating the
 //! secondary ciphertext read buffer and per-record deframer reallocation/shift churn.
 //!
-//! ponytail: `rustls 0.23`'s `ReadTraffic::next_record()` still pops an internal
+//! ponytail: (#353) `rustls 0.23`'s `ReadTraffic::next_record()` still pops an internal
 //! `Payload::into_vec()` allocation per record (~2.3% of loopback TLS cycles);
 //! upgrading to `rustls 0.24`'s in-place `ReadTraffic` removes that copy on the
 //! same unbuffered API.
