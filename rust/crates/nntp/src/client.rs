@@ -251,6 +251,9 @@ impl Flags {
 struct Walk<'a> {
     /// Backbones whose stored copy is missing or corrupt.
     missed: Vec<&'a str>,
+    /// Backbones a migration probe left unchecked for quota; a sibling's miss
+    /// cannot settle the id for them. A provider without a backbone stands alone.
+    migration_quotas: Vec<Option<&'a str>>,
     /// The first provider that missed or failed, for rescue counts.
     first_miss: Option<(u16, trace::Outcome)>,
     /// The last provider error, with its stats.
@@ -260,6 +263,17 @@ struct Walk<'a> {
     flags: Flags,
     /// Any provider was asked; reset for each forced pass.
     attempted: bool,
+}
+
+impl<'a> Walk<'a> {
+    /// Records a spent quota; a migration probe remembers the backbone it left
+    /// unchecked, so a sibling's miss cannot settle the id for it.
+    fn skip_quota(&mut self, base: &Tag, backbone: Option<&'a str>) {
+        self.flags.skip_quota();
+        if base.migration {
+            self.migration_quotas.push(backbone);
+        }
+    }
 }
 
 /// What one provider attempt means for the walk.
@@ -923,6 +937,18 @@ impl Client {
             .await
     }
 
+    /// Fetch a one-time import probe. Leave the file retryable if a quota kept
+    /// a possible copy unchecked, even when a different backbone returned 430.
+    pub async fn migration_body(&self, message_id: &str) -> Result<Body, Error> {
+        let tag = Tag {
+            workload: Workload::Queue,
+            migration: true,
+            ..Tag::UNTRACKED
+        };
+        let message_id = Arc::<str>::from(message_id);
+        self.body_tagged(&message_id, tag).await
+    }
+
     /// [`body`](Self::body), sending decoded bytes to `progress` as they arrive once it is
     /// wanted. With `expect` (where the caller's layout puts the article), a provider
     /// serving a copy posted elsewhere counts as corrupt and the next provider is tried.
@@ -1348,6 +1374,7 @@ impl Client {
 
         let mut walk = Walk {
             missed: Vec::new(),
+            migration_quotas: Vec::new(),
             first_miss: None,
             last_error: None,
             placed: None,
@@ -1435,7 +1462,7 @@ impl Client {
                                 continue;
                             }
                             if entry.provider.pool.exhausted() {
-                                walk.flags.skip_quota();
+                                walk.skip_quota(base, entry.provider.backbone.as_deref());
                             } else if entry.breaker.is_open()
                                 && !force
                                 && !entry.breaker.probe_due()
@@ -1487,6 +1514,13 @@ impl Client {
             }
             (last, _) => last,
         };
+        // A sibling may have answered after we skipped its exhausted peer: a quota-kept
+        // backbone no miss covered still may hold the article, so a migration probe
+        // stays retryable instead of committing a permanent skip.
+        let pending_quota = walk
+            .migration_quotas
+            .iter()
+            .any(|backbone| backbone.is_none_or(|name| !walk.missed.contains(&name)));
         Round::Done(Err(match last_error {
             // A quorum's misplaced copy is conclusive, not downgraded: no intact copy can
             // be where the layout looks when a quorum posted it elsewhere.
@@ -1501,6 +1535,8 @@ impl Client {
                 stats.failed(workload);
                 Error::Unavailable
             }
+            // A quota-kept copy may still hold the article: retryable, not a bad copy.
+            Some((error, _)) if error.is_bad_copy() && pending_quota => Error::QuotaExhausted,
             Some((error, stats)) => {
                 stats.failed(workload);
                 error
@@ -1512,7 +1548,9 @@ impl Client {
             }
             // Every provider that could still have the article is over its quota and no
             // remembered miss settles the id: the user's limit, not a missing article.
-            None if walk.flags.skip == Skipped::Quota && walk.first_miss.is_none() => {
+            None if pending_quota
+                || (walk.flags.skip == Skipped::Quota && walk.first_miss.is_none()) =>
+            {
                 // No provider was reached here either, so it shares the counter.
                 self.skipped[workload as usize].fetch_add(1, Ordering::Relaxed);
                 Error::QuotaExhausted
@@ -1564,10 +1602,9 @@ impl Client {
             walk.flags.saw_miss = true;
             return None;
         }
-        // Never forced: a used-up quota is the user's limit, not a fault, so skipping it
-        // does not keep a miss or a corrupt copy inconclusive.
+        // Never force a request past the user's quota.
         if entry.provider.pool.exhausted() {
-            walk.flags.skip_quota();
+            walk.skip_quota(base, backbone);
             return None;
         }
         let Some(attempt) = entry.breaker.attempt(force) else {
@@ -1636,7 +1673,7 @@ impl Client {
         // The quota ran out while the request waited for a permit: nothing reached the
         // provider, and the user's limit says nothing about the article.
         if matches!(result, Err(Failure::Request(Error::QuotaExhausted))) {
-            walk.flags.skip_quota();
+            walk.skip_quota(base, entry.provider.backbone.as_deref());
             return Walked::Next;
         }
         if let Err(Failure::Request(
@@ -1821,7 +1858,13 @@ impl Client {
                     have.push(entry);
                 }
                 Probed::Skipped => walk.flags.skip = Skipped::Transient,
-                Probed::Quota => walk.flags.skip = Skipped::Quota,
+                Probed::Quota => {
+                    walk.flags.skip = Skipped::Quota;
+                    if base.migration {
+                        walk.migration_quotas
+                            .push(entry.provider.backbone.as_deref());
+                    }
+                }
                 Probed::Retired => walk.flags.retired = true,
                 Probed::KnownMissing => {
                     walk.missed.extend(entry.provider.backbone.as_deref());
