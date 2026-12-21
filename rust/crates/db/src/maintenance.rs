@@ -38,12 +38,13 @@ const EMPTY_DIRS_OUTSIDE_HISTORY: &str = concat!(
 );
 
 /// Every item of the tree at `$1`, the root included, in id order, with whether an Arr
-/// owns it and whether a history row other than job `$2`'s names it as its folder.
+/// owns or links to it and whether a history row other than job `$2`'s names it as its folder.
 const UNREAD_MEMBERS: &str = "WITH RECURSIVE sub (id) AS ( \
         SELECT id FROM items WHERE id = $1 \
         UNION ALL SELECT child.id FROM items child JOIN sub ON child.parent_id = sub.id) \
     SELECT i.id, i.path, i.kind, i.size, i.last_read_at, \
-        EXISTS (SELECT 1 FROM arr_owners a WHERE a.item_id = i.id) AS owned, \
+        (EXISTS (SELECT 1 FROM arr_owners a WHERE a.item_id = i.id) \
+            OR EXISTS (SELECT 1 FROM arr_link_holds h WHERE h.item_id = i.id)) AS owned, \
         EXISTS (SELECT 1 FROM history other \
             WHERE other.download_dir = i.id AND other.id <> $2) AS other_history \
     FROM items i JOIN sub ON sub.id = i.id ORDER BY i.id";
@@ -388,8 +389,8 @@ impl Db {
 
     /// Deletes the history row of job `job` together with its download directory `dir` and
     /// the subtree below it — content and history go as one, so a later play imports the
-    /// job again as new — if the job is still there and no Arr owns anything below `dir`,
-    /// both checked in the same transaction. Returns whether it went.
+    /// job again as new — if the job is still there and no Arr owns or links to anything
+    /// below `dir`, both checked in the same transaction. Returns whether it went.
     pub async fn delete_unread(&self, job: JobId, dir: ItemId) -> Result<bool, Error> {
         // Like delete_unowned: an owner insert's foreign-key check share-locks the item
         // row; SQLite has one writer, and READ COMMITTED lets the recheck below see an
@@ -402,7 +403,8 @@ impl Db {
             " UNION ALL SELECT i.id FROM items i JOIN sub ON i.parent_id = sub.id",
             ") ",
             "SELECT 1 FROM history h WHERE h.id = $1 AND h.download_dir = $2",
-            " AND NOT EXISTS (SELECT 1 FROM arr_owners WHERE item_id IN (SELECT id FROM sub))"
+            " AND NOT EXISTS (SELECT 1 FROM arr_owners WHERE item_id IN (SELECT id FROM sub))",
+            " AND NOT EXISTS (SELECT 1 FROM arr_link_holds WHERE item_id IN (SELECT id FROM sub))"
         );
         let postgres = matches!(self.pool, Pool::Postgres(_));
         let deleted = on!(self, pool => {
