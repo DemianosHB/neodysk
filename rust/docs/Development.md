@@ -23,6 +23,7 @@ PR CI runs these jobs in parallel:
 | --- | --- |
 | `lint` | `cargo fmt --check` and `cargo clippy --workspace --all-targets -D warnings` |
 | `test` | `cargo nextest run --workspace` on SQLite, split into 3 shards (`--partition count:N/3`) that run in parallel |
+| `test-sim` | the turmoil network simulation of `crates/nntp/tests/sim.rs` (see below) |
 | `test-postgres` | only the tests that reach PostgreSQL (selected by `.github/scripts/postgres-test-filter.sh`), against a PostgreSQL 17 service |
 | `deny` | `cargo deny` |
 | `ui` | `npm audit`, oxlint, the UI build and tests, the i18n check |
@@ -35,6 +36,18 @@ PRs that only change `rust/ui/` or `rust/docs/` skip the Rust jobs. PRs do not r
 Documentation has its own check: `rust-docs-links.yml` runs `python3 .github/scripts/check-doc-links.py` on every PR that touches a Markdown file and fails on a broken wiki page name, heading anchor or repository path. It is offline, so external sites cannot make it flaky.
 
 PR jobs only restore their caches. `.github/workflows/rust-ci-cache.yml` rebuilds them on every push to `rust`, where every PR can read them; a cache saved inside a PR would be visible to that PR alone.
+
+### Network simulation tests (turmoil)
+
+`crates/nntp/tests/sim.rs` runs the NNTP client on [turmoil](https://github.com/tokio-rs/turmoil)'s simulated network: a player host reads segments from a primary and a backup loopback provider while links partition, stall and recover, so provider outages, failover and breaker cooldowns are tested deterministically, without live providers. The simulation build is selected with a cfg flag, not a Cargo feature, so `--all-features` can never switch the transport of another build. It needs its own target directory because the flag rebuilds the dependency tree:
+
+```sh
+cd rust
+RUSTFLAGS="--cfg turmoil --cfg tokio_unstable" \
+    cargo test -p infinidysk-nntp --test sim --locked --target-dir target/turmoil
+```
+
+A default `cargo test` builds the `sim` target as an empty binary and changes nothing else: `crates/nntp/src/sim.rs` is the whole seam (the socket type and the clock the breaker, pool and connection count from), and the loopback server in `crates/testkit` listens on a simulated listener only under `cfg(turmoil)`. The `test-sim` CI job runs these scenarios on every Rust change; keep new provider-timing code on the `crate::sim` clock so it stays testable there.
 
 With `/dev/fuse` and mount permission:
 

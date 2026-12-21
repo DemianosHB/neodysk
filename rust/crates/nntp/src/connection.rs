@@ -4,17 +4,17 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use infinidysk_core::wait::{Wait, age, now_ns};
 use rustls::pki_types::ServerName;
+#[cfg(not(turmoil))]
 use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
     ReadBuf,
 };
-use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
@@ -23,6 +23,7 @@ use tokio_util::either::Either;
 
 use crate::article::{Body, Expect, field};
 use crate::framing::{self, BodyFramer, Section, Step, is_terminator, parse_ypart};
+use crate::sim::{self, Instant, TcpStream};
 use crate::{Bandwidth, Credentials, Error, Usage, Workload, resolve, tls};
 
 /// Socket read buffer; large enough that one TLS record batch fits per fill.
@@ -72,7 +73,7 @@ type Stream = Either<TrackedTcp, TlsStream<TrackedTcp>>;
 
 enum TcpState {
     Async(TcpStream),
-    Detached(std::net::TcpStream),
+    Detached(sim::Detached),
     Empty,
 }
 
@@ -91,7 +92,7 @@ impl TrackedTcp {
     fn detach(&mut self) -> io::Result<()> {
         match std::mem::replace(&mut self.inner, TcpState::Empty) {
             TcpState::Async(tcp) => {
-                let std_tcp = tcp.into_std()?;
+                let std_tcp = sim::detach(tcp)?;
                 self.inner = TcpState::Detached(std_tcp);
                 Ok(())
             }
@@ -109,8 +110,7 @@ impl TrackedTcp {
     fn attach(&mut self) -> io::Result<()> {
         match std::mem::replace(&mut self.inner, TcpState::Empty) {
             TcpState::Detached(std_tcp) => {
-                std_tcp.set_nonblocking(true)?;
-                let tcp = TcpStream::from_std(std_tcp)?;
+                let tcp = sim::attach(std_tcp)?;
                 self.inner = TcpState::Async(tcp);
                 Ok(())
             }
@@ -867,6 +867,9 @@ impl Connection {
         };
         let peer = tcp.peer_addr().ok();
         tcp.set_nodelay(true)?;
+        // A simulated socket has no file descriptor, so the keepalive setup through
+        // socket2 is compiled out; set_nodelay stays (turmoil implements it as a no-op).
+        #[cfg(not(turmoil))]
         SockRef::from(&tcp).set_tcp_keepalive(
             &TcpKeepalive::new()
                 .with_time(Duration::from_secs(60))

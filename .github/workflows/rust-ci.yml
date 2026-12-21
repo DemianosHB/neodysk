@@ -173,6 +173,44 @@ jobs:
         working-directory: rust
         run: cargo nextest run --workspace --locked --partition count:${{ matrix.shard }}/3
 
+  test-sim:
+    # Provider outages on turmoil's simulated network (rust/crates/nntp/tests/sim.rs).
+    # The simulation cfg swaps the socket and the provider clocks, so it rebuilds the
+    # dependency tree and needs its own cache key. A pull request builds without the
+    # cache, which only rust-ci-cache.yml saves, so the limit allows a cold build.
+    needs: paths
+    if: needs.paths.outputs.rust_changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      RUSTFLAGS: --cfg turmoil --cfg tokio_unstable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rustup-
+      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          # Written by rust-ci-cache.yml on pushes to rust; PRs only read it.
+          shared-key: sim
+          add-job-id-key: false
+          save-if: false
+      - name: cargo clippy on the simulation build (warnings are errors)
+        working-directory: rust
+        run: cargo clippy -p infinidysk-testkit -p infinidysk-nntp --lib --test sim --locked -- -D warnings
+      - name: cargo test the simulation scenarios
+        working-directory: rust
+        run: cargo test -p infinidysk-nntp --test sim --locked
+
   test-postgres:
     # Runs in parallel with the test job, so the PR wall-clock counts
     # max(test, test-postgres), not the sum. Only the tests that reach

@@ -100,3 +100,32 @@ jobs:
       - name: Build the test binaries
         working-directory: rust
         run: cargo nextest run --workspace --locked --no-run
+
+  test-sim:
+    # Mirrors rust-ci.yml `test-sim`: the simulation cfg rebuilds the dependency
+    # tree, so it saves its own `sim` cache under the same RUSTFLAGS.
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      RUSTFLAGS: --cfg turmoil --cfg tokio_unstable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rustup-
+      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          shared-key: sim
+          add-job-id-key: false
+      - name: Build the simulation test target
+        working-directory: rust
+        run: cargo test -p infinidysk-nntp --test sim --locked --no-run
