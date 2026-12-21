@@ -475,6 +475,18 @@ impl Cache {
         }
     }
 
+    /// Side-effect-free check for whether a fitting copy sits in the memory tier right now:
+    /// no hit is counted, no recency moves, and the disk tier is never consulted, so a
+    /// reader can defer speculative prefetch on a warm memory prefix without touching
+    /// the cache's own accounting.
+    pub(crate) fn has_memory_hit(&self, message_id: &str, expect: Option<Expect>) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+            && self
+                .memory
+                .peek(message_id)
+                .is_some_and(|entry| entry.fits(expect))
+    }
+
     /// The article's body from memory, another reader's fetch in flight, or providers.
     /// Only a fetch this call starts sends to `progress`.
     pub(crate) async fn body(

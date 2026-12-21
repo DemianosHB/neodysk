@@ -2512,7 +2512,9 @@ mod tests {
             .await
             .unwrap();
         let downloads = Downloads::new(1);
-        let held = downloads.acquire(crate::Lane::Background, 1, None).await;
+        let held = downloads
+            .acquire_weighted(crate::Lane::Background, 1, 1, None)
+            .await;
         let mut provider = provider(&server, &downloads);
         provider.pool = provider.pool.with_stream_wait(Duration::from_millis(100));
         let client = Client::new([provider]);
@@ -2598,7 +2600,9 @@ mod tests {
         .await
         .unwrap();
         let downloads = Downloads::new(1);
-        let held = downloads.acquire(crate::Lane::Background, 1, None).await;
+        let held = downloads
+            .acquire_weighted(crate::Lane::Background, 1, 1, None)
+            .await;
         let client = Client::new([timed(
             &slow,
             &downloads,
@@ -2859,7 +2863,7 @@ mod tests {
         let client = Arc::new(Client::new([metered, fallback]));
 
         let held = downloads
-            .acquire(crate::Lane::Background, 1, None)
+            .acquire_weighted(crate::Lane::Background, 1, 1, None)
             .await
             .unwrap();
         let fetch = tokio::spawn({

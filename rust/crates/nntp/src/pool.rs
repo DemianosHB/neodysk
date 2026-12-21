@@ -1335,6 +1335,26 @@ impl Pool {
         })
     }
 
+    /// Admission weight for read-ahead requests. While a reader is still in its initial
+    /// open-ended ramp, hold wire depth to 1 per connection on pools with more than 8
+    /// connections (and depth 2 on smaller pools) so an aborted short seek drains at most
+    /// one body per socket instead of a full pipeline. Blocking heads, hedges, bounded
+    /// reads and steady-state read-ahead keep the plain [`Self::weight`].
+    fn readahead_weight(&self, size: Option<u32>, ramping: bool) -> usize {
+        const RAMP_DEPTH_ONE_MIN_CONNS: usize = 9;
+        let base = self.weight(size);
+        if !ramping {
+            return base;
+        }
+        let target_depth = if self.config.max_connections >= RAMP_DEPTH_ONE_MIN_CONNS {
+            1
+        } else {
+            2.min(self.config.pipeline_depth).max(1)
+        };
+        let depth_weight = self.config.pipeline_depth.div_ceil(target_depth);
+        base.max(depth_weight)
+    }
+
     /// Whether a playback hedge of `size` bytes would get a permit and an idle or new
     /// connection right now. A snapshot, not a reservation.
     pub(crate) fn can_hedge(&self, size: u32) -> bool {
@@ -1473,9 +1493,14 @@ impl Pool {
             // permit queue (#386), and a fetch that joined another reader's promotes that
             // one (#487); the wait lands on the read's metrics.
             let progress = tag.progress.as_ref();
-            let acquire = self.downloads.acquire(
+            let size = tag.probe.as_ref().map(|probe| probe.size);
+            // Open-ended read-ahead still in its initial ramp holds a full connection's
+            // depth of slots, capping per-socket wire depth until it promotes or unramps.
+            let ramping = progress.is_some_and(|progress| progress.demand.is_ramping());
+            let acquire = self.downloads.acquire_weighted(
                 lane,
-                self.weight(tag.probe.as_ref().map(|probe| probe.size)),
+                self.weight(size),
+                self.readahead_weight(size, ramping),
                 progress.map(|progress| &progress.demand),
             );
             let download = match deadline {
@@ -2655,6 +2680,49 @@ fn enqueue(conn: &mut Connection, in_flight: &mut VecDeque<Request>, request: Re
 mod tests {
     use super::*;
     use crate::io_runtime::IoRuntimeConfig;
+
+    /// Ramping read-ahead holds a full connection's depth of slots: depth 1 per socket on
+    /// pools with more than 8 connections, depth 2 on smaller ones; everything else keeps
+    /// the plain article weight.
+    #[test]
+    fn ramping_readahead_caps_wire_depth_by_connection_count() {
+        let make_pool = |max_connections: usize| {
+            let endpoint = Endpoint::new(
+                "127.0.0.1",
+                119,
+                crate::TlsMode::Plain,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            Pool::new(
+                endpoint,
+                PoolConfig {
+                    max_connections,
+                    pipeline_depth: 4,
+                    idle_timeout: Duration::from_secs(5),
+                    min_connections: 0,
+                },
+                Downloads::new(max_connections * 4),
+            )
+            .unwrap()
+        };
+
+        let large = make_pool(10);
+        assert_eq!(large.readahead_weight(Some(750_000), true), 4);
+        assert_eq!(large.readahead_weight(Some(750_000), false), 1);
+        assert_eq!(large.readahead_weight(Some(4_000_000), true), 4);
+        assert_eq!(large.readahead_weight(None, true), 4);
+
+        let small = make_pool(6);
+        assert_eq!(small.readahead_weight(Some(750_000), true), 2);
+        assert_eq!(small.readahead_weight(Some(750_000), false), 1);
+        assert_eq!(small.readahead_weight(Some(4_000_000), true), 4);
+
+        // A single-connection pool still caps at depth 2, not the full pipeline.
+        let tiny = make_pool(1);
+        assert_eq!(tiny.readahead_weight(Some(750_000), true), 2);
+    }
 
     #[tokio::test]
     async fn expired_admission_reuses_an_idle_connection_but_never_opens_one() {

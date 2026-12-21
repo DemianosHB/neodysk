@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use tokio::sync::oneshot;
 
@@ -54,8 +54,15 @@ impl Lane {
 #[derive(Debug, Default)]
 pub struct Demand {
     blocking: AtomicBool,
+    /// Open-ended read-ahead still in its initial ramp: its request holds a full
+    /// connection's depth of slots until [`Demand::unramp`] or [`Demand::block`] lifts
+    /// the cap, so an aborted short seek drains at most one body per socket.
+    ramping: AtomicBool,
     /// The demand whose fetch serves this one; set once, when this fetch joins a flight.
     leader: Mutex<Option<Arc<Self>>>,
+    /// The queue this demand's request waits in, set just before it queues, so
+    /// [`Demand::unramp`] can wake it. Never held while the queue's own lock is taken.
+    queued: Mutex<Option<Weak<Downloads>>>,
 }
 
 impl Demand {
@@ -63,6 +70,15 @@ impl Demand {
     #[must_use]
     pub fn read_ahead() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// Read-ahead still in its initial ramp: the pool caps this request's pipeline depth
+    /// until [`Demand::unramp`] lifts the cap or [`Demand::block`] promotes it.
+    #[must_use]
+    pub fn read_ahead_ramping() -> Arc<Self> {
+        let demand = Self::default();
+        demand.ramping.store(true, Ordering::Release);
+        Arc::new(demand)
     }
 
     /// A fetch the reader is already blocked on.
@@ -76,7 +92,9 @@ impl Demand {
     /// The reader is blocked on this fetch now. Never demoted: playback that has caught up
     /// does not go back to bulk ordering while the same fetch runs.
     pub fn block(&self) {
-        self.blocking.store(true, Ordering::Release);
+        let first = !self.blocking.swap(true, Ordering::AcqRel);
+        // A blocked read keeps full pipeline depth.
+        self.ramping.store(false, Ordering::Release);
         // The leader's request is the one holding the slot this reader waits for.
         let leader = self
             .leader
@@ -86,12 +104,53 @@ impl Demand {
         if let Some(leader) = leader {
             leader.block();
         }
+        if first {
+            // A queued waiter moves up and drops its ramp weight now, not at the next
+            // release.
+            self.wake();
+        }
     }
 
     /// Whether the reader is blocked on this fetch.
     #[must_use]
     pub fn is_blocking(&self) -> bool {
         self.blocking.load(Ordering::Acquire)
+    }
+
+    /// Whether this fetch's initial read-ahead pipeline-depth cap still holds.
+    #[must_use]
+    pub fn is_ramping(&self) -> bool {
+        self.ramping.load(Ordering::Acquire)
+    }
+
+    /// Lifts the initial read-ahead pipeline-depth cap, waking a queued waiter whose
+    /// lowered weight now fits the free slots instead of waiting for the next release.
+    pub fn unramp(&self) {
+        if !self.ramping.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        self.wake();
+    }
+
+    /// Wakes the queue this demand's request waits in, if any: a promotion or an unramp
+    /// can lower the waiter's weight onto slots that are free right now. The demand's
+    /// mutex is dropped before the queue's lock is taken.
+    fn wake(&self) {
+        let queued = self
+            .queued
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(downloads) = queued.and_then(|weak| weak.upgrade()) {
+            downloads.nudge();
+        }
+    }
+
+    /// Records the queue this demand's request is about to wait in. Called before the
+    /// request queues, so the queue's lock is never held while this mutex is taken.
+    fn track(&self, downloads: &Arc<Downloads>) {
+        *self.queued.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Arc::downgrade(downloads));
     }
 
     /// This fetch is served by `leader`'s request: a block here promotes it too. Links point
@@ -118,7 +177,12 @@ struct Queued {
     seq: u64,
     lane: Lane,
     demand: Option<Arc<Demand>>,
+    /// Slots this request holds in its steady state: promoted, unramped, or queued in a
+    /// lane other than read-ahead.
     weight: usize,
+    /// Slots it holds while its demand is still ramping read-ahead: a full connection's
+    /// depth, so an aborted seek drains at most one body per socket.
+    ramp_weight: usize,
     w: oneshot::Sender<Permit>,
 }
 
@@ -128,6 +192,18 @@ impl Queued {
         match &self.demand {
             Some(demand) if demand.is_blocking() => Lane::Blocking,
             _ => self.lane,
+        }
+    }
+
+    /// The slots this request holds now: the ramp weight while its demand is still
+    /// ramping read-ahead, the steady weight once it promotes, unramps or sits in
+    /// another lane. Read at dispatch, so a state change takes effect without re-queueing.
+    fn effective_weight(&self) -> usize {
+        match &self.demand {
+            Some(demand) if demand.is_ramping() && self.lane() == Lane::Readahead => {
+                self.ramp_weight
+            }
+            _ => self.weight,
         }
     }
 }
@@ -181,7 +257,7 @@ impl Downloads {
         self.total
     }
 
-    /// Whether [`Self::acquire`] would admit this request right now. A snapshot, not a
+    /// Whether [`Self::acquire_weighted`] would admit this request right now. A snapshot, not a
     /// reservation.
     pub(crate) fn can_acquire(
         &self,
@@ -197,36 +273,54 @@ impl Downloads {
         !shares_ahead(&waiters, lane, demand) && self.free.load(Ordering::Acquire) >= weight
     }
 
-    /// Waits for `weight` slots (capped at the total): [`Lane::Blocking`] before
+    /// Waits for slots (capped at the total): [`Lane::Blocking`] before
     /// [`Lane::Readahead`] before [`Lane::Background`], each strictly in arrival order, and
     /// a waiter promoted by its [`Demand`] while queued moves up without losing its place.
-    /// Cancel-safe: slots granted to a waiter that left are handed on.
-    pub(crate) async fn acquire(
+    /// Cancel-safe: slots granted to a waiter that left are handed on. Holds `ramp_weight`
+    /// slots while the demand is still ramping read-ahead and `weight` once it promotes,
+    /// unramps or queues in another lane; a queued waiter's weight is read at dispatch, so
+    /// [`Demand::unramp`] lowers it in place.
+    pub(crate) async fn acquire_weighted(
         self: &Arc<Self>,
         lane: Lane,
         weight: usize,
+        ramp_weight: usize,
         demand: Option<&Arc<Demand>>,
     ) -> Option<Permit> {
         let weight = weight.clamp(1, self.total.max(1));
+        let ramp_weight = ramp_weight.clamp(1, self.total.max(1));
         let demand = demand.map(Arc::clone);
         if self.queued.load(Ordering::Acquire) == 0
-            && let Some(taken) = self.take_free(weight)
+            && let Some(taken) =
+                self.take_free(current_weight(lane, weight, ramp_weight, demand.as_ref()))
         {
             return Some(Permit(Some(Arc::clone(self)), taken));
         }
-        match self.queue(lane, weight, demand) {
+        if let Some(demand) = &demand {
+            // Before queueing, so the queue's lock is never held while the demand's
+            // mutex is taken.
+            demand.track(self);
+        }
+        match self.queue(lane, weight, ramp_weight, demand) {
             Either::Took(taken) => Some(Permit(Some(Arc::clone(self)), taken)),
             Either::Queued(rx) => rx.await.ok(),
         }
     }
 
-    /// The slow path of [`Self::acquire`]: takes free slots if nobody with an equal or
-    /// better claim is queued, else queues the request and returns its receiver.
-    fn queue(&self, lane: Lane, weight: usize, demand: Option<Arc<Demand>>) -> Either<usize> {
+    /// The slow path of [`Self::acquire_weighted`]: takes free slots if nobody with an
+    /// equal or better claim is queued, else queues the request and returns its receiver.
+    fn queue(
+        &self,
+        lane: Lane,
+        weight: usize,
+        ramp_weight: usize,
+        demand: Option<Arc<Demand>>,
+    ) -> Either<usize> {
         let mut waiters = self.lock();
         // Re-check under the lock: a waiter may have queued since the fast path.
         if !shares_ahead(&waiters, lane, demand.as_ref())
-            && let Some(taken) = self.take_free(weight)
+            && let Some(taken) =
+                self.take_free(current_weight(lane, weight, ramp_weight, demand.as_ref()))
         {
             drop(waiters);
             return Either::Took(taken);
@@ -247,6 +341,7 @@ impl Downloads {
             lane,
             demand,
             weight,
+            ramp_weight,
             w: tx,
         });
         self.queued.fetch_add(1, Ordering::Release);
@@ -274,7 +369,18 @@ impl Downloads {
     }
 
     fn release(self: Arc<Self>, weight: usize) {
-        let mut returned = weight;
+        self.dispatch(weight);
+    }
+
+    /// Re-runs admission with no newly freed slots: a waiter whose weight dropped (an
+    /// [`Demand::unramp`]) takes free slots now instead of waiting for the next release.
+    /// Same ordering as [`Self::dispatch`]: only the best waiter is served, and only when
+    /// it fits, so a heavy waiter is still never overtaken by lighter ones.
+    fn nudge(self: &Arc<Self>) {
+        self.dispatch(0);
+    }
+
+    fn dispatch(self: &Arc<Self>, mut returned: usize) {
         loop {
             let mut guard = self.lock();
             self.free.fetch_add(returned, Ordering::AcqRel);
@@ -294,7 +400,7 @@ impl Downloads {
             let Some(at) = best else {
                 return;
             };
-            let next = queue[at].weight;
+            let next = queue[at].effective_weight();
             // Reserve the waiter's slots against concurrent lock-free admissions; on a
             // miss it keeps its lane position, exactly as the front one did before.
             let mut free = self.free.load(Ordering::Acquire);
@@ -318,7 +424,7 @@ impl Downloads {
             let waiter = queue.remove(at).expect("position was just peeked");
             self.queued.fetch_sub(1, Ordering::Release);
             drop(guard);
-            returned = match waiter.w.send(Permit(Some(Arc::clone(&self)), next)) {
+            returned = match waiter.w.send(Permit(Some(Arc::clone(self)), next)) {
                 Ok(()) => 0,
                 // That waiter left; disarm so its slots are handed on here, not recursively.
                 Err(mut permit) => {
@@ -338,6 +444,21 @@ impl Downloads {
 enum Either<T> {
     Took(T),
     Queued(oneshot::Receiver<Permit>),
+}
+
+/// The weight a request holds right now: the ramp weight while its demand is still
+/// ramping read-ahead, the steady weight once it promotes, unramps or queues in another
+/// lane.
+fn current_weight(
+    lane: Lane,
+    weight: usize,
+    ramp_weight: usize,
+    demand: Option<&Arc<Demand>>,
+) -> usize {
+    match demand {
+        Some(demand) if demand.is_ramping() && lane == Lane::Readahead => ramp_weight,
+        _ => weight,
+    }
 }
 
 /// Whether a queued request has the same claim or a better one, so a newcomer may not jump
@@ -360,22 +481,24 @@ mod tests {
     #[tokio::test]
     async fn streams_overtake_waiting_background_requests() {
         let downloads = Downloads::new(1);
-        let held = downloads.acquire(Lane::Background, 1, None).await;
+        let held = downloads
+            .acquire_weighted(Lane::Background, 1, 1, None)
+            .await;
         let background = tokio::spawn({
             let d = Arc::clone(&downloads);
-            async move { d.acquire(Lane::Background, 1, None).await }
+            async move { d.acquire_weighted(Lane::Background, 1, 1, None).await }
         });
         tokio::task::yield_now().await;
         let abandoned = {
             let d = Arc::clone(&downloads);
-            tokio::spawn(async move { d.acquire(Lane::Readahead, 1, None).await })
+            tokio::spawn(async move { d.acquire_weighted(Lane::Readahead, 1, 1, None).await })
         };
         tokio::task::yield_now().await;
         abandoned.abort();
         let _ = abandoned.await;
         let stream = tokio::spawn({
             let d = Arc::clone(&downloads);
-            async move { d.acquire(Lane::Readahead, 1, None).await }
+            async move { d.acquire_weighted(Lane::Readahead, 1, 1, None).await }
         });
         tokio::task::yield_now().await;
 
@@ -391,16 +514,18 @@ mod tests {
     #[tokio::test]
     async fn a_heavy_waiter_is_not_overtaken_by_lighter_ones() {
         let downloads = Downloads::new(4);
-        let held = downloads.acquire(Lane::Readahead, 2, None).await;
+        let held = downloads
+            .acquire_weighted(Lane::Readahead, 2, 2, None)
+            .await;
         assert!(held.is_some());
         let heavy = tokio::spawn({
             let d = Arc::clone(&downloads);
-            async move { d.acquire(Lane::Readahead, 9, None).await }
+            async move { d.acquire_weighted(Lane::Readahead, 9, 9, None).await }
         });
         tokio::task::yield_now().await;
         let light = tokio::spawn({
             let d = Arc::clone(&downloads);
-            async move { d.acquire(Lane::Readahead, 1, None).await }
+            async move { d.acquire_weighted(Lane::Readahead, 1, 1, None).await }
         });
         tokio::task::yield_now().await;
         assert!(
@@ -425,17 +550,22 @@ mod tests {
     #[tokio::test]
     async fn a_blocked_reader_overtakes_earlier_read_ahead() {
         let downloads = Downloads::new(1);
-        let held = downloads.acquire(Lane::Readahead, 1, None).await;
+        let held = downloads
+            .acquire_weighted(Lane::Readahead, 1, 1, None)
+            .await;
         let bulk = tokio::spawn({
             let d = Arc::clone(&downloads);
-            async move { d.acquire(Lane::Readahead, 1, None).await }
+            async move { d.acquire_weighted(Lane::Readahead, 1, 1, None).await }
         });
         tokio::task::yield_now().await;
         let demand = Demand::read_ahead();
         let head = {
             let d = Arc::clone(&downloads);
             let demand = Arc::clone(&demand);
-            tokio::spawn(async move { d.acquire(Lane::Readahead, 1, Some(&demand)).await })
+            tokio::spawn(async move {
+                d.acquire_weighted(Lane::Readahead, 1, 1, Some(&demand))
+                    .await
+            })
         };
         tokio::task::yield_now().await;
         assert!(!head.is_finished(), "both wait while the slot is held");
@@ -457,17 +587,22 @@ mod tests {
     #[tokio::test]
     async fn a_read_ahead_waiter_promoted_while_queued_moves_up() {
         let downloads = Downloads::new(1);
-        let held = downloads.acquire(Lane::Readahead, 1, None).await;
+        let held = downloads
+            .acquire_weighted(Lane::Readahead, 1, 1, None)
+            .await;
         let caught_up = Demand::read_ahead();
         let behind = tokio::spawn({
             let d = Arc::clone(&downloads);
-            async move { d.acquire(Lane::Readahead, 1, None).await }
+            async move { d.acquire_weighted(Lane::Readahead, 1, 1, None).await }
         });
         tokio::task::yield_now().await;
         let caught_up_task = {
             let d = Arc::clone(&downloads);
             let demand = Arc::clone(&caught_up);
-            tokio::spawn(async move { d.acquire(Lane::Readahead, 1, Some(&demand)).await })
+            tokio::spawn(async move {
+                d.acquire_weighted(Lane::Readahead, 1, 1, Some(&demand))
+                    .await
+            })
         };
         tokio::task::yield_now().await;
         caught_up.block();
@@ -488,17 +623,22 @@ mod tests {
     #[tokio::test]
     async fn a_joiner_promotes_the_fetch_it_followed() {
         let downloads = Downloads::new(1);
-        let held = downloads.acquire(Lane::Readahead, 1, None).await;
+        let held = downloads
+            .acquire_weighted(Lane::Readahead, 1, 1, None)
+            .await;
         let leader = Demand::read_ahead();
         let leader_task = {
             let d = Arc::clone(&downloads);
             let demand = Arc::clone(&leader);
-            tokio::spawn(async move { d.acquire(Lane::Readahead, 1, Some(&demand)).await })
+            tokio::spawn(async move {
+                d.acquire_weighted(Lane::Readahead, 1, 1, Some(&demand))
+                    .await
+            })
         };
         tokio::task::yield_now().await;
         let bulk = tokio::spawn({
             let d = Arc::clone(&downloads);
-            async move { d.acquire(Lane::Readahead, 1, None).await }
+            async move { d.acquire_weighted(Lane::Readahead, 1, 1, None).await }
         });
         tokio::task::yield_now().await;
 
@@ -520,10 +660,12 @@ mod tests {
     #[tokio::test]
     async fn a_blocked_joiner_overtakes_earlier_read_ahead() {
         let downloads = Downloads::new(1);
-        let held = downloads.acquire(Lane::Readahead, 1, None).await;
+        let held = downloads
+            .acquire_weighted(Lane::Readahead, 1, 1, None)
+            .await;
         let bulk = tokio::spawn({
             let d = Arc::clone(&downloads);
-            async move { d.acquire(Lane::Readahead, 1, None).await }
+            async move { d.acquire_weighted(Lane::Readahead, 1, 1, None).await }
         });
         tokio::task::yield_now().await;
         let leader = Demand::read_ahead();
@@ -532,7 +674,10 @@ mod tests {
         let joined_task = {
             let d = Arc::clone(&downloads);
             let demand = Arc::clone(&joiner);
-            tokio::spawn(async move { d.acquire(Lane::Readahead, 1, Some(&demand)).await })
+            tokio::spawn(async move {
+                d.acquire_weighted(Lane::Readahead, 1, 1, Some(&demand))
+                    .await
+            })
         };
         tokio::task::yield_now().await;
         joiner.block();
@@ -542,5 +687,81 @@ mod tests {
         assert!(first.is_some());
         assert!(!bulk.is_finished());
         assert!(leader.is_blocking(), "the leader is promoted as well");
+    }
+
+    /// A ramping read-ahead waiter holds its ramp weight until it promotes, unramps or
+    /// the slots free up, and each switch takes effect in place without re-queueing.
+    #[tokio::test]
+    async fn a_ramping_waiter_switches_weight_on_promotion_and_unramp() {
+        let downloads = Downloads::new(4);
+        let held = downloads
+            .acquire_weighted(Lane::Blocking, 3, 3, None)
+            .await
+            .unwrap();
+        assert_eq!(downloads.available_permits(), 1);
+
+        // Ramp weight 4 queues while only 1 slot is free; the steady weight is 1.
+        let demand = Demand::read_ahead_ramping();
+        let waiter = tokio::spawn({
+            let downloads = Arc::clone(&downloads);
+            let demand = Arc::clone(&demand);
+            async move {
+                downloads
+                    .acquire_weighted(Lane::Readahead, 1, 4, Some(&demand))
+                    .await
+            }
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished(), "4 slots are not free");
+
+        // Promoting to blocking drops the weight to 1 and dispatches immediately.
+        demand.block();
+        let permit = tokio::time::timeout(std::time::Duration::from_millis(200), waiter)
+            .await
+            .expect("promoting to blocking switches to the steady weight")
+            .unwrap()
+            .unwrap();
+        assert_eq!(permit.slots(), 1);
+        assert_eq!(downloads.available_permits(), 0);
+        drop((permit, held));
+        assert_eq!(downloads.available_permits(), 4);
+
+        // Unramping a queued ramping waiter lowers its weight in place and wakes it.
+        let held = downloads
+            .acquire_weighted(Lane::Blocking, 3, 3, None)
+            .await
+            .unwrap();
+        let demand = Demand::read_ahead_ramping();
+        let waiter = tokio::spawn({
+            let downloads = Arc::clone(&downloads);
+            let demand = Arc::clone(&demand);
+            async move {
+                downloads
+                    .acquire_weighted(Lane::Readahead, 1, 4, Some(&demand))
+                    .await
+            }
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished(), "4 slots are not free");
+        demand.unramp();
+        let permit = tokio::time::timeout(std::time::Duration::from_millis(200), waiter)
+            .await
+            .expect("unramp drops the weight to 1 and dispatches immediately")
+            .unwrap()
+            .unwrap();
+        assert_eq!(permit.slots(), 1);
+        assert!(!demand.is_ramping());
+        drop((permit, held));
+        assert_eq!(downloads.available_permits(), 4, "no slot leaked");
+
+        // A ramping waiter that fits takes its ramp weight, not the steady one.
+        let demand = Demand::read_ahead_ramping();
+        let permit = downloads
+            .acquire_weighted(Lane::Readahead, 1, 4, Some(&demand))
+            .await
+            .unwrap();
+        assert_eq!(permit.slots(), 4);
+        drop(permit);
+        assert_eq!(downloads.available_permits(), 4, "no slot leaked");
     }
 }

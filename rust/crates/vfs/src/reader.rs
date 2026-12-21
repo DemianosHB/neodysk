@@ -625,6 +625,14 @@ impl AsyncRead for PartsReader {
 
 impl PartsReader {
     fn set_end(&mut self, end: u64) {
+        self.set_end_bounded(end, end < self.len);
+    }
+
+    /// Like [`Self::set_end`], with the caller's logical bound explicit: an open-ended
+    /// read over a member whose inner layout holds trailing headers, footers or other
+    /// members keeps `bounded = false`, so the inner reader stays on its progressive ramp
+    /// instead of opening the full window at once.
+    fn set_end_bounded(&mut self, end: u64, bounded: bool) {
         let end = end.min(self.len);
         let inner_end = match end.checked_sub(1) {
             Some(last) => {
@@ -633,7 +641,7 @@ impl PartsReader {
             }
             None => 0,
         };
-        self.inner.set_end(inner_end);
+        self.inner.set_end_bounded(inner_end, bounded);
     }
 
     fn read_into(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
@@ -736,6 +744,12 @@ impl CryptReader {
     }
 
     fn set_end(&mut self, end: u64) {
+        self.set_end_bounded(end, end < self.chains.size);
+    }
+
+    /// Like [`Self::set_end`], with the caller's logical bound explicit; see
+    /// [`PartsReader::set_end_bounded`].
+    fn set_end_bounded(&mut self, end: u64, bounded: bool) {
         let end = end.min(self.size);
         let inner_end = match end.checked_sub(1) {
             Some(last) => {
@@ -744,7 +758,7 @@ impl CryptReader {
             }
             None => 0,
         };
-        self.inner.set_end(inner_end);
+        self.inner.set_end_bounded(inner_end, bounded);
     }
 
     fn read_into(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
@@ -1497,7 +1511,7 @@ mod tests {
         let enabled = std::env::var(CHILD).unwrap() == "win-floor";
         assert_eq!(infinidysk_core::experiment("win-floor"), enabled);
 
-        let corpus = Corpus::generate(1025, 24, ARTICLE);
+        let corpus = Corpus::generate(1025, 40, ARTICLE);
         let server = LoopbackServer::start(corpus.articles.clone())
             .await
             .unwrap();
@@ -1585,17 +1599,29 @@ mod tests {
         .await;
         assert_eq!(queued(&trace), (0..8).collect::<Vec<_>>(), "opening window");
 
-        let mut head = vec![0; ARTICLE + 1];
+        // Read far enough that the delivered-byte ramp (2.5x) grows past the 8-segment
+        // opening floor, so the win-floor ceiling shows in the window size.
+        let mut head = vec![0; 7 * ARTICLE + 1];
         reader.read_exact(&mut head).await.unwrap();
         assert_eq!(head, corpus.data[..head.len()]);
-        let window = if enabled { 16 } else { 8 };
         let count = queued(&trace).len();
-        assert!(
-            (window + 1..=window + 2).contains(&count),
-            "ramped window: {count}"
-        );
+        if enabled {
+            // The win-floor ceiling (16) lets the ramp widen past the stock prefetch (8).
+            assert!(
+                (17..=24).contains(&count),
+                "win-floor widens the ramped window: {count}"
+            );
+        } else {
+            // The stock prefetch caps the window at 8 ahead of the head (head = 8 here).
+            assert!(
+                (10..=16).contains(&count),
+                "the stock prefetch caps the ramped window: {count}"
+            );
+        }
 
-        for offset in [20 * ARTICLE + 13, 3 * ARTICLE + 11] {
+        // Both seeks land outside the window (head = 8, next <= 24): a forward seek past
+        // the window end and a backward seek before the head, each opening a new window.
+        for offset in [30 * ARTICLE + 13, 3 * ARTICLE + 11] {
             let before = queued(&trace).len();
             reader.seek(SeekFrom::Start(offset as u64)).await.unwrap();
             let mut bytes = [0; 64];
@@ -2475,5 +2501,87 @@ mod tests {
         let mut rest = Vec::new();
         reader.read_to_end(&mut rest).await.unwrap();
         assert_eq!(rest, plain[at + 1_000..]);
+    }
+
+    /// An open-ended read over a stored archive member whose volume layout holds trailing
+    /// bytes (a header before and a footer after the member) must stay on the progressive
+    /// ramp: the member's logical end is the file's end, even though the inner layout
+    /// continues past it. A bounded range still opens the full prefetch at once.
+    #[tokio::test]
+    async fn open_ended_archive_set_end_preserves_progressive_ramp() {
+        const SEG: usize = 750_000;
+        const SEG_COUNT: usize = 100;
+        let corpus = Corpus::generate(1025, SEG_COUNT, SEG);
+        let (_server, client) = loopback(corpus.articles.clone()).await;
+        let volume_len = u64::try_from(SEG_COUNT * SEG).unwrap();
+        // A stored member with a 128-byte header and a 512-byte trailer inside the volume,
+        // so the inner layout continues past the member's logical end.
+        let file_len = volume_len - 640;
+        let meta = FileMeta::Multipart(MultipartFile {
+            parts: vec![FilePart {
+                segments: Segments {
+                    items: corpus
+                        .articles
+                        .iter()
+                        .map(|article| MetaSegment {
+                            id: article.message_id.clone(),
+                            size: u32::try_from(SEG).unwrap(),
+                            fallbacks: Vec::new(),
+                        })
+                        .collect(),
+                    ..Segments::default()
+                },
+                offset: 0,
+                data: ByteRange {
+                    start: 128,
+                    end: volume_len - 512,
+                },
+                split_after: false,
+                proof: None,
+            }],
+            crypt: None,
+        });
+        let budget = Budget::new(128 * 1024 * 1024);
+        let open = |trace: &Arc<Trace>| {
+            Reader::new(
+                &meta,
+                None,
+                &client,
+                &budget,
+                None,
+                60_000_000,
+                None,
+                infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+                0,
+                Some(trace),
+                None,
+            )
+            .unwrap()
+            .with_whole_articles()
+        };
+
+        // An open-ended GET calls set_end(file_len): the read must stay on the progressive
+        // ramp, opening at the 8 MB floor (11 segments of 750 KB), not the full 60 MB.
+        let open_trace = Arc::new(Trace::new(10_000));
+        let mut open_reader = open(&open_trace);
+        open_reader.set_end(file_len);
+        open_reader.read_exact(&mut [0; 1]).await.unwrap();
+        assert_eq!(
+            queued(&open_trace).into_iter().max().unwrap(),
+            11,
+            "an open-ended archive read must stay on the progressive ramp"
+        );
+        drop(open_reader);
+
+        // A bounded range (end < file_len) bypasses the ramp and opens the full prefetch.
+        let bounded_trace = Arc::new(Trace::new(10_000));
+        let mut bounded = open(&bounded_trace);
+        bounded.set_end(file_len - 1);
+        bounded.read_exact(&mut [0; 1]).await.unwrap();
+        assert_eq!(
+            queued(&bounded_trace).into_iter().max().unwrap(),
+            80,
+            "a bounded archive read must open the full prefetch (60 MB / 750 KB)"
+        );
     }
 }
