@@ -60,6 +60,30 @@ test("search narrows the list, selects by click and by Enter, clears with Escape
   await expect(search).toBeFocused();
 });
 
+test("the search box stays in place when the category changes, so typing on is not lost", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.goto("/settings/providers");
+  const search = page.getByRole("searchbox", { name: "Search settings" });
+  await search.fill("preflight");
+  const box = await search.elementHandle();
+  await search.press("Enter");
+  await page.waitForURL(/\/settings\/preflight$/);
+  await expect(page.getByRole("navigation", { name: "Settings" }).locator('a[aria-current="page"]')).toHaveText("Preflight");
+  // The same element, not a new one in its place: a rebuilt box drops the focus and what was typed.
+  expect(await box!.evaluate((e) => e.isConnected)).toBe(true);
+  await expect(search).toBeFocused();
+});
+
+test("a page that breaks does not block the next page", async ({ page }) => {
+  await page.route(/\/assets\/queue-[^/]*\.js$/, (route) =>
+    route.fulfill({ contentType: "text/javascript", body: 'export function Queue() { throw new Error("broken page"); }' }),
+  );
+  await page.getByRole("link", { name: "Queue", exact: true }).click();
+  await expect(page.getByRole("main").getByRole("button", { name: "Reload page" })).toBeVisible();
+  await page.getByRole("link", { name: "Overview", exact: true }).click();
+  await expect(page.getByRole("main").getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+});
+
 test("on a phone the same search filters the category select, which still names the open category", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto("/settings/webdav");

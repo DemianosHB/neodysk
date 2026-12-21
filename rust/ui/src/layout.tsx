@@ -475,11 +475,19 @@ function PageError({ error }: { error: Error }) {
   );
 }
 
-class PageBoundary extends Component<{ children: ReactNode }, { error?: Error }> {
+/**
+ * Shows a page's error in its place, and the next page once `path` changes. It is not keyed by the path: that
+ * would rebuild the settings page, and drop what the user types, on every change of category.
+ */
+class PageBoundary extends Component<{ path: string; children: ReactNode }, { error?: Error }> {
   state: { error?: Error } = {};
 
   static getDerivedStateFromError(error: Error) {
     return { error };
+  }
+
+  componentDidUpdate(prev: { path: string }) {
+    if (this.state.error && prev.path !== this.props.path) this.setState({ error: undefined });
   }
 
   render() {
@@ -573,7 +581,7 @@ export function Layout() {
         <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 outline-none lg:px-8 lg:py-8">
           <NewBuild />
           <LibraryBanner />
-          <PageBoundary key={location.pathname}>
+          <PageBoundary path={location.pathname}>
             <Suspense fallback={<Loading />}>
               <Outlet />
             </Suspense>

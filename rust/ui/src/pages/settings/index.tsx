@@ -67,6 +67,16 @@ export function Settings() {
     base.current = next;
   }, [settings.data]);
   const dirty = !!draft && !!settings.data && !same(draft, settings.data.settings);
+  // The page stays mounted when the category changes; what belongs to the category left behind goes.
+  const { reset: forgetSave } = save;
+  const { reset: forgetCheck } = bucketCheck;
+  useEffect(() => {
+    forgetSave();
+    forgetCheck();
+    setRefused(null);
+    setPreview(null);
+    setBucketOff(false);
+  }, [slug, forgetSave, forgetCheck]);
   const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname);
   useEffect(() => {
     if (!dirty) return;
