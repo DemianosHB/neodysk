@@ -1,29 +1,24 @@
 use std::collections::VecDeque;
 use std::io;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll};
+use std::task::Poll;
 use std::time::Duration;
 
 use bytes::Bytes;
 use infinidysk_core::wait::{Wait, age, now_ns};
+use rustls::ClientConfig;
+use rustls::client::UnbufferedClientConnection;
 use rustls::pki_types::ServerName;
 #[cfg(not(turmoil))]
 use socket2::{SockRef, TcpKeepalive};
-use tokio::io::{
-    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
-    ReadBuf,
-};
 use tokio::sync::Notify;
 use tokio::time::timeout;
-use tokio_rustls::TlsConnector;
-use tokio_rustls::client::TlsStream;
-use tokio_util::either::Either;
 
 use crate::article::{Body, Expect, field};
 use crate::framing::{self, BodyFramer, Section, Step, is_terminator, parse_ypart};
-use crate::sim::{self, Instant, TcpStream};
+use crate::sim::{Instant, TcpStream};
+use crate::transport::{DrainOutcome, Metered};
 use crate::{Bandwidth, Credentials, Error, Usage, Workload, resolve, tls};
 
 /// Socket read buffer; large enough that one TLS record batch fits per fill.
@@ -69,127 +64,6 @@ fn progress_grace_for(timeout: Duration) -> Duration {
     (timeout / 6).max(MIN_PROGRESS_GRACE).min(timeout)
 }
 
-type Stream = Either<TrackedTcp, TlsStream<TrackedTcp>>;
-
-enum TcpState {
-    Async(TcpStream),
-    Detached(sim::Detached),
-    Empty,
-}
-
-/// Wraps `TcpStream` below TLS so incoming ciphertext refreshes socket activity before
-/// rustls assembles a complete record. Decrypted byte billing stays above TLS in [`Metered`].
-struct TrackedTcp {
-    inner: TcpState,
-    link: Arc<Link>,
-    /// The wait of the request being read, told each time socket bytes arrive.
-    wait: Option<Arc<Wait>>,
-    /// Track pending socket reads only while serving a diagnostic reply.
-    watch: bool,
-}
-
-impl TrackedTcp {
-    fn detach(&mut self) -> io::Result<()> {
-        match std::mem::replace(&mut self.inner, TcpState::Empty) {
-            TcpState::Async(tcp) => {
-                let std_tcp = sim::detach(tcp)?;
-                self.inner = TcpState::Detached(std_tcp);
-                Ok(())
-            }
-            TcpState::Detached(std_tcp) => {
-                self.inner = TcpState::Detached(std_tcp);
-                Ok(())
-            }
-            TcpState::Empty => Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "connection socket is detached",
-            )),
-        }
-    }
-
-    fn attach(&mut self) -> io::Result<()> {
-        match std::mem::replace(&mut self.inner, TcpState::Empty) {
-            TcpState::Detached(std_tcp) => {
-                let tcp = sim::attach(std_tcp)?;
-                self.inner = TcpState::Async(tcp);
-                Ok(())
-            }
-            TcpState::Async(tcp) => {
-                self.inner = TcpState::Async(tcp);
-                Ok(())
-            }
-            TcpState::Empty => Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "connection socket is detached",
-            )),
-        }
-    }
-}
-
-impl AsyncRead for TrackedTcp {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let before = buf.filled().len();
-        let TcpState::Async(tcp) = &mut self.inner else {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "connection socket is detached",
-            )));
-        };
-        let poll = Pin::new(tcp).poll_read(cx, buf);
-        if self.watch {
-            self.link.socket_wait(poll.is_pending(), now_ns());
-        }
-        if buf.filled().len() > before {
-            let now = now_ns();
-            self.link.last_byte.store(now, Ordering::Relaxed);
-            if let Some(wait) = &self.wait {
-                wait.progressed(now);
-            }
-        }
-        poll
-    }
-}
-
-impl AsyncWrite for TrackedTcp {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let TcpState::Async(tcp) = &mut self.inner else {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "connection socket is detached",
-            )));
-        };
-        Pin::new(tcp).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let TcpState::Async(tcp) = &mut self.inner else {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "connection socket is detached",
-            )));
-        };
-        Pin::new(tcp).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let TcpState::Async(tcp) = &mut self.inner else {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "connection socket is detached",
-            )));
-        };
-        Pin::new(tcp).poll_shutdown(cx)
-    }
-}
-
 /// Tries `addrs` in order, one at a time, until one connects by `deadline`. The last
 /// address gets all the time left.
 async fn connect_addresses<C, A>(
@@ -227,127 +101,6 @@ where
             "could not resolve to any address",
         ))
     }))
-}
-
-/// Counts the NNTP bytes read (after TLS) into the provider's [`Usage`] and the
-/// [`Bandwidth`] bill.
-struct Metered {
-    inner: Stream,
-    usage: Option<Arc<Usage>>,
-    unpaid: u64,
-    link: Arc<Link>,
-    /// The wait of the request being read, told each time bytes arrive.
-    wait: Option<Arc<Wait>>,
-}
-
-impl AsyncRead for Metered {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let before = buf.filled().len();
-        let poll = Pin::new(&mut self.inner).poll_read(cx, buf);
-        let read = (buf.filled().len() - before) as u64;
-        if read > 0 {
-            let now = now_ns();
-            self.link.last_byte.store(now, Ordering::Relaxed);
-            if let Some(wait) = &self.wait {
-                wait.progressed(now);
-            }
-        }
-        if let Some(usage) = &self.usage {
-            usage.add(read);
-        }
-        self.unpaid += read;
-        poll
-    }
-}
-
-/// The buffered reader, with exact consumed-byte accounting for one diagnostic reply.
-/// Ordinary traffic does not update the counters.
-struct Reader {
-    inner: BufReader<Metered>,
-    consumed: u64,
-    diag_progress: Option<Arc<AtomicU64>>,
-    diag_base: u64,
-}
-
-impl Reader {
-    fn new(capacity: usize, metered: Metered) -> Self {
-        Self {
-            inner: BufReader::with_capacity(capacity, metered),
-            consumed: 0,
-            diag_progress: None,
-            diag_base: 0,
-        }
-    }
-
-    fn get_ref(&self) -> &Metered {
-        self.inner.get_ref()
-    }
-
-    fn get_mut(&mut self) -> &mut Metered {
-        self.inner.get_mut()
-    }
-
-    fn buffer(&self) -> &[u8] {
-        self.inner.buffer()
-    }
-
-    fn progressed(&mut self, bytes: usize) {
-        if let Some(progress) = &self.diag_progress {
-            self.consumed = self.consumed.saturating_add(bytes as u64);
-            progress.store(self.consumed - self.diag_base, Ordering::Release);
-        }
-    }
-}
-
-impl AsyncRead for Reader {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let before = buf.filled().len();
-        let poll = Pin::new(&mut self.inner).poll_read(cx, buf);
-        let read = buf.filled().len() - before;
-        if read > 0 {
-            self.progressed(read);
-        }
-        poll
-    }
-}
-
-impl AsyncBufRead for Reader {
-    fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
-        Pin::new(&mut self.get_mut().inner).poll_fill_buf(cx)
-    }
-
-    fn consume(mut self: Pin<&mut Self>, amt: usize) {
-        Pin::new(&mut self.inner).consume(amt);
-        if amt > 0 {
-            self.progressed(amt);
-        }
-    }
-}
-
-impl AsyncWrite for Reader {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
 }
 
 /// What a connection is doing.
@@ -557,24 +310,6 @@ pub struct ConnectionStats {
     pub requests: usize,
 }
 
-impl AsyncWrite for Metered {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
 /// Receives a body's decoded bytes as they arrive, as `(offset, chunk)`, for a reader
 /// that cannot wait for the whole article. Nothing is copied until `wanted` is set; the
 /// first chunk after that starts at offset 0 and holds everything decoded so far. A
@@ -601,7 +336,7 @@ pub struct Progress {
 pub struct Endpoint {
     host: String,
     port: u16,
-    tls: Option<(TlsConnector, ServerName<'static>)>,
+    tls: Option<(Arc<ClientConfig>, ServerName<'static>)>,
     credentials: Option<Credentials>,
     timeout: Duration,
     usage: Option<Arc<Usage>>,
@@ -664,7 +399,7 @@ impl Endpoint {
                 let name = ServerName::try_from(host.clone())
                     .map_err(|_| Error::InvalidArgument("host"))?;
                 let config = tls::client_config(tls == TlsMode::Verified)?;
-                Some((TlsConnector::from(Arc::new(config)), name))
+                Some((Arc::new(config), name))
             }
         };
         Ok(Self {
@@ -686,7 +421,7 @@ impl Endpoint {
 /// names another article than the one its request asked for fails as
 /// [`Error::WrongArticle`].
 pub struct Connection {
-    stream: Reader,
+    stream: Metered,
     line: Vec<u8>,
     write_buf: Vec<u8>,
     /// Message-ids of the requests sent or queued and not yet answered, oldest first.
@@ -714,26 +449,18 @@ impl Connection {
     }
 
     pub(crate) fn link(&self) -> &Arc<Link> {
-        &self.stream.get_ref().link
+        &self.stream.link
     }
 
     /// Detaches the underlying TCP socket from the current Tokio reactor so the
     /// connection can move to another NNTP I/O shard without dropping TLS or buffered bytes.
     pub(crate) fn detach_tcp(&mut self) -> io::Result<()> {
-        let meter = self.stream.get_mut();
-        match &mut meter.inner {
-            Either::Left(tcp) => tcp.detach(),
-            Either::Right(tls) => tls.get_mut().0.detach(),
-        }
+        self.stream.tcp.detach()
     }
 
     /// Re-attaches a previously detached TCP socket to the currently entered Tokio reactor.
     pub(crate) fn attach_tcp(&mut self) -> io::Result<()> {
-        let meter = self.stream.get_mut();
-        match &mut meter.inner {
-            Either::Left(tcp) => tcp.attach(),
-            Either::Right(tls) => tls.get_mut().0.attach(),
-        }
+        self.stream.tcp.attach()
     }
 
     /// Starts reading the reply to the oldest request: `wait` hears of its progress,
@@ -746,33 +473,24 @@ impl Connection {
         watch: bool,
         progress: Option<Arc<AtomicU64>>,
     ) {
-        {
-            let meter = self.stream.get_mut();
-            let tcp = match &mut meter.inner {
-                Either::Left(tcp) => tcp,
-                Either::Right(tls) => tls.get_mut().0,
-            };
-            if tcp.watch || watch {
-                if tcp.watch && !watch {
-                    meter.link.socket_wait(false, now_ns());
-                }
-                tcp.watch = watch;
-            }
-            tcp.wait.clone_from(&wait);
-            meter.wait = wait;
-            meter.link.left.store(left, Ordering::Relaxed);
-            meter.link.drain_cut.store(false, Ordering::Relaxed);
+        let tcp = &mut self.stream.tcp;
+        tcp.wait.clone_from(&wait);
+        if tcp.watch && !watch {
+            // A timeout can end a reply while its socket read is still pending.
+            tcp.link.socket_wait(false, now_ns());
         }
-        if progress.is_some() || self.stream.diag_progress.is_some() {
-            self.stream.diag_base = self.stream.consumed;
-            self.stream.diag_progress = progress;
-        }
+        tcp.watch = watch;
+        self.stream.wait = wait;
+        self.stream.diag_base = self.stream.consumed;
+        self.stream.diag_progress = progress;
+        self.stream.link.left.store(left, Ordering::Relaxed);
+        self.stream.link.drain_cut.store(false, Ordering::Relaxed);
     }
 
     /// Ends what [`serve`](Self::serve) started; returns whether a read timed out on the
     /// local [`DRAIN_STALL`] cutoff before its own budget expired.
     pub(crate) fn served(&mut self) -> bool {
-        let drain_cut = self.stream.get_ref().link.drain_cut.load(Ordering::Relaxed);
+        let drain_cut = self.stream.link.drain_cut.load(Ordering::Relaxed);
         self.serve(None, false, false, None);
         drain_cut
     }
@@ -882,39 +600,15 @@ impl Connection {
         )?;
         *stage = Stage::Tls;
         let link = Arc::new(Link::new());
-        let tcp = TrackedTcp {
-            inner: TcpState::Async(tcp),
-            link: Arc::clone(&link),
-            wait: None,
-            watch: false,
+        let tls = match &endpoint.tls {
+            None => None,
+            Some((config, name)) => Some(UnbufferedClientConnection::new(
+                Arc::clone(config),
+                name.clone(),
+            )?),
         };
-        let stream = match &endpoint.tls {
-            None => Either::Left(tcp),
-            Some((connector, name)) => Either::Right(
-                timeout(timeout_after, connector.connect(name.clone(), tcp))
-                    .await
-                    .map_err(|_| Error::Timeout)??,
-            ),
-        };
-        let resumed = match &stream {
-            Either::Left(_) => None,
-            Either::Right(tls) => {
-                Some(tls.get_ref().1.handshake_kind() == Some(rustls::HandshakeKind::Resumed))
-            }
-        };
-        let secured = Instant::now();
-
         let mut conn = Self {
-            stream: Reader::new(
-                READ_BUFFER_LEN,
-                Metered {
-                    inner: stream,
-                    usage: endpoint.usage.clone(),
-                    unpaid: 0,
-                    link,
-                    wait: None,
-                },
-            ),
+            stream: Metered::new(tcp, tls, endpoint.usage.clone(), link),
             line: Vec::with_capacity(1024),
             write_buf: Vec::with_capacity(4096),
             pending: VecDeque::new(),
@@ -924,6 +618,10 @@ impl Connection {
             bandwidth: None,
             watchdog: None,
         };
+        let resumed = timeout(timeout_after, conn.stream.handshake())
+            .await
+            .map_err(|_| Error::Timeout)??;
+        let secured = Instant::now();
         *stage = Stage::Greeting;
         match conn.read_status().await? {
             200 | 201 => {}
@@ -1020,7 +718,7 @@ impl Connection {
     /// Sends nothing, since downloaders never ping idle connections. Cancel safe: it
     /// consumes no bytes, so a request may still use the connection if this loses a race.
     pub(crate) async fn hung_up(&mut self) {
-        let _ = self.stream.fill_buf().await;
+        self.stream.hung_up().await;
     }
 
     /// After [`hung_up`](Self::hung_up): why the provider ended the connection.
@@ -1053,7 +751,7 @@ impl Connection {
             if code != 205 {
                 return Err(self.unexpected(code));
             }
-            self.stream.get_mut().shutdown().await?;
+            self.stream.shutdown().await?;
             Ok::<(), Error>(())
         })
         .await
@@ -1068,13 +766,9 @@ impl Connection {
         if self.write_buf.is_empty() {
             return Ok(());
         }
-        let stream = self.stream.get_mut();
-        timeout(self.timeout, async {
-            stream.write_all(&self.write_buf).await?;
-            stream.flush().await
-        })
-        .await
-        .map_err(|_| Error::Timeout)??;
+        timeout(self.timeout, self.stream.write_all_flushed(&self.write_buf))
+            .await
+            .map_err(|_| Error::Timeout)??;
         self.write_buf.clear();
         Ok(())
     }
@@ -1145,61 +839,120 @@ impl Connection {
                 section = framer.section();
                 head_left = reply_limit;
             }
-            let read = if section == Section::Data {
-                self.fill_timed(&mut window_wait).await
-            } else {
-                self.fill_head(&mut head_left).await
-            };
-            let buf = read.map_err(|error| match error {
-                Error::Closed => framer.eof(),
-                error => error,
-            })?;
-            let started = Instant::now();
-            let (used, step) = framer.advance(buf);
-            self.timing.decode += started.elapsed();
-            self.stream.consume(used);
-            window_bytes = window_bytes.saturating_add(used as u64);
-            if let Some(progress) = progress
-                && let Some((at, bytes)) = framer.unsent()
-                && progress.wanted.load(Ordering::Relaxed)
-                && !progress.tx.is_closed()
-            {
-                let _ = progress.tx.send((at, Bytes::from(bytes.to_vec())));
-                framer.mark_sent();
+            let mut done = false;
+            let mut failed: Option<Error> = None;
+            let mut consumed_any = false;
+            let link = Arc::clone(self.link());
+            let drain = self.stream.drain_buffered(|chunk| {
+                let started = Instant::now();
+                let (used, step) = framer.advance(chunk);
+                self.timing.decode += started.elapsed();
+                consumed_any |= used > 0;
+                window_bytes = window_bytes.saturating_add(used as u64);
+                if let Some(progress) = progress
+                    && let Some((at, bytes)) = framer.unsent()
+                    && progress.wanted.load(Ordering::Relaxed)
+                    && !progress.tx.is_closed()
+                {
+                    let _ = progress.tx.send((at, Bytes::from(bytes.to_vec())));
+                    framer.mark_sent();
+                }
+                match step {
+                    Step::Done => {
+                        done = true;
+                        (used, true)
+                    }
+                    Step::Failed(error) => {
+                        failed = Some(error);
+                        (used, true)
+                    }
+                    Step::More => (used, false),
+                }
+            });
+            if consumed_any {
+                Self::progressed(&mut self.watchdog);
             }
-            match step {
-                Step::Done => break,
-                Step::Failed(error) => return Err(error),
-                Step::More => {}
-            }
-            // Check and reset per `progress_grace` window only while more body bytes
-            // remain, so completed small articles are never discarded and a fast initial
-            // burst cannot mask a later mid-body trickle. The input being used up also
-            // covers a full decode buffer, so wait until the buffered input is consumed:
-            // bytes already received are not a stall. On a low-rate window, allow a
-            // bounded extra active-wait allowance (`trailer_allowance`) so a fragmented
-            // `=yend` trailer (e.g. `=` then `yend`) still completes even when headers
-            // overstated payload length.
-            if framer.section() == Section::Data
-                && !progress_grace.is_zero()
-                && window_wait >= progress_grace
-                && self.stream.buffer().is_empty()
-            {
-                let wait_ms = u64::try_from(window_wait.as_millis()).unwrap_or(u64::MAX);
-                let slow = window_bytes.saturating_mul(1000) < wait_ms.saturating_mul(MIN_BODY_BPS);
-                if slow {
-                    if framer.is_discarding() {
+            match drain {
+                Ok(DrainOutcome::Stopped) => {
+                    if done {
+                        break;
+                    }
+                    if let Some(error) = failed {
+                        return Err(error);
+                    }
+                    // Buffered bytes left without a terminal step: pay and drain again.
+                    self.pay().await;
+                }
+                Ok(DrainOutcome::Eof) => return Err(framer.eof()),
+                Ok(outcome @ (DrainOutcome::NeedFlush | DrainOutcome::NeedRead)) => {
+                    if framer.section() != section {
+                        section = framer.section();
+                        head_left = reply_limit;
+                    }
+                    if outcome == DrainOutcome::NeedRead {
+                        // Check and reset per `progress_grace` window only while more body
+                        // bytes remain, so completed small articles are never discarded and a
+                        // fast initial burst cannot mask a later mid-body trickle. NeedRead
+                        // means all buffered input is consumed, which also covers a full
+                        // decode buffer: bytes already received are not a stall. On a low-rate
+                        // window, allow a bounded extra active-wait allowance
+                        // (`trailer_allowance`) so a fragmented `=yend` trailer (e.g. `=` then
+                        // `yend`) still completes even when headers overstated payload length.
+                        if section == Section::Data
+                            && !progress_grace.is_zero()
+                            && window_wait >= progress_grace
+                        {
+                            let wait_ms =
+                                u64::try_from(window_wait.as_millis()).unwrap_or(u64::MAX);
+                            let slow = window_bytes.saturating_mul(1000)
+                                < wait_ms.saturating_mul(MIN_BODY_BPS);
+                            if slow {
+                                if framer.is_discarding() {
+                                    return Err(Error::Timeout);
+                                }
+                                let limit = *trailer_until
+                                    .get_or_insert_with(|| window_wait + trailer_allowance);
+                                if window_wait > limit {
+                                    return Err(Error::Timeout);
+                                }
+                            } else {
+                                trailer_until = None;
+                                window_wait = Duration::ZERO;
+                                window_bytes = 0;
+                            }
+                        }
+                        self.pay().await;
+                    }
+                    let budget = if section == Section::Data {
+                        self.read_budget(self.timeout)
+                    } else {
+                        self.read_budget(head_left)
+                    };
+                    if budget.is_zero() {
                         return Err(Error::Timeout);
                     }
-                    let limit =
-                        *trailer_until.get_or_insert_with(|| window_wait + trailer_allowance);
-                    if window_wait > limit {
-                        return Err(Error::Timeout);
+                    let started = Instant::now();
+                    let res = if outcome == DrainOutcome::NeedFlush {
+                        timeout(budget, self.stream.flush_tx())
+                            .await
+                            .map_err(|_| Error::Timeout)
+                            .and_then(|result| result.map_err(Error::from))
+                    } else {
+                        bounded(&link, budget, self.stream.read_tcp_more())
+                            .await
+                            .map(|_| ())
+                    };
+                    let waited = started.elapsed();
+                    res?;
+                    if section == Section::Data {
+                        window_wait = window_wait.saturating_add(waited);
+                    } else {
+                        head_left = head_left.saturating_sub(waited);
                     }
-                } else {
-                    trailer_until = None;
-                    window_wait = Duration::ZERO;
-                    window_bytes = 0;
+                }
+                Err(error) => {
+                    self.stream.try_flush_alert().await;
+                    return Err(error.into());
                 }
             }
         }
@@ -1252,8 +1005,11 @@ impl Connection {
         };
         let mut offset = 0u64;
         let mut part_size = None;
-        if self.fill().await?.starts_with(b"=ypart ") {
-            self.read_line().await?;
+        // Read the next line rather than peeking at buffered bytes: a `=ypart` line
+        // fragmented across reads still parses, and the line is consumed either way, so
+        // the drain below continues right after it.
+        self.read_line().await?;
+        if self.line.starts_with(b"=ypart ") {
             match parse_ypart(&self.line) {
                 Some((at, len)) => {
                     offset = at;
@@ -1317,70 +1073,6 @@ impl Connection {
         }
     }
 
-    /// Buffered bytes, reading more from the socket if none are buffered.
-    async fn fill(&mut self) -> Result<&[u8], Error> {
-        self.fill_timeout(self.timeout).await
-    }
-
-    /// [`fill`](Self::fill) ending by `limit` rather than the endpoint timeout.
-    async fn fill_timeout(&mut self, limit: Duration) -> Result<&[u8], Error> {
-        if self.stream.buffer().is_empty() {
-            self.pay().await;
-        }
-        let budget = self.read_budget(limit);
-        let link = Arc::clone(self.link());
-        let buf = bounded(&link, budget, self.stream.fill_buf()).await?;
-        if buf.is_empty() {
-            return Err(Error::Closed);
-        }
-        Self::progressed(&mut self.watchdog);
-        Ok(buf)
-    }
-
-    /// [`fill_timeout`](Self::fill_timeout) using the endpoint timeout, accumulating
-    /// active socket wait time (strictly excluding user-configured bandwidth pacing in
-    /// [`pay`](Self::pay)) into `wait_acc`.
-    async fn fill_timed(&mut self, wait_acc: &mut Duration) -> Result<&[u8], Error> {
-        let empty = self.stream.buffer().is_empty();
-        if empty {
-            self.pay().await;
-        }
-        let started = empty.then(Instant::now);
-        let budget = self.read_budget(self.timeout);
-        let link = Arc::clone(self.link());
-        let buf = bounded(&link, budget, self.stream.fill_buf()).await?;
-        if let Some(started) = started {
-            *wait_acc += started.elapsed();
-        }
-        if buf.is_empty() {
-            return Err(Error::Closed);
-        }
-        Self::progressed(&mut self.watchdog);
-        Ok(buf)
-    }
-
-    /// [`fill_timeout`](Self::fill_timeout) debiting the active socket wait from `remaining`
-    /// (strictly excluding local bandwidth pacing in [`pay`](Self::pay)), like
-    /// [`read_line_budget`](Self::read_line_budget) does for a line.
-    async fn fill_head(&mut self, remaining: &mut Duration) -> Result<&[u8], Error> {
-        // Like every line read: bytes already read are paid for first, buffered or not, so
-        // a body that arrives in one read is still held to the limit by its trailer.
-        self.pay().await;
-        if remaining.is_zero() {
-            return Err(Error::Timeout);
-        }
-        let budget = self.read_budget(*remaining);
-        let link = Arc::clone(self.link());
-        let started = Instant::now();
-        let buf = bounded(&link, budget, self.stream.fill_buf()).await?;
-        *remaining = remaining.saturating_sub(started.elapsed());
-        if buf.is_empty() {
-            return Err(Error::Closed);
-        }
-        Self::progressed(&mut self.watchdog);
-        Ok(buf)
-    }
-
     /// Reads one full line, including its `\n`, into `self.line`.
     async fn read_line(&mut self) -> Result<(), Error> {
         self.read_line_timeout(self.timeout).await
@@ -1399,22 +1091,83 @@ impl Connection {
         if remaining.is_zero() {
             return Err(Error::Timeout);
         }
-        let budget = self.read_budget(*remaining);
-        let started = Instant::now();
         self.line.clear();
         let link = Arc::clone(self.link());
-        let mut limited = (&mut self.stream).take(MAX_LINE_LEN);
-        let n = bounded(&link, budget, limited.read_until(b'\n', &mut self.line)).await?;
-        *remaining = remaining.saturating_sub(started.elapsed());
-        if n == 0 {
-            return Err(Error::Closed);
+        loop {
+            let mut too_long = false;
+            let mut consumed_any = false;
+            let drain = self.stream.drain_buffered(|chunk| {
+                let budget = framing::MAX_LINE_LEN.saturating_sub(self.line.len());
+                if let Some(nl) = chunk.iter().position(|&b| b == b'\n') {
+                    if nl < budget {
+                        self.line.extend_from_slice(&chunk[..=nl]);
+                        consumed_any = true;
+                        (nl + 1, true)
+                    } else {
+                        too_long = true;
+                        (0, true)
+                    }
+                } else if chunk.len() >= budget {
+                    too_long = true;
+                    (0, true)
+                } else {
+                    self.line.extend_from_slice(chunk);
+                    consumed_any = true;
+                    (chunk.len(), false)
+                }
+            });
+            if consumed_any {
+                Self::progressed(&mut self.watchdog);
+            }
+            match drain {
+                Ok(DrainOutcome::Stopped) => {
+                    if too_long {
+                        // Over-long line.
+                        return Err(Error::Protocol);
+                    }
+                    if self.line.last() == Some(&b'\n') {
+                        return Ok(());
+                    }
+                }
+                Ok(DrainOutcome::Eof) => {
+                    return Err(if self.line.is_empty() {
+                        Error::Closed
+                    } else {
+                        // EOF mid-line.
+                        Error::Protocol
+                    });
+                }
+                Ok(DrainOutcome::NeedFlush) => {
+                    if remaining.is_zero() {
+                        return Err(Error::Timeout);
+                    }
+                    let budget = self.read_budget(*remaining);
+                    let started = Instant::now();
+                    let res = timeout(budget, self.stream.flush_tx())
+                        .await
+                        .map_err(|_| Error::Timeout)
+                        .and_then(|result| result.map_err(Error::from));
+                    *remaining = remaining.saturating_sub(started.elapsed());
+                    res?;
+                }
+                Ok(DrainOutcome::NeedRead) => {
+                    if remaining.is_zero() {
+                        return Err(Error::Timeout);
+                    }
+                    let budget = self.read_budget(*remaining);
+                    let started = Instant::now();
+                    let res = bounded(&link, budget, self.stream.read_tcp_more()).await;
+                    *remaining = remaining.saturating_sub(started.elapsed());
+                    if res? > 0 {
+                        Self::progressed(&mut self.watchdog);
+                    }
+                }
+                Err(error) => {
+                    self.stream.try_flush_alert().await;
+                    return Err(error.into());
+                }
+            }
         }
-        Self::progressed(&mut self.watchdog);
-        if self.line.last() != Some(&b'\n') {
-            // Over-long line, or EOF mid-line.
-            return Err(Error::Protocol);
-        }
-        Ok(())
     }
 
     /// Waits out the download limit for bytes already read. Outside the read timeout,
@@ -1422,11 +1175,11 @@ impl Connection {
     /// the wait is our own, not the provider's.
     async fn pay(&mut self) {
         if let Some(bandwidth) = self.bandwidth.clone()
-            && self.stream.get_ref().unpaid > 0
+            && self.stream.unpaid > 0
         {
-            let unpaid = std::mem::take(&mut self.stream.get_mut().unpaid);
-            let link = Arc::clone(&self.stream.get_ref().link);
-            let wait = self.stream.get_ref().wait.clone();
+            let unpaid = std::mem::take(&mut self.stream.unpaid);
+            let link = Arc::clone(&self.stream.link);
+            let wait = self.stream.wait.clone();
             let (phase, since) = (link.phase(), link.since.load(Ordering::Relaxed));
             link.set(Phase::Bandwidth);
             if let Some(wait) = &wait {
@@ -1706,6 +1459,7 @@ fn check_reply_id(line: &[u8], requested: &str) -> Result<(), Error> {
 mod tests {
     use super::*;
     use infinidysk_testkit::LoopbackServer;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// The process-wide outbound proxy is global state; serialize the tests that set
     /// it via `ProxyGuard` so a concurrent reset cannot clobber another test's proxy.
@@ -1721,29 +1475,17 @@ mod tests {
 
     #[tokio::test]
     async fn diagnostic_reader_counts_direct_reads_and_delegates_writes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
         let tcp = TcpStream::connect(listener.local_addr().expect("address"))
             .await
             .expect("connect");
-        let link = Arc::new(Link::new());
-        let tracked = TrackedTcp {
-            inner: TcpState::Async(tcp),
-            link: Arc::clone(&link),
-            wait: None,
-            watch: false,
-        };
-        let metered = Metered {
-            inner: Either::Left(tracked),
-            usage: None,
-            unpaid: 0,
-            link,
-            wait: None,
-        };
-        let mut reader = Reader::new(1024, metered);
+        let mut metered = Metered::new(tcp, None, None, Arc::new(Link::new()));
         let progress = Arc::new(AtomicU64::new(0));
-        reader.diag_progress = Some(Arc::clone(&progress));
+        metered.diag_progress = Some(Arc::clone(&progress));
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept");
             socket.write_all(b"abc").await.expect("write greeting");
@@ -1752,17 +1494,30 @@ mod tests {
             assert_eq!(&ping, b"ping");
         });
 
-        let mut greeting = [0; 3];
-        reader
-            .read_exact(&mut greeting)
-            .await
-            .expect("read greeting");
+        let mut greeting = Vec::new();
+        loop {
+            match metered
+                .drain_buffered(|chunk| {
+                    greeting.extend_from_slice(chunk);
+                    (chunk.len(), true)
+                })
+                .expect("drain")
+            {
+                DrainOutcome::Stopped => break,
+                DrainOutcome::NeedRead => {
+                    metered.read_tcp_more().await.expect("read greeting");
+                }
+                outcome => panic!("unexpected drain outcome: {outcome:?}"),
+            }
+        }
         assert_eq!(&greeting, b"abc");
-        assert_eq!(reader.consumed, 3);
+        assert_eq!(metered.consumed, 3);
         assert_eq!(progress.load(Ordering::Acquire), 3);
-        reader.write_all(b"ping").await.expect("write ping");
-        reader.flush().await.expect("flush ping");
-        reader.shutdown().await.expect("shutdown");
+        metered
+            .write_all_flushed(b"ping")
+            .await
+            .expect("write ping");
+        metered.shutdown().await.expect("shutdown");
         server.await.expect("server task");
     }
 
@@ -1870,7 +1625,7 @@ mod tests {
         let mut conn = Connection::connect(&endpoint).await.unwrap();
         let debt = usage.used();
         assert!(debt > 0);
-        assert_eq!(conn.stream.get_ref().unpaid, debt);
+        assert_eq!(conn.stream.unpaid, debt);
 
         let mut payment = Box::pin(conn.pay());
         std::future::poll_fn(|context| {
@@ -1880,7 +1635,7 @@ mod tests {
         .await;
         bandwidth.set_limit(None);
         payment.await;
-        assert_eq!(conn.stream.get_ref().unpaid, 0);
+        assert_eq!(conn.stream.unpaid, 0);
         assert_eq!(usage.used(), debt);
     }
 
@@ -2380,14 +2135,16 @@ mod tests {
         server.await.unwrap();
     }
 
-    /// TLS edge-case tests ported from upstream infinidysk/infinidysk#2281. Step 1 of
-    /// that port: they run against the current tokio-rustls transport and must pass
-    /// before the transport is replaced.
+    /// TLS edge-case tests ported from upstream infinidysk/infinidysk#2281. They drive a
+    /// real loopback socket with a hand-rolled rustls server driver to control record-level
+    /// timing, so they only run on the real Tokio stack, not under the turmoil sim.
+    #[cfg(not(turmoil))]
     mod tls_edge {
         use super::super::*;
         use infinidysk_testkit::{Corpus, self_signed_server_config_for};
         use std::sync::Arc;
         use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         /// Minimal async `rustls::ServerConnection` driver over a `TcpStream` so tests can
         /// control TLS 1.2/1.3 versions, pipelined handshake greetings, `KeyUpdate`, and
@@ -2819,6 +2576,203 @@ mod tests {
             drop(conn);
             relay.abort();
             let _ = relay.await;
+        }
+
+        #[tokio::test]
+        async fn tls_half_rtt_greeting_connects_and_handshake_kind_is_full() {
+            // Upstream tls_server_pipelined_greeting_during_handshake_is_preserved, case 1:
+            // a half-RTT 200 greeting in the ServerFinished flight must survive the
+            // handshake so connect reads it as the greeting, not as a TLS error.
+            let corpus = Corpus::generate(1025, 1, 4 * 1024);
+            let mut raw_cfg = Arc::unwrap_or_clone(
+                self_signed_server_config_for(&[&rustls::version::TLS13]).unwrap(),
+            );
+            raw_cfg.send_half_rtt_data = true;
+            let config = Arc::new(raw_cfg);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let article = corpus.articles[0].clone();
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut srv = TestTlsServer::new(tcp, config);
+                srv.complete_handshake_half_rtt(b"200 ready\r\n", false)
+                    .await
+                    .unwrap();
+                let cmd = srv.read_line().await.unwrap().unwrap();
+                assert!(cmd.starts_with("BODY <"), "{cmd}");
+                let mut reply = format!("222 0 <{}>\r\n", article.message_id).into_bytes();
+                reply.extend_from_slice(&article.wire);
+                srv.write_plain(&reply).await.unwrap();
+                let quit = srv.read_line().await.unwrap().unwrap();
+                assert_eq!(quit, "QUIT\r\n");
+                srv.write_plain(b"205 bye\r\n").await.unwrap();
+                srv.expect_clean_close().await.unwrap();
+            });
+
+            let endpoint = Endpoint::new(
+                "localhost",
+                port,
+                TlsMode::Unverified,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            let mut conn = Connection::connect(&endpoint).await.unwrap();
+            assert!(conn.stream.is_tls());
+            assert_eq!(
+                conn.stream.handshake_kind(),
+                Some(rustls::HandshakeKind::Full)
+            );
+            // The half-RTT greeting was stashed in the plain buffer during the
+            // handshake and fully consumed by the greeting read.
+            assert_eq!(conn.stream.plain_buffered_len(), 0);
+            let body = conn.body(&corpus.articles[0].message_id).await.unwrap();
+            assert_eq!(body.data.as_ref(), &corpus.data[..4 * 1024]);
+            conn.quit().await;
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        #[tokio::test]
+        async fn tls_second_connect_on_same_endpoint_resumes_session() {
+            let corpus = Corpus::generate(1025, 1, 4 * 1024);
+            let server = infinidysk_testkit::LoopbackServer::start_tls(corpus.articles.clone())
+                .await
+                .unwrap();
+            let endpoint = Endpoint::new(
+                "localhost",
+                server.addr().port(),
+                TlsMode::Unverified,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+
+            let mut first = Connection::connect(&endpoint).await.unwrap();
+            assert_eq!(
+                first.stream.handshake_kind(),
+                Some(rustls::HandshakeKind::Full)
+            );
+            // Read a body so the NewSessionTicket records are processed before closing.
+            let body = first.body(&corpus.articles[0].message_id).await.unwrap();
+            assert_eq!(body.data.as_ref(), &corpus.data[..4 * 1024]);
+            first.quit().await;
+
+            let second = Connection::connect(&endpoint).await.unwrap();
+            assert_eq!(
+                second.stream.handshake_kind(),
+                Some(rustls::HandshakeKind::Resumed)
+            );
+            second.quit().await;
+        }
+
+        #[tokio::test]
+        async fn tls_malformed_record_fails_read_then_write_and_drop_is_safe() {
+            let config = self_signed_server_config_for(&[&rustls::version::TLS13]).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut srv = TestTlsServer::new(tcp, config);
+                srv.complete_handshake().await.unwrap();
+                srv.write_plain(b"200 ready\r\n").await.unwrap();
+                let cmd = srv.read_line().await.unwrap().unwrap();
+                assert!(cmd.starts_with("BODY <"), "{cmd}");
+                // Inject a syntactically framed TLS record with corrupted ciphertext,
+                // bypassing TLS, and hold the socket open silently so any socket wait
+                // would time out rather than fail fast.
+                let mut bad = vec![0x17, 0x03, 0x03, 0x00, 0x20];
+                bad.extend_from_slice(&[0xde; 32]);
+                srv.tcp.write_all(&bad).await.unwrap();
+                srv.tcp.flush().await.unwrap();
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            });
+
+            // A Usage meter makes `drop` exercise `Metered::drop` after the fatal TLS
+            // error (must not re-enter `process_tls_records` or panic).
+            let usage = Arc::new(Usage::default());
+            let endpoint = Endpoint::new(
+                "localhost",
+                port,
+                TlsMode::Unverified,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap()
+            .with_usage(usage);
+            let mut conn = Connection::connect(&endpoint).await.unwrap();
+            conn.send_body("m@test").unwrap();
+            conn.flush().await.unwrap();
+            let read_err = conn.read_body().await.unwrap_err();
+            assert!(
+                matches!(read_err, Error::Io(_)),
+                "malformed record must fail the read as Io, got {read_err:?}"
+            );
+            // The sticky TLS failure must fail the next write immediately, not hang.
+            conn.send_stat("m@test").unwrap();
+            let write_err = tokio::time::timeout(Duration::from_millis(500), conn.flush())
+                .await
+                .expect("write after fatal TLS error must fail immediately")
+                .unwrap_err();
+            assert!(
+                matches!(write_err, Error::Io(_)),
+                "malformed record must fail the write as Io, got {write_err:?}"
+            );
+            // Drop with a failed TLS state must neither panic nor hang.
+            drop(conn);
+            tokio::time::timeout(Duration::from_secs(15), server)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        #[tokio::test]
+        async fn hung_up_leaves_unasked_notice_buffered_and_accounts_usage() {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (notice_tx, notice_rx) = tokio::sync::oneshot::channel::<()>();
+            let server = tokio::spawn(async move {
+                let (mut tcp, _) = listener.accept().await.unwrap();
+                tcp.write_all(b"200 ready\r\n").await.unwrap();
+                let _ = notice_rx.await;
+                tcp.write_all(b"400 idle timeout\r\n").await.unwrap();
+                // Keep the socket open so the notice is data, not EOF.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            });
+
+            let usage = Arc::new(Usage::default());
+            let endpoint = Endpoint::new(
+                "127.0.0.1",
+                port,
+                TlsMode::Plain,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap()
+            .with_usage(Arc::clone(&usage));
+            let mut conn = Connection::connect(&endpoint).await.unwrap();
+            assert!(!conn.stream.is_tls());
+            assert_eq!(conn.stream.handshake_kind(), None);
+            assert!(usage.used() > 0);
+
+            let _ = notice_tx.send(());
+            conn.hung_up().await;
+            // Cancel-safe: the unasked notice is still buffered, not consumed.
+            assert_ne!(conn.stream.rx_buffered(), []);
+            assert_eq!(conn.stream.unpaid, usage.used());
+
+            let reason = conn.hang_up_reason().await;
+            assert!(
+                matches!(reason, Error::Status { code: 400, .. }),
+                "idle notice must surface as Status 400, got {reason:?}"
+            );
+            assert_eq!(conn.stream.unpaid, usage.used());
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap()
+                .unwrap();
         }
     }
 }

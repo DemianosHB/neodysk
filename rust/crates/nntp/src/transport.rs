@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
+use crate::sim::{self, TcpStream};
 use infinidysk_core::wait::{Wait, now_ns};
 use rustls::HandshakeKind;
 use rustls::client::{ClientConnectionData, UnbufferedClientConnection};
@@ -24,7 +25,6 @@ use rustls::unbuffered::{
     UnbufferedStatus,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use crate::sim::TcpStream;
 
 use crate::Usage;
 use crate::connection::{Link, READ_BUFFER_LEN};
@@ -36,7 +36,7 @@ const UNEXPECTED_EOF_MSG: &str = "peer closed connection without sending TLS clo
 
 enum TcpState {
     Async(TcpStream),
-    Detached(std::net::TcpStream),
+    Detached(sim::Detached),
     Empty,
 }
 
@@ -61,26 +61,15 @@ impl TrackedTcp {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) async fn peek(&self, buf: &mut [u8]) -> io::Result<usize> {
-        match &self.inner {
-            TcpState::Async(tcp) => tcp.peek(buf).await,
-            TcpState::Detached(_) | TcpState::Empty => Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "connection socket is detached",
-            )),
-        }
-    }
-
     pub(crate) fn detach(&mut self) -> io::Result<()> {
         match std::mem::replace(&mut self.inner, TcpState::Empty) {
             TcpState::Async(tcp) => {
-                let std_tcp = tcp.into_std()?;
-                self.inner = TcpState::Detached(std_tcp);
+                let detached = sim::detach(tcp)?;
+                self.inner = TcpState::Detached(detached);
                 Ok(())
             }
-            TcpState::Detached(std_tcp) => {
-                self.inner = TcpState::Detached(std_tcp);
+            TcpState::Detached(detached) => {
+                self.inner = TcpState::Detached(detached);
                 Ok(())
             }
             TcpState::Empty => Err(io::Error::new(
@@ -92,9 +81,8 @@ impl TrackedTcp {
 
     pub(crate) fn attach(&mut self) -> io::Result<()> {
         match std::mem::replace(&mut self.inner, TcpState::Empty) {
-            TcpState::Detached(std_tcp) => {
-                std_tcp.set_nonblocking(true)?;
-                let tcp = TcpStream::from_std(std_tcp)?;
+            TcpState::Detached(detached) => {
+                let tcp = sim::attach(detached)?;
                 self.inner = TcpState::Async(tcp);
                 Ok(())
             }
