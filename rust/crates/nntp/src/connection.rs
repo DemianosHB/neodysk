@@ -2757,5 +2757,64 @@ mod tests {
                 .unwrap()
                 .unwrap();
         }
+
+        #[tokio::test]
+        async fn tls_trickled_odd_chunks_and_compaction_across_multiple_articles() {
+            // 3 * 64 KB > READ_BUFFER_LEN (128 KB), relayed in 333-byte chunks so every TLS
+            // record splits across odd boundaries and forces repeated compaction shifts.
+            let corpus = Corpus::generate(1025, 3, 64 * 1024);
+            let server = infinidysk_testkit::LoopbackServer::start_tls(corpus.articles.clone())
+                .await
+                .unwrap();
+            let backend_addr = server.addr();
+            let relay_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let relay_addr = relay_listener.local_addr().unwrap();
+            let relay = tokio::spawn(async move {
+                let (client_sock, _) = relay_listener.accept().await.unwrap();
+                let _ = client_sock.set_nodelay(true);
+                let backend_sock = TcpStream::connect(backend_addr).await.unwrap();
+                let _ = backend_sock.set_nodelay(true);
+                let (mut c_read, mut c_write) = client_sock.into_split();
+                let (mut b_read, mut b_write) = backend_sock.into_split();
+                let c2b = tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut c_read, &mut b_write).await;
+                });
+                let mut buf = [0u8; 333];
+                loop {
+                    match b_read.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if c_write.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                            let _ = c_write.flush().await;
+                        }
+                    }
+                }
+                c2b.abort();
+            });
+
+            let endpoint = Endpoint::new(
+                "localhost",
+                relay_addr.port(),
+                TlsMode::Unverified,
+                None,
+                Duration::from_secs(10),
+            )
+            .unwrap();
+            let mut conn = Connection::connect(&endpoint).await.unwrap();
+            for article in &corpus.articles {
+                conn.send_body(&article.message_id).unwrap();
+            }
+            conn.flush().await.unwrap();
+            for (i, _) in corpus.articles.iter().enumerate() {
+                let body = conn.read_body().await.unwrap();
+                let start = i * 64 * 1024;
+                assert_eq!(body.data.as_ref(), &corpus.data[start..start + 64 * 1024]);
+            }
+            drop(conn);
+            relay.abort();
+            let _ = relay.await;
+        }
     }
 }
