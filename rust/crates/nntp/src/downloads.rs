@@ -276,10 +276,12 @@ impl Downloads {
     /// Waits for slots (capped at the total): [`Lane::Blocking`] before
     /// [`Lane::Readahead`] before [`Lane::Background`], each strictly in arrival order, and
     /// a waiter promoted by its [`Demand`] while queued moves up without losing its place.
-    /// Cancel-safe: slots granted to a waiter that left are handed on. Holds `ramp_weight`
-    /// slots while the demand is still ramping read-ahead and `weight` once it promotes,
-    /// unramps or queues in another lane; a queued waiter's weight is read at dispatch, so
-    /// [`Demand::unramp`] lowers it in place.
+    /// Cancel-safe: dropping a queued wait nudges admission, so waiters behind a
+    /// cancelled request are served from slots that are free now instead of waiting for
+    /// the next unrelated release; slots granted to a waiter that left are handed on.
+    /// Holds `ramp_weight` slots while the demand is still ramping read-ahead and `weight`
+    /// once it promotes, unramps or queues in another lane; a queued waiter's weight is
+    /// read at dispatch, so [`Demand::unramp`] lowers it in place.
     pub(crate) async fn acquire_weighted(
         self: &Arc<Self>,
         lane: Lane,
@@ -303,7 +305,13 @@ impl Downloads {
         }
         match self.queue(lane, weight, ramp_weight, demand) {
             Either::Took(taken) => Some(Permit(Some(Arc::clone(self)), taken)),
-            Either::Queued(rx) => rx.await.ok(),
+            Either::Queued(rx) => {
+                let mut wait = QueuedWait {
+                    downloads: self,
+                    rx: Some(rx),
+                };
+                wait.permit().await
+            }
         }
     }
 
@@ -446,6 +454,41 @@ enum Either<T> {
     Queued(oneshot::Receiver<Permit>),
 }
 
+/// A queued acquire still waiting for its permit. Dropping it before the permit arrives
+/// nudges admission: the cancelled request's sender closes, and the queue re-runs so
+/// waiters behind it are served from slots that are free now instead of waiting for the
+/// next unrelated release (#2310).
+struct QueuedWait<'a> {
+    downloads: &'a Arc<Downloads>,
+    rx: Option<oneshot::Receiver<Permit>>,
+}
+
+impl QueuedWait<'_> {
+    /// Waits for the permit and disarms the drop nudge once the receiver delivered.
+    async fn permit(&mut self) -> Option<Permit> {
+        let permit = self
+            .rx
+            .as_mut()
+            .expect("a queued wait holds its receiver")
+            .await
+            .ok();
+        self.rx = None;
+        permit
+    }
+}
+
+impl Drop for QueuedWait<'_> {
+    fn drop(&mut self) {
+        let Some(rx) = self.rx.take() else {
+            return;
+        };
+        // Close the sender before the nudge prunes this request. A permit already sent
+        // into the receiver drops with it and releases its slots through `Permit::drop`.
+        drop(rx);
+        self.downloads.nudge();
+    }
+}
+
 /// The weight a request holds right now: the ramp weight while its demand is still
 /// ramping read-ahead, the steady weight once it promotes, unramps or queues in another
 /// lane.
@@ -461,8 +504,9 @@ fn current_weight(
     }
 }
 
-/// Whether a queued request has the same claim or a better one, so a newcomer may not jump
-/// over it: its lane's rank is at least as high.
+/// Whether a queued request that is still waiting has the same claim or a better one, so
+/// a newcomer may not jump over it: its lane's rank is at least as high. Cancelled
+/// waiters (their receiver is dropped) no longer block newcomers.
 fn shares_ahead(waiters: &Waiters, lane: Lane, demand: Option<&Arc<Demand>>) -> bool {
     let mine = match demand {
         Some(demand) if demand.is_blocking() => Lane::Blocking,
@@ -471,7 +515,7 @@ fn shares_ahead(waiters: &Waiters, lane: Lane, demand: Option<&Arc<Demand>>) -> 
     waiters
         .queue
         .iter()
-        .any(|waiter| waiter.lane().rank() <= mine.rank())
+        .any(|waiter| !waiter.w.is_closed() && waiter.lane().rank() <= mine.rank())
 }
 
 #[cfg(test)]
@@ -763,5 +807,75 @@ mod tests {
         assert_eq!(permit.slots(), 4);
         drop(permit);
         assert_eq!(downloads.available_permits(), 4, "no slot leaked");
+    }
+
+    /// A cancelled queued request must not hold up the waiters behind it: aborting the
+    /// heavy waiter nudges admission, and the light one is served from the slots that are
+    /// free now, without the held permit being dropped (#2310).
+    #[tokio::test]
+    async fn a_cancelled_waiter_nudges_the_queue() {
+        let downloads = Downloads::new(4);
+        let held = downloads
+            .acquire_weighted(Lane::Blocking, 2, 2, None)
+            .await
+            .unwrap();
+        assert_eq!(downloads.available_permits(), 2);
+        let heavy = tokio::spawn({
+            let d = Arc::clone(&downloads);
+            async move { d.acquire_weighted(Lane::Readahead, 4, 4, None).await }
+        });
+        tokio::task::yield_now().await;
+        let light = tokio::spawn({
+            let d = Arc::clone(&downloads);
+            async move { d.acquire_weighted(Lane::Readahead, 1, 1, None).await }
+        });
+        tokio::task::yield_now().await;
+        assert!(!light.is_finished(), "the heavy waiter is ahead");
+
+        heavy.abort();
+        let _ = heavy.await;
+        let permit = tokio::time::timeout(std::time::Duration::from_millis(200), light)
+            .await
+            .expect("the light waiter is served once the heavy one is cancelled")
+            .unwrap()
+            .unwrap();
+        assert_eq!(permit.slots(), 1);
+        assert_eq!(
+            downloads.available_permits(),
+            1,
+            "the held permit is untouched"
+        );
+        drop(permit);
+        drop(held);
+        assert_eq!(downloads.available_permits(), 4, "no slot leaked");
+    }
+
+    /// A cancelled waiter no longer blocks newcomers: with the dead waiter still queued,
+    /// a new request takes the free slots instead of queueing behind it (#2310).
+    #[tokio::test]
+    async fn a_cancelled_waiter_does_not_block_newcomers() {
+        let downloads = Downloads::new(2);
+        let held = downloads
+            .acquire_weighted(Lane::Blocking, 1, 1, None)
+            .await
+            .unwrap();
+        let heavy = tokio::spawn({
+            let d = Arc::clone(&downloads);
+            async move { d.acquire_weighted(Lane::Readahead, 2, 2, None).await }
+        });
+        tokio::task::yield_now().await;
+        heavy.abort();
+        let _ = heavy.await;
+
+        let permit = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            downloads.acquire_weighted(Lane::Readahead, 1, 1, None),
+        )
+        .await
+        .expect("a newcomer is not queued behind the cancelled waiter")
+        .unwrap();
+        assert_eq!(permit.slots(), 1);
+        drop((permit, held));
+        assert_eq!(downloads.available_permits(), 2, "no slot leaked");
     }
 }
