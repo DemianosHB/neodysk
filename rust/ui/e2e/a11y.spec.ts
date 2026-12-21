@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { createAdmin } from "./helpers";
+import { ADMIN, createAdmin } from "./helpers";
 
 async function violations(page: Page) {
   const result = await new AxeBuilder({ page })
@@ -29,4 +29,14 @@ test("the main pages have no detectable accessibility violations", async ({ page
     await page.waitForLoadState("networkidle");
     expect(await violations(page), path).toEqual([]);
   }
+
+  // The account menu is not modal: while it is open the page behind it stays in the
+  // accessibility tree (a modal menu marks it aria-hidden while its links stay focusable).
+  const accountButton = page.getByRole("button", { name: `${ADMIN.username}, theme and language` });
+  await accountButton.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(accountButton).toBeFocused();
 });
