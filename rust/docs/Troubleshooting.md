@@ -63,6 +63,10 @@ Check the Traces page for where the read stalled, the provider priority levels, 
 
 A very high bitrate file, such as a 4K remux, can outrun the read-ahead window. **Read-ahead** (**Settings → Platform → Performance**) accepts 1–16000 MB — enough for a 16 GB window — and defaults to the selected preset's value (60 MB on Balanced, 150 MB on Max playback). A wider window asks the providers for more of the file ahead of the player, and how much of it may be held decoded is capped separately by **Read-ahead memory, all files** (`performance.read_ahead_memory_mb`), so raising the window alone does not raise memory use.
 
+### The log warns "the server could not run ready work on time"
+
+Playback stuttered although the providers were fast enough: the server's own Tokio runtime ran ready work a second or more late. The warning carries `scheduler_lag_ms`, `workers`, `workers_busy_percent`, `global_queue_depth`, `alive_tasks` and the open and ended read counts, at most once per 15 minutes. Typical causes: CPU overload or throttling (host load, a cgroup CPU cap, a paused container), memory pressure with reclaim or swap, or a task that blocked a runtime thread in a long poll. The "read stalled" warning carries the same sample's `scheduler_lag_ms` and `workers_busy_percent`. The `infinidysk_runtime_*` Prometheus series and `status/runtime.json` in a support pack hold the same numbers over the last 10 minutes; their notes say what each number can miss — on the multi-thread scheduler a free worker can run the timer task, so the lag can read low while another worker is blocked, and `workers_busy_percent` is the useful number there.
+
 ### The log warns "the log file is missing lines"
 
 A slow or stalled log folder (NFS, a full disk, a slow USB drive) no longer blocks playback. Log lines queue to a dedicated writer thread; when the queue is full, new lines are dropped from the file and counted. At most once per 10 seconds a warning appears with `dropped=<total>` and `reason=the log folder is too slow`. The console output has every line; the Logs page and the log file only the newest. Fix the log folder (free space, fix the mount) and the gaps stop.
