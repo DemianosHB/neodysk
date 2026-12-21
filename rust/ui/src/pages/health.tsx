@@ -941,7 +941,7 @@ function Schedule() {
       ) : (
         <Panel>
           <Table>
-            <TableHeader className={cn(schedule.data.length === 0 && "opacity-50")}>
+            <TableHeader>
               <TableRow>
                 <TableHead>{t("health.column.item")}</TableHead>
                 <TableHead className="w-32">{t("health.schedule.state")}</TableHead>
@@ -1044,7 +1044,7 @@ export function Health() {
         <>
           <Panel>
             <Table>
-              <TableHeader className={cn(health.data.length === 0 && "opacity-50")}>
+              <TableHeader>
                 <TableRow>
                   <TableHead>{t("health.column.item")}</TableHead>
                   <TableHead className="w-48">{t("health.history.result")}</TableHead>

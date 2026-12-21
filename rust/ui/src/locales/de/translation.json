@@ -901,10 +901,8 @@
     "version": {
       "built_after": "{{build}}, nach {{version}} gebaut",
       "built_after_commit": "{{build}}, nach {{version}} aus {{commit}} gebaut",
-      "link": "neodysk {{version}}. System",
       "link_channel": "neodysk-Build {{version}} ({{channel}}). System",
-      "link_channel_update": "neodysk-Build {{version}} ({{channel}}). System. Update verfügbar",
-      "link_update": "neodysk {{version}}. System. Update verfügbar"
+      "link_channel_update": "neodysk-Build {{version}} ({{channel}}). System. Update verfügbar"
     }
   },
   "library": {
