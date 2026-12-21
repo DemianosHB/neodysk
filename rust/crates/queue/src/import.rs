@@ -444,6 +444,18 @@ struct Held {
     data: Bytes,
 }
 
+/// What reads through the planned layouts said about them, kept across the passes of one
+/// import.
+#[derive(Default)]
+struct Conflicts {
+    /// Reads through a planned layout that found only copies at another offset.
+    misplaced: HashMap<String, HashSet<u64>>,
+    /// NZB files to measure on every subsequent pass.
+    remeasure: HashSet<usize>,
+    /// A fresh random spot check must not hide a separate BODY failure.
+    other_failure: bool,
+}
+
 /// One import's access to the providers. A request's budget slot is the download permit
 /// its transport ticket carries, so a cancelled attempt's draining requests keep their
 /// slots and count against the next attempt.
@@ -465,6 +477,7 @@ struct Job {
     /// Last articles whose sizes were inferred after a missing or corrupt BODY probe;
     /// [`check_articles`] fails or drops only the outputs that use them.
     unavailable_tails: Mutex<HashSet<String>>,
+    conflicts: Mutex<Conflicts>,
     /// Archive password from the NZB name or its metadata.
     password: Option<String>,
     /// Keys derived from `password`, once per KDF: volumes of a set share one salt.
@@ -488,6 +501,45 @@ impl Job {
         self.unavailable_tails
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn conflicts(&self) -> MutexGuard<'_, Conflicts> {
+        self.conflicts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Marks the files whose planned place a read disproved for measurement and forgets
+    /// what this pass held. A shared ID can be correct at another offset in a different
+    /// file. Only a newly implicated file warrants another pass.
+    fn replan(&self, nzb: &Nzb) -> bool {
+        let mut conflicts = self.conflicts();
+        let mut bodies = self.bodies();
+        let before = conflicts.remeasure.len();
+        for (i, file) in nzb.files.iter().enumerate() {
+            let Some(first) = bodies.get(&file.segments[0].id) else {
+                continue;
+            };
+            let part = first.data.len() as u64;
+            if file.segments.iter().enumerate().any(|(index, segment)| {
+                conflicts
+                    .misplaced
+                    .get(&segment.id)
+                    .is_some_and(|offsets| offsets.contains(&(index as u64 * part)))
+            }) {
+                conflicts.remeasure.insert(i);
+            }
+        }
+        if conflicts.remeasure.len() == before {
+            return false;
+        }
+        conflicts.misplaced.clear();
+        conflicts.other_failure = false;
+        bodies.clear();
+        drop(bodies);
+        drop(conflicts);
+        self.unavailable_tails().clear();
+        true
     }
 
     /// Traces a request from now until [`Job::done`]. Its slot is taken by the transport
@@ -571,6 +623,20 @@ impl Articles for Job {
             .await;
             self.progress.answer();
             self.done(&probe);
+            // Archive and readiness reads propagate this error. A verifier's
+            // container walk can instead count the read as inconclusive.
+            if let (Err(infinidysk_nntp::Error::Placement(p)), Some(expected)) = (&body, expect)
+                && p.agree
+                && expected.offset != p.offset
+            {
+                self.conflicts()
+                    .misplaced
+                    .entry(id.to_owned())
+                    .or_default()
+                    .insert(expected.offset);
+            } else if body.is_err() {
+                self.conflicts().other_failure = true;
+            }
             body
         })
     }
@@ -616,6 +682,7 @@ fn job(
         workload: rules.workload,
         bodies: Mutex::default(),
         unavailable_tails: Mutex::default(),
+        conflicts: Mutex::default(),
         password: password.map(str::to_owned),
         keys: Mutex::default(),
         waits: Mutex::default(),
@@ -664,6 +731,7 @@ async fn plan(
         limited: par2_limited,
         parity,
         split_hashes,
+        nonuniform,
     } = read_par2(job, nzb, &firsts).await?;
     at.par2 = Some(started.elapsed());
     // A short first article cannot identify a protected file on its own.
@@ -887,6 +955,7 @@ async fn plan(
         Step::Layouts,
         wanted.iter().filter(|&&i| inputs[i].ids.len() > 1).count() + downstream,
     );
+    let remeasure = job.conflicts().remeasure.clone();
     let layouts = join_all(wanted.iter().map(|&i| {
         let job = Arc::clone(job);
         let input = &inputs[i];
@@ -898,6 +967,7 @@ async fn plan(
             input.length_hint,
         );
         let gap = nzb.files[i].gap;
+        let conflict = nonuniform.contains(&i) || remeasure.contains(&i);
         // RAR headers say how much of each volume the members use, so a volume cut short
         // fails when its sets are read.
         let archive = matches!(input.kind, Kind::Rar { .. });
@@ -920,7 +990,7 @@ async fn plan(
                 ids,
                 first,
                 (proof, hint),
-                gap,
+                (gap, conflict),
                 archive,
                 &repairs,
             )
@@ -941,8 +1011,9 @@ async fn plan(
                 if inputs[i].kind == Kind::Plain && media::kind(&inputs[i].name).is_none() =>
             {
                 tracing::warn!(file = %inputs[i].name, reason = %error, "dropping file");
-                // Only PAR2 routing needs its reason; without it SAB history is unchanged.
-                if job.repair {
+                // Keep the cause for repair and for an inner NZB whose
+                // earlier read exposed a misplaced article.
+                if job.repair || remeasure.contains(&i) {
                     dropped_missing.get_or_insert(error);
                 }
             }
@@ -1055,8 +1126,46 @@ pub async fn import(
     repair: bool,
     omitted: &[Omitted],
 ) -> Result<Imported, Error> {
-    let started = Instant::now();
     let job = &job(client, rules, password, progress, None, source, repair);
+    // A read after layout can disprove the listed order even with unique
+    // IDs and consecutive numbers. Rebuild any archive members cut from
+    // the old layout. Each NZB file can trigger at most one more pass.
+    // ponytail: finding one reordered file per pass can make traffic quadratic (#353).
+    // Cache measured layouts across passes if such jobs become common.
+    loop {
+        let result = attempt(job, nzb, release, category, rules, verifier, omitted).await;
+        let (misplaced_read, other_failure) = {
+            let conflicts = job.conflicts();
+            (!conflicts.misplaced.is_empty(), conflicts.other_failure)
+        };
+        if !misplaced_read {
+            return result;
+        }
+        if let Err(error) = &result
+            && (other_failure || !matches!(error, Error::Missing(_)))
+        {
+            return result;
+        }
+        if !job.replan(nzb) {
+            return result.and_then(|_| Err(misplaced(release)));
+        }
+        tracing::debug!(
+            reason = "a read disproved the listed article order",
+            "measuring the affected files and planning again"
+        );
+    }
+}
+
+async fn attempt(
+    job: &Arc<Job>,
+    nzb: &Nzb,
+    release: &str,
+    category: &str,
+    rules: &Rules,
+    verifier: Option<&dyn Verifier>,
+    omitted: &[Omitted],
+) -> Result<Imported, Error> {
+    let started = Instant::now();
     let mut at = Timings::default();
     let (outputs, dropped_missing) =
         plan(job, nzb, rules.check_percent, started, &mut at, omitted).await?;
@@ -1311,6 +1420,8 @@ struct Par2Files {
     /// Prefix hashes of entries whose first article is shorter than [`HEAD`]: the index
     /// reader already fetched the contiguous bytes that complete the prefix.
     split_hashes: HashMap<usize, infinidysk_par2::Id>,
+    /// Files whose interior bodies already contradict uniform placement.
+    nonuniform: HashSet<usize>,
 }
 
 /// Files described by every PAR2 index file of the release, with their set's slice size;
@@ -1334,6 +1445,7 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<Body>]) -> Result<Par2
     let mut limited = false;
     let mut parity = vec![false; nzb.files.len()];
     let mut split_hashes = HashMap::new();
+    let mut nonuniform = HashSet::new();
     let mut seen: HashMap<_, usize> = HashMap::new();
     let (mut articles, mut bytes) = (0, 0);
     let mut skipped = Vec::new();
@@ -1359,6 +1471,7 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<Body>]) -> Result<Par2
             continue;
         }
         let mut segments_read = 1usize;
+        let part = firsts[i].as_ref().map_or(0, |b| b.data.len());
         // A source that merely contains PAR2 packets: complete its prefix only from
         // contiguous bytes the index reader already needs.
         let mut prefix = firsts[i]
@@ -1380,6 +1493,11 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<Body>]) -> Result<Par2
                 break;
             };
             articles += 1;
+            if segments_read + 1 < nzb.files[i].segments.len()
+                && (body.offset != (segments_read * part) as u64 || body.data.len() != part)
+            {
+                nonuniform.insert(i);
+            }
             if !reader.push_bounded(&body.data, limit) {
                 break;
             }
@@ -1469,6 +1587,7 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<Body>]) -> Result<Par2
         limited,
         parity,
         split_hashes,
+        nonuniform,
     })
 }
 
@@ -1540,9 +1659,9 @@ fn proof(
 /// Decoded segment sizes. Posters split files into equal parts, so the first part's size
 /// and the file size give every offset; the last segment's yEnc header confirms it. Some
 /// posters write a wrong `=ybegin size=` but right offsets: a last segment ending past it
-/// counts when the file is a RAR volume or matches its PAR2 length. `gap`: the NZB skips
-/// part numbers. A file listing an article twice is measured: the extra entry can stand
-/// where a part is lacking while the count and both ends still fit.
+/// counts when the file is a RAR volume or matches its PAR2 length. Skipped numbers (`gap`),
+/// repeated IDs or a conflicting read (`conflict`) can expose a repost even when both ends
+/// fit, so such a file is measured.
 #[allow(
     clippy::too_many_arguments,
     reason = "file evidence and the committed repairs for that file"
@@ -1553,7 +1672,7 @@ async fn layout(
     ids: Vec<String>,
     first: Body,
     (proof, hint): (Option<Par2Proof>, Option<u64>),
-    gap: bool,
+    (gap, conflict): (bool, bool),
     archive: bool,
     repairs: &[Omitted],
 ) -> Result<Volume, Error> {
@@ -1582,11 +1701,12 @@ async fn layout(
             "not trusting the listed order"
         );
     }
-    // Known short: measuring it would download every segment only to fail. A gap in the
-    // part numbers proves nothing for a repeated listing: its numbers are not the posted
-    // order, and the repeated id can hold the skipped part on another provider.
+    // Keep the early exit when both the numbering and size show a short
+    // listing. If the count fits, let the decoded offsets decide.
     let gap = gap && !repeated;
-    let mut short = gap || first.total.is_some_and(|t| u64::from(t) > n);
+    let unordered = repeated || gap || conflict;
+    let count_short = first.total.is_some_and(|t| u64::from(t) > n);
+    let mut short = (gap || count_short) && !(last.is_some() && (gap || conflict));
     let uniform = |ids: Vec<String>, last: u64| -> Vec<(String, u64)> {
         ids.into_iter()
             .zip(1..)
@@ -1612,11 +1732,11 @@ async fn layout(
         // No expected offset: a wrong part must reach `measure`, not look missing.
         _ if n > 1
             && first.offset == 0
-            && (archive || proven.is_some() || (last.is_some() && !repeated)) =>
+            && (archive || proven.is_some() || (last.is_some() && !unordered)) =>
         {
             match (last, fetch(job, &ids[tail], None).await?) {
                 (Some(last), Some(b))
-                    if !repeated && b.offset == part * (n - 1) && b.data.len() as u64 == last =>
+                    if !unordered && b.offset == part * (n - 1) && b.data.len() as u64 == last =>
                 {
                     cached.push((ids[tail].clone(), b.offset, b.data));
                     trusted = true;
@@ -1628,10 +1748,27 @@ async fn layout(
                     if !job.inspected() && !ids[tail].is_empty() {
                         job.unavailable_tails().insert(ids[tail].clone());
                     }
-                    uniform(ids, last)
+                    if unordered {
+                        // Infer only the unavailable tail. Prove every preceding byte.
+                        let prefix = |end| end == total - last;
+                        let mut sizes = measure(
+                            job,
+                            &name,
+                            &ids[..tail],
+                            prefix,
+                            false,
+                            Measured::Geometry,
+                            &[],
+                        )
+                        .await?;
+                        sizes.push((ids[tail].clone(), last));
+                        sizes
+                    } else {
+                        uniform(ids, last)
+                    }
                 }
                 (_, Some(b))
-                    if !repeated
+                    if !unordered
                         && b.offset == part * (n - 1)
                         && (1..=part).contains(&(b.data.len() as u64))
                         && b.offset + b.data.len() as u64 > total
@@ -1645,12 +1782,15 @@ async fn layout(
                 }
                 (_, b) => {
                     if (archive || proven.is_some())
-                        && b.is_some_and(|b| b.offset + b.data.len() as u64 > total)
+                        && let Some(b) = b
+                        && b.offset + b.data.len() as u64 > total
                     {
-                        short = gap;
+                        short = gap && b.offset > part * (n - 1);
                     }
                     let why = if repeated {
                         Measured::Repeated
+                    } else if unordered {
+                        Measured::Geometry
                     } else {
                         Measured::Tail
                     };
@@ -1676,9 +1816,9 @@ async fn layout(
             .into_iter()
             .map(|(id, offset, data)| (id, Held { offset, data })),
     );
-    // A repeated listing is always measured: each place is a decoded offset. Untrusted, a
+    // A listing in doubt is always measured: each place is a decoded offset. Untrusted, a
     // read would play a copy posted elsewhere, and an id listed twice has one there.
-    let trusted = trusted || repeated || !repairs.is_empty();
+    let trusted = trusted || unordered || !repairs.is_empty();
     let end = sizes.iter().map(|&(_, size)| size).sum();
     let segments: Vec<Segment> = sizes
         .into_iter()
@@ -1722,8 +1862,9 @@ async fn layout(
 /// ignores them too.
 ///
 /// Every body is downloaded once here: NNTP's BODY returns the whole article and the yEnc
-/// offset lives in its body, so there is no header-only read to save. Accepted ceiling;
-/// if unevenly split posts turn out to be common, probe lazily while streaming instead.
+/// offset lives in its body, so there is no header-only read to save. Accepted ceiling, for
+/// a suspect listing once per pass; if such posts turn out to be common, probe lazily while
+/// streaming instead.
 async fn measure(
     job: &Arc<Job>,
     name: &str,
@@ -3874,6 +4015,7 @@ mod tests {
             workload: Workload::Queue,
             bodies: Mutex::default(),
             unavailable_tails: Mutex::default(),
+            conflicts: Mutex::default(),
             password: None,
             keys: Mutex::default(),
             waits: Mutex::default(),
@@ -4022,6 +4164,7 @@ mod tests {
             workload: Workload::Queue,
             bodies: Mutex::default(),
             unavailable_tails: Mutex::default(),
+            conflicts: Mutex::default(),
             password: None,
             keys: Mutex::default(),
             waits: Mutex::default(),
@@ -4066,6 +4209,7 @@ mod tests {
             workload: Workload::Queue,
             bodies: Mutex::default(),
             unavailable_tails: Mutex::default(),
+            conflicts: Mutex::default(),
             password: Some("secret".to_owned()),
             keys: Mutex::default(),
             waits: Mutex::default(),
@@ -4112,6 +4256,7 @@ mod tests {
             workload: Workload::Queue,
             bodies: Mutex::default(),
             unavailable_tails: Mutex::default(),
+            conflicts: Mutex::default(),
             password: Some("p".repeat(4096)),
             keys: Mutex::default(),
             waits: Mutex::default(),
@@ -4355,6 +4500,7 @@ mod tests {
             workload: Workload::Queue,
             bodies: Mutex::default(),
             unavailable_tails: Mutex::default(),
+            conflicts: Mutex::default(),
             password: None,
             keys: Mutex::default(),
             waits: Mutex::default(),

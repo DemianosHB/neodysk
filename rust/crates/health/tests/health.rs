@@ -596,6 +596,18 @@ impl Verifier for FirstCheck {
     }
 }
 
+/// A queue whose imports run the first health check over `percent` of the segments.
+async fn checking_queue(server: &LoopbackServer, percent: u8) -> (Db, Queue) {
+    let path = std::env::temp_dir().join(format!("infinidysk-health-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let queue = Queue::new(db.clone(), client(server));
+    queue.set_verifier(Arc::new(FirstCheck));
+    queue.update_rules(|r| r.check_percent = percent);
+    (db, queue)
+}
+
 /// A fresh database holding `articles` of file `name` imported at a `percent` sample as
 /// `/content/tv/job/job.<ext>`.
 async fn import_at(
@@ -605,13 +617,7 @@ async fn import_at(
     name: &str,
     percent: u8,
 ) -> (Db, Item, JobId) {
-    let path = std::env::temp_dir().join(format!("infinidysk-health-{}.sqlite", ItemId::new()));
-    let db = Db::connect(&format!("sqlite:{}", path.display()))
-        .await
-        .unwrap();
-    let queue = Queue::new(db.clone(), client(server));
-    queue.set_verifier(Arc::new(FirstCheck));
-    queue.update_rules(|r| r.check_percent = percent);
+    let (db, queue) = checking_queue(server, percent).await;
     let job = Submission {
         file_name: "job.nzb",
         category: "tv",
@@ -2980,6 +2986,69 @@ async fn a_repair_requested_during_a_container_walk_leaves_no_hold() {
     assert_eq!(status.state, HealthState::Repairing);
     let probe = db.media_probe(item.id).await.unwrap();
     assert_eq!((probe.defect, probe.structural_hold), (None, false));
+}
+
+#[tokio::test]
+async fn a_full_import_places_articles_before_publishing_the_mp4() {
+    // The second box starts in article two. Either a spot check or the box
+    // walk will read the conflicting copy, regardless of the random sample.
+    let mut bytes = vec![0; 5 * ARTICLE];
+    bytes[..8].copy_from_slice(b"\0\0\x40\0ftyp");
+    bytes[ARTICLE..ARTICLE + 8].copy_from_slice(b"\0\0\0\0mdat");
+    let parts = post("p", "a.mp4", &bytes, ARTICLE);
+    let xml = nzb(&parts, bytes.len(), "a.mp4");
+    for order in [
+        [0, 4, 1, 3, 4],
+        [0, 2, 3, 0, 4],
+        [0, 4, 0, 3, 4],
+        [0, 2, 1, 3, 4],
+    ] {
+        let mut served = parts.clone();
+        for (article, i) in served.iter_mut().zip(order) {
+            article.wire.clone_from(&parts[i].wire);
+        }
+        let server = LoopbackServer::start(served).await.unwrap();
+        let (db, queue) = checking_queue(&server, 100).await;
+        let job = queue
+            .enqueue(
+                &Submission {
+                    file_name: "job.nzb",
+                    category: "tv",
+                    priority: 0,
+                    post_processing: 0,
+                    indexer_name: None,
+                },
+                &xml,
+            )
+            .await
+            .unwrap();
+        assert!(queue.process_next().await);
+        let history = db.history_entry(job).await.unwrap().unwrap();
+        let item = db.item_by_path("/content/tv/job/job.mp4").await.unwrap();
+        if order == [0, 2, 1, 3, 4] {
+            let raw = db
+                .blob(item.unwrap().meta_blob.unwrap())
+                .await
+                .unwrap()
+                .unwrap();
+            let infinidysk_core::FileMeta::Nzb(file) =
+                infinidysk_core::blob::decode_meta(&raw).unwrap()
+            else {
+                panic!("plain file")
+            };
+            assert!(file.segments.sizes_trusted);
+            assert_eq!(file.segments.items[1].id, parts[2].message_id);
+            assert_eq!(file.segments.items[2].id, parts[1].message_id);
+        } else {
+            assert_eq!(history.status, JobStatus::Failed, "{order:?}");
+            let reason = history.fail_message.unwrap();
+            assert!(
+                reason.contains("the NZB lacks segments"),
+                "{order:?}: {reason}"
+            );
+            assert!(item.is_none());
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
