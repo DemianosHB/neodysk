@@ -9,7 +9,9 @@ name: Rust Docker build and push
 # hour. Each leg pushes its image by digest; a final job assembles the multi-arch
 # manifest for the tag (and "latest").
 # Triggers (tag-only: branch pushes to rust do not build, to save runner time):
-#   - push of a tag starting "v2*" -> versioned image named after the tag (plus "latest")
+#   - push of a Rust-line release tag (major version >= 2: "v[2-9]*" or "v[1-9][0-9]*";
+#     the v0.x/v1.x tags and v1-archive belong to the archived C#/upstream lines and
+#     never build) -> versioned image named after the tag (plus "latest")
 #   - manual dispatch              -> optional tag/ref inputs (empty tag on a branch = "rust-dev")
 # On tag pushes the manifest job additionally appends a "Docker" section (pull command,
 # image digest, SBOM links) to the GitHub release of that tag, creating the release if it
@@ -35,7 +37,8 @@ on:
         default: ""
   push:
     tags:
-      - "v2*"
+      - "v[2-9]*"
+      - "v[1-9][0-9]*"
 
 permissions:
   contents: read
@@ -67,7 +70,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.ref || github.ref }}
-          # Tag refs, so the stamp step can list every v2* tag.
+          # Tag refs, so the stamp step can list every Rust-line tag.
           fetch-tags: true
 
       - name: Resolve image name, tag and version
@@ -89,10 +92,11 @@ jobs:
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "version=$(echo "$tag" | sed 's|^v||')" >> "$GITHUB_OUTPUT"
 
-      # Writes the release notes of every v2* tag (each tag's PRs merged into rust since the
-      # previous v2* tag, newest tag first) into the build context, so each build serves the
-      # full fork release history; build.rs embeds them ahead of the upstream changelog.
-      - name: Stamp the v2* release notes into the build
+      # Writes the release notes of every Rust-line tag (each tag's PRs merged into rust
+      # since the previous Rust-line tag, newest tag first) into the build context, so
+      # each build serves the full fork release history; build.rs embeds them ahead of
+      # the upstream changelog.
+      - name: Stamp the release notes into the build
         if: steps.vars.outputs.tag != 'rust-dev'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -136,7 +140,7 @@ jobs:
           # by tag vX is readable only by that tag, so every release started cold
           # (cargo chef cook rebuilt every dependency) while ~3 GB of unreachable
           # entries crowded the repo's 10 GB cache limit.
-          # Only v2* tag pushes write the cache, so a manual dispatch (rust-dev, another
+          # Only Rust-line tag pushes write the cache, so a manual dispatch (rust-dev, another
           # branch or SHA) can read it but never leave layers that a release then
           # imports. ignore-error: a failed cache export must not fail a release whose
           # image is already pushed by digest.

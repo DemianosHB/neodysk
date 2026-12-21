@@ -37,10 +37,10 @@ Your library, history and settings carry over automatically — the config direc
 
 ## Choosing a version
 
-- `latest` — the newest published `v2*` tag. Every release moves it, **pre-releases included**, so it can point at a beta for a while.
-- `v2.x.y` — recommended when you want stable releases only: pin the version and move it yourself after reading the release notes.
-- Any older `v2.x.y` also works to roll back (see below).
-- `v2.x.y-beta.N` — pre-releases with newer features; expect rough edges.
+- `latest` — the newest published Rust-line tag. Every release moves it, **pre-releases included**, so it can point at a beta for a while.
+- `vX.Y.Z` — recommended when you want stable releases only: pin the version and move it yourself after reading the release notes.
+- Any older `vX.Y.Z` also works to roll back (see below).
+- `vX.Y.Z-beta.N` — pre-releases with newer features; expect rough edges.
 - `rust-dev` — development builds straight from the `rust` branch; for testing only.
 
 **Going back to an older version:** versions before this change read a stored WebDAV password hash as the password text, so WebDAV logins fail until you enter the passwords again in Settings → Platform → WebDAV. Nothing else is affected.

@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # stamp-release-notes.sh --repo <owner/repo> [--out <file>]
 #
-# Writes the cumulative release notes of every v2* tag in this clone, newest tag first, as
-# markdown: one "## [version](release-url) (date)" section per tag with the PRs merged into
-# rust during that tag's interval (previous v2* tag .. this tag). The newest tag also gets
-# PRs merged after it was created, matching the old single-tag stamp.
+# Writes the cumulative release notes of every Rust-line tag in this clone, newest tag
+# first, as markdown: one "## [version](release-url) (date)" section per tag with the PRs
+# merged into rust during that tag's interval (previous Rust-line tag .. this tag). The
+# newest tag also gets PRs merged after it was created, matching the old single-tag stamp.
 #
 # Reads the merged PRs as a JSON array on stdin, exactly as
 #   gh pr list --state merged --base rust --limit 1000 --json number,title,url,mergedAt
 # prints it. Tags come from the git repository in the current directory (checkout with
-# fetch-tags), so the script itself needs no network access. Tag timestamps are read as
-# unix epochs because jq's fromdateiso8601 only parses the Z-suffixed form gh emits.
+# fetch-tags), so the script itself needs no network access. Only Rust-line tags count
+# (major version >= 2: "v[2-9]*" or "v[1-9][0-9]*"); the v0.x/v1.x tags and v1-archive
+# belong to the archived C# and upstream lines and get no section. Tag timestamps are
+# read as unix epochs because jq's fromdateiso8601 only parses the Z-suffixed form gh
+# emits.
 
 set -euo pipefail
 
@@ -32,7 +35,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 cat > "$tmp/prs.json"
-git tag -l 'v2*' --sort=creatordate \
+git tag -l 'v[2-9]*' 'v[1-9][0-9]*' --sort=creatordate \
   --format='{"tag":"%(refname:short)","ts":%(creatordate:unix),"day":"%(creatordate:short)"}' \
   > "$tmp/tags.jsonl"
 
