@@ -15,4 +15,4 @@ pub mod sim;
 pub use corpus::{Article, Corpus, placed, post};
 pub use matroska::{SAMPLE_SRT, mkv_with_cues, sample_media_info, sample_mkv, sample_mkv_padded};
 pub use postgres::{FakePostgres, Login};
-pub use server::{Impairment, LoopbackServer};
+pub use server::{Impairment, LoopbackServer, self_signed_server_config_for};
