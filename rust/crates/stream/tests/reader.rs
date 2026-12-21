@@ -517,7 +517,7 @@ async fn bounded_reads_fetch_beyond_the_hint_only_on_demand() {
 }
 
 #[tokio::test]
-async fn the_window_opens_fully_once_the_first_segment_is_read() {
+async fn the_opening_floor_opens_the_full_window_for_small_segments() {
     let corpus = Corpus::generate(1025, 64, ARTICLE_SIZE);
     let server = LoopbackServer::start(corpus.articles.clone())
         .await
@@ -526,7 +526,8 @@ async fn the_window_opens_fully_once_the_first_segment_is_read() {
     let mut reader = SegmentReader::new(client, layout, 32);
     reader.read_exact(&mut [0; 1]).await.unwrap();
 
-    // The read segment plus a full window, without further reads.
+    // The 8 MB opening floor covers 489 segments of 16 KiB, far past the prefetch of 32:
+    // the read segment plus a full window, without further reads.
     for _ in 0..200 {
         if server.body_commands() >= 33 {
             break;
@@ -537,24 +538,45 @@ async fn the_window_opens_fully_once_the_first_segment_is_read() {
 }
 
 #[tokio::test]
-async fn the_window_opens_fully_when_the_reader_keeps_up_with_streaming_bodies() {
+async fn the_window_ramps_open_with_delivered_bytes() {
     const SIZE: usize = 256 * 1024;
-    let corpus = Corpus::generate(1025, 48, SIZE);
-    // A second per article, so every read is served from a body still arriving.
-    let impairment = Impairment {
-        bandwidth: Some(SIZE as u64),
-        ..Impairment::default()
-    };
-    let server = LoopbackServer::start_impaired(corpus.articles.clone(), impairment)
+    let corpus = Corpus::generate(1025, 96, SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
         .await
         .unwrap();
     let (client, layout) = setup(&corpus, &server);
     let trace = Arc::new(Trace::new(10_000));
-    let mut reader = SegmentReader::new(client, layout, 32).with_trace(Arc::clone(&trace));
+    // Whole articles keep the serve order deterministic: the head advances only once its
+    // body has fully arrived.
+    let mut reader = SegmentReader::new(client, layout, 48)
+        .with_whole_articles()
+        .with_trace(Arc::clone(&trace));
     reader.read_exact(&mut [0; 10]).await.unwrap();
+    // The opening wave is the 8 MB floor: 31 segments of 256 KiB, not the full 48.
+    assert_eq!(
+        last_queued(&trace),
+        31,
+        "opening wave stays at the 8 MB floor"
+    );
+
+    // A forward skip inside the window does not inflate delivered bytes.
     reader.seek(SeekFrom::Start(SIZE as u64)).await.unwrap();
     reader.read_exact(&mut [0; 10]).await.unwrap();
-    assert_eq!(last_queued(&trace), 32, "segment 1 plus a full window");
+    assert_eq!(
+        last_queued(&trace),
+        32,
+        "a forward skip stays at the opening floor"
+    );
+
+    // Streaming on ramps the window with delivered bytes (2.5x): past ~5 MB delivered the
+    // full 48-segment prefetch is open.
+    let mut streamed = vec![0; 21 * SIZE];
+    reader.read_exact(&mut streamed).await.unwrap();
+    assert!(
+        last_queued(&trace) >= 22 + 47,
+        "streaming past the ramp threshold opens the full window: {}",
+        last_queued(&trace)
+    );
 }
 
 #[tokio::test]
@@ -588,6 +610,336 @@ fn last_queued(trace: &Trace) -> u32 {
         })
         .max()
         .unwrap()
+}
+
+/// The progressive ramp curve across segment sizes, with seek resets and bounded reads:
+/// an 8 MB opening floor for small segments, the 16 MiB floor for large ones, 2.5x
+/// delivered bytes on top, full prefetch at 24 MB delivered, and a reset only on an
+/// out-of-window seek.
+#[tokio::test]
+async fn progressive_ramp_curve_across_segment_sizes_and_seek_resets() {
+    for (seg_size, count, prefetch, expected_initial, expected_at_8mb) in [
+        // 384 KB (7z): 8.0 MB -> 21 segs; 8 MB * 2.5 = 20 MB -> 53 segs; 60 MB -> 156 segs.
+        (384_000_usize, 260_usize, 156_usize, 21_u32, 53_u32),
+        // 750 KB (rar4/rar5/remux): 8.0 MB -> 11 segs; 20 MB -> 27 segs; 60 MB -> 80 segs.
+        (750_000, 160, 80, 11, 27),
+        // 4 MB (direct-large): 16 MiB floor -> 4 segs; 20 MB -> 5 segs; 60 MB -> 15 segs.
+        (4_000_000, 32, 15, 4, 5),
+    ] {
+        let corpus = Corpus::generate(1025, count, seg_size);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let (client, layout) = setup(&corpus, &server);
+        let trace = Arc::new(Trace::new(100_000));
+        // Whole articles keep the serve order deterministic; prewarm is off so only the
+        // ramp schedules fetches.
+        let mut reader = SegmentReader::new(Arc::clone(&client), Arc::clone(&layout), prefetch)
+            .with_prewarm(false)
+            .with_whole_articles()
+            .with_trace(Arc::clone(&trace));
+
+        // 1 byte read: the opening wave is the byte floor, not the full prefetch.
+        reader.read_exact(&mut [0; 1]).await.unwrap();
+        assert_eq!(
+            last_queued(&trace),
+            expected_initial,
+            "seg_size={seg_size} opening wave"
+        );
+
+        // 8 MB delivered ramps smoothly to 2.5x, well below the prefetch.
+        let mut buf = vec![0; 8_000_000 - 1];
+        reader.read_exact(&mut buf).await.unwrap();
+        let head_at_8mb = u32::try_from(8_000_000_usize.div_ceil(seg_size)).unwrap();
+        assert_eq!(
+            last_queued(&trace),
+            head_at_8mb + expected_at_8mb - 1,
+            "seg_size={seg_size} at 8 MB delivered"
+        );
+
+        // A small in-window seek (like a volume header skip) preserves the ramped window.
+        reader.seek(SeekFrom::Current(128)).await.unwrap();
+        reader.read_exact(&mut [0; 64]).await.unwrap();
+        assert!(
+            last_queued(&trace) >= head_at_8mb + expected_at_8mb - 1,
+            "seg_size={seg_size} in-window seek must not collapse the ramped window"
+        );
+
+        // 24 MB delivered opens the full steady-state prefetch.
+        let mut more = vec![0; 16_000_000];
+        reader.read_exact(&mut more).await.unwrap();
+        let head_at_24mb =
+            u32::try_from((8_000_000_usize + 192 + 16_000_000).div_ceil(seg_size)).unwrap();
+        assert_eq!(
+            last_queued(&trace),
+            head_at_24mb + u32::try_from(prefetch).unwrap() - 1,
+            "seg_size={seg_size} reaches full prefetch at 24 MB"
+        );
+
+        // An out-of-window backward seek resets delivered-byte progress to the floor.
+        let count_before_reset = trace.records().0.len();
+        reader.seek(SeekFrom::Start(0)).await.unwrap();
+        reader.read_exact(&mut [0; 1]).await.unwrap();
+        let max_after_reset = trace.records().0[count_before_reset..]
+            .iter()
+            .filter_map(|r| match r.event {
+                Event::Segment {
+                    segment,
+                    step: Step::Queued,
+                    hedge: false,
+                } => Some(segment),
+                _ => None,
+            })
+            .max()
+            .unwrap();
+        assert_eq!(
+            max_after_reset, expected_initial,
+            "seg_size={seg_size} out-of-window seek must reset the ramp to the opening wave"
+        );
+
+        // A bounded range opens the full prefetch immediately, bypassing the ramp.
+        let bounded_trace = Arc::new(Trace::new(100_000));
+        let mut bounded = SegmentReader::new(client, layout, prefetch)
+            .with_prewarm(false)
+            .with_whole_articles()
+            .with_trace(Arc::clone(&bounded_trace));
+        bounded.set_end((prefetch as u64 + 1) * seg_size as u64);
+        bounded.read_exact(&mut [0; 1]).await.unwrap();
+        assert_eq!(
+            last_queued(&bounded_trace),
+            u32::try_from(prefetch).unwrap(),
+            "seg_size={seg_size} bounded range must open full prefetch immediately"
+        );
+    }
+}
+
+/// A warm memory-cache prefix defers speculative prefetch: an open-ended probe below 2 MB
+/// delivered stays at one segment in flight with zero provider traffic, while the access
+/// gate still runs on every segment; reading past 2 MB wakes the ramp wave.
+#[tokio::test]
+async fn warm_cached_probe_fires_zero_prefetch_and_preserves_access() {
+    const SEG_SIZE: usize = 750_000;
+    let corpus = Corpus::generate(1025, 32, SEG_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let cache = Arc::new(Cache::new(true, 64_000_000));
+    // Populate segments 0..8 as a warm cache prefix (like after a prior cold open).
+    for (i, article) in corpus.articles.iter().take(8).enumerate() {
+        let start = i * SEG_SIZE;
+        let data = bytes::Bytes::copy_from_slice(&corpus.data[start..start + SEG_SIZE]);
+        cache.insert(&article.message_id, &kept(0, data));
+    }
+    let trace = Arc::new(Trace::new(10_000));
+    let access_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut reader = SegmentReader::new(client, layout, 80)
+        .with_cache(Arc::clone(&cache))
+        .with_trace(Arc::clone(&trace))
+        .with_access(Arc::new({
+            let access_calls = Arc::clone(&access_calls);
+            move |_| {
+                access_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Box::pin(async { Ok(()) })
+            }
+        }));
+
+    // A 1 MB warm probe spans segments 0 and 1: zero provider traffic and no speculative
+    // read-ahead (only each head as the reader reaches it), while the access gate still
+    // runs on every fetched segment.
+    let mut probe = vec![0; 1_000_000];
+    reader.read_exact(&mut probe).await.unwrap();
+    assert_eq!(probe, corpus.data[..probe.len()]);
+    let queued_after_probe: Vec<u32> = trace
+        .records()
+        .0
+        .iter()
+        .filter_map(|r| match r.event {
+            Event::Segment {
+                segment,
+                step: Step::Queued,
+                hedge: false,
+            } => Some(segment),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        queued_after_probe,
+        vec![0, 1, 2],
+        "only each head is queued while the warm prefix serves the read"
+    );
+    assert_eq!(
+        server.body_commands(),
+        0,
+        "a warm probe sends no provider traffic"
+    );
+    assert!(
+        access_calls.load(std::sync::atomic::Ordering::Relaxed) >= 4,
+        "the access gate still runs (task + fetch) on every cached segment the reader reached"
+    );
+
+    // Reading past 2 MB delivered wakes the ramp wave while segments 3..8 are still
+    // cached ahead, warming network segments before the cached prefix runs dry.
+    let mut more = vec![0; 1_200_000];
+    reader.read_exact(&mut more).await.unwrap();
+    assert_eq!(more, corpus.data[1_000_000..2_200_000]);
+    assert!(
+        last_queued(&trace) >= 13,
+        "crossing the lazy threshold must wake prefetch ahead of the cached prefix: {}",
+        last_queued(&trace)
+    );
+}
+
+/// On a high-RTT loopback link, open-ended read-ahead in its initial ramp holds one body
+/// per socket (on pools over 8 connections), then unramps to the full pipeline depth once
+/// 12 MB are delivered.
+#[tokio::test]
+async fn high_rtt_loopback_ramping_caps_wire_depth_then_unlocks_full_pipeline() {
+    const SEG_SIZE: usize = 750_000;
+    let corpus = Corpus::generate(1025, 96, SEG_SIZE);
+    // 60 ms per-reply delay simulates a high-RTT provider link while transfers stay fast.
+    let impairment = Impairment {
+        response_delay: Duration::from_millis(60),
+        ..Impairment::default()
+    };
+    let server = LoopbackServer::start_impaired(corpus.articles.clone(), impairment)
+        .await
+        .unwrap();
+    let endpoint = Endpoint::new(
+        "127.0.0.1",
+        server.addr().port(),
+        TlsMode::Plain,
+        None,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let pool = Pool::new(
+        endpoint,
+        PoolConfig {
+            max_connections: 20,
+            pipeline_depth: 4,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        },
+        Downloads::new(80),
+    )
+    .unwrap();
+    let client = Arc::new(Client::new([Provider {
+        pool,
+        key: String::new(),
+        name: String::new(),
+        priority: 0,
+        backbone: None,
+    }]));
+    let layout = Arc::new(Layout::new(
+        corpus
+            .articles
+            .iter()
+            .map(|article| Segment {
+                message_id: article.message_id.clone(),
+                size: SEG_SIZE as u64,
+                expect: None,
+                trusted: false,
+            })
+            .collect(),
+    ));
+    let mut reader = SegmentReader::new(Arc::clone(&client), layout, 80).with_prewarm(false);
+
+    // During an 8 MB open-ended read (< 12 MB), ramping read-ahead holds 4 admission slots
+    // each on a 20-connection pool (one body per socket), so peak wire busy stays <= 20
+    // even as the window grows to 27 segments.
+    let mut buf = vec![0; 256 * 1024];
+    let mut delivered = 0_usize;
+    let mut peak_busy_ramping = 0_usize;
+    while delivered < 8_000_000 {
+        let want = buf.len().min(8_000_000 - delivered);
+        let n = reader.read(&mut buf[..want]).await.unwrap();
+        assert!(n > 0);
+        assert_eq!(&buf[..n], &corpus.data[delivered..delivered + n]);
+        delivered += n;
+        peak_busy_ramping = peak_busy_ramping.max(client.stats()[0].busy);
+    }
+    assert!(
+        peak_busy_ramping <= 20,
+        "ramping open-ended read must cap wire concurrency to <= 1/conn (20), got {peak_busy_ramping}"
+    );
+
+    // Past 12 MB delivered, the cap lifts and the full pipeline depth unlocks, so more
+    // than 20 bodies pipeline concurrently across the 20 high-RTT connections.
+    let mut peak_busy_steady = 0_usize;
+    while delivered < 26_000_000 {
+        let want = buf.len().min(26_000_000 - delivered);
+        let n = reader.read(&mut buf[..want]).await.unwrap();
+        assert!(n > 0);
+        assert_eq!(&buf[..n], &corpus.data[delivered..delivered + n]);
+        delivered += n;
+        peak_busy_steady = peak_busy_steady.max(client.stats()[0].busy);
+    }
+    assert!(
+        peak_busy_steady > 20,
+        "steady-state read past 12 MB must unlock pipelining (>20 busy), got {peak_busy_steady}"
+    );
+}
+
+/// The lazy deferral is memory-only: a warm disk tier does not hold the ramp back, so an
+/// open-ended read over disk-cached segments still opens the progressive wave.
+#[tokio::test]
+async fn disk_cache_hits_keep_the_ramp() {
+    const SEG_SIZE: usize = 750_000;
+    let corpus = Corpus::generate(1025, 32, SEG_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let dir = std::env::temp_dir().join(format!("infinidysk-ramp-disk-{}", std::process::id()));
+    let cache = Arc::new(Cache::new(false, 1));
+    cache
+        .configure(&CacheConfig {
+            memory_enabled: false,
+            memory_bytes: 1,
+            disk: Some(DiskConfig {
+                dir: dir.clone(),
+                max_bytes: 1 << 30,
+                max_age: Duration::from_secs(3600),
+                file_mode: None,
+            }),
+        })
+        .await;
+    // Warm the disk tier for segments 0..8 through the normal keep path; memory stays off.
+    for article in corpus.articles.iter().take(8) {
+        cache
+            .prefetch(&client, &article.message_id, None)
+            .await
+            .unwrap();
+    }
+    // Wait until the disk writes land: a repeated prefetch needs no provider request.
+    let first = &corpus.articles[0].message_id;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let misses = cache.stats().misses;
+            cache.prefetch(&client, first, None).await.unwrap();
+            if cache.stats().misses == misses {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the disk tier warms");
+
+    let trace = Arc::new(Trace::new(10_000));
+    let mut reader = SegmentReader::new(client, layout, 80)
+        .with_cache(cache)
+        .with_prewarm(false)
+        .with_trace(Arc::clone(&trace));
+    reader.read_exact(&mut [0; 1]).await.unwrap();
+    assert!(
+        last_queued(&trace) > 2,
+        "a warm disk tier must not defer the ramp: {}",
+        last_queued(&trace)
+    );
+    drop(reader);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
