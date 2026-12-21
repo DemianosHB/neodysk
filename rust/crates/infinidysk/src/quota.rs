@@ -27,7 +27,7 @@ const DAY_MS: i64 = 86_400_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Stored {
-    used: u64,
+    pub(crate) used: u64,
     /// Unix ms the period started.
     since: i64,
 }
@@ -84,9 +84,9 @@ pub struct UsageStatus {
 #[derive(Serialize, ToSchema)]
 pub struct ProviderUsage {
     /// Bytes read from the provider this period.
-    used: u64,
+    pub(crate) used: u64,
     /// The quota in bytes; absent without one.
-    cap: Option<u64>,
+    pub(crate) cap: Option<u64>,
     /// Unix ms the period started.
     since: i64,
     /// Unix ms of the next automatic reset; absent for block quotas.
@@ -197,7 +197,7 @@ impl Quotas {
         }
     }
 
-    fn view(&self) -> HashMap<Uuid, ProviderUsage> {
+    pub(crate) fn view(&self) -> HashMap<Uuid, ProviderUsage> {
         let now = now();
         self.lock()
             .iter()

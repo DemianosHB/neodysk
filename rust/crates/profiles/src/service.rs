@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -25,6 +26,7 @@ use infinidysk_search::profile::{FallbackMode, Profile, ProfileConfig};
 use infinidysk_search::result::SearchResult;
 use infinidysk_search::sorter::{self, QualitySortMode};
 
+use crate::access::{Access, AccessTokens};
 use crate::cache::{Candidate, ResolutionCache};
 use crate::exclude::{self, ParsedPattern};
 use crate::filename;
@@ -56,6 +58,12 @@ pub struct SearchSettings {
     pub watchtower_enabled: bool,
     /// v1 `IsWardenHideDeadEnabled()` — gates the `is_dead` filter hook.
     pub warden_hide_dead: bool,
+    /// `search.result_cache_seconds` (#761): how long [`SearchService::search`] reuses a
+    /// result for the same profile, type, id and query. 0 turns the cache off.
+    pub result_cache_seconds: u32,
+    /// `addon.require_access_tokens` (#794): a search profile's own token no longer opens
+    /// the addon, Newznab and play routes; only per-person access tokens do.
+    pub require_access_tokens: bool,
 }
 
 impl Default for SearchSettings {
@@ -68,8 +76,19 @@ impl Default for SearchSettings {
             user_agent: "SABnzbd/5.1.0".to_owned(),
             watchtower_enabled: false,
             warden_hide_dead: false,
+            result_cache_seconds: 0,
+            require_access_tokens: false,
         }
     }
+}
+
+/// What a URL token resolves to: the profile it searches with and, for an access token,
+/// who it is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    pub profile_token: String,
+    /// The label of the access token; `None` for a bare profile token.
+    pub label: Option<String>,
 }
 
 /// v1 `SearchProfileService.IndexerHit`.
@@ -110,10 +129,24 @@ pub struct SearchService {
     cache: ResolutionCache,
     /// The profile each Stremio addon installation searches with (#316).
     selections: AddonSelections,
+    /// Per-person access tokens that stand for one profile each (#794).
+    access: AccessTokens,
     resolvers: Resolvers,
     is_dead: std::sync::RwLock<Option<IsDeadHook>>,
     on_preflight: std::sync::RwLock<Option<PreflightHook>>,
     warmer: std::sync::RwLock<Option<WarmerHook>>,
+    /// Short-lived search results (#761), see [`SearchService::search`].
+    result_cache: std::sync::Mutex<HashMap<String, CachedSearch>>,
+}
+
+/// Upper bound of [`SearchService::result_cache`]; expired entries go first, then the oldest.
+const RESULT_CACHE_MAX_ENTRIES: usize = 256;
+
+struct CachedSearch {
+    stored_at: std::time::Instant,
+    outcome: Arc<SearchOutcome>,
+    /// Whether the preflight hook already ran for this result's candidates.
+    preflight_started: Arc<AtomicBool>,
 }
 
 impl SearchService {
@@ -127,10 +160,12 @@ impl SearchService {
             hit_tracker: HitTracker::new(),
             cache: ResolutionCache::new(),
             selections: AddonSelections::new(),
+            access: AccessTokens::new(),
             resolvers,
             is_dead: std::sync::RwLock::new(None),
             on_preflight: std::sync::RwLock::new(None),
             warmer: std::sync::RwLock::new(None),
+            result_cache: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -204,7 +239,8 @@ impl SearchService {
     pub fn install_db(&self, db: Db, resolution_ttl: Span) {
         self.hit_tracker.set_db(db.clone());
         self.cache.set_db(db.clone(), resolution_ttl);
-        self.selections.set_db(db);
+        self.selections.set_db(db.clone());
+        self.access.set_db(db);
     }
 
     /// Loads the persisted API hits, play-token groups and addon profile picks into memory
@@ -223,6 +259,8 @@ impl SearchService {
             .map(|p| p.token.clone())
             .collect();
         let selections = self.selections.hydrate(&tokens).await;
+        let access = self.access.hydrate().await;
+        tracing::debug!(access, "loaded the addon access tokens");
         (hits, groups, selections)
     }
 
@@ -253,6 +291,47 @@ impl SearchService {
     #[must_use]
     pub fn resolvers(&self) -> &Resolvers {
         &self.resolvers
+    }
+
+    /// The per-person access tokens (#794).
+    #[must_use]
+    pub fn access(&self) -> &AccessTokens {
+        &self.access
+    }
+
+    /// The profile and person a URL token stands for under `settings`.
+    fn pick(
+        settings: &SearchSettings,
+        access: Option<&Access>,
+        url_token: &str,
+    ) -> Option<(String, Option<String>)> {
+        if let Some(access) = access {
+            settings.profiles.find_by_token(&access.profile_token)?;
+            return Some((access.profile_token.clone(), Some(access.label.clone())));
+        }
+        if settings.require_access_tokens {
+            return None;
+        }
+        let profile = settings.profiles.find_by_token(url_token)?;
+        Some((profile.token.clone(), None))
+    }
+
+    /// What a `{token}` URL segment of the addon, Newznab and play routes stands for (#794):
+    /// an access token (its profile and who it is for), else a profile token while
+    /// `addon.require_access_tokens` is off. `None` is an unknown token, a revoked one, a
+    /// profile that no longer exists, or a bare profile token while access tokens are
+    /// required; the route answers all of them with the same 404.
+    pub async fn resolve(&self, url_token: &str) -> Option<Resolved> {
+        let access = self.access.resolve(url_token);
+        let (profile_token, label) =
+            Self::pick(&*self.settings.read().await, access.as_ref(), url_token)?;
+        if let Some(access) = access {
+            self.access.touch(access.id);
+        }
+        Some(Resolved {
+            profile_token,
+            label,
+        })
     }
 
     pub async fn get_profile(&self, token: &str) -> Option<Profile> {
@@ -515,21 +594,14 @@ impl SearchService {
         if parts.first().is_none_or(|p| p.trim().is_empty()) {
             return None;
         }
+        // TMDB knows a season's show as a `tv` id, like the series.
+        let lookup = if r#type == "season" { "series" } else { r#type };
         let imdb = self
             .resolvers
             .tmdb
-            .get_imdb_id(r#type, parts[0], ct)
+            .get_imdb_id(lookup, parts[0], ct)
             .await?;
-        if r#type == "movie" {
-            return Some(imdb);
-        }
-        if r#type == "series" {
-            if parts.len() < 3 {
-                return None;
-            }
-            return Some(format!("{imdb}:{}:{}", parts[1], parts[2]));
-        }
-        None
+        with_imdb(r#type, &imdb, &parts)
     }
 
     /// v1 `SearchByImdbAsync`.
@@ -597,12 +669,135 @@ impl SearchService {
         .await
     }
 
-    /// v1 `SearchAsync`.
+    /// v1 `SearchAsync`, behind a short shared result cache (#761): a repeat of the same
+    /// profile, type, id and query within `search.result_cache_seconds` reuses the earlier
+    /// outcome, with the same candidate group and play tokens, instead of querying every
+    /// indexer again. Expiry is by TTL only, so a changed indexer selection or quality sort
+    /// shows up after at most that long.
     #[expect(
         clippy::too_many_arguments,
         reason = "mirrors the v1 SearchAsync signature"
     )]
     pub async fn search(
+        &self,
+        profile_token: &str,
+        r#type: &str,
+        id: &str,
+        query_params: &[(String, String)],
+        ct: &CancellationToken,
+        client_query: Option<&str>,
+        verify_identity: bool,
+        start_preflight: bool,
+    ) -> Option<SearchOutcome> {
+        let ttl = Duration::from_secs(u64::from(self.settings.read().await.result_cache_seconds));
+        if ttl.is_zero() {
+            return self
+                .search_uncached(
+                    profile_token,
+                    r#type,
+                    id,
+                    query_params,
+                    ct,
+                    client_query,
+                    verify_identity,
+                    start_preflight,
+                )
+                .await;
+        }
+        // The installation's profile pick decides which indexers answer, so it is part of
+        // the key: picking another profile takes effect on the next request, not after the TTL.
+        let serving_token = match self.get_profile(profile_token).await {
+            Some(profile) => self.serving_profile(profile).await.token,
+            None => profile_token.to_owned(),
+        };
+        let key = result_cache_key(
+            profile_token,
+            &serving_token,
+            r#type,
+            id,
+            query_params,
+            client_query,
+            verify_identity,
+        );
+        let hit = {
+            let mut cache = self
+                .result_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache
+                .get_mut(&key)
+                .filter(|c| c.stored_at.elapsed() < ttl)
+                .map(|c| (Arc::clone(&c.outcome), Arc::clone(&c.preflight_started)))
+        };
+        if let Some((outcome, preflight_started)) = hit {
+            tracing::debug!(
+                "Search result cache hit {}/{} for profile {profile_token} ({} candidate(s))",
+                r#type,
+                id,
+                outcome.candidates.len()
+            );
+            // The flag is set only when the hook ran, so a hook installed later still gets
+            // its turn on the next hit.
+            if start_preflight
+                && !outcome.candidates.is_empty()
+                && !preflight_started.load(Ordering::Relaxed)
+                && let Ok(g) = self.on_preflight.read()
+                && let Some(on_preflight) = g.as_ref()
+            {
+                on_preflight(profile_token, r#type, id, &outcome.candidates);
+                preflight_started.store(true, Ordering::Relaxed);
+            }
+            return Some(outcome.as_ref().clone());
+        }
+        let outcome = self
+            .search_uncached(
+                profile_token,
+                r#type,
+                id,
+                query_params,
+                ct,
+                client_query,
+                verify_identity,
+                start_preflight,
+            )
+            .await?;
+        let preflight_hook_installed = self.on_preflight.read().is_ok_and(|g| g.is_some());
+        // A cancelled search degrades to partial results; do not keep those.
+        if !ct.is_cancelled() {
+            let mut cache = self
+                .result_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.len() >= RESULT_CACHE_MAX_ENTRIES {
+                cache.retain(|_, c| c.stored_at.elapsed() < ttl);
+                if cache.len() >= RESULT_CACHE_MAX_ENTRIES
+                    && let Some(oldest) = cache
+                        .iter()
+                        .min_by_key(|(_, c)| c.stored_at)
+                        .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&oldest);
+                }
+            }
+            cache.insert(
+                key,
+                CachedSearch {
+                    stored_at: std::time::Instant::now(),
+                    outcome: Arc::new(outcome.clone()),
+                    preflight_started: Arc::new(AtomicBool::new(
+                        start_preflight && preflight_hook_installed,
+                    )),
+                },
+            );
+        }
+        Some(outcome)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the v1 SearchAsync signature"
+    )]
+    async fn search_uncached(
         &self,
         profile_token: &str,
         r#type: &str,
@@ -1287,6 +1482,29 @@ fn text_query(
     Some(params)
 }
 
+/// Cache key of a search: everything that shapes its result.
+fn result_cache_key(
+    profile_token: &str,
+    serving_token: &str,
+    r#type: &str,
+    id: &str,
+    query_params: &[(String, String)],
+    client_query: Option<&str>,
+    verify_identity: bool,
+) -> String {
+    let mut key = format!(
+        "{profile_token}\u{1f}{serving_token}\u{1f}{type}\u{1f}{id}\u{1f}{verify_identity}\u{1f}{}",
+        client_query.unwrap_or_default()
+    );
+    for (k, v) in query_params {
+        key.push('\u{1f}');
+        key.push_str(k);
+        key.push('=');
+        key.push_str(v);
+    }
+    key
+}
+
 fn empty_outcome(profile_token: &str, r#type: &str, id: &str) -> SearchOutcome {
     SearchOutcome {
         profile_token: profile_token.to_owned(),
@@ -1476,26 +1694,39 @@ fn external_provider(id: &str) -> Option<&'static str> {
     }
 }
 
-/// v1 `BuildTvdbQuery` (series only): tvdb-:S:E → t=tvsearch&tvdbid&season&ep&cat=5000.
-fn build_tvdb_query(r#type: &str, id: &str) -> Option<Vec<(String, String)>> {
-    if r#type != "series" {
-        return None;
+/// The `IMDb` form of a `tmdb:` id once its show or movie is known as `imdb`: the movie id
+/// alone, `{imdb}:{season}` for a season and `{imdb}:{season}:{episode}` for an episode.
+fn with_imdb(r#type: &str, imdb: &str, parts: &[&str]) -> Option<String> {
+    match (r#type, parts) {
+        ("movie", _) => Some(imdb.to_owned()),
+        ("season", [_, season, ..]) => Some(format!("{imdb}:{season}")),
+        ("series", [_, season, episode, ..]) => Some(format!("{imdb}:{season}:{episode}")),
+        _ => None,
     }
+}
+
+/// v1 `BuildTvdbQuery`, plus seasons: `tvdb:ID:S:E` (series) → `t=tvsearch&tvdbid&season&ep`
+/// and `tvdb:ID:S` (season, #901) → `t=tvsearch&tvdbid&season`, both in `cat=5000`.
+fn build_tvdb_query(r#type: &str, id: &str) -> Option<Vec<(String, String)>> {
     let rest = id[4..].trim_start_matches(['-', ':']);
     let parts: Vec<&str> = rest.split(':').collect();
-    if parts.len() < 3 {
-        return None;
-    }
-    let tvdb: i32 = parts[0].parse().ok()?;
-    let season: i32 = parts[1].parse().ok()?;
-    let episode: i32 = parts[2].parse().ok()?;
-    Some(vec![
+    let tvdb: i32 = parts.first()?.parse().ok()?;
+    let season: i32 = parts.get(1)?.parse().ok()?;
+    let mut dict = vec![
         ("t".into(), "tvsearch".into()),
         ("tvdbid".into(), tvdb.to_string()),
         ("season".into(), season.to_string()),
-        ("ep".into(), episode.to_string()),
-        ("cat".into(), "5000".into()),
-    ])
+    ];
+    match r#type {
+        "series" => {
+            let episode: i32 = parts.get(2)?.parse().ok()?;
+            dict.push(("ep".into(), episode.to_string()));
+        }
+        "season" => {}
+        _ => return None,
+    }
+    dict.push(("cat".into(), "5000".into()));
+    Some(dict)
 }
 
 /// v1 `StripImdbPrefix`: "tt" + digits → digits.
@@ -1508,5 +1739,134 @@ fn strip_imdb_prefix(id: &str) -> Option<String> {
         Some(digits.to_owned())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+
+    fn pairs(query: &[(String, String)]) -> Vec<(&str, &str)> {
+        query
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_tvdb_id_is_searched_by_episode_or_by_season() {
+        let episode = build_tvdb_query("series", "tvdb:3:2:5").unwrap();
+        assert_eq!(
+            pairs(&episode),
+            [
+                ("t", "tvsearch"),
+                ("tvdbid", "3"),
+                ("season", "2"),
+                ("ep", "5"),
+                ("cat", "5000")
+            ]
+        );
+        let season = build_tvdb_query("season", "tvdb:3:2").unwrap();
+        assert_eq!(
+            pairs(&season),
+            [
+                ("t", "tvsearch"),
+                ("tvdbid", "3"),
+                ("season", "2"),
+                ("cat", "5000")
+            ]
+        );
+        assert!(build_tvdb_query("series", "tvdb:3:2").is_none());
+        assert!(build_tvdb_query("season", "tvdb:3").is_none());
+        assert!(build_tvdb_query("season", "tvdb:x:1").is_none());
+        assert!(build_tvdb_query("movie", "tvdb:3:2").is_none());
+    }
+
+    #[test]
+    fn a_tmdb_id_keeps_its_season_and_episode_on_the_imdb_id() {
+        assert_eq!(with_imdb("movie", "tt9", &["1"]).as_deref(), Some("tt9"));
+        assert_eq!(
+            with_imdb("season", "tt9", &["1", "2"]).as_deref(),
+            Some("tt9:2")
+        );
+        assert_eq!(
+            with_imdb("series", "tt9", &["1", "2", "3"]).as_deref(),
+            Some("tt9:2:3")
+        );
+        assert_eq!(with_imdb("season", "tt9", &["1"]), None);
+        assert_eq!(with_imdb("series", "tt9", &["1", "2"]), None);
+        assert_eq!(with_imdb("anime", "tt9", &["1", "2"]), None);
+    }
+
+    #[tokio::test]
+    async fn a_season_search_by_tvdb_id_needs_no_resolver() {
+        let service = SearchService::new(
+            SearchSettings::default(),
+            Resolvers::new(crate::ResolverConfig::default()),
+        );
+        let query = service
+            .build_imdb_query("season", "tvdb:3:2", &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(query.contains(&("tvdbid".to_owned(), "3".to_owned())));
+        assert!(!query.iter().any(|(k, _)| k == "ep"));
+    }
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::*;
+
+    fn service(require_access_tokens: bool) -> SearchService {
+        let mut settings = SearchSettings::default();
+        settings.profiles.profiles = vec![Profile {
+            token: "shared".to_owned(),
+            name: "Family".to_owned(),
+            ..Profile::default()
+        }];
+        settings.require_access_tokens = require_access_tokens;
+        SearchService::new(settings, Resolvers::new(crate::ResolverConfig::default()))
+    }
+
+    #[tokio::test]
+    async fn a_url_token_is_an_access_token_first_then_a_profile_token() {
+        let service = service(false);
+        let (_, secret) = service.access().create("Anna", "shared", 1).await.unwrap();
+        assert_eq!(
+            service.resolve(&secret).await,
+            Some(Resolved {
+                profile_token: "shared".to_owned(),
+                label: Some("Anna".to_owned())
+            })
+        );
+        // A bare profile token still works by default, with nobody to attribute it to.
+        assert_eq!(
+            service.resolve("shared").await,
+            Some(Resolved {
+                profile_token: "shared".to_owned(),
+                label: None
+            })
+        );
+        assert_eq!(service.resolve("unknown").await, None);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_or_orphaned_access_token_is_unknown() {
+        let service = service(false);
+        let (anna, a) = service.access().create("Anna", "shared", 1).await.unwrap();
+        let (_, b) = service.access().create("Ben", "shared", 2).await.unwrap();
+        let (_, lost) = service.access().create("Cy", "removed", 3).await.unwrap();
+        assert!(service.access().revoke(anna.id, 4).await.unwrap());
+        assert_eq!(service.resolve(&a).await, None);
+        assert!(service.resolve(&b).await.is_some(), "Ben keeps working");
+        assert_eq!(service.resolve(&lost).await, None, "its profile is gone");
+    }
+
+    #[tokio::test]
+    async fn requiring_access_tokens_refuses_the_bare_profile_token_only() {
+        let service = service(true);
+        let (_, secret) = service.access().create("Anna", "shared", 1).await.unwrap();
+        assert_eq!(service.resolve("shared").await, None);
+        assert!(service.resolve(&secret).await.is_some());
     }
 }

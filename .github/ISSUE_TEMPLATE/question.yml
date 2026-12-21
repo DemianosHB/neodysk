@@ -1,0 +1,60 @@
+name: Question
+description: Ask a usage or configuration question about InfiniDysk
+type: Question
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for your question. Please do not include Usenet credentials, API keys, passwords, NZB contents, or other private data.
+
+        For a reproducible problem use the **Bug report** template, for an idea use **Feature request**.
+
+  - type: checkboxes
+    id: prerequisites
+    attributes:
+      label: Before submitting
+      options:
+        - label: I have searched existing issues and did not find an answer.
+          required: true
+        - label: I am using InfiniDysk with legally obtained content.
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: InfiniDysk version
+      description: Enter the version shown in the InfiniDysk UI or the Docker image tag.
+      placeholder: "e.g. 0.6.4 or ghcr.io/infinidysk/infinidysk:0.6.4"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Relevant area
+      options:
+        - WebDAV or streaming
+        - Usenet provider connection
+        - Queue, NZB processing, or health checks
+        - SABnzbd-compatible API
+        - Sonarr, Radarr, or another integration
+        - Admin UI
+        - Authentication
+        - Installation or Docker
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: What would you like to know? Include what you have already tried.
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: Add redacted logs (inside ```text fences), screenshots, or config snippets if relevant. Never attach credentials, API keys, or NZB contents.

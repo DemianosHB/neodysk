@@ -1,0 +1,14 @@
+# CrowdSec scenario for neodysk (#828). Install as
+# /etc/crowdsec/scenarios/neodysk-bf.yaml.
+type: leaky
+name: local/neodysk-bf
+description: "Detect repeated failed neodysk sign-ins"
+filter: "evt.Meta.log_type == 'neodysk_failed_auth'"
+groupby: evt.Meta.source_ip
+capacity: 9
+leakspeed: 10m
+blackhole: 5m
+labels:
+  service: neodysk
+  type: bruteforce
+  remediation: true

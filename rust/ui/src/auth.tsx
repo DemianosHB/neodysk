@@ -1,15 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { withBase } from "./base";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { CircleAlert, Loader2, RotateCcw } from "lucide-react";
+import { CircleAlert, KeyRound, Loader2, RotateCcw } from "lucide-react";
 import { Trans, useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
-import { api, body, HttpError, type Schemas } from "./api/client";
+import { api, body, HttpError, signInAnswer, Throttled, type Schemas } from "./api/client";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Failure, useTitle } from "./ui";
 import { duration, num, pct } from "./format";
+import { cancelled, getPasskey, passkeysSupported } from "./passkey";
 import { switching, useSwitching } from "./database";
 import type { MessageKey } from "./i18n";
 import type { TFunction } from "i18next";
@@ -24,7 +26,7 @@ export function Wordmark() {
   return (
     <span translate="no">
       {/* The product name is the same in every language. i18next-instrument-ignore-next-line */}
-      infini<span className="text-primary">dysk</span>
+      neo<span className="text-primary">dysk</span>
     </span>
   );
 }
@@ -81,8 +83,8 @@ export function Gate({ children }: { children: ReactNode }) {
 
 type CountedStage = Exclude<Schemas["UpgradeStage"], "finishing">;
 const upgradePhases: Record<CountedStage, MessageKey> = {
-  copying: "auth.upgrade.phase.copying",
-  checking: "auth.upgrade.phase.checking",
+  copying: "auth.upgrade.phase.copying_source",
+  checking: "auth.upgrade.phase.checking_source",
   directories: "auth.upgrade.phase.directories",
   nzbs: "auth.upgrade.phase.nzbs",
   files: "auth.upgrade.phase.files",
@@ -120,7 +122,7 @@ function UpgradeProgress({ status, reconnecting }: { status: Schemas["UpgradeSta
     <main className="grid min-h-screen place-items-center p-4">
       <div className="w-full max-w-md space-y-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <img src="/mark.svg" alt="" className="size-12" />
+          <img src={withBase("/mark.svg")} alt="" className="size-12" />
           <h1 className="text-xl font-medium">
             <Trans i18nKey="auth.upgrade.title" components={{ wordmark: <Wordmark /> }} />
           </h1>
@@ -201,7 +203,7 @@ function CutoverProgress({ progress }: { progress: Schemas["CutoverProgress"] | 
     <main className="grid min-h-screen place-items-center p-4">
       <div className="w-full max-w-md space-y-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <img src="/mark.svg" alt="" className="size-12" />
+          <img src={withBase("/mark.svg")} alt="" className="size-12" />
           <div>
             <h1 className="text-xl font-medium">{t("auth.cutover.title")}</h1>
             <p className="text-muted-foreground mt-1">{t("auth.cutover.description")}</p>
@@ -274,10 +276,10 @@ function UpgradeFailed({ status }: { status: Schemas["UpgradeStatus"] }) {
     <main className="grid min-h-screen place-items-center p-4">
       <div className="w-full max-w-2xl space-y-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <img src="/mark.svg" alt="" className="size-12" />
+          <img src={withBase("/mark.svg")} alt="" className="size-12" />
           <div>
-            <h1 className="text-xl font-medium tracking-tight">{t("auth.failed.title")}</h1>
-            <p className="text-muted-foreground mt-1">{t("auth.failed.description")}</p>
+            <h1 className="text-xl font-medium tracking-tight">{t("auth.failed.import_title")}</h1>
+            <p className="text-muted-foreground mt-1">{t("auth.failed.import_description")}</p>
           </div>
         </div>
         <Alert variant="destructive">
@@ -300,8 +302,32 @@ function UpgradeFailed({ status }: { status: Schemas["UpgradeStatus"] }) {
   );
 }
 
-function credentialsError(t: TFunction, error: Error, setup: boolean): ReactNode {
+/** "Try again in 25 s", counting down. Screen readers get the first value once, not every
+ * tick: the visible span is aria-hidden and the sr-only span never changes. */
+function ThrottledMessage({ error, onEnd }: { error: Throttled; onEnd: () => void }) {
+  const { t } = useTranslation();
+  const [now, setNow] = useState(error.at);
+  useEffect(() => {
+    const tick = () => {
+      const time = Date.now();
+      setNow(time);
+      if (time >= error.until) onEnd();
+    };
+    const timer = setInterval(tick, 250);
+    return () => clearInterval(timer);
+  }, [error, onEnd]);
+  const left = (from: number) => duration(Math.max(1, Math.ceil((error.until - from) / 1000)));
+  return (
+    <>
+      <span aria-hidden="true">{t("auth.throttled.message", { time: left(Math.max(now, error.at)) })}</span>
+      <span className="sr-only">{t("auth.throttled.message", { time: left(error.at) })}</span>
+    </>
+  );
+}
+
+function credentialsError(t: TFunction, error: Error, setup: boolean, secondStep = false): ReactNode {
   if (!(error instanceof HttpError)) return t("auth.error.unreachable");
+  if (error.status === 401 && secondStep) return t(expiredCode(error) ? "auth.error.expired" : "auth.error.wrong_code");
   if (error.status === 401 && !setup) return t("auth.error.wrong");
   if (error.status === 409) return t("auth.error.exists");
   // The server's own message, in English, so it is marked as English on a translated page.
@@ -312,6 +338,24 @@ function credentialsError(t: TFunction, error: Error, setup: boolean): ReactNode
   ) : (
     <Trans i18nKey="auth.error.server_log" values={{ message }} components={{ server }} />
   );
+}
+
+function passkeyError(t: TFunction, error: Error): ReactNode {
+  if (error instanceof HttpError && error.status === 401) return t("auth.error.passkey");
+  if (error instanceof HttpError) return credentialsError(t, error, false);
+  return error.message;
+}
+
+/** The `pending` token of a `401` that asks for a second factor, if this is one. */
+function pendingOf(error: unknown): string | null {
+  if (!(error instanceof HttpError) || error.status !== 401) return null;
+  const details = error.details as { second_factor?: string; pending?: string } | undefined;
+  return details?.second_factor === "totp" && details.pending ? details.pending : null;
+}
+
+/** Whether the pending token ran out, so the password has to be entered again. */
+function expiredCode(error: HttpError): boolean {
+  return error.message.startsWith("the sign-in expired");
 }
 
 function Credentials({ setup, status }: { setup: boolean; status?: Schemas["AuthStatus"] }) {
@@ -338,20 +382,64 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
   const [username, setUsername] = useState(setup ? "admin" : "");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  // Set once the password was right and the account wants a code from its authenticator app.
+  const [pending, setPending] = useState<string | null>(null);
+  const [code, setCode] = useState("");
   const mismatch = setup && confirm !== "" && confirm !== password;
   const submit = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
+      if (pending) return signInAnswer(api.POST("/api/v1/auth/login/totp", { body: { pending, code } }));
       const login = { body: { username, password } };
-      return body(setup ? api.POST("/api/v1/auth/setup", login) : api.POST("/api/v1/auth/login", login));
+      try {
+        return await signInAnswer(setup ? api.POST("/api/v1/auth/setup", login) : api.POST("/api/v1/auth/login", login));
+      } catch (error) {
+        const token = pendingOf(error);
+        if (!token) throw error;
+        // Not an error: the password was right, the second step comes next.
+        setPending(token);
+        setCode("");
+        return null;
+      }
     },
-    onSuccess: () => client.invalidateQueries(),
+    onSuccess: (done) => {
+      if (done !== null) return client.invalidateQueries();
+    },
     // The disabled submit button drops focus; hand it back to the field most likely to need fixing.
-    onError: () => {
+    onError: (error) => {
+      if (pending && error instanceof HttpError && expiredCode(error)) {
+        setPending(null);
+        setPassword("");
+      }
       passwordRef.current?.focus();
       passwordRef.current?.select();
     },
   });
-  const wrong = !setup && submit.error instanceof HttpError && submit.error.status === 401;
+  // Signing in with a passkey needs the username first; the passkey replaces password and code.
+  const passkey = useMutation({
+    mutationFn: async () => {
+      const start = await body(api.POST("/api/v1/auth/login/passkey/start", { body: { username } }));
+      let credential: unknown;
+      try {
+        credential = await getPasskey(start.options);
+      } catch (error) {
+        if (cancelled(error)) return false;
+        throw new Error(t("auth.error.passkey_browser"));
+      }
+      await body(
+        api.POST("/api/v1/auth/login/passkey/finish", { body: { ceremony: start.ceremony, credential: credential as Record<string, never> } }),
+      );
+      return true;
+    },
+    onSuccess: (done) => {
+      if (done) return client.invalidateQueries();
+    },
+  });
+  const wrong = !setup && !pending && submit.error instanceof HttpError && submit.error.status === 401;
+  // Sign-in stays off until the server takes sign-ins again; the message then clears.
+  // Passkey and SSO keep their own flows: the countdown guards only the submits that
+  // produced the 429, so those flows are not broken by a password lockout.
+  const throttled = submit.error instanceof Throttled ? submit.error : null;
+  const { reset } = submit;
   useTitle(setup ? t("auth.tab.setup") : t("auth.tab.sign_in"));
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -363,7 +451,7 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
     <main className="grid min-h-screen place-items-center p-4">
       <form onSubmit={onSubmit} className="w-full max-w-sm space-y-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <img src="/mark.svg" alt="" className="size-12" />
+          <img src={withBase("/mark.svg")} alt="" className="size-12" />
           <div>
             <h1 className="text-xl font-medium tracking-tight">
               {setup ? (
@@ -375,7 +463,9 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
             <p className="text-muted-foreground mt-1">
               {setup
                 ? t("auth.description.setup")
-                : sso && passwordLogin
+                : pending
+                  ? t("auth.description.totp")
+                  : sso && passwordLogin
                   ? t("auth.description.sso_or_password", { name: ssoName })
                   : sso
                     ? t("auth.description.sso")
@@ -400,7 +490,59 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
               <AlertDescription>{t("auth.sso.off")}</AlertDescription>
             </Alert>
           )}
-          {passwordLogin && (
+          {passwordLogin && pending && (
+            <>
+              <div className="space-y-2">
+                <Label htmlFor="totp-code">{t("auth.totp.code")}</Label>
+                <Input
+                  id="totp-code"
+                  autoComplete="one-time-code"
+                  inputMode="text"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  required
+                  autoFocus
+                  aria-invalid={submit.isError || undefined}
+                  aria-describedby="totp-hint"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                />
+                <p id="totp-hint" className="text-muted-foreground text-xs">
+                  {t("auth.totp.hint")}
+                </p>
+              </div>
+              <Button className="w-full" disabled={submit.isPending || code.trim() === "" || throttled !== null}>
+                {submit.isPending && <Loader2 className="animate-spin" />}
+                {submit.isPending ? t("auth.submit.sign_in_pending") : t("auth.totp.submit")}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                className="w-full"
+                onClick={() => {
+                  setPending(null);
+                  setCode("");
+                  submit.reset();
+                }}
+              >
+                {t("auth.totp.back")}
+              </Button>
+              {submit.isError && (
+                <Alert variant="destructive">
+                  <CircleAlert />
+                  <AlertDescription>
+                    {throttled ? (
+                      <ThrottledMessage error={throttled} onEnd={reset} />
+                    ) : (
+                      credentialsError(t, submit.error, false, true)
+                    )}
+                  </AlertDescription>
+                </Alert>
+              )}
+            </>
+          )}
+          {passwordLogin && !pending && (
             <>
               <div className="space-y-2">
                 <Label htmlFor="username">{t("auth.username")}</Label>
@@ -454,7 +596,7 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
                   )}
                 </div>
               )}
-              <Button className="w-full" disabled={submit.isPending || mismatch}>
+              <Button className="w-full" disabled={submit.isPending || mismatch || throttled !== null}>
                 {submit.isPending && <Loader2 className="animate-spin" />}
                 {submit.isPending
                   ? setup
@@ -468,13 +610,40 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
                 <div id="credentials-error">
                   <Alert variant="destructive">
                     <CircleAlert />
-                    <AlertDescription>{credentialsError(t, submit.error, setup)}</AlertDescription>
+                    <AlertDescription>
+                      {throttled ? (
+                        <ThrottledMessage error={throttled} onEnd={reset} />
+                      ) : (
+                        credentialsError(t, submit.error, setup)
+                      )}
+                    </AlertDescription>
                   </Alert>
                 </div>
               )}
             </>
           )}
-          {sso && (
+          {passwordLogin && !setup && !pending && passkeysSupported() && (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                disabled={passkey.isPending || username.trim() === ""}
+                onClick={() => passkey.mutate()}
+              >
+                {passkey.isPending ? <Loader2 className="animate-spin" /> : <KeyRound />}
+                {t("auth.passkey.sign_in")}
+              </Button>
+              <p className="text-muted-foreground text-xs">{t("auth.passkey.hint")}</p>
+              {passkey.isError && (
+                <Alert variant="destructive">
+                  <CircleAlert />
+                  <AlertDescription>{passkeyError(t, passkey.error)}</AlertDescription>
+                </Alert>
+              )}
+            </>
+          )}
+          {sso && !pending && (
             <>
               {passwordLogin && (
                 <div className="text-muted-foreground flex items-center gap-3 text-xs">
@@ -484,7 +653,7 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
                 </div>
               )}
               <Button asChild className="w-full" variant={passwordLogin ? "outline" : "default"}>
-                <a href="/auth/oidc/login" title={t("auth.sso.sign_in", { name: ssoName })}>
+                <a href={withBase("/auth/oidc/login")} title={t("auth.sso.sign_in", { name: ssoName })}>
                   <span className="min-w-0 truncate">{t("auth.sso.sign_in", { name: ssoName })}</span>
                 </a>
               </Button>

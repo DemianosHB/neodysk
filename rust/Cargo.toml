@@ -16,27 +16,34 @@ publish = false
 [workspace.dependencies]
 aes = "0.9.3"
 anyhow = "1"
+age = { version = "0.13.0", default-features = false }
 argon2 = "0.6.0"
 axum = { version = "0.8.9", default-features = false }
 base64 = "0.23.1"
 bzip2 = "0.6.1"
+async-trait = "0.1.92"
 bytes = "1.12.1"
+crc = "3.4.0"
 crc32fast = "1.5.2"
 encoding_rs = "0.8.42"
 fancy-regex = "0.20" # v1 language/quality parsing uses lookaround; `regex` cannot
 flate2 = "1.1.10"
 futures-util = { version = "0.3.34", default-features = false }
+getrandom = "0.4.3"
 hmac = "0.13.0"
+http = "1.5.0"
 http-body-util = "0.1.5"
 httpdate = "1.0.3"
-infinidysk-fuse = { version = "0.13.0", features = ["tokio-runtime", "unprivileged"] }
+infinidysk-fuse = { version = "0.14.0", features = ["tokio-runtime", "unprivileged"] }
 ipnet = "2.12.2"
 jiff = { version = "1.0.1", default-features = false, features = ["serde", "std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-always"] }
-lzma-rs = { version = "0.3.0", default-features = false, features = ["raw_decoder"] }
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std"] }
 md-5 = "0.11.0"
 nix = { version = "0.32.0", default-features = false, features = ["mount", "user"] }
+object_store = { version = "0.14.3", default-features = false, features = ["aws"] }
 openidconnect = { version = "4.1.0", default-features = false }
 percent-encoding = "2.3.2"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
 prost = { version = "0.14.6", default-features = false, features = ["derive", "std"] }
 quick-xml = { version = "0.42.0", features = ["encoding"] }
@@ -46,8 +53,9 @@ unrar-rs = { version = "0.16.10", default-features = false, features = ["crypto-
 quick_cache = { version = "0.7.0", default-features = false }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
 regex = "1.13.1"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls", "socks"] } # socks: route indexer HTTP through the Phase-1 SOCKS5 proxy (socks5h = remote DNS)
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls", "socks", "stream"] } # socks: route indexer HTTP through the Phase-1 SOCKS5 proxy (socks5h = remote DNS)
 rustls = "0.23.45"
+rustls-native-certs = "0.8.5"
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"] }
@@ -73,10 +81,14 @@ toml = "1"
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 rust-embed = { version = "8.13.0", features = ["mime-guess"] }
 tracing = "0.1"
+tracing-appender = "0.2.6"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "std"] }
 unicode-normalization = "0.1" # v1 language folding strips accents via NFD
+url = "2.5.9"
 utoipa = { version = "6.0.0", features = ["uuid"] }
 uuid = { version = "1.28.0", features = ["serde", "v4", "v7"] }
+webauthn-rs = { version = "0.6.3", default-features = false } # passkeys; RustCrypto based, no OpenSSL
+webauthn-authenticator-rs = { version = "0.6.3", default-features = false, features = ["softpasskey"] } # test-only software authenticator
 webpki-roots = "1.0.9"
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 zstd = "0.14.2"
@@ -95,6 +107,7 @@ infinidysk-http = { path = "crates/http" }
 infinidysk-indexer = { path = "crates/indexer" }
 infinidysk-mount = { path = "crates/mount" }
 infinidysk-nntp = { path = "crates/nntp" }
+infinidysk-nntpd = { path = "crates/nntpd" }
 infinidysk-par2 = { path = "crates/par2" }
 infinidysk-profiles = { path = "crates/profiles" }
 infinidysk-proxy = { path = "crates/proxy" }
@@ -146,6 +159,11 @@ codegen-units = 1
 # Release with line tables for perf/heaptrack; the shipped binary is unchanged.
 [profile.profiling]
 inherits = "release"
+debug = "line-tables-only"
+
+# Test binaries carry line tables only: full debuginfo doubled the link time and the
+# target/ size without helping test diagnostics (nextest reports panics with locations).
+[profile.test]
 debug = "line-tables-only"
 
 # yEnc decoding and CRC-32 are the playback hot path: optimized even in dev and test builds.

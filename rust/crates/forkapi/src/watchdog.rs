@@ -45,6 +45,7 @@ pub fn router(state: Arc<Watchdog>) -> Router {
 async fn require_api_key(State(state): State<Arc<Watchdog>>, req: Request, next: Next) -> Response {
     let allowed = state
         .ctx
+        .auth()
         .api_key_allowed(req.headers(), req.extensions(), req.uri().query())
         .await;
     if allowed {
@@ -56,6 +57,8 @@ async fn require_api_key(State(state): State<Arc<Watchdog>>, req: Request, next:
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct EntryDto {
+    /// The row id of the attempt: unique and stable, so a client can key an attempt on it.
+    attempt_id: i64,
     click_id: String,
     /// Unix seconds, matching v1's `attemptedAtUnix`; the table stores Unix milliseconds.
     attempted_at_unix: i64,
@@ -71,6 +74,8 @@ struct EntryDto {
     is_winner: bool,
     provider_host: Option<String>,
     provider_nickname: Option<String>,
+    /// Who the click was for: the label of the addon access token it came in on (#794).
+    client_label: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -101,6 +106,7 @@ async fn get_entries(
     let entries = recent
         .into_iter()
         .map(|a| EntryDto {
+            attempt_id: a.id,
             click_id: a.click_id,
             attempted_at_unix: a.attempted_at.div_euclid(1000),
             content_type: a.content_type,
@@ -115,6 +121,7 @@ async fn get_entries(
             is_winner: a.is_winner,
             provider_nickname: resolve_nickname(a.provider_host.as_deref(), &nicknames_by_host),
             provider_host: a.provider_host,
+            client_label: a.client_label,
         })
         .collect();
     Json(GetEntriesResponse {

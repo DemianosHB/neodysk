@@ -5,8 +5,7 @@ use std::ops::Range;
 
 use crate::repair::{filled, reserved};
 use crate::{
-    Error, FILE_DESC, File, HEADER, IFSC, Id, Index, MAIN, Packet, RECOVERY, Reader, Recovery,
-    UNICODE_NAME,
+    Error, FILE_DESC, File, HEADER, IFSC, Id, Index, MAIN, Packet, Reader, Recovery, UNICODE_NAME,
 };
 use crate::{Input, build};
 
@@ -97,17 +96,17 @@ impl RepairSet<'_> {
     }
 }
 
-fn metadata(reader: &Reader, set: Id, verify: bool) -> Result<(usize, Index), Error> {
+pub(crate) fn metadata(reader: &Reader, set: Id, verify: bool) -> Result<(usize, Index), Error> {
     let packets = || {
         reader
-            .scan
-            .found
+            .kept
+            .meta_found
             .iter()
             .filter(|p| p.set == set)
             .map(|p| Packet {
                 set,
                 kind: &p.kind,
-                body: &reader.buf[p.body.clone()],
+                body: &reader.kept.meta_bytes[p.body.clone()],
             })
     };
     let main = packets()
@@ -181,7 +180,7 @@ fn metadata(reader: &Reader, set: Id, verify: bool) -> Result<(usize, Index), Er
     Ok((slice_size, index))
 }
 
-fn membership(body: &[u8]) -> Result<(usize, HashMap<Id, usize>), Error> {
+pub(crate) fn membership(body: &[u8]) -> Result<(usize, HashMap<Id, usize>), Error> {
     if body.len() < 12 || !(body.len() - 12).is_multiple_of(16) {
         return Err(Error::Invalid("Main packet layout"));
     }
@@ -261,24 +260,17 @@ pub(super) fn recovery_rank(
             "slice size must be a positive multiple of four",
         ));
     }
-    let found = &reader.scan.found;
-    for packet in found
-        .get(from..)
-        .unwrap_or_default()
-        .iter()
-        .filter(|p| p.set == set && &p.kind == RECOVERY)
-    {
-        if packet.body.len().checked_sub(4) != Some(slice_size) {
+    let packets = &reader.kept.recovery_packets;
+    for packet in packets.get(from..).unwrap_or_default() {
+        if &packet[32..48] != set.as_slice()
+            || packet.len().checked_sub(HEADER + 4) != Some(slice_size)
+        {
             continue;
         }
-        let row = Recovery::scanned(
-            &reader.buf[packet.body.start - HEADER..packet.body.end],
-            set,
-            slice_size,
-        )?;
+        let row = Recovery::scanned(packet, set, slice_size)?;
         rank.add(&row);
     }
-    Ok(found.len())
+    Ok(packets.len())
 }
 
 pub(super) fn recovery(
@@ -291,22 +283,18 @@ pub(super) fn recovery(
             "slice size must be a positive multiple of four",
         ));
     }
+    if reader.kept.recovery_conflicts.contains(&(set, slice_size)) {
+        return Err(Error::Invalid("conflicting recovery slices"));
+    }
     let mut recovery: Vec<Recovery<'_>> = reserved(0)?;
     let mut exponents: HashMap<u32, usize> = HashMap::new();
-    for packet in reader
-        .scan
-        .found
-        .iter()
-        .filter(|p| p.set == set && &p.kind == RECOVERY)
-    {
-        if packet.body.len().checked_sub(4) != Some(slice_size) {
+    for packet in &reader.kept.recovery_packets {
+        if &packet[32..48] != set.as_slice()
+            || packet.len().checked_sub(HEADER + 4) != Some(slice_size)
+        {
             continue;
         }
-        let row = Recovery::scanned(
-            &reader.buf[packet.body.start - HEADER..packet.body.end],
-            set,
-            slice_size,
-        )?;
+        let row = Recovery::scanned(packet, set, slice_size)?;
         let exponent = row.exponent % 65_535;
         if let Some(&i) = exponents.get(&exponent) {
             if recovery[i].data != row.data {

@@ -8,12 +8,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use infinidysk_db::Db;
-use infinidysk_nntp::{Downloads, Endpoint, Error as NntpError, Lease, Pool, PoolConfig, Usage};
+use infinidysk_nntp::{
+    ArticleFuture, Body as NntpBody, Downloads, Endpoint, Error as NntpError, Lease, Pool,
+    PoolConfig, PoolConnectError, PoolConnectErrorKind, PrewarmReport, Usage,
+};
 use infinidysk_queue::nzb;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -25,17 +29,17 @@ use crate::app;
 use crate::config;
 use crate::metrics::unix_ms;
 
-const MANIFEST: &str = "https://sabnzbd.org/tests/test_download_1GB.nzb";
-const MANIFEST_MAX: usize = 4 << 20;
+mod budget;
+mod policy;
+mod speed;
+mod window;
+mod workload;
+
+use workload::{Corpus, MANIFEST, MANIFEST_MAX};
 /// How long running work gets to finish before a test gives up as busy.
 const DRAIN: Duration = Duration::from_secs(10);
-/// Connections ramp up and TCP windows open before the measurement starts. Tests run for
-/// a fixed time, cycling through the test articles, so fast links are measured as well as
-/// slow ones.
-const SPEED_WARMUP: Duration = Duration::from_secs(5);
-const SPEED_WINDOW: Duration = Duration::from_secs(20);
+const SAMPLE_SHUTDOWN: Duration = Duration::from_secs(10);
 const DEPTHS: [usize; 4] = [1, 4, 8, 16];
-const TUNE_CONNECTIONS: usize = 4;
 /// Candidate port/security combos a tune sweeps: SSL 563/443/993, plain 119.
 const PORTS: [(bool, u16); 4] = [(true, 563), (true, 443), (true, 993), (false, 119)];
 /// Candidate connection counts a tune sweeps, capped by the account's max connections.
@@ -62,9 +66,122 @@ pub enum Kind {
 pub enum RunState {
     Pending,
     Running,
+    Stopping,
     Done,
     Failed,
     Cancelled,
+}
+
+impl RunState {
+    pub(crate) const fn ended(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = TestPhase)]
+pub enum Phase {
+    Preparing,
+    Waiting,
+    Opening,
+    WarmingUp,
+    Measuring,
+    CleaningUp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Route {
+    Direct,
+    Socks5,
+}
+
+impl Route {
+    pub(crate) fn of(provider: &config::Provider) -> Self {
+        if infinidysk_proxy::global()
+            .proxy_for(&provider.hostname)
+            .is_some()
+        {
+            Self::Socks5
+        } else {
+            Self::Direct
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = TestReason)]
+pub enum Reason {
+    Cancelled,
+    Shutdown,
+    SettingsChanged,
+    Playback,
+    Busy,
+    TimeLimit,
+    TestNzb,
+    Connect,
+    Budget,
+    Quota,
+    ArticleMissing,
+    InvalidReply,
+    ConnectionLost,
+    Incomplete,
+    IdleConnections,
+    NoProgress,
+    Internal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = TestProblem)]
+pub struct Problem {
+    reason: Reason,
+    detail: String,
+}
+
+impl Problem {
+    pub(crate) fn new(reason: Reason, detail: impl Into<String>) -> Self {
+        Self {
+            reason,
+            detail: detail.into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = TestWarning)]
+pub enum Warning {
+    ReducedCapacity,
+    SingleConnection,
+    Stalls,
+    RepeatedArticles,
+    CleanupUnverified,
+    NotStored,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitKind {
+    None,
+    Explicit,
+    Suspected,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub struct LimitEvidence {
+    kind: LimitKind,
+    stage: Option<String>,
+    reason: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = TestPercentiles)]
+pub struct Percentiles {
+    p50: f64,
+    p90: f64,
+    p99: f64,
 }
 
 #[derive(Clone, Serialize, ToSchema)]
@@ -72,7 +189,25 @@ pub struct Job {
     id: Uuid,
     kind: Kind,
     state: RunState,
+    route: Option<Route>,
+    budget_bytes: Option<u64>,
+    limit_mb_per_s: Option<u32>,
+    ignore_download_limit: bool,
     providers: Vec<Run>,
+}
+
+impl Job {
+    pub(crate) fn begin_stop(&mut self) {
+        if self.state.ended() {
+            return;
+        }
+        self.state = RunState::Stopping;
+        for run in &mut self.providers {
+            if !run.state.ended() {
+                run.state = RunState::Stopping;
+            }
+        }
+    }
 }
 
 /// One provider's part of a job.
@@ -81,23 +216,28 @@ pub struct Run {
     provider_id: Uuid,
     name: String,
     state: RunState,
-    /// What the test is doing now.
     phase: String,
-    /// Connections the test opens.
+    stage: Option<Phase>,
     connections: usize,
-    /// Speed test progress and result.
+    configured_connections: Option<usize>,
+    peak_open_connections: Option<usize>,
+    reserved_connections: Option<usize>,
+    tested_connections: Option<usize>,
+    sustained_connections: Option<usize>,
+    limit_evidence: Option<LimitEvidence>,
+    depth_connections: Option<usize>,
     sample: Option<Sample>,
-    /// Auto-tune: one sample per pipeline depth tried, in order.
-    depths: Vec<Sample>,
+    depths: Vec<TuneSample>,
     current_depth: u8,
     recommended_depth: Option<u8>,
-    /// Auto-tune connections: one measurement per port/security/connections combo tried.
     combos: Vec<Combo>,
-    /// The winning port/security/connections combo; applying it stays with the settings.
     recommended: Option<Recommended>,
-    /// Whether `recommended_depth` was saved.
     applied: bool,
+    received_bytes: u64,
+    saved: bool,
+    warnings: Vec<Warning>,
     error: Option<String>,
+    failure: Option<Problem>,
 }
 
 /// One port/security/connections combo measured during a tune.
@@ -112,7 +252,7 @@ pub struct Combo {
 }
 
 impl Combo {
-    fn new(tls: bool, port: u16, connections: usize, sample: &Sample) -> Self {
+    fn new(tls: bool, port: u16, connections: usize, sample: &TuneSample) -> Self {
         Self {
             tls,
             port,
@@ -132,39 +272,76 @@ pub struct Recommended {
     connections: u16,
 }
 
-/// NNTP data received in a timed run: a warm-up, then the measured window.
+/// NNTP data received in a timed tune run.
 #[derive(Clone, Copy, Debug, Default, Serialize, ToSchema)]
-pub struct Sample {
+pub struct TuneSample {
     depth: usize,
-    /// NNTP bytes received since the first request, warm-up included; they count against
-    /// the quota.
     bytes: u64,
     elapsed_ms: u64,
-    /// Planned length of the run, warm-up included.
     duration_ms: u64,
-    /// Still warming up; `mb_per_s` is then the rate since the start.
     warming: bool,
     articles: usize,
     failed: usize,
-    /// Decimal MB per second of NNTP data received during the measured window; since
-    /// the start while warming up.
     mb_per_s: f64,
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+/// Progress and verified result of a speed measurement.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, ToSchema)]
+pub struct Sample {
+    depth: usize,
+    warmup_ms: u64,
+    window_ms: u64,
+    elapsed_ms: u64,
+    warming: bool,
+    bytes: u64,
+    window_bytes: u64,
+    mb_per_s: Option<f64>,
+    seconds_mb_per_s: Vec<f64>,
+    articles: usize,
+    window_articles: usize,
+    decoded_bytes: u64,
+    longest_silence_ms: Option<u64>,
+    stalls: usize,
+    status_wait: Option<Percentiles>,
+    body: Option<Percentiles>,
+    repeats: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Speed {
-    /// Decimal MB per second of NNTP data received during the measured window.
     mb_per_s: f64,
-    /// Unix milliseconds.
     at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    route: Option<Route>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    depth: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    configured_connections: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    peak_open_connections: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reserved_connections: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tested_connections: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sustained_connections: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit_evidence: Option<LimitKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit_mb_per_s: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repeats: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ignore_download_limit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    corpus_seed: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct TestStatus {
-    /// The running or last job since start.
     job: Option<Job>,
-    /// Latest speed test result by provider id.
     speeds: HashMap<Uuid, Speed>,
+    previews: HashMap<Uuid, policy::SpeedTestPreview>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -175,13 +352,14 @@ pub struct Started {
 pub struct Tests {
     current: Mutex<Option<Current>>,
     speeds: Mutex<HashMap<Uuid, Speed>>,
-    /// Message-ids of the test NZB, fetched once.
-    manifest: tokio::sync::Mutex<Option<Arc<[String]>>>,
+    commit: tokio::sync::Mutex<()>,
+    manifest: tokio::sync::Mutex<Option<Arc<Corpus>>>,
     http: reqwest::Client,
     db: Db,
 }
 
 struct Current {
+    id: Uuid,
     job: Arc<Mutex<Job>>,
     cancel: CancellationToken,
 }
@@ -195,7 +373,11 @@ impl Tests {
             .find(|(key, _)| key == SPEEDS_KEY)
             .and_then(|(_, value)| serde_json::from_str(&value).ok())
             .unwrap_or_default();
+        #[allow(clippy::disallowed_methods)]
+        // The catalog manifest client is built once with https-only and a redirect limit (#630).
         let http = reqwest::Client::builder()
+            // The S3 client turns on reqwest's HTTP/2; this one stays on HTTP/1.1.
+            .http1_only()
             .user_agent(crate::fetch::USER_AGENT)
             .timeout(Duration::from_secs(30))
             .https_only(true)
@@ -204,16 +386,17 @@ impl Tests {
         Ok(Self {
             current: Mutex::default(),
             speeds: Mutex::new(speeds),
+            commit: tokio::sync::Mutex::default(),
             manifest: tokio::sync::Mutex::default(),
             http,
             db,
         })
     }
 
-    async fn manifest(&self) -> Result<Arc<[String]>, String> {
+    pub(super) async fn manifest(&self) -> Result<Arc<Corpus>, String> {
         let mut cached = self.manifest.lock().await;
-        if let Some(ids) = &*cached {
-            return Ok(Arc::clone(ids));
+        if let Some(corpus) = &*cached {
+            return Ok(Arc::clone(corpus));
         }
         let failed = |e: reqwest::Error| format!("could not download the test NZB: {e}");
         let mut response = self
@@ -231,40 +414,39 @@ impl Tests {
             }
         }
         let parsed = nzb::parse(&raw).map_err(|e| format!("the test NZB is invalid: {e}"))?;
-        let ids: Arc<[String]> = parsed
-            .files
-            .into_iter()
-            .flat_map(|f| f.segments)
-            .map(|s| s.id)
-            .collect();
-        *cached = Some(Arc::clone(&ids));
+        let corpus = Arc::new(Corpus::from_nzb(parsed).map_err(|e| e.to_string())?);
+        *cached = Some(Arc::clone(&corpus));
         drop(cached);
-        Ok(ids)
+        Ok(corpus)
     }
 
-    async fn record(&self, id: Uuid, mb_per_s: f64) {
-        let json = {
-            let mut speeds = self.speeds.lock().unwrap_or_else(PoisonError::into_inner);
-            speeds.insert(
-                id,
-                Speed {
-                    mb_per_s,
-                    at: unix_ms(std::time::SystemTime::now()),
-                },
-            );
-            serde_json::to_string(&*speeds)
-        };
-        let stored = match json {
-            Ok(json) => self
-                .db
-                .write_config(&[(SPEEDS_KEY, &json)], &[])
-                .await
-                .map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        };
-        if let Err(reason) = stored {
-            tracing::warn!(%reason, "could not store the provider speed");
-        }
+    pub(super) async fn store(&self, id: Uuid, speed: Speed) -> Result<(), String> {
+        let mut speeds = self
+            .speeds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        speeds.insert(id, speed);
+        let json = serde_json::to_string(&speeds).map_err(|e| e.to_string())?;
+        self.db
+            .write_config(&[(SPEEDS_KEY, &json)], &[])
+            .await
+            .map_err(|e| e.to_string())?;
+        *self.speeds.lock().unwrap_or_else(PoisonError::into_inner) = speeds;
+        Ok(())
+    }
+
+    async fn stop(&self, id: Uuid) -> Result<(), Fail> {
+        let _commit = self.commit.lock().await;
+        let guard = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = guard
+            .as_ref()
+            .filter(|current| current.id == id)
+            .ok_or(Fail::NotFound)?;
+        current.cancel.cancel();
+        lock(&current.job).begin_stop();
+        drop(guard);
+        Ok(())
     }
 
     fn status(&self) -> TestStatus {
@@ -281,6 +463,7 @@ impl Tests {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone(),
+            previews: HashMap::new(),
         }
     }
 }
@@ -289,26 +472,107 @@ fn lock(job: &Mutex<Job>) -> std::sync::MutexGuard<'_, Job> {
     job.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn run_for(provider: &config::Provider) -> Run {
+    Run {
+        provider_id: provider.id,
+        name: if provider.name.is_empty() {
+            provider.hostname.clone()
+        } else {
+            provider.name.clone()
+        },
+        state: RunState::Pending,
+        phase: String::new(),
+        stage: None,
+        connections: provider.max_connections.into(),
+        configured_connections: None,
+        peak_open_connections: None,
+        reserved_connections: None,
+        tested_connections: None,
+        sustained_connections: None,
+        limit_evidence: None,
+        depth_connections: None,
+        sample: None,
+        depths: Vec::new(),
+        current_depth: provider.pipeline_depth,
+        recommended_depth: None,
+        combos: Vec::new(),
+        recommended: None,
+        applied: false,
+        received_bytes: 0,
+        saved: false,
+        warnings: Vec::new(),
+        error: None,
+        failure: None,
+    }
+}
+
 /// Starts a speed test of one saved provider, enabled or not, at its saved settings.
 #[utoipa::path(post, path = "/api/v1/providers/{id}/speed-test", tag = "settings",
     params(("id" = Uuid, Path)),
-    responses((status = 202, body = Started), (status = 404, body = ApiError),
-        (status = 409, body = ApiError, description = "A test is already running")))]
+    request_body = policy::SpeedTestRequest,
+    responses((status = 202, body = Started), (status = 400, body = ApiError),
+        (status = 404, body = ApiError),
+        (status = 409, body = ApiError, description = "A test is already running or the preview is stale")))]
 pub async fn post_speed_test(
     State(admin): State<Arc<Admin>>,
     Path(id): Path<Uuid>,
+    body: Result<Json<policy::SpeedTestRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Started>), Fail> {
-    let provider = admin
-        .config
-        .read()
-        .await
-        .settings()
+    let store = admin.config.read().await;
+    let settings = store.settings();
+    let provider = settings
         .providers
         .iter()
-        .find(|p| p.id == id)
-        .cloned()
+        .find(|provider| provider.id == id)
         .ok_or(Fail::NotFound)?;
-    start(&admin, Kind::Speed, vec![provider])
+    let route = Route::of(provider);
+    let reserve = policy::reserve_for(provider, policy::primary_priority(settings));
+    let revision = store.revision();
+    let admission = policy::admit(body, id, settings, revision, route, |id| {
+        admin.live.quotas().usage(id)
+    })?;
+    let provider = admission.provider.clone();
+    drop(store);
+    let mut current = admin
+        .tests
+        .current
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if current
+        .as_ref()
+        .is_some_and(|current| !lock(&current.job).state.ended())
+    {
+        return Err(Fail::Conflict(
+            "a provider test is already running".to_owned(),
+        ));
+    }
+    let id = Uuid::now_v7();
+    let job = Arc::new(Mutex::new(Job {
+        id,
+        kind: Kind::Speed,
+        state: RunState::Pending,
+        route: Some(admission.route),
+        budget_bytes: Some(admission.budget_bytes),
+        limit_mb_per_s: admission.limit_mb_per_s,
+        ignore_download_limit: admission.ignore_download_limit,
+        providers: vec![run_for(&provider)],
+    }));
+    let cancel = admin.cancel.child_token();
+    *current = Some(Current {
+        id,
+        job: Arc::clone(&job),
+        cancel: cancel.clone(),
+    });
+    drop(current);
+    tokio::spawn(speed::run(
+        Arc::clone(&admin),
+        job,
+        admission,
+        revision,
+        reserve,
+        cancel,
+    ));
+    Ok((StatusCode::ACCEPTED, Json(Started { id })))
 }
 
 /// Measures pipeline depths 1, 4, 8 and 16 and port/security/connections combos on every
@@ -379,7 +643,18 @@ pub async fn post_tune_connections(
 #[utoipa::path(get, path = "/api/v1/provider-tests", tag = "settings",
     responses((status = 200, body = TestStatus)))]
 pub async fn get_provider_tests(State(admin): State<Arc<Admin>>) -> Json<TestStatus> {
-    Json(admin.tests.status())
+    let mut status = admin.tests.status();
+    let store = admin.config.read().await;
+    status.previews = policy::previews(
+        store.settings(),
+        store.revision(),
+        Route::of,
+        &status.speeds,
+        unix_ms(std::time::SystemTime::now()),
+        |id| admin.live.quotas().usage(id),
+    );
+    drop(store);
+    Json(status)
 }
 
 /// Stops the running test job; depths already saved stay.
@@ -397,6 +672,18 @@ pub async fn delete_provider_tests(State(admin): State<Arc<Admin>>) -> StatusCod
     StatusCode::NO_CONTENT
 }
 
+/// Stops only test job `id`.
+#[utoipa::path(delete, path = "/api/v1/provider-tests/{id}", tag = "settings",
+    params(("id" = Uuid, Path)),
+    responses((status = 204), (status = 404, body = ApiError)))]
+pub async fn delete_provider_test(
+    State(admin): State<Arc<Admin>>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, Fail> {
+    admin.tests.stop(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 fn start(
     admin: &Arc<Admin>,
     kind: Kind,
@@ -409,7 +696,7 @@ fn start(
         .unwrap_or_else(PoisonError::into_inner);
     if current
         .as_ref()
-        .is_some_and(|c| lock(&c.job).state == RunState::Running)
+        .is_some_and(|c| !lock(&c.job).state.ended())
     {
         return Err(Fail::Conflict(
             "a provider test is already running".to_owned(),
@@ -420,34 +707,15 @@ fn start(
         id,
         kind,
         state: RunState::Running,
-        providers: providers
-            .iter()
-            .map(|p| Run {
-                provider_id: p.id,
-                name: if p.name.is_empty() {
-                    p.hostname.clone()
-                } else {
-                    p.name.clone()
-                },
-                state: RunState::Pending,
-                phase: String::new(),
-                connections: match kind {
-                    Kind::Speed => p.max_connections.into(),
-                    Kind::Tune => TUNE_CONNECTIONS.min(p.max_connections.into()),
-                },
-                sample: None,
-                depths: Vec::new(),
-                current_depth: p.pipeline_depth,
-                recommended_depth: None,
-                combos: Vec::new(),
-                recommended: None,
-                applied: false,
-                error: None,
-            })
-            .collect(),
+        route: None,
+        budget_bytes: None,
+        limit_mb_per_s: None,
+        ignore_download_limit: false,
+        providers: providers.iter().map(run_for).collect(),
     }));
     let cancel = admin.cancel.child_token();
     *current = Some(Current {
+        id,
         job: Arc::clone(&job),
         cancel: cancel.clone(),
     });
@@ -473,7 +741,7 @@ async fn run(
         () = cancel.cancelled() => Err("cancelled".to_owned()),
     };
     let ids = match ids {
-        Ok(ids) if ids.is_empty() => Err("the test NZB has no articles".to_owned()),
+        Ok(corpus) if corpus.len() == 0 => Err("the test NZB has no articles".to_owned()),
         ids => ids,
     };
     let ids = match ids {
@@ -491,8 +759,42 @@ async fn run(
             return;
         }
     };
+    let ids: Vec<String> = ids
+        .articles()
+        .iter()
+        .map(|article| article.id.clone())
+        .collect();
+
+    let mut tune_lease = None;
+    if kind == Kind::Tune {
+        edit(0, &|r| {
+            r.state = RunState::Running;
+            "waiting for all providers to be idle".clone_into(&mut r.phase);
+        });
+        if let Some(lease) = admin.client.exclusive_all(DRAIN).await {
+            tune_lease = Some(lease);
+        } else {
+            let reason =
+                "the providers are busy; try again when nothing is playing or importing".to_owned();
+            tracing::warn!(%reason, "provider test failed");
+            {
+                let mut job = lock(&job);
+                job.state = RunState::Failed;
+                for (index, run) in job.providers.iter_mut().enumerate() {
+                    run.phase.clear();
+                    if index == 0 {
+                        run.state = RunState::Failed;
+                        run.error = Some(reason.clone());
+                    }
+                }
+            }
+            admin.client.warm().await;
+            return;
+        }
+    }
 
     let mut state = RunState::Done;
+    let mut saved_depth = false;
     for (index, provider) in providers.iter().enumerate() {
         if cancel.is_cancelled() {
             state = RunState::Cancelled;
@@ -501,59 +803,72 @@ async fn run(
             edit(index, &|r| r.state = RunState::Cancelled);
             continue;
         }
+        if state == RunState::Failed {
+            continue;
+        }
         edit(index, &|r| {
             r.state = RunState::Running;
             "waiting for the providers to be idle".clone_into(&mut r.phase);
         });
-        let result = match admin
-            .client
-            .exclusive(&provider.id.to_string(), DRAIN)
-            .await
-        {
-            None => Err(Stop::Failed(
-                "the providers are busy; try again when nothing is playing or importing".to_owned(),
-            )),
-            Some(lease) => {
-                let progress = |sample: Sample| {
-                    edit(index, &|r| match kind {
-                        Kind::Speed => r.sample = Some(sample),
-                        Kind::Tune => match r.depths.last_mut() {
+        let speed_lease = match kind {
+            Kind::Speed => {
+                admin
+                    .client
+                    .exclusive(&provider.id.to_string(), DRAIN)
+                    .await
+            }
+            Kind::Tune => None,
+        };
+        let result = {
+            let lease = match kind {
+                Kind::Speed => speed_lease.as_ref(),
+                Kind::Tune => tune_lease.as_ref(),
+            };
+            match lease {
+                Some(lease) => {
+                    let progress = |sample: TuneSample| {
+                        edit(index, &|r| match r.depths.last_mut() {
                             Some(last) if last.depth == sample.depth => *last = sample,
                             _ => r.depths.push(sample),
-                        },
-                    });
-                };
-                let phase = |text: String| edit(index, &|r| r.phase.clone_from(&text));
-                let on_combo = |combo: Combo| {
-                    edit(index, &|r| match r.combos.iter_mut().find(|c| {
-                        c.tls == combo.tls
-                            && c.port == combo.port
-                            && c.connections == combo.connections
-                    }) {
-                        Some(c) => *c = combo,
-                        None => r.combos.push(combo),
-                    });
-                };
-                let quota = admin.live.quotas().usage(provider.id);
-                let measured = measure(kind, provider, &quota, &ids, &progress, &on_combo, &phase);
-                tokio::select! {
-                    result = measured => result.map_err(Stop::Failed),
-                    reason = stopped(&cancel, &lease) => Err(reason),
+                        });
+                    };
+                    let phase = |text: String| edit(index, &|r| r.phase.clone_from(&text));
+                    let on_combo = |combo: Combo| {
+                        edit(index, &|r| match r.combos.iter_mut().find(|c| {
+                            c.tls == combo.tls
+                                && c.port == combo.port
+                                && c.connections == combo.connections
+                        }) {
+                            Some(c) => *c = combo,
+                            None => r.combos.push(combo),
+                        });
+                    };
+                    let on_depth = |connections: usize| {
+                        edit(index, &|r| r.depth_connections = Some(connections));
+                    };
+                    let quota = admin.live.quotas().usage(provider.id);
+                    measure_with_lease(
+                        kind, provider, &quota, &ids, &progress, &on_combo, &on_depth, &phase,
+                        &cancel, lease,
+                    )
+                    .await
                 }
+                None => Err(Stop::Failed(
+                    "the providers are busy; try again when nothing is playing or importing"
+                        .to_owned(),
+                )),
             }
         };
+        drop(speed_lease);
         let outcome = match result {
-            Ok(Measured::Speed(sample)) => {
-                admin.tests.record(provider.id, sample.mb_per_s).await;
-                Ok(())
-            }
             Ok(Measured::Tune(tune)) => {
                 edit(index, &|r| {
                     r.recommended_depth = Some(tune.depth);
                     r.recommended = Some(tune.recommended);
                 });
                 match save_depth(&admin, provider, tune.depth).await {
-                    Ok(()) => {
+                    Ok(changed) => {
+                        saved_depth |= changed;
                         edit(index, &|r| r.applied = true);
                         Ok(())
                     }
@@ -587,6 +902,25 @@ async fn run(
         }
         edit(index, &|r| r.phase.clear());
     }
+    if kind == Kind::Tune {
+        drop(tune_lease);
+        if saved_depth {
+            let settings = admin.config.read().await.settings().clone();
+            if let Err(error) = admin.live.apply(&settings).await {
+                let reason = format!("saved, but could not apply: {error:#}");
+                tracing::warn!(%reason, "provider test settings apply failed");
+                state = RunState::Failed;
+                let mut job = lock(&job);
+                for run in &mut job.providers {
+                    if run.applied {
+                        run.state = RunState::Failed;
+                        run.error = Some(reason.clone());
+                    }
+                }
+            }
+        }
+        admin.client.warm().await;
+    }
     lock(&job).state = state;
 }
 
@@ -597,7 +931,6 @@ enum Stop {
 }
 
 enum Measured {
-    Speed(Sample),
     Tune(TuneResult),
     Inconclusive,
 }
@@ -607,16 +940,63 @@ enum Measured {
 enum SampleError {
     /// The provider's download quota is used up; the whole test must stop.
     Quota,
-    /// Connect, auth or article failures; the caller decides what to do with them.
-    Failed(String),
+    /// Account, authentication, capacity, article or cleanup failures are fatal.
+    Fatal(String),
+    /// One unsupported or broken endpoint (refused, reset, failed TLS handshake) may be
+    /// skipped during the combo sweep.
+    Unsupported(String),
+    /// One unreachable endpoint may be skipped; a repeated timeout is fatal.
+    Timeout(String),
 }
 
 impl fmt::Display for SampleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Quota => f.write_str("the provider's download quota is used up"),
-            Self::Failed(reason) => f.write_str(reason),
+            Self::Fatal(reason) | Self::Unsupported(reason) | Self::Timeout(reason) => {
+                f.write_str(reason)
+            }
         }
+    }
+}
+
+fn capacity_reason(report: &PrewarmReport, error: Option<&PoolConnectError>) -> String {
+    let reason = error.map_or_else(
+        || "no connection error was reported".to_owned(),
+        |error| error.message.clone(),
+    );
+    format!(
+        "only {}/{} connections available: {reason}",
+        report.opened, report.requested
+    )
+}
+
+fn validate_prewarm(report: &PrewarmReport) -> Result<(), SampleError> {
+    let explicit = report.fatal_error.as_ref().or_else(|| {
+        report.last_error.as_ref().filter(|error| {
+            matches!(
+                error.kind,
+                PoolConnectErrorKind::ConnectionLimit | PoolConnectErrorKind::AuthRejected
+            )
+        })
+    });
+    if let Some(error) = explicit {
+        return Err(SampleError::Fatal(capacity_reason(report, Some(error))));
+    }
+    if report.opened == report.requested && report.requested > 0 {
+        return Ok(());
+    }
+    let reason = capacity_reason(report, report.last_error.as_ref());
+    match report.last_error.as_ref().map(|error| error.kind) {
+        Some(PoolConnectErrorKind::Unsupported) => Err(SampleError::Unsupported(reason)),
+        // Nothing opened and the connection broke before login: this port or security
+        // setting is unusable (#966). After some connections opened it is a capacity
+        // problem of the account, so it stays fatal.
+        Some(PoolConnectErrorKind::Endpoint) if report.opened == 0 => {
+            Err(SampleError::Unsupported(reason))
+        }
+        Some(PoolConnectErrorKind::Timeout) => Err(SampleError::Timeout(reason)),
+        _ => Err(SampleError::Fatal(reason)),
     }
 }
 
@@ -633,32 +1013,48 @@ async fn stopped(cancel: &CancellationToken, lease: &Lease) -> Stop {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn measure_with_lease(
+    kind: Kind,
+    provider: &config::Provider,
+    quota: &Arc<Usage>,
+    ids: &[String],
+    progress: &(dyn Fn(TuneSample) + Sync),
+    on_combo: &(dyn Fn(Combo) + Sync),
+    on_depth: &(dyn Fn(usize) + Sync),
+    phase: &(dyn Fn(String) + Sync),
+    cancel: &CancellationToken,
+    lease: &Lease,
+) -> Result<Measured, Stop> {
+    let measured = measure(
+        kind, provider, quota, ids, progress, on_combo, on_depth, phase,
+    );
+    tokio::select! {
+        result = measured => result.map_err(Stop::Failed),
+        reason = stopped(cancel, lease) => Err(reason),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn measure(
     kind: Kind,
     provider: &config::Provider,
     quota: &Arc<Usage>,
     ids: &[String],
-    progress: &(dyn Fn(Sample) + Sync),
+    progress: &(dyn Fn(TuneSample) + Sync),
     on_combo: &(dyn Fn(Combo) + Sync),
+    on_depth: &(dyn Fn(usize) + Sync),
     phase: &(dyn Fn(String) + Sync),
 ) -> Result<Measured, String> {
     let endpoint = app::endpoint(provider).map_err(|e| e.to_string())?;
     let connections = usize::from(provider.max_connections);
     match kind {
-        Kind::Speed => {
-            phase("measuring download speed".to_owned());
-            let depth = provider.pipeline_depth.into();
-            let timing = (0, SPEED_WARMUP, SPEED_WINDOW);
-            sample(endpoint, quota, connections, depth, ids, timing, progress)
-                .await
-                .map_err(|e| e.to_string())
-                .map(Measured::Speed)
-        }
+        Kind::Speed => Err("speed tests use the budgeted runner".to_owned()),
         Kind::Tune => {
             let depth = provider.pipeline_depth.into();
             // Baseline and combo runs report through `on_combo`; their progress must
             // not land in `depths`, which charts the pipeline-depth sweep only.
-            let none = |_: Sample| {};
+            let none = |_: TuneSample| {};
             // Baseline: the provider's saved port, security and connection count.
             phase("measuring the saved settings".to_owned());
             let baseline = sample(
@@ -685,6 +1081,10 @@ async fn measure(
             )];
             let total = PORTS.len() * CONNECTIONS.len() + 1;
             let mut tried = 1usize;
+            let mut previous_timeout: Option<String> = None;
+            // Ports that could not be used at all: their other connection counts would
+            // fail the same way, so they are marked skipped without another connect.
+            let mut unusable: Vec<(bool, u16)> = Vec::new();
             for &(tls, port) in &PORTS {
                 for &count in &CONNECTIONS {
                     let count = usize::from(count).min(connections);
@@ -692,6 +1092,17 @@ async fn measure(
                         .iter()
                         .any(|c| c.tls == tls && c.port == port && c.connections == count)
                     {
+                        continue;
+                    }
+                    if unusable.contains(&(tls, port)) {
+                        record_failed_combo(
+                            tls,
+                            port,
+                            count,
+                            "this port was already skipped",
+                            on_combo,
+                            &mut combos,
+                        );
                         continue;
                     }
                     phase(format!(
@@ -707,52 +1118,51 @@ async fn measure(
                     // Each combo starts on other articles than the last.
                     let timing = (tried * ids.len() / total, TUNE_WARMUP, TUNE_WINDOW);
                     tried += 1;
-                    let measured = match sample(
-                        combo_endpoint,
-                        quota,
-                        count,
-                        depth,
-                        ids,
-                        timing,
-                        &none,
-                    )
-                    .await
-                    {
-                        Ok(measured) => measured,
-                        // The quota is gone: stop the whole tune.
-                        Err(SampleError::Quota) => return Err(SampleError::Quota.to_string()),
-                        // The provider does not support this port: mark the combo as
-                        // failed and keep sweeping the rest.
-                        Err(SampleError::Failed(reason)) => {
-                            tracing::info!(port, tls, %reason, "tune combo failed; skipping it");
-                            let combo = Combo {
-                                tls,
-                                port,
-                                connections: count,
-                                mb_per_s: 0.0,
-                                articles: 0,
-                                failed: 1,
-                            };
-                            on_combo(combo);
-                            combos.push(combo);
-                            continue;
-                        }
-                    };
+                    let measured =
+                        match sample(combo_endpoint, quota, count, depth, ids, timing, &none).await
+                        {
+                            Ok(measured) => measured,
+                            Err(error) => {
+                                if matches!(error, SampleError::Unsupported(_)) {
+                                    unusable.push((tls, port));
+                                }
+                                let reason = match combo_skip_reason(
+                                    error,
+                                    &mut previous_timeout,
+                                    tls,
+                                    port,
+                                ) {
+                                    Ok(reason) => reason,
+                                    Err(reason) => return Err(reason),
+                                };
+                                record_failed_combo(
+                                    tls,
+                                    port,
+                                    count,
+                                    &reason,
+                                    on_combo,
+                                    &mut combos,
+                                );
+                                continue;
+                            }
+                        };
                     let combo = Combo::new(tls, port, count, &measured);
                     on_combo(combo);
                     combos.push(combo);
                 }
             }
             let recommended = best_combo(&combos, current, baseline.mb_per_s);
-            // Depth sweep at the winning connection count.
+            let depth_endpoint = app::endpoint(&recommended_provider(provider, recommended))
+                .map_err(|e| e.to_string())?;
             let tune_connections = usize::from(recommended.connections);
+            on_depth(tune_connections);
             let mut samples = Vec::with_capacity(DEPTHS.len());
             for (i, depth) in DEPTHS.into_iter().enumerate() {
                 phase(format!("testing pipeline depth {depth}"));
                 // Each depth starts on other articles than the last.
                 let timing = (i * ids.len() / DEPTHS.len(), TUNE_WARMUP, TUNE_WINDOW);
                 let sample = sample(
-                    endpoint.clone(),
+                    depth_endpoint.clone(),
                     quota,
                     tune_connections,
                     depth,
@@ -773,12 +1183,85 @@ async fn measure(
     }
 }
 
-/// Ends every test connection when the sample stops, finished or not.
-struct Abort<'a>(&'a Pool);
+fn recommended_provider(provider: &config::Provider, recommended: Recommended) -> config::Provider {
+    config::Provider {
+        port: recommended.port,
+        tls: recommended.tls,
+        max_connections: recommended.connections,
+        ..provider.clone()
+    }
+}
+
+fn combo_skip_reason(
+    error: SampleError,
+    previous_timeout: &mut Option<String>,
+    tls: bool,
+    port: u16,
+) -> Result<String, String> {
+    match error {
+        SampleError::Quota => Err(SampleError::Quota.to_string()),
+        SampleError::Fatal(reason) => Err(reason),
+        SampleError::Unsupported(reason) => Ok(reason),
+        SampleError::Timeout(reason) => {
+            let current = format!(
+                "port {port} ({}): {reason}",
+                if tls { "SSL" } else { "plain" }
+            );
+            if let Some(previous) = previous_timeout.as_deref() {
+                Err(format!(
+                    "repeated provider timeouts; first combo: {previous}; current combo: {current}"
+                ))
+            } else {
+                *previous_timeout = Some(current);
+                Ok(reason)
+            }
+        }
+    }
+}
+
+fn record_failed_combo(
+    tls: bool,
+    port: u16,
+    connections: usize,
+    reason: &str,
+    on_combo: &(dyn Fn(Combo) + Sync),
+    combos: &mut Vec<Combo>,
+) {
+    tracing::info!(port, tls, %reason, "tune combo failed; skipping it");
+    let combo = Combo {
+        tls,
+        port,
+        connections,
+        mb_per_s: 0.0,
+        articles: 0,
+        failed: 1,
+    };
+    on_combo(combo);
+    combos.push(combo);
+}
+
+/// Aborts immediately when the sample future is cancelled; normal returns disarm it
+/// after the awaited shutdown.
+struct Abort<'a> {
+    pool: &'a Pool,
+    armed: bool,
+}
+
+impl<'a> Abort<'a> {
+    fn new(pool: &'a Pool) -> Self {
+        Self { pool, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
 
 impl Drop for Abort<'_> {
     fn drop(&mut self) {
-        self.0.abort();
+        if self.armed {
+            self.pool.abort();
+        }
     }
 }
 
@@ -803,13 +1286,15 @@ impl Reading {
     }
 }
 
-/// Downloads `ids` round and round from `offset` through a pool of its own, with
-/// `connections × depth` requests in flight, for `warmup` then `window`. Rates the NNTP
-/// bytes its own connections read between two readings, so yEnc framing and the article
-/// the window cuts off count, and TLS overhead does not. Those bytes count against
-/// `quota` too. Prewarmed connections log in before the run; one opened later logs in
-/// inside it. Stops early once the provider's quota is used up.
-#[allow(clippy::significant_drop_tightening)] // False positive: `_abort` borrows `pool` to the end.
+type Fetches<'a> = FuturesUnordered<ArticleFuture<'a, NntpBody>>;
+
+fn fetch<'a>(pool: &'a Pool, id: &'a str) -> ArticleFuture<'a, NntpBody> {
+    Box::pin(pool.body(id))
+}
+
+/// Downloads `ids` through a dedicated pool after every requested connection has
+/// authenticated. Normal and error returns wait for a bounded graceful shutdown;
+/// cancellation retains the abort guard.
 async fn sample(
     endpoint: Endpoint,
     quota: &Arc<Usage>,
@@ -817,8 +1302,9 @@ async fn sample(
     depth: usize,
     ids: &[String],
     (offset, warmup, window): (usize, Duration, Duration),
-    progress: &(dyn Fn(Sample) + Sync),
-) -> Result<Sample, SampleError> {
+    progress: &(dyn Fn(TuneSample) + Sync),
+) -> Result<TuneSample, SampleError> {
+    let sample_id = Uuid::now_v7();
     let config = PoolConfig {
         max_connections: connections,
         pipeline_depth: depth,
@@ -830,27 +1316,107 @@ async fn sample(
     let meter = Arc::new(Usage::within(Arc::clone(quota)));
     let endpoint = endpoint.with_usage(Arc::clone(&meter));
     let pool = Pool::new(endpoint, config, Downloads::new(connections * depth))
-        .map_err(|e| SampleError::Failed(e.to_string()))?;
-    let _abort = Abort(&pool);
-    let used_up = || Err(SampleError::Quota);
-    if pool.exhausted() {
-        return used_up();
+        .map_err(|e| SampleError::Fatal(e.to_string()))?;
+    let mut abort = Abort::new(&pool);
+    let mut opened = 0;
+    let mut fetches = Fetches::new();
+    let result = async {
+        if pool.exhausted() {
+            return Err(SampleError::Quota);
+        }
+        if depth == 0 {
+            return Err(SampleError::Fatal(
+                "the pipeline depth must be greater than zero".to_owned(),
+            ));
+        }
+        let report = pool.prewarm_report(connections).await;
+        opened = report.opened;
+        tracing::info!(
+            %sample_id,
+            requested = report.requested,
+            opened = report.opened,
+            last_error = report.last_error.as_ref().map_or("", |e| e.message.as_str()),
+            fatal_error = report.fatal_error.as_ref().map_or("", |e| e.message.as_str()),
+            "provider test prewarm finished"
+        );
+        if pool.exhausted() {
+            return Err(SampleError::Quota);
+        }
+        validate_prewarm(&report)?;
+        measure_pool(
+            &pool,
+            meter.as_ref(),
+            &mut fetches,
+            connections,
+            depth,
+            ids,
+            (offset, warmup, window),
+            progress,
+        )
+        .await
     }
-    pool.prewarm(connections).await;
+    .await;
+    let shutdown = pool.shutdown(SAMPLE_SHUTDOWN).await;
+    tracing::info!(
+        %sample_id,
+        requested = connections,
+        opened,
+        closing = shutdown.closing,
+        closed = shutdown.closed,
+        remaining = shutdown.remaining,
+        quit_succeeded = shutdown.quit.succeeded,
+        quit_failed = shutdown.quit.failed,
+        quit_skipped = shutdown.quit.skipped,
+        aborted = shutdown.aborted,
+        clean = shutdown.clean,
+        "provider test sample shutdown"
+    );
+    drop(fetches);
+    abort.disarm();
+    if !shutdown.clean {
+        let cleanup = format!(
+            "test connection cleanup failed: {}/{} sockets closed, {} remaining, aborted={}; QUIT succeeded={}, failed={}, skipped={}",
+            shutdown.closed,
+            shutdown.closing,
+            shutdown.remaining,
+            shutdown.aborted,
+            shutdown.quit.succeeded,
+            shutdown.quit.failed,
+            shutdown.quit.skipped
+        );
+        let reason = match result {
+            Ok(_) => cleanup,
+            Err(error) => format!("{error}; {cleanup}"),
+        };
+        return Err(SampleError::Fatal(reason));
+    }
+    result
+}
+
+#[allow(clippy::significant_drop_tightening, clippy::too_many_arguments)]
+async fn measure_pool<'a>(
+    pool: &'a Pool,
+    meter: &Usage,
+    fetches: &mut Fetches<'a>,
+    connections: usize,
+    depth: usize,
+    ids: &'a [String],
+    (offset, warmup, window): (usize, Duration, Duration),
+    progress: &(dyn Fn(TuneSample) + Sync),
+) -> Result<TuneSample, SampleError> {
     let in_flight = connections * depth;
     let mut ids = ids.iter().cycle().skip(offset);
-    let mut fetches = FuturesUnordered::new();
     // Nothing is requested before the first poll below, so `opened` holds no article bytes.
-    fetches.extend(ids.by_ref().take(in_flight).map(|id| pool.body(id)));
-    let opened = Reading::of(&meter);
+    fetches.extend(ids.by_ref().take(in_flight).map(|id| fetch(pool, id)));
+    let opened = Reading::of(meter);
     let warm = tokio::time::sleep_until((opened.at + warmup).into());
     let deadline = tokio::time::sleep_until((opened.at + warmup + window).into());
     tokio::pin!(warm, deadline);
-    let mut sample = Sample {
+    let mut sample = TuneSample {
         depth,
         duration_ms: millis(warmup + window),
         warming: true,
-        ..Sample::default()
+        ..TuneSample::default()
     };
     // Taken when the warm-up actually ended, so a late wake-up does not stretch the window.
     let mut warmed = None;
@@ -861,26 +1427,28 @@ async fn sample(
             () = &mut warm, if warmed.is_none() => {
                 // Also this round's reading: a second one, nanoseconds later, would rate
                 // one socket read over almost no time.
-                let now = Reading::of(&meter);
+                let now = Reading::of(meter);
                 warmed = Some(now);
                 sample.warming = false;
                 now
             }
-            () = &mut deadline => break Reading::of(&meter),
+            () = &mut deadline => break Reading::of(meter),
             Some(next) = fetches.next() => {
                 match next {
                     Ok(_) => sample.articles += 1,
-                    // The pool's last connect failure names the proxy when that failed.
                     Err(NntpError::Unavailable) => {
-                        return Err(SampleError::Failed(
-                            "cannot connect to the provider; the log has the reason".to_owned(),
-                        ));
+                        let reason = pool.connect_error().map_or_else(
+                            || "cannot connect to the provider".to_owned(),
+                            |reason| format!("cannot connect to the provider: {reason}"),
+                        );
+                        return Err(SampleError::Fatal(reason));
                     }
+                    Err(NntpError::QuotaExhausted) => return Err(SampleError::Quota),
                     Err(
                         error @ (NntpError::AuthRejected { .. }
                         | NntpError::ConnectionLimit { .. }),
                     ) => {
-                        return Err(SampleError::Failed(error.to_string()));
+                        return Err(SampleError::Fatal(error.to_string()));
                     }
                     Err(error) => {
                         sample.failed += 1;
@@ -888,12 +1456,12 @@ async fn sample(
                     }
                 }
                 if pool.exhausted() {
-                    return used_up();
+                    return Err(SampleError::Quota);
                 }
                 if let Some(id) = ids.next() {
-                    fetches.push(pool.body(id));
+                    fetches.push(fetch(pool, id));
                 }
-                Reading::of(&meter)
+                Reading::of(meter)
             }
         };
         sample.bytes = now.bytes - opened.bytes;
@@ -906,7 +1474,7 @@ async fn sample(
     sample.mb_per_s = warmed.unwrap_or(opened).rate_to(end);
     if sample.articles == 0 || sample.failed * 10 > sample.articles + sample.failed {
         let reason = last_error.map_or_else(|| "no article arrived".to_owned(), |e| e.to_string());
-        return Err(SampleError::Failed(format!(
+        return Err(SampleError::Fatal(format!(
             "{} of {} test articles failed: {reason}",
             sample.failed,
             sample.articles + sample.failed
@@ -934,7 +1502,7 @@ fn rate(bytes: u64, elapsed: Duration) -> f64 {
 
 /// The fastest depth at least [`TUNE_GAIN`] times faster than depth 1, else 1; lower
 /// depths win ties. `None` without a depth 1 measurement.
-fn best_depth(samples: &[Sample]) -> Option<usize> {
+fn best_depth(samples: &[TuneSample]) -> Option<usize> {
     let base = samples
         .iter()
         .find(|s| s.depth == 1)
@@ -975,7 +1543,9 @@ fn best_combo(combos: &[Combo], current: Recommended, current_rate: f64) -> Reco
 }
 
 /// Saves `depth` for `provider` unless its connection settings changed meanwhile.
-async fn save_depth(admin: &Admin, provider: &config::Provider, depth: u8) -> Result<(), String> {
+/// Returns whether the stored settings changed; the caller applies them after releasing
+/// the tune lease so no replacement production pool opens during the sweep.
+async fn save_depth(admin: &Admin, provider: &config::Provider, depth: u8) -> Result<bool, String> {
     let mut store = admin.config.write().await;
     let mut next = store.settings().clone();
     let Some(target) = next.providers.iter_mut().find(|p| p.id == provider.id) else {
@@ -997,34 +1567,85 @@ async fn save_depth(admin: &Admin, provider: &config::Provider, depth: u8) -> Re
         return Err("the provider was edited during the test; nothing was saved".to_owned());
     }
     if target.pipeline_depth == depth {
-        return Ok(());
+        return Ok(false);
     }
     target.pipeline_depth = depth;
     store.save(next).await.map_err(|e| e.to_string())?;
-    admin
-        .live
-        .apply(store.settings())
-        .await
-        .map_err(|e| format!("saved, but could not apply: {e:#}"))
+    drop(store);
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
-    use infinidysk_nntp::TlsMode;
+    use infinidysk_nntp::{Credentials, TlsMode};
     use infinidysk_testkit::{Corpus, LoopbackServer};
 
     use super::*;
 
+    #[tokio::test]
+    async fn job_stop_rejects_another_id_and_stops_only_the_matching_job() {
+        let path = std::env::temp_dir().join(format!(
+            "infinidysk-provider-test-{}.sqlite",
+            Uuid::now_v7()
+        ));
+        let db = Db::connect(&format!("sqlite:{}", path.display()))
+            .await
+            .expect("connect");
+        let tests = Tests::load(db.clone()).await.expect("load");
+        let id = Uuid::now_v7();
+        let provider = config::Provider::default();
+        let mut running = run_for(&provider);
+        running.state = RunState::Running;
+        let mut done = run_for(&provider);
+        done.state = RunState::Done;
+        let job = Arc::new(Mutex::new(Job {
+            id,
+            kind: Kind::Speed,
+            state: RunState::Running,
+            route: None,
+            budget_bytes: None,
+            limit_mb_per_s: None,
+            ignore_download_limit: false,
+            providers: vec![running, done],
+        }));
+        let cancel = CancellationToken::new();
+        *tests.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(Current {
+            id,
+            job: Arc::clone(&job),
+            cancel: cancel.clone(),
+        });
+
+        assert!(matches!(tests.stop(Uuid::nil()).await, Err(Fail::NotFound)));
+        assert!(!cancel.is_cancelled());
+        assert_eq!(lock(&job).state, RunState::Running);
+
+        assert!(tests.stop(id).await.is_ok());
+        assert!(cancel.is_cancelled());
+        {
+            let current = lock(&job);
+            assert_eq!(current.state, RunState::Stopping);
+            assert_eq!(current.providers[0].state, RunState::Stopping);
+            assert_eq!(current.providers[1].state, RunState::Done);
+        }
+
+        *tests.current.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        drop(tests);
+        db.close().await;
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
     #[test]
     fn best_depth_needs_a_ten_percent_gain_and_prefers_lower_depths() {
-        let samples = |rates: &[f64]| -> Vec<Sample> {
+        let samples = |rates: &[f64]| -> Vec<TuneSample> {
             DEPTHS
                 .iter()
                 .zip(rates)
-                .map(|(&depth, &mb_per_s)| Sample {
+                .map(|(&depth, &mb_per_s)| TuneSample {
                     depth,
                     mb_per_s,
-                    ..Sample::default()
+                    ..TuneSample::default()
                 })
                 .collect()
         };
@@ -1102,6 +1723,163 @@ mod tests {
         );
     }
 
+    fn report(
+        requested: usize,
+        opened: usize,
+        kind: Option<PoolConnectErrorKind>,
+    ) -> PrewarmReport {
+        let last_error = kind.map(|kind| PoolConnectError {
+            kind,
+            message: format!("{kind:?}"),
+        });
+        PrewarmReport {
+            requested,
+            opened,
+            fatal_error: last_error
+                .as_ref()
+                .filter(|error| {
+                    matches!(
+                        error.kind,
+                        PoolConnectErrorKind::ConnectionLimit | PoolConnectErrorKind::AuthRejected
+                    )
+                })
+                .cloned(),
+            last_error,
+        }
+    }
+
+    #[test]
+    fn prewarm_validation_separates_fatal_capacity_from_combo_skips() {
+        assert!(validate_prewarm(&report(2, 2, None)).is_ok());
+        for kind in [
+            PoolConnectErrorKind::ConnectionLimit,
+            PoolConnectErrorKind::AuthRejected,
+        ] {
+            let error = validate_prewarm(&report(2, 1, Some(kind))).unwrap_err();
+            assert!(matches!(
+                error,
+                SampleError::Fatal(reason) if reason.contains("1/2")
+            ));
+        }
+        assert!(matches!(
+            validate_prewarm(&report(1, 0, Some(PoolConnectErrorKind::Unsupported))),
+            Err(SampleError::Unsupported(_))
+        ));
+        assert!(matches!(
+            validate_prewarm(&report(1, 0, Some(PoolConnectErrorKind::Timeout))),
+            Err(SampleError::Timeout(_))
+        ));
+        // A reset or failed TLS handshake with nothing opened skips the port (#966); after
+        // some connections opened it is still a capacity failure.
+        assert!(matches!(
+            validate_prewarm(&report(4, 0, Some(PoolConnectErrorKind::Endpoint))),
+            Err(SampleError::Unsupported(_))
+        ));
+        assert!(matches!(
+            validate_prewarm(&report(4, 2, Some(PoolConnectErrorKind::Endpoint))),
+            Err(SampleError::Fatal(_))
+        ));
+        assert!(matches!(
+            validate_prewarm(&report(1, 0, Some(PoolConnectErrorKind::Other))),
+            Err(SampleError::Fatal(_))
+        ));
+        assert!(matches!(
+            validate_prewarm(&report(0, 0, None)),
+            Err(SampleError::Fatal(_))
+        ));
+    }
+
+    #[test]
+    fn an_explicit_limit_is_not_masked_by_a_later_timeout() {
+        let mut report = report(4, 2, Some(PoolConnectErrorKind::Timeout));
+        report.fatal_error = Some(PoolConnectError {
+            kind: PoolConnectErrorKind::ConnectionLimit,
+            message: "502 connection limit (100) reached".to_owned(),
+        });
+        let error = validate_prewarm(&report).unwrap_err();
+        assert!(matches!(
+            error,
+            SampleError::Fatal(reason)
+                if reason.contains("2/4") && reason.contains("502 connection limit")
+        ));
+    }
+
+    #[test]
+    fn combo_skips_are_narrow_and_repeated_timeouts_are_fatal() {
+        let mut previous = None;
+        assert_eq!(
+            combo_skip_reason(
+                SampleError::Unsupported("port not supported".to_owned()),
+                &mut previous,
+                true,
+                443,
+            )
+            .unwrap(),
+            "port not supported"
+        );
+        assert!(
+            combo_skip_reason(
+                SampleError::Fatal("authentication rejected".to_owned()),
+                &mut previous,
+                true,
+                563,
+            )
+            .is_err()
+        );
+        assert!(
+            combo_skip_reason(SampleError::Quota, &mut previous, true, 563)
+                .unwrap_err()
+                .contains("quota")
+        );
+        assert_eq!(
+            combo_skip_reason(
+                SampleError::Timeout("first timeout".to_owned()),
+                &mut previous,
+                true,
+                563,
+            )
+            .unwrap(),
+            "first timeout"
+        );
+        let repeated = combo_skip_reason(
+            SampleError::Timeout("second timeout".to_owned()),
+            &mut previous,
+            false,
+            119,
+        )
+        .unwrap_err();
+        assert!(repeated.contains("repeated provider timeouts"));
+        assert!(repeated.contains("563") && repeated.contains("119"));
+        assert!(repeated.contains("first timeout") && repeated.contains("second timeout"));
+    }
+
+    #[test]
+    fn depth_endpoint_uses_the_whole_recommendation() {
+        let provider = config::Provider {
+            hostname: "news.example.com".to_owned(),
+            port: 563,
+            tls: true,
+            max_connections: 50,
+            ..config::Provider::default()
+        };
+        let recommended = Recommended {
+            tls: false,
+            port: 119,
+            connections: 8,
+        };
+        let depth = recommended_provider(&provider, recommended);
+        assert_eq!(
+            (depth.port, depth.tls, depth.max_connections),
+            (119, false, 8)
+        );
+        assert_eq!(depth.hostname, provider.hostname);
+        assert_eq!(depth.id, provider.id);
+        assert_eq!(
+            (provider.port, provider.tls, provider.max_connections),
+            (563, true, 50)
+        );
+    }
+
     /// Two test articles, the provider's quota counter, and a plain endpoint to the server.
     async fn loopback() -> (
         LoopbackServer,
@@ -1135,6 +1913,155 @@ mod tests {
 
     const WARM_UP: Duration = Duration::from_millis(100);
 
+    async fn wait_closed(server: &LoopbackServer) {
+        for _ in 0..100 {
+            if server.open_connections() == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(server.open_connections(), 0);
+    }
+
+    #[tokio::test]
+    async fn sample_rejects_partial_capacity_before_any_body() {
+        let corpus = Corpus::generate(1025, 2, 100_000);
+        let server = LoopbackServer::start_limited(corpus.articles.clone(), 1)
+            .await
+            .unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let quota = Arc::new(Usage::default());
+        let ids: Vec<_> = corpus
+            .articles
+            .iter()
+            .map(|article| article.message_id.clone())
+            .collect();
+
+        let error = sample(
+            endpoint,
+            &quota,
+            2,
+            1,
+            &ids,
+            (0, Duration::ZERO, Duration::from_millis(10)),
+            &|_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            SampleError::Fatal(reason)
+                if reason.contains("1/2") && reason.contains("502")
+        ));
+        assert_eq!(server.body_commands(), 0);
+        wait_closed(&server).await;
+    }
+
+    #[tokio::test]
+    async fn sample_skips_an_endpoint_that_resets_the_handshake() {
+        // A port that takes the connection and drops it, like 443 resetting a TLS hello.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                drop(socket);
+            }
+        });
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            port,
+            TlsMode::Unverified,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let error = sample(
+            endpoint,
+            &Arc::new(Usage::default()),
+            4,
+            1,
+            &["id".to_owned()],
+            (0, Duration::ZERO, Duration::from_millis(10)),
+            &|_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, SampleError::Unsupported(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn sample_auth_rejection_is_fatal_before_any_body() {
+        let (server, articles, quota, _) = loopback().await;
+        server.refuse_logins(Some("481 Authentication failed"));
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            Some(Credentials {
+                username: "reader".to_owned(),
+                password: "secret".to_owned(),
+            }),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let ids: Vec<_> = articles
+            .iter()
+            .map(|article| article.message_id.clone())
+            .collect();
+
+        let error = sample(
+            endpoint,
+            &quota,
+            1,
+            1,
+            &ids,
+            (0, Duration::ZERO, Duration::from_millis(10)),
+            &|_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            SampleError::Fatal(reason)
+                if reason.contains("0/1") && reason.contains("481")
+        ));
+        assert_eq!(server.body_commands(), 0);
+        wait_closed(&server).await;
+    }
+
+    #[tokio::test]
+    async fn sample_quota_exhaustion_is_fatal_without_opening_connections() {
+        let (server, articles, quota, endpoint) = loopback().await;
+        quota.set_cap(Some(1));
+        quota.set_used(1);
+        let ids: Vec<_> = articles
+            .iter()
+            .map(|article| article.message_id.clone())
+            .collect();
+
+        let error = sample(
+            endpoint,
+            &quota,
+            1,
+            1,
+            &ids,
+            (0, Duration::ZERO, Duration::from_millis(10)),
+            &|_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, SampleError::Quota));
+        assert_eq!(server.open_connections(), 0);
+        assert_eq!(server.body_commands(), 0);
+    }
+
     #[tokio::test]
     async fn the_window_counts_wire_bytes_and_the_article_it_cuts_off() {
         let (server, articles, quota, endpoint) = loopback().await;
@@ -1152,7 +2079,7 @@ mod tests {
         let ids = [a.message_id.clone(), b.message_id.clone()];
         // Production traffic on the same provider while the test runs.
         let shown = Mutex::new(None);
-        let production = |update: Sample| {
+        let production = |update: TuneSample| {
             quota.set_used(quota.used() + 5_000_000);
             *shown.lock().unwrap_or_else(PoisonError::into_inner) = Some(update);
         };

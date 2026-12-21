@@ -80,6 +80,9 @@ pub struct WatchdogEntry {
     pub provider_host: Option<String>,
     pub queue_item_id: Option<String>,
     pub content_group_key: Option<String>,
+    /// The label of the addon access token the click came in on (#794); `None` for a
+    /// profile token or an older row.
+    pub client_label: Option<String>,
 }
 
 /// Input for [`Db::watchdog_record`].
@@ -100,6 +103,9 @@ pub struct NewWatchdogEntry {
     pub provider_host: Option<String>,
     pub queue_item_id: Option<String>,
     pub content_group_key: Option<String>,
+    /// The label of the addon access token the click came in on (#794); `None` for a
+    /// profile token or an older row.
+    pub client_label: Option<String>,
 }
 
 impl Db {
@@ -109,8 +115,8 @@ impl Db {
             pool => sqlx::query_scalar(
                 "INSERT INTO watchdog_entries \
                     (click_id, attempted_at, content_type, requested_title, candidate_title, indexer_name, size, \
-                     rank_index, result, fail_reason, duration_ms, is_winner, provider_host, queue_item_id, content_group_key) \
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) \
+                     rank_index, result, fail_reason, duration_ms, is_winner, provider_host, queue_item_id, content_group_key, client_label) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) \
                  RETURNING id"
             )
             .bind(&e.click_id)
@@ -128,6 +134,7 @@ impl Db {
             .bind(&e.provider_host)
             .bind(&e.queue_item_id)
             .bind(&e.content_group_key)
+            .bind(&e.client_label)
             .fetch_one(pool)
             .await?
         ))
@@ -141,7 +148,7 @@ impl Db {
             pool => sqlx::query_as(
                 "SELECT id, click_id, attempted_at, content_type, requested_title, candidate_title, \
                     indexer_name, size, rank_index, result, fail_reason, duration_ms, is_winner, \
-                    provider_host, queue_item_id, content_group_key \
+                    provider_host, queue_item_id, content_group_key, client_label \
                  FROM watchdog_entries ORDER BY attempted_at DESC, id DESC LIMIT $1"
             )
             .bind(limit)

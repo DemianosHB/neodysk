@@ -918,3 +918,77 @@ async fn watchtower_warming_skipped_when_disabled_or_hookless() {
     assert_eq!(out.candidates.len(), 1);
     assert!(!out.candidates[0].verified_available);
 }
+
+/// A service whose search results are cached for `cache_seconds` (#761).
+fn cached_service(addr: SocketAddr, cache_seconds: u32) -> SearchService {
+    let settings = SearchSettings {
+        profiles: ProfileConfig {
+            profiles: vec![profile("tok", vec![])],
+        },
+        indexers: IndexerConfig {
+            indexers: vec![indexer("a", format!("http://{addr}/api"))],
+            ..Default::default()
+        },
+        result_cache_seconds: cache_seconds,
+        ..Default::default()
+    };
+    SearchService::new(
+        settings,
+        Resolvers::new(ResolverConfig {
+            enabled: false,
+            ..Default::default()
+        }),
+    )
+}
+
+async fn cached_search(svc: &SearchService, id: &str) -> infinidysk_profiles::SearchOutcome {
+    svc.search(
+        "tok",
+        "series",
+        id,
+        &query(&[("t", "tvsearch"), ("q", "Show")]),
+        &CancellationToken::new(),
+        None,
+        false,
+        false,
+    )
+    .await
+    .expect("outcome")
+}
+
+#[tokio::test]
+async fn repeated_search_within_the_ttl_reuses_the_result_and_its_play_tokens() {
+    let (addr, requests) = serve_newznab(Arc::new(|_| rss(&items("Show", 3)))).await;
+    let svc = cached_service(addr, 30);
+    let first = cached_search(&svc, "tt1:1:1").await;
+    let second = cached_search(&svc, "tt1:1:1").await;
+    assert_eq!(
+        requests.targets().len(),
+        1,
+        "second call must not query the indexer"
+    );
+    assert_eq!(first.play_tokens, second.play_tokens);
+    assert_eq!(first.candidates, second.candidates);
+    // A different id is a different key.
+    cached_search(&svc, "tt1:1:2").await;
+    assert_eq!(requests.targets().len(), 2);
+}
+
+#[tokio::test]
+async fn search_queries_again_after_the_ttl_expired() {
+    let (addr, requests) = serve_newznab(Arc::new(|_| rss(&items("Show", 3)))).await;
+    let svc = cached_service(addr, 1);
+    cached_search(&svc, "tt1:1:1").await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    cached_search(&svc, "tt1:1:1").await;
+    assert_eq!(requests.targets().len(), 2);
+}
+
+#[tokio::test]
+async fn zero_ttl_turns_the_search_cache_off() {
+    let (addr, requests) = serve_newznab(Arc::new(|_| rss(&items("Show", 3)))).await;
+    let svc = cached_service(addr, 0);
+    cached_search(&svc, "tt1:1:1").await;
+    cached_search(&svc, "tt1:1:1").await;
+    assert_eq!(requests.targets().len(), 2);
+}

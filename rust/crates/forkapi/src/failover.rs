@@ -12,7 +12,9 @@
 //! `stream_direct` registers their content-group link in memory ([`Failover::track`]), and
 //! `grab.stall-failover-*` calls [`Failover::stall`] when the session's read waits past the
 //! stall window. No PAR2 job can run for an adhoc item (no repair owner), so the gate above
-//! always falls through to the swap there.
+//! always falls through to the swap there. The swap of a direct stream is itself direct: it
+//! verifies the next candidate and hands the open reader its file meta from memory, without
+//! a queue or history row (#660). Library streams swap through the queue.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,7 +23,7 @@ use std::time::{Duration, Instant};
 use infinidysk_core::ItemId;
 use infinidysk_db::watchdog::WatchdogOutcome;
 use infinidysk_db::{Db, now_ms, repair::Owner};
-use infinidysk_vfs::{Session, Sessions, Vfs};
+use infinidysk_vfs::{Session, Vfs};
 
 use crate::play::{self, Play};
 
@@ -29,7 +31,8 @@ use crate::play::{self, Play};
 /// segment is repair territory, not a failover.
 const FAULT_MIN_SEGMENTS: usize = 2;
 
-/// Poll interval of the per-session stall watch ([`Failover::watch_session`]).
+/// How soon a session whose read stays stalled past the window is looked at again
+/// ([`Failover::watch`]).
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A direct-play session that served fewer bytes than this and ended without a seek read
@@ -85,6 +88,13 @@ pub struct DirectLink {
     pub click_id: String,
     pub content_type: String,
     pub requested_title: String,
+    /// The profile token and play token the stream was opened on: a swap re-pins the play
+    /// token to the release the stream reads after it (#656).
+    pub profile_token: String,
+    pub nzb_token: String,
+    /// The stream reads an adhoc release held in memory, so a swap needs no queue import
+    /// (#660). `false` for a library item a swap installed through the queue.
+    pub direct: bool,
 }
 
 struct ItemState {
@@ -147,10 +157,16 @@ impl Failover {
     /// lifetime when entries are never claimed by [`Failover::track`].
     fn prune_closed(&self, items: &mut HashMap<ItemId, ItemState>) {
         let now = now_ms();
+        let is_stale = |state: &ItemState| {
+            now.saturating_sub(state.last_fault_at) >= CLOSED_STATE_RETENTION_MS
+        };
+        // The open sessions are listed only when an entry is old enough to go: most
+        // fault reports find none (#664).
+        if !items.values().any(is_stale) {
+            return;
+        }
         let open: HashSet<ItemId> = self.vfs.sessions().open().iter().map(|s| s.item).collect();
-        items.retain(|id, state| {
-            open.contains(id) || now.saturating_sub(state.last_fault_at) < CLOSED_STATE_RETENTION_MS
-        });
+        items.retain(|id, state| open.contains(id) || !is_stale(state));
     }
 
     pub fn observe(self: &Arc<Self>, item: ItemId, missing: &[usize], corrupt: &[usize]) {
@@ -200,64 +216,77 @@ impl Failover {
         current
     }
 
-    /// Arms the stall watch of one direct-play session: while the session's read waits
-    /// longer than `window`, stall the release the stream currently serves
-    /// (`grab.stall-failover-*`). Watched per session, not per item id, so a mid-stream
-    /// swap re-arms the watch on the swapped-to release and a second stall fails over
-    /// again (#382). The watch ends with the session, which is the response body's
-    /// lifetime: a stream that plays for an hour is watched for an hour (#526).
+    /// Watches one direct-play session until it ends, as one task that sleeps on the
+    /// session's events ([`Session::changed`]) instead of polling it (#727).
+    ///
+    /// With `stall_window` it runs the stall watch (`grab.stall-failover-*`): while the
+    /// session's read waits longer than the window, it stalls the release the stream
+    /// currently serves. Watched per session, not per item id, so a mid-stream swap
+    /// re-arms the watch on the swapped-to release and a second stall fails over again
+    /// (#382). The watch ends with the session, which is the response body's lifetime: a
+    /// stream that plays for an hour is watched for an hour (#526).
     ///
     /// It used to end with the play budget token too, to keep a session nobody reads from
     /// leaking a task (#305, #383). That bound is `play.total_budget_seconds`, 30 s by
     /// default, so it disarmed the watch for all but the first half minute of playback.
     /// A body nobody polls is the idle guard's job (`webdav.idle_timeout_seconds`, which
-    /// logs when it fires); with reaping off, the open session is the leak, and this loop
-    /// costs one atomic read per poll.
-    pub fn watch_session(
-        self: &Arc<Self>,
-        sessions: Arc<Sessions>,
-        session_id: u64,
-        stream: ItemId,
-        window: Duration,
-    ) -> tokio::task::JoinHandle<()> {
-        let this = Arc::clone(self);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(POLL_INTERVAL).await;
-                let Some(session) = sessions.open().into_iter().find(|s| s.id == session_id) else {
-                    return;
-                };
-                if session.waiting().is_some_and(|w| w >= window) {
-                    this.stall(stream);
-                }
-            }
-        })
-    }
-
-    /// Watches one direct-play session until it ends and records what it says about the
-    /// release it streamed (#646): a player that reads only the head and gives up,
-    /// [`ABANDON_SESSIONS`] times in a row, marks the release so the next click serves the
-    /// next candidate. A session that made progress clears the count. `expected` is the
-    /// number of bytes the request asked for.
-    pub fn watch_abandonment(
+    /// logs when it fires); with reaping off, the open session is the leak, and a task
+    /// that sleeps until the session changes costs nothing while it idles.
+    ///
+    /// With `abandon` (the release URL and the number of bytes the request asked for) it
+    /// records what the session says about the release it streamed (#646): a player that
+    /// reads only the head and gives up, [`ABANDON_SESSIONS`] times in a row, marks the
+    /// release so the next click serves the next candidate. A session that made progress
+    /// clears the count.
+    pub fn watch(
         self: &Arc<Self>,
         session: Arc<Session>,
-        nzb_url: String,
-        expected: u64,
+        stream: ItemId,
+        stall_window: Option<Duration>,
+        abandon: Option<(String, u64)>,
     ) -> tokio::task::JoinHandle<()> {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             let ctx = &this.play.ctx;
+            let mut abandon = abandon;
+            if abandon.is_some() {
+                session.notify_when_served(ABANDON_HEAD_BYTES);
+            }
             while session.closed_at().is_none() {
                 // Progress counts the moment it happens, not when the session ends: a
                 // tail read that seeks may stay open while a later head-only request of
                 // the same release ends.
-                if session.seeks() > 0 || session.served() >= ABANDON_HEAD_BYTES {
-                    ctx.preflight_clear_abandoned(&nzb_url);
-                    return;
+                if let Some((url, _)) = &abandon
+                    && (session.seeks() > 0 || session.served() >= ABANDON_HEAD_BYTES)
+                {
+                    ctx.preflight_clear_abandoned(url);
+                    abandon = None;
                 }
-                tokio::time::sleep(POLL_INTERVAL).await;
+                // How long until the stall window can run out: the wait is re-read on
+                // every event, and a read that ends its wait is an event. A read that
+                // stays stalled is looked at again, because the swap it started may have
+                // re-armed `engaged` on a release that stalls too.
+                let timer = match (stall_window, session.waiting()) {
+                    (Some(window), Some(waited)) if waited >= window => {
+                        this.stall(stream);
+                        Some(POLL_INTERVAL)
+                    }
+                    (Some(window), Some(waited)) => Some(window.saturating_sub(waited)),
+                    _ => None,
+                };
+                match timer {
+                    Some(left) => {
+                        tokio::select! {
+                            () = session.changed() => {}
+                            () = tokio::time::sleep(left) => {}
+                        }
+                    }
+                    None => session.changed().await,
+                }
             }
+            let Some((nzb_url, expected)) = abandon else {
+                return;
+            };
             match classify_abandon(
                 session.served(),
                 session.seeks(),
@@ -275,6 +304,10 @@ impl Failover {
                             "the player read only the head of a release and gave up again; \
                              the next play of this content tries the next candidate"
                         );
+                        if let Some(wt) = &this.play.watchtower {
+                            wt.note_play_mark(&nzb_url, crate::watchtower::PlayMark::Abandoned)
+                                .await;
+                        }
                     }
                 }
                 Abandon::Unknown => {}
@@ -298,6 +331,16 @@ impl Failover {
         // The stalled release must not be picked again on the next click.
         if let Some(link) = &state.link {
             self.play.ctx.preflight_mark_stalled(&link.nzb_url);
+            // Feed the mark back into the watchtower's shortlists, so a wanted item whose
+            // winner stalled gets a backup promoted at its next keep-fresh.
+            if let Some(wt) = &self.play.watchtower {
+                let wt = Arc::clone(wt);
+                let nzb_url = link.nzb_url.clone();
+                tokio::spawn(async move {
+                    wt.note_play_mark(&nzb_url, crate::watchtower::PlayMark::Stalled)
+                        .await;
+                });
+            }
         }
         drop(items);
         let this = Arc::clone(self);
@@ -371,6 +414,13 @@ impl Failover {
             Some((link, root)) => (link, root.unwrap_or(current)),
             None => (None, current),
         };
+        let direct_link = link.clone().filter(|link| link.direct);
+        // The exact click this stream serves, when the link carries it: the play token and
+        // its profile. A swap reads that token's entry and no other (#944).
+        let exact = link
+            .as_ref()
+            .filter(|link| !link.nzb_token.is_empty())
+            .map(|link| (link.nzb_token.clone(), link.profile_token.clone()));
         // A direct stream is not in the tree; its play link is tracked in memory. Tree
         // items resolve theirs through the queue job.
         let (content_group_key, file_name, tracked_url, click) = if let Some(link) = link {
@@ -389,13 +439,20 @@ impl Failover {
             };
             (link.content_group_key, link.file_name, None, None)
         };
-        let Some(entry) = self
-            .play
-            .search
-            .service
-            .cache()
-            .get_by_content_group(&content_group_key)
-        else {
+        let cache = self.play.search.service.cache();
+        let entry = match &exact {
+            // A stream that knows its play token reads that token's entry, checked against
+            // its profile and content group.
+            Some((token, profile_token)) => {
+                cache.get_exact(token, profile_token, &content_group_key)
+            }
+            // A library item committed by an earlier click knows only its content group and
+            // file name: the entry that holds this release, chosen the same way every time.
+            None => cache.find_for_release(&content_group_key, |c| {
+                crate::search::to_nzb_file_name(&c.title) == file_name
+            }),
+        };
+        let Some(entry) = entry else {
             return;
         };
         let settings = self.play.view().await;
@@ -418,17 +475,35 @@ impl Failover {
         // The swap's own work is bounded by the same budget-sleeper wiring as the leader,
         // so its token is always cancelled in the end (#383).
         let ct = play::budget_token(budget);
-        let Some((_nzo, next, next_candidate)) = play::commit_fallback(
-            &self.play,
-            &entry,
-            &current_url,
-            &tried,
-            &settings,
-            deadline,
-            &ct,
-        )
-        .await
-        else {
+        // A direct stream swaps to an adhoc release held in memory: nothing is queued, so
+        // the swap waits for a verification and no import (#660). A library stream
+        // commits the next release to the queue.
+        let direct = direct_link.as_ref();
+        let swapped = if let Some(direct) = direct {
+            play::resolve_fallback(&self.play, &entry, direct, &tried, &settings, deadline, &ct)
+                .await
+                .map(|(resolved, candidate)| {
+                    let id = self.vfs.adhoc_swap_target(
+                        Arc::clone(resolved.meta()),
+                        resolved.name(),
+                        resolved.geometry_key(),
+                    );
+                    (id, candidate, Some(resolved))
+                })
+        } else {
+            play::commit_fallback(
+                &self.play,
+                &entry,
+                &current_url,
+                &tried,
+                &settings,
+                deadline,
+                &ct,
+            )
+            .await
+            .map(|(_nzo, item, candidate)| (item.id, candidate, None))
+        };
+        let Some((next_id, next_candidate, resolved)) = swapped else {
             tracing::warn!(stream = %stream, item = %current, reason = "no fallback candidate could be committed", "mid-stream release failover gave up");
             return;
         };
@@ -443,7 +518,7 @@ impl Failover {
             state.root = Some(root);
             let mut tried = state.tried.clone();
             tried.insert(next_candidate.nzb_url.clone());
-            let next_state = items.entry(next.id).or_insert_with(|| ItemState::new(now));
+            let next_state = items.entry(next_id).or_insert_with(|| ItemState::new(now));
             next_state.tried = tried;
             next_state.root = Some(root);
             next_state.link = Some(DirectLink {
@@ -459,6 +534,11 @@ impl Failover {
                 requested_title: click
                     .as_ref()
                     .map_or_else(String::new, |(_, _, title)| title.clone()),
+                // The entry this swap read: the next hop finds the same one again, also for
+                // a library stream that started with only its content group (#944).
+                profile_token: entry.profile_token.clone(),
+                nzb_token: entry.token.clone(),
+                direct: resolved.is_some(),
             });
             drop(items);
         }
@@ -468,13 +548,28 @@ impl Failover {
         {
             let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(state) = items.get_mut(&current) {
-                state.swapped_to = Some(next.id);
+                state.swapped_to = Some(next_id);
             }
             drop(items);
         }
+        // A swap onto another encode ends the open response: the player reconnects with a
+        // byte offset of the old file. The seek indexes that map it to the same time in the
+        // new file are built before the swap, so the pin knows them when the player
+        // returns; without them the swap goes on as before (#742).
+        let plan = match (&direct_link, &resolved) {
+            (Some(direct), Some(resolved)) => play::plan_resume(&self.play, direct, resolved).await,
+            _ => None,
+        };
+        let position = self.vfs.read_position(root);
         // The open reader subscribed the root's inbox when the stream was opened; every
         // swap of the chain delivers there.
-        if self.vfs.failover_to(root, next.id) {
+        if self.vfs.failover_to(root, next_id) {
+            // The play token now streams the release the reader swapped to, so the next
+            // seek serves what the player reads (#656).
+            if let (Some(direct), Some(resolved)) = (&direct_link, resolved) {
+                let swapped_link = resolved.link().cloned().unwrap_or_else(|| direct.clone());
+                play::follow_swap(&self.play, &swapped_link, resolved, plan, position);
+            }
             // The swap served this click from another release: the watchdog trail of the
             // click that opened the stream keeps that attempt (#388).
             if let Some((click_id, content_type, requested_title)) = click {
@@ -499,13 +594,14 @@ impl Failover {
                     None,
                 );
             }
-            tracing::info!(stream = %stream, item = %current, next = %next.id, "switched the running stream to another release");
+            tracing::info!(stream = %stream, item = %current, next = %next_id, "switched the running stream to another release");
         } else {
+            self.vfs.drop_adhoc_swap_target(next_id);
             // Nobody is reading the root's inbox: roll the chain back so a later
             // stall of this stream retries the same hop instead of skipping it.
             let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(state) = items.get_mut(&current)
-                && state.swapped_to == Some(next.id)
+                && state.swapped_to == Some(next_id)
             {
                 state.swapped_to = None;
             }

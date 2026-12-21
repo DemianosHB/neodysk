@@ -208,6 +208,7 @@ async fn serves_content_links_ids_and_queued_nzbs() {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(
         &history,
@@ -545,6 +546,7 @@ fn completed(job: &Item) -> HistoryEntry {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     }
 }
 
@@ -889,6 +891,11 @@ async fn a_running_stream_swaps_to_another_release_mid_stream() {
     let mut head = vec![0; ARTICLE];
     handle.read_exact(&mut head).await.unwrap();
     assert_eq!(head, data_a[..ARTICLE], "served release A before the swap");
+    assert_eq!(
+        vfs.read_position(a.id),
+        Some(ARTICLE as u64),
+        "the failover can read where the reader stands (#742)"
+    );
 
     assert!(vfs.failover_to(a.id, b.id), "the open stream has an inbox");
     let mut rest = Vec::new();
@@ -1123,4 +1130,325 @@ async fn legacy_paths_resolve_lookup_only_with_usage_counting_and_native_precede
     // Turning the flag off disables the fallback live.
     vfs.set_legacy_paths(None);
     assert!(!vfs.legacy_paths_enabled());
+}
+
+#[tokio::test]
+async fn forwarded_results_are_served_read_only_from_the_external_folder() {
+    let base = std::env::temp_dir().join(format!("infinidysk-fwd-{}", ItemId::new()));
+    let root = base.join("done");
+    let job_dir = root.join("tv").join("Show.S01");
+    std::fs::create_dir_all(job_dir.join("Sub")).unwrap();
+    std::fs::write(job_dir.join("a.mkv"), b"0123456789").unwrap();
+    std::fs::write(job_dir.join("Sub").join("b.srt"), b"sub").unwrap();
+    std::fs::write(base.join("secret.txt"), b"secret").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(base.join("secret.txt"), job_dir.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink(&base, job_dir.join("up")).unwrap();
+    }
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let mut history = HistoryEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: "Show.S01.nzb".into(),
+        job_name: "Show.S01".into(),
+        category: "tv".into(),
+        status: JobStatus::Completed,
+        total_bytes: 0,
+        download_seconds: 0,
+        fail_message: None,
+        download_dir: None,
+        nzb_blob: None,
+        storage: Some(job_dir.display().to_string()),
+        indexer_name: None,
+        external_id: Some("ext1".into()),
+    };
+    db.add_history(&history, &[], &[]).await.unwrap();
+    // A job outside the folder is never served.
+    history.id = JobId::new();
+    history.job_name = "Escape".into();
+    history.storage = Some(base.display().to_string());
+    db.add_history(&history, &[], &[]).await.unwrap();
+
+    let vfs = Vfs::new(
+        db.clone(),
+        Arc::new(Client::new([])),
+        Budget::new(1),
+        0,
+        "/mnt",
+    );
+    assert!(
+        vfs.lookup("/forwarded").await.unwrap().is_none(),
+        "off by default"
+    );
+    assert!(!names(&vfs, "/").await.contains(&"forwarded".to_owned()));
+
+    vfs.set_external_root(Some(root.clone()));
+    assert!(names(&vfs, "/").await.contains(&"forwarded".to_owned()));
+    assert_eq!(names(&vfs, "/forwarded").await, ["tv"]);
+    assert_eq!(names(&vfs, "/forwarded/tv").await, ["Show.S01"]);
+    assert_eq!(
+        names(&vfs, "/forwarded/tv/Show.S01").await,
+        ["Sub", "a.mkv"],
+        "symlinks are not listed"
+    );
+    let file = vfs
+        .lookup("/forwarded/tv/Show.S01/a.mkv")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((file.kind(), file.size()), (Kind::File, 10));
+    assert_eq!(read_all(&vfs, &file).await, b"0123456789");
+    read_odd(&vfs, &file, 3, b"0123456789").await;
+    let nested = vfs
+        .lookup("/forwarded/tv/Show.S01/Sub/b.srt")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read_all(&vfs, &nested).await, b"sub");
+
+    for path in [
+        "/forwarded/tv/Escape",
+        "/forwarded/tv/Escape/secret.txt",
+        "/forwarded/tv/Show.S01/link.txt",
+        "/forwarded/tv/Show.S01/up/secret.txt",
+        "/forwarded/tv/Show.S01/../../../secret.txt",
+        "/forwarded/other",
+        "/forwarded/tv/Missing",
+    ] {
+        assert!(vfs.lookup(path).await.unwrap().is_none(), "{path}");
+    }
+
+    vfs.set_external_root(None);
+    assert!(vfs.lookup("/forwarded/tv").await.unwrap().is_none());
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[tokio::test]
+async fn fuse_reads_wait_for_whole_articles_while_webdav_streams_partial_bytes() {
+    use infinidysk_testkit::Impairment;
+
+    const SIZE: usize = 256 * 1024;
+    let corpus = Corpus::generate(1025, 1, SIZE);
+    let key = b"pcrc32=";
+    let wire = &corpus.articles[0].wire;
+    let at = wire.windows(key.len()).rposition(|w| w == key).unwrap() + key.len();
+    let good = &wire[at..at + 8];
+    let other = Corpus::generate(7, 1, SIZE).articles[0].wire.clone();
+    let other_at = other.windows(key.len()).rposition(|w| w == key).unwrap() + key.len();
+    let mut first = corpus.articles.clone();
+    first[0].wire = [&other[..other_at], good, &other[other_at + 8..]].concat();
+
+    let slow = Impairment {
+        bandwidth: Some(SIZE as u64),
+        ..Impairment::default()
+    };
+    let primary = LoopbackServer::start_impaired(first, slow).await.unwrap();
+    let backup = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+
+    let make_client = || {
+        let downloads = Downloads::new(8);
+        let config = PoolConfig {
+            max_connections: 2,
+            pipeline_depth: 2,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        };
+        let pool_for = |server: &LoopbackServer| {
+            let endpoint = Endpoint::new(
+                "127.0.0.1",
+                server.addr().port(),
+                TlsMode::Plain,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            Pool::new(endpoint, config, Arc::clone(&downloads)).unwrap()
+        };
+        Arc::new(Client::new([
+            Provider {
+                pool: pool_for(&primary),
+                key: "primary".into(),
+                name: String::new(),
+                priority: 0,
+                backbone: None,
+            },
+            Provider {
+                pool: pool_for(&backup),
+                key: "backup".into(),
+                name: String::new(),
+                priority: 1,
+                backbone: None,
+            },
+        ]))
+    };
+
+    let meta = FileMeta::Nzb(NzbFile {
+        segments: Segments {
+            items: vec![Segment {
+                id: corpus.articles[0].message_id.clone(),
+                size: u32::try_from(SIZE).unwrap(),
+                fallbacks: Vec::new(),
+            }],
+            sizes_trusted: true,
+            ..Segments::default()
+        },
+        proof: None,
+    });
+
+    // Give FUSE and WebDAV independent cold caches so the first run cannot hide the second.
+    for delivery in [Delivery::Fuse, Delivery::WebDav] {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+        let mut blobs = Vec::new();
+        let item = file(&content, "clip.mkv", &meta, &mut blobs);
+        let blob_refs: Vec<(BlobId, &[u8])> =
+            blobs.iter().map(|(id, b)| (*id, b.as_slice())).collect();
+        db.insert(std::slice::from_ref(&item), &blob_refs)
+            .await
+            .unwrap();
+        let vfs = Vfs::new(
+            db,
+            make_client(),
+            Budget::new(4 * SIZE),
+            SIZE as u64,
+            "/mnt",
+        )
+        .with_cache(Arc::new(Cache::new(true, 4 * SIZE as u64)));
+        let node = Node::Item(item);
+        let mut handle = vfs
+            .open(
+                &node,
+                Origin {
+                    delivery,
+                    client: "test".into(),
+                    player: None,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let mut head = vec![0; 1024];
+        let n = handle.read(&mut head).await.unwrap();
+        assert!(n > 0);
+        let mut rest = Vec::new();
+        if delivery == Delivery::Fuse {
+            handle.read_to_end(&mut rest).await.unwrap();
+            assert_eq!([&head[..n], &rest[..]].concat(), corpus.data);
+            drop(handle);
+        } else {
+            let error = handle.read_to_end(&mut rest).await.unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+            drop(handle);
+        }
+    }
+}
+
+#[tokio::test]
+async fn fuse_repair_reload_preserves_whole_article_reads() {
+    let corpus = Corpus::generate(1025, 2, ARTICLE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let endpoint = Endpoint::new(
+        "127.0.0.1",
+        server.addr().port(),
+        TlsMode::Plain,
+        None,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let pool = Pool::new(
+        endpoint,
+        PoolConfig {
+            max_connections: 2,
+            pipeline_depth: 2,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        },
+        Downloads::new(8),
+    )
+    .unwrap();
+    let client = Arc::new(Client::new([Provider {
+        pool,
+        key: "p".into(),
+        name: String::new(),
+        priority: 0,
+        backbone: None,
+    }]));
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+    let nzb = BlobId::new();
+    let meta = FileMeta::Nzb(NzbFile {
+        segments: segments(&corpus.articles, corpus.data.len()),
+        proof: None,
+    });
+    let mut blobs = vec![(nzb, b"nzb".to_vec())];
+    let mut item = file(&content, "reloaded.mkv", &meta, &mut blobs);
+    item.nzb_blob = Some(nzb);
+    let blob_refs: Vec<(BlobId, &[u8])> = blobs.iter().map(|(id, b)| (*id, b.as_slice())).collect();
+    db.insert(std::slice::from_ref(&item), &blob_refs)
+        .await
+        .unwrap();
+
+    let vfs = Vfs::new(db, client, Budget::new(1 << 20), 0, "/mnt").with_repair_publisher();
+    let node = Node::Item(item);
+    let mut handle = vfs
+        .open(
+            &node,
+            Origin {
+                delivery: Delivery::Fuse,
+                client: "test".into(),
+                player: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let mut first = vec![0; ARTICLE];
+    handle.read_exact(&mut first).await.unwrap();
+    assert_eq!(first, corpus.data[..ARTICLE]);
+
+    // Retire the open reader so LiveReader reloads through Opened::build on the next read.
+    let publication = vfs.begin_publication(nzb, &[]).unwrap();
+    let mut writers = publication.writers().await;
+    infinidysk_vfs::WriteLease::arm(&mut writers)
+        .retire()
+        .unwrap()
+        .acknowledge_after(async { Ok(()) })
+        .await
+        .unwrap();
+    drop(writers);
+    drop(publication);
+
+    let (arrived, release) = server.hold_trailer(&corpus.articles[1].message_id);
+    let mut chunk = vec![0; 64];
+    let n = {
+        let mut read = std::pin::pin!(handle.read(&mut chunk));
+        tokio::select! {
+            result = &mut read => panic!("reloaded FUSE read returned before trailer release: {result:?}"),
+            arrived = tokio::time::timeout(Duration::from_secs(5), arrived) => {
+                arrived.expect("reloaded FUSE reader sent data lines").unwrap();
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut read)
+                .await
+                .is_err(),
+            "reloaded FUSE reader must still wait for the trailer"
+        );
+        let _ = release.send(());
+        tokio::time::timeout(Duration::from_secs(5), read)
+            .await
+            .expect("reloaded FUSE read finishes after trailer release")
+            .unwrap()
+    };
+    let mut rest = chunk[..n].to_vec();
+    handle.read_to_end(&mut rest).await.unwrap();
+    assert_eq!(rest, corpus.data[ARTICLE..]);
+    drop(handle);
 }

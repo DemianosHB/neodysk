@@ -1,7 +1,7 @@
 name: Rust fuzz
 
 # Nightly adversarial fuzzing of the untrusted-input parsers (neodysk#76): the
-# cargo-fuzz targets in rust/fuzz (NZB parser, bzip2 NZB, indexer XML, yEnc,
+# cargo-fuzz targets in rust/fuzz (NZB parser, bzip2 NZB, indexer XML, yEnc, NNTP body framing,
 # archive sniffing). PRs only build the targets (the fuzz-build job in
 # rust-ci.yml); this workflow runs each target for a fixed duration and fails on
 # any crash, uploading the reproducer as an artifact for a manual issue.
@@ -32,8 +32,11 @@ jobs:
             nzb_bz2,
             indexer_xml,
             yenc_decode,
+            nntp_body,
+            nntp_listener_cmd,
             archive_sniff,
             archive_headers,
+            nested_archive,
             par2_scan,
             par2_packets,
           ]

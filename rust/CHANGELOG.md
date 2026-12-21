@@ -1,5 +1,225 @@
 # Changelog
 
+## [2.10.0](https://github.com/DemianosHB/neodysk/compare/v2.9.0...v2.10.0) (2026-12-18)
+
+
+### Features
+
+* **db:** let admins delete the saved SQLite copy after switching to PostgreSQL ([#896](https://github.com/DemianosHB/neodysk/issues/896)) ([27bbb97](https://github.com/DemianosHB/neodysk/commit/27bbb9748575bef7b65ca360f4fcff53b49e2b5c))
+* **health:** show why repair cleanup paused and how to resolve it ([#939](https://github.com/DemianosHB/neodysk/issues/939)) ([befd803](https://github.com/DemianosHB/neodysk/commit/befd803030687898195569df1e880f5de14bc9b8))
+* **play:** list running cold starts on System → Sessions ([#958](https://github.com/DemianosHB/neodysk/issues/958)) ([cef472d](https://github.com/DemianosHB/neodysk/commit/cef472d6194d7b323d57c529228bca6c7dc8bc37))
+* **play:** log a cold start and say how a failed head read failed ([#918](https://github.com/DemianosHB/neodysk/issues/918)) ([b85bf1b](https://github.com/DemianosHB/neodysk/commit/b85bf1bc6d873b9d53bf71da9ab09e3f814354cb))
+* **queue:** mark completed imports as seen without deleting history ([#950](https://github.com/DemianosHB/neodysk/issues/950)) ([dc87599](https://github.com/DemianosHB/neodysk/commit/dc8759921879f4f13cf078eea722cb2c1f2ca363)), closes [#926](https://github.com/DemianosHB/neodysk/issues/926)
+* **watchlists:** decline Overseerr/Jellyseerr requests that were given up ([#929](https://github.com/DemianosHB/neodysk/issues/929)) ([25fd7c9](https://github.com/DemianosHB/neodysk/commit/25fd7c945893ebd607784ba5c54273bafbcd5093))
+* **watchlists:** Overseerr/Jellyseerr show a queued request as processing ([#930](https://github.com/DemianosHB/neodysk/issues/930)) ([d976693](https://github.com/DemianosHB/neodysk/commit/d9766930a990368ffa2d872baaf1ab8692a84413))
+* **watchlists:** route Overseerr/Jellyseerr requests to search profiles per user ([#931](https://github.com/DemianosHB/neodysk/issues/931)) ([e6fa202](https://github.com/DemianosHB/neodysk/commit/e6fa20252fb0e5d248b14097e47a08d7ec16e72b))
+* **watchlists:** search 4K Overseerr/Jellyseerr requests with their own profile ([#928](https://github.com/DemianosHB/neodysk/issues/928)) ([19613b8](https://github.com/DemianosHB/neodysk/commit/19613b80fedb504e61128e8505f40f511e0bb079))
+* **watchlists:** test the Overseerr/Jellyseerr connection before saving ([#927](https://github.com/DemianosHB/neodysk/issues/927)) ([85564ef](https://github.com/DemianosHB/neodysk/commit/85564ef16ad36f4ba03387a01352776c6b435c91))
+* **watchlists:** turn approved Overseerr and Jellyseerr requests into prepared or queued releases ([#904](https://github.com/DemianosHB/neodysk/issues/904)) ([3b51d8b](https://github.com/DemianosHB/neodysk/commit/3b51d8b121d8ab01039a2ef7e1fea6d1473f7f6b))
+
+
+### Bug Fixes
+
+* **backup:** reject unknown fields in the restore request body ([#873](https://github.com/DemianosHB/neodysk/issues/873)) ([adead8c](https://github.com/DemianosHB/neodysk/commit/adead8c5419a48fb0c94f8dcee783d6d7c3271d3))
+* **ci:** link SBOM release assets via releases/download URL ([f7f4fc9](https://github.com/DemianosHB/neodysk/commit/f7f4fc9ec228f0e24555d13d233f2f9f80013c8f))
+* **ci:** SBOM-Links in Release Notes auf releases/download zeigen lassen ([#872](https://github.com/DemianosHB/neodysk/issues/872)) ([f7f4fc9](https://github.com/DemianosHB/neodysk/commit/f7f4fc9ec228f0e24555d13d233f2f9f80013c8f))
+* **health:** keep files available between playback requests ([#899](https://github.com/DemianosHB/neodysk/issues/899)) ([d00c350](https://github.com/DemianosHB/neodysk/commit/d00c35053336c2dc4e2f85221c604e62127ecfe4)), closes [#882](https://github.com/DemianosHB/neodysk/issues/882)
+* **library:** convert links without overwriting files they did not write ([#900](https://github.com/DemianosHB/neodysk/issues/900)) ([607566e](https://github.com/DemianosHB/neodysk/commit/607566e9a1350f00111c24dfd9e94944d9840b4b))
+* **nntp:** let provider tuning verify capacity and drain all pools ([c7fff7f](https://github.com/DemianosHB/neodysk/commit/c7fff7f7d49d2f79a93d019b2615a3a3459751c4)), closes [#955](https://github.com/DemianosHB/neodysk/issues/955)
+* **nntp:** provider tuning checks the account connection limit and closes other connections while it runs ([#960](https://github.com/DemianosHB/neodysk/issues/960)) ([c7fff7f](https://github.com/DemianosHB/neodysk/commit/c7fff7f7d49d2f79a93d019b2615a3a3459751c4))
+* **notifications:** confirm Discord receipts, handle Pushover 400s, blank messages and Retry-After ([#953](https://github.com/DemianosHB/neodysk/issues/953)) ([6bf7658](https://github.com/DemianosHB/neodysk/commit/6bf765865d68bf1197a91b2f7c0e617d9edc0bc5)), closes [#923](https://github.com/DemianosHB/neodysk/issues/923)
+* **par2:** free repair space while keeping database rollback available ([#894](https://github.com/DemianosHB/neodysk/issues/894)) ([49ab5be](https://github.com/DemianosHB/neodysk/commit/49ab5be578bf38a75e07afc389df85d6305031a7))
+* **par2:** stop a PAR2 repair that cannot succeed without reading the whole release ([#935](https://github.com/DemianosHB/neodysk/issues/935)) ([60c18e0](https://github.com/DemianosHB/neodysk/commit/60c18e0df2c5de43cec4fd0f276c247010b8a4f4))
+* **play:** a failed mid-file read on a first click answers its own 503 ([#956](https://github.com/DemianosHB/neodysk/issues/956)) ([ba636a7](https://github.com/DemianosHB/neodysk/commit/ba636a7469b9d6973a3d6fda958bfcd421e45d65))
+* **play:** a probe past a file's real end gets its real size instead of switching releases ([#936](https://github.com/DemianosHB/neodysk/issues/936)) ([ae475fb](https://github.com/DemianosHB/neodysk/commit/ae475fbd3dfe2f1aa59c8f5fc91ae7004d253e32))
+* **play:** answer 416 for a range past the measured end of a direct stream ([ae475fb](https://github.com/DemianosHB/neodysk/commit/ae475fbd3dfe2f1aa59c8f5fc91ae7004d253e32)), closes [#916](https://github.com/DemianosHB/neodysk/issues/916)
+* **play:** direct play no longer fails or ends early when the NZB claims a larger file ([#934](https://github.com/DemianosHB/neodysk/issues/934)) ([4de633e](https://github.com/DemianosHB/neodysk/commit/4de633efec8ffa148684872b327ca174b45fdb97))
+* **play:** hedge backups, exact failover entries, one effective size and the real videoSize ([#954](https://github.com/DemianosHB/neodysk/issues/954)) ([c310f2a](https://github.com/DemianosHB/neodysk/commit/c310f2a78e17de750ed3efac3f6e12f90cd094bc))
+* **play:** keep an archive inspection running when the click that started it ends ([#913](https://github.com/DemianosHB/neodysk/issues/913)) ([965af50](https://github.com/DemianosHB/neodysk/commit/965af5064363d7e3ae1e1c08d002b869a61676fb))
+* **play:** name the cause when the NZB could not be fetched from the indexer ([#917](https://github.com/DemianosHB/neodysk/issues/917)) ([68ef5f4](https://github.com/DemianosHB/neodysk/commit/68ef5f473c2b5977d6cd0f7890195c7e76ab6729))
+* **play:** release a play key when its leader goes away without answering ([#912](https://github.com/DemianosHB/neodysk/issues/912)) ([b6f292b](https://github.com/DemianosHB/neodysk/commit/b6f292bbb9deef43f0aa30d16cdbeb77a8f331fb))
+* **play:** show the release age for Watchtower-verified releases ([#959](https://github.com/DemianosHB/neodysk/issues/959)) ([415742b](https://github.com/DemianosHB/neodysk/commit/415742b71e2b5374a9c88719ca460c6d6c14ccf4))
+* **queue:** a waiting import continues as soon as its PAR2 repair ends ([#949](https://github.com/DemianosHB/neodysk/issues/949)) ([9b2ae9d](https://github.com/DemianosHB/neodysk/commit/9b2ae9dce8a97a03d51e9e62440e1ff262e5b3de)), closes [#921](https://github.com/DemianosHB/neodysk/issues/921)
+* **stream:** logs name why a read ended before any byte was served ([#919](https://github.com/DemianosHB/neodysk/issues/919)) ([5e073f0](https://github.com/DemianosHB/neodysk/commit/5e073f0dffe984f0742b42d69752bc65fad0c828))
+* **stream:** name the state when no segment serves a read position ([#916](https://github.com/DemianosHB/neodysk/issues/916)) ([5e073f0](https://github.com/DemianosHB/neodysk/commit/5e073f0dffe984f0742b42d69752bc65fad0c828))
+* **workflows:** use the provider's actual DeepSeek model id ([#889](https://github.com/DemianosHB/neodysk/issues/889)) ([49307ce](https://github.com/DemianosHB/neodysk/commit/49307ce58e1fc137b2071e900f316bb8ff685fe2))
+
+
+### Performance Improvements
+
+* **import:** keep a small LRU of decoded altmount stores instead of one ([#875](https://github.com/DemianosHB/neodysk/issues/875)) ([051da63](https://github.com/DemianosHB/neodysk/commit/051da63181d40971fcfdc91b942797ca8eacf4bb))
+
+
+### Documentation
+
+* **workflows:** require checking the documented key name before adding a row ([ad282da](https://github.com/DemianosHB/neodysk/commit/ad282da6398c6658896ae4c20bdcb5f6e5367627))
+
+## [2.9.0](https://github.com/DemianosHB/neodysk/compare/v2.8.0...v2.9.0) (2026-12-17)
+
+
+### Features
+
+* **addon:** Nuvio and AIOStreams no longer list releases known to be dead ([#804](https://github.com/DemianosHB/neodysk/issues/804)) ([aa93278](https://github.com/DemianosHB/neodysk/commit/aa932782b80a73ceaf7dc5f7c1a3249d2830651b))
+* **addon:** per-person addon access tokens that can be revoked alone ([#819](https://github.com/DemianosHB/neodysk/issues/819)) ([c933b35](https://github.com/DemianosHB/neodysk/commit/c933b35fcd3bf7b7d08d46684b0c165ca08bc5bf))
+* **addon:** put the resolution into the stream name ([#787](https://github.com/DemianosHB/neodysk/issues/787)) ([d5ece6c](https://github.com/DemianosHB/neodysk/commit/d5ece6cad5b03be121b71c24998509cdd667df82))
+* **addon:** stream entries carry the behavior hints AIOStreams reads ([#789](https://github.com/DemianosHB/neodysk/issues/789)) ([fb04faf](https://github.com/DemianosHB/neodysk/commit/fb04faf26c044b647b4bece8cc84429674f76d0d))
+* **auth:** add a user role that can request and fix content but not change settings ([#817](https://github.com/DemianosHB/neodysk/issues/817)) ([374f3d0](https://github.com/DemianosHB/neodysk/commit/374f3d09ab0cc1fd9de63f9e9cf6da3fb9276a86))
+* **auth:** sign in with a code from an authenticator app (two-factor) ([#822](https://github.com/DemianosHB/neodysk/issues/822)) ([25b1962](https://github.com/DemianosHB/neodysk/commit/25b1962e8c7dde4f9a26d2926a1c3cdae1fa2734))
+* **auth:** sign in with a passkey (WebAuthn) ([#826](https://github.com/DemianosHB/neodysk/issues/826)) ([c90cf3d](https://github.com/DemianosHB/neodysk/commit/c90cf3db513cb8570e159de82cdc38e7a6b4e607))
+* **auth:** warn that local sign-in covers Docker containers and limit it to chosen networks ([#778](https://github.com/DemianosHB/neodysk/issues/778)) ([49b62ee](https://github.com/DemianosHB/neodysk/commit/49b62ee0598f0ab3903db9599bbff0db0140b2e6))
+* **auth:** widen play tokens from 64 to 128 bits ([#776](https://github.com/DemianosHB/neodysk/issues/776)) ([17bfdf2](https://github.com/DemianosHB/neodysk/commit/17bfdf2ee152a86329aa48e23c567b112e820748))
+* **backup:** copy backups off-site to S3 or WebDAV ([#835](https://github.com/DemianosHB/neodysk/issues/835)) ([4f2f040](https://github.com/DemianosHB/neodysk/commit/4f2f040d955c56972043e6655e9ccdc588fbbe15))
+* **backup:** encrypt backups with an age passphrase ([#825](https://github.com/DemianosHB/neodysk/issues/825)) ([4511bc2](https://github.com/DemianosHB/neodysk/commit/4511bc2ad7132ac4dca7ae6b169f665c87cd13f7))
+* **backup:** encrypt PostgreSQL dumps with the backup passphrase ([#839](https://github.com/DemianosHB/neodysk/issues/839)) ([33960d2](https://github.com/DemianosHB/neodysk/commit/33960d202245210a564b1f1206c0dc070dfd2c76))
+* **docker:** Elfhosted compose template and setup guide ([#837](https://github.com/DemianosHB/neodysk/issues/837)) ([9002522](https://github.com/DemianosHB/neodysk/commit/9002522fab107bce80555ef9648f330634589829))
+* **docker:** install neodysk from a template on Unraid, TrueNAS SCALE and Synology ([#824](https://github.com/DemianosHB/neodysk/issues/824)) ([bfd941b](https://github.com/DemianosHB/neodysk/commit/bfd941be3d5b299c98872a940eef384238944488))
+* **import:** apply a Decypharr snapshot to a fresh install ([#860](https://github.com/DemianosHB/neodysk/issues/860)) ([c803719](https://github.com/DemianosHB/neodysk/commit/c8037197e7e57476a583bc9041c5942dd52e5e1d))
+* **import:** Decypharr files play and seek correctly, and strict health reads check imported layouts ([#785](https://github.com/DemianosHB/neodysk/issues/785)) ([43d014e](https://github.com/DemianosHB/neodysk/commit/43d014e6ad4f5c48b2fe00173f163f12cd4a5985))
+* **import:** keep signed Decypharr STRM links playing after migration ([#866](https://github.com/DemianosHB/neodysk/issues/866)) ([c19c7fe](https://github.com/DemianosHB/neodysk/commit/c19c7fe7db4a20e1bfc87a8b634aa392197312f4))
+* **import:** migrate a Decypharr library at startup and retire its symlinks ([#861](https://github.com/DemianosHB/neodysk/issues/861)) ([e5b4519](https://github.com/DemianosHB/neodysk/commit/e5b45198fe6cec11133d194dc251bc8219beb1ec))
+* **import:** refresh only the imported folder on Plex, Jellyfin and Emby ([#803](https://github.com/DemianosHB/neodysk/issues/803)) ([2818e10](https://github.com/DemianosHB/neodysk/commit/2818e104e153e1a89588fe3bcc4ad8ba05df53bc))
+* **import:** report what a Decypharr library can migrate to infinidysk ([2213fb9](https://github.com/DemianosHB/neodysk/commit/2213fb94f66deeaa1f50d66cb9b2d1fee74185a8))
+* **import:** report what a Decypharr library can migrate to neodysk ([#781](https://github.com/DemianosHB/neodysk/issues/781)) ([2213fb9](https://github.com/DemianosHB/neodysk/commit/2213fb94f66deeaa1f50d66cb9b2d1fee74185a8))
+* **import:** verify playback and seeking for Decypharr files ([43d014e](https://github.com/DemianosHB/neodysk/commit/43d014e6ad4f5c48b2fe00173f163f12cd4a5985))
+* **notifications:** send to Discord, Slack, Telegram and Pushover ([#805](https://github.com/DemianosHB/neodysk/issues/805)) ([e71c5e4](https://github.com/DemianosHB/neodysk/commit/e71c5e41673011a3f4da2190af996ca633729622))
+* **overview:** show who is watching on Plex, Jellyfin and Emby ([#806](https://github.com/DemianosHB/neodysk/issues/806)) ([527a530](https://github.com/DemianosHB/neodysk/commit/527a5301f682dd1be9e41fd1c2460fbf0c932a92))
+* **queue:** list new releases from indexer RSS feeds and enqueue them with one click ([#755](https://github.com/DemianosHB/neodysk/issues/755)) ([1a4c285](https://github.com/DemianosHB/neodysk/commit/1a4c285cb37a7095b8603ff440bf434b851c94d0))
+* **search:** reuse a recent search for repeated stream requests ([#786](https://github.com/DemianosHB/neodysk/issues/786)) ([6c13a1b](https://github.com/DemianosHB/neodysk/commit/6c13a1b8f52b3e9981618375a56a8bc1730de1de))
+* **security:** alert on sign-in from a new device or address ([#848](https://github.com/DemianosHB/neodysk/issues/848)) ([0e5d748](https://github.com/DemianosHB/neodysk/commit/0e5d7482cb942f0af5bb5746687368c2b9340ad0))
+* **security:** block addresses after repeated failed sign-ins ([#845](https://github.com/DemianosHB/neodysk/issues/845)) ([0ac80e1](https://github.com/DemianosHB/neodysk/commit/0ac80e1cfb0d686f47e2a69444093743a166a5d9))
+* **security:** send baseline HTTP security headers ([#846](https://github.com/DemianosHB/neodysk/issues/846)) ([d2b1b1f](https://github.com/DemianosHB/neodysk/commit/d2b1b1fdcd4fbec75839d15cf50d9e3a7c9d9d14))
+* **ui:** make the web UI installable on a phone's home screen ([#808](https://github.com/DemianosHB/neodysk/issues/808)) ([a0d95bf](https://github.com/DemianosHB/neodysk/commit/a0d95bfe05c6b42891bd3222abb3f967c8730390))
+* **ui:** show Decypharr import status and symlink retirement ([#863](https://github.com/DemianosHB/neodysk/issues/863)) ([85292fe](https://github.com/DemianosHB/neodysk/commit/85292fe565be3b2f285879192ca32d98aaec078c)), closes [#841](https://github.com/DemianosHB/neodysk/issues/841)
+* **ui:** translation workflow and French as a new UI language ([#871](https://github.com/DemianosHB/neodysk/issues/871)) ([957221e](https://github.com/DemianosHB/neodysk/commit/957221e2ccc160b416b3635d0a3ca287296e7a72))
+* **watchtower:** demote releases the player stalls on or abandons in the wanted list ([#821](https://github.com/DemianosHB/neodysk/issues/821)) ([667f9e0](https://github.com/DemianosHB/neodysk/commit/667f9e00c50cf601ec8e7520c6d4abbb775e9bb6))
+* **watchtower:** pre-heal every shortlisted release so failover swaps start instantly ([#820](https://github.com/DemianosHB/neodysk/issues/820)) ([ceb7cf7](https://github.com/DemianosHB/neodysk/commit/ceb7cf7b3ade39322749795feb7634da3f6e91bd))
+
+
+### Bug Fixes
+
+* **db:** release the write lock when a database update changes nothing ([#752](https://github.com/DemianosHB/neodysk/issues/752)) ([5f1e2b5](https://github.com/DemianosHB/neodysk/commit/5f1e2b560c9bec182e6f8e22d8650b9201bf2655))
+* **health:** an accepted Arr replacement is no longer lost when playback reports damage ([#869](https://github.com/DemianosHB/neodysk/issues/869)) ([dca9887](https://github.com/DemianosHB/neodysk/commit/dca98879239a950d4d86a135f2d0f25450fe7387))
+* **health:** broken Sportarr downloads are kept for manual action ([#815](https://github.com/DemianosHB/neodysk/issues/815)) ([efca8e9](https://github.com/DemianosHB/neodysk/commit/efca8e9670228a8dd44e75d7c596d89bca6b7b12))
+* **health:** keep playback damage visible when a health check finishes late ([#865](https://github.com/DemianosHB/neodysk/issues/865)) ([ac628d6](https://github.com/DemianosHB/neodysk/commit/ac628d6b1fe724ef5b837f8f49e41cf4180316d3))
+* **import:** correct Decypharr migration readiness counts ([8caf340](https://github.com/DemianosHB/neodysk/commit/8caf34074db49f4d6ad9dbcc684aba67d2952999))
+* **import:** the Decypharr migration report counts queued work, mounts and links correctly ([#783](https://github.com/DemianosHB/neodysk/issues/783)) ([8caf340](https://github.com/DemianosHB/neodysk/commit/8caf34074db49f4d6ad9dbcc684aba67d2952999))
+* **mount:** no hang at startup on an old FUSE mount, and recovery after a busy shutdown ([#864](https://github.com/DemianosHB/neodysk/issues/864)) ([2dfd50e](https://github.com/DemianosHB/neodysk/commit/2dfd50e14dbe61cdf5bc4199084b599b27a3867d))
+* **mount:** recover a stale FUSE mount instead of hanging at startup ([2dfd50e](https://github.com/DemianosHB/neodysk/commit/2dfd50e14dbe61cdf5bc4199084b599b27a3867d))
+* **nntp:** stop stalled providers from repeatedly interrupting playback ([#868](https://github.com/DemianosHB/neodysk/issues/868)) ([d7a1b39](https://github.com/DemianosHB/neodysk/commit/d7a1b39a671a72354e7d9b9cf3a554cb88373f24))
+* **par2:** keep repairs working when FUSE is unavailable ([0c45372](https://github.com/DemianosHB/neodysk/commit/0c45372332812d034a6b74eb73ef889df89dd795))
+* **par2:** repairing releases with many missing pieces needs much less memory ([#782](https://github.com/DemianosHB/neodysk/issues/782)) ([b2cf6ce](https://github.com/DemianosHB/neodysk/commit/b2cf6cee122270ec774a550e0cdd5e352a409ca2))
+* **par2:** repairing releases with many recovery files no longer runs out of memory during discovery ([#780](https://github.com/DemianosHB/neodysk/issues/780)) ([eb322b7](https://github.com/DemianosHB/neodysk/commit/eb322b7dab47b28c542dc84e32f15364fb53a42f))
+* **par2:** repairs keep working while the FUSE mount is unavailable or refreshing ([#814](https://github.com/DemianosHB/neodysk/issues/814)) ([0c45372](https://github.com/DemianosHB/neodysk/commit/0c45372332812d034a6b74eb73ef889df89dd795))
+* **play:** keep timeout fallbacks behind every real candidate and sync settings once per play request ([f226923](https://github.com/DemianosHB/neodysk/commit/f226923414e2cbc999c0129a13e93edd7454d10b)), closes [#729](https://github.com/DemianosHB/neodysk/issues/729)
+* **queue:** keep misnamed or obfuscated PAR2 files out of the library ([#867](https://github.com/DemianosHB/neodysk/issues/867)) ([58bea1d](https://github.com/DemianosHB/neodysk/commit/58bea1d62b96900af704e1e99c103fa25688731b)), closes [#854](https://github.com/DemianosHB/neodysk/issues/854)
+* **queue:** single-number PAR2 volumes no longer show up in the library ([#779](https://github.com/DemianosHB/neodysk/issues/779)) ([814a89b](https://github.com/DemianosHB/neodysk/commit/814a89bae99124a21fa11614cb2ed21438a2e5fc))
+* **sab:** server_stats counts days, weeks and months like SABnzbd and keeps its total across restarts ([#753](https://github.com/DemianosHB/neodysk/issues/753)) ([9f08fdb](https://github.com/DemianosHB/neodysk/commit/9f08fdbde0e20250aa7d1b10563fa0cf84795421))
+* **stream:** ask a ready provider first for playback hedges ([#849](https://github.com/DemianosHB/neodysk/issues/849)) ([e230559](https://github.com/DemianosHB/neodysk/commit/e2305595377ff04696cad37d52ec70f535a86702))
+* **stream:** race a read-ahead body that goes silent on a working provider ([#850](https://github.com/DemianosHB/neodysk/issues/850)) ([c84da95](https://github.com/DemianosHB/neodysk/commit/c84da95fbcd77b68e83a1c5142ea9a4488d912b7))
+* **ui:** page the sessions table ten rows at a time ([#788](https://github.com/DemianosHB/neodysk/issues/788)) ([379f22e](https://github.com/DemianosHB/neodysk/commit/379f22eaa6a86a993eacefc88ae0626d28c7b164))
+* **ui:** show neodysk, not infinidysk, in the sidebar and on the sign-in page ([#774](https://github.com/DemianosHB/neodysk/issues/774)) ([f667da5](https://github.com/DemianosHB/neodysk/commit/f667da51ad51034ad6b526cc8246599a51655ac9))
+* **unread:** end WebDAV playback at shutdown so the unread window survives restarts ([#816](https://github.com/DemianosHB/neodysk/issues/816)) ([f4d81bd](https://github.com/DemianosHB/neodysk/commit/f4d81bdf09f6ed5381671fa4494eba265d802a5c))
+* update hint for neodysk releases, media server scans after import bursts ([#790](https://github.com/DemianosHB/neodysk/issues/790)) ([4e9eb92](https://github.com/DemianosHB/neodysk/commit/4e9eb92838bd17ff5ac27d50d4a263a8c271889e))
+
+
+### Performance Improvements
+
+* **import:** share a provider-sized STAT window across imports ([#818](https://github.com/DemianosHB/neodysk/issues/818)) ([6f9615b](https://github.com/DemianosHB/neodysk/commit/6f9615be904573f10c904bd4bc614de993a0c037))
+
+
+### Documentation
+
+* **play:** add the click-to-play tuning recipe for streaming clients ([#767](https://github.com/DemianosHB/neodysk/issues/767)) ([339fc19](https://github.com/DemianosHB/neodysk/commit/339fc19865d35bdc7ec6d435370871505bfdf875))
+* **roadmap:** mark shipped next-wave rows as done ([#807](https://github.com/DemianosHB/neodysk/issues/807)) ([0470e03](https://github.com/DemianosHB/neodysk/commit/0470e03bcdede309d0c2c64d88608d939b34a76a))
+
+## [2.8.0](https://github.com/DemianosHB/neodysk/compare/v2.7.1...v2.8.0) (2026-12-14)
+
+
+### Features
+
+* **api:** stable monitoring endpoint for Home Assistant and uptime monitors ([#737](https://github.com/DemianosHB/neodysk/issues/737)) ([08a79a3](https://github.com/DemianosHB/neodysk/commit/08a79a38f22aaf0af372d908d9258855b09f6131))
+* **import:** carry over AES-encrypted and nested altmount files ([37f89ec](https://github.com/DemianosHB/neodysk/commit/37f89ec32d056c1024c8e96bf8195244a2e75b6f))
+* **import:** carry over encrypted and nested files from altmount ([#716](https://github.com/DemianosHB/neodysk/issues/716)) ([37f89ec](https://github.com/DemianosHB/neodysk/commit/37f89ec32d056c1024c8e96bf8195244a2e75b6f))
+* **import:** emit symlinks and STRM files at the same time ([#576](https://github.com/DemianosHB/neodysk/issues/576)) ([#733](https://github.com/DemianosHB/neodysk/issues/733)) ([0fcac92](https://github.com/DemianosHB/neodysk/commit/0fcac9246aca5465700cdeec81d951aced114ca9))
+* **import:** import altmount installs that run on PostgreSQL ([#717](https://github.com/DemianosHB/neodysk/issues/717)) ([b0144ae](https://github.com/DemianosHB/neodysk/commit/b0144aecc7663cfef66149eb46ba57883ea38c4b))
+* **library:** rescan Plex, Jellyfin and Emby libraries after an import ([#719](https://github.com/DemianosHB/neodysk/issues/719)) ([45ecea7](https://github.com/DemianosHB/neodysk/commit/45ecea7ee2d2d1d371443de1da2f5e1d92359fe9))
+* **nntp:** open the breaker of a provider that only survives through hedge rescues ([#738](https://github.com/DemianosHB/neodysk/issues/738)) ([309fc13](https://github.com/DemianosHB/neodysk/commit/309fc1315a9cbe92a6aa7c1b1b31faf004da5fba))
+* **nntp:** pause a provider that only keeps up through hedge rescues ([#739](https://github.com/DemianosHB/neodysk/issues/739)) ([309fc13](https://github.com/DemianosHB/neodysk/commit/309fc1315a9cbe92a6aa7c1b1b31faf004da5fba))
+* **nntp:** reader-only NNTP listener with scoped tokens ([#570](https://github.com/DemianosHB/neodysk/issues/570), 3/4) ([#724](https://github.com/DemianosHB/neodysk/issues/724)) ([f762c79](https://github.com/DemianosHB/neodysk/commit/f762c7909eedd1b16fb6ca807f424e4bec827385))
+* **nntp:** scoped tokens for external Usenet clients ([#721](https://github.com/DemianosHB/neodysk/issues/721)) ([ab54c20](https://github.com/DemianosHB/neodysk/commit/ab54c20ce1c641b4057d5f3fff072169109c3051))
+* **play:** a failover swap to another encode keeps the play position ([#743](https://github.com/DemianosHB/neodysk/issues/743)) ([8877928](https://github.com/DemianosHB/neodysk/commit/88779288ab15251f44de58970bd9ba7d19df8a28))
+* **queue:** forward unstreamable NZBs to an external SABnzbd ([#706](https://github.com/DemianosHB/neodysk/issues/706)) ([0921893](https://github.com/DemianosHB/neodysk/commit/0921893809a7d2366fd85f43676cbb18bf8ebc70))
+* **queue:** guard nested archives with a cycle check and a shared depth cap ([#574](https://github.com/DemianosHB/neodysk/issues/574)) ([5005fba](https://github.com/DemianosHB/neodysk/commit/5005fba1981935d6fe37583a6eb2717719bbba48))
+* **queue:** refuse archives that contain themselves and share one nesting cap ([#574](https://github.com/DemianosHB/neodysk/issues/574)) ([#731](https://github.com/DemianosHB/neodysk/issues/731)) ([5005fba](https://github.com/DemianosHB/neodysk/commit/5005fba1981935d6fe37583a6eb2717719bbba48))
+* **stream:** cap the connections one playback session may use ([a849997](https://github.com/DemianosHB/neodysk/commit/a84999759600a12c582b02b47c755f9a35a9c933)), closes [#569](https://github.com/DemianosHB/neodysk/issues/569)
+* **stream:** limit how many connections one stream can use ([#720](https://github.com/DemianosHB/neodysk/issues/720)) ([a849997](https://github.com/DemianosHB/neodysk/commit/a84999759600a12c582b02b47c755f9a35a9c933))
+* **tls:** serve the web interface over HTTPS with a generated or your own certificate ([#722](https://github.com/DemianosHB/neodysk/issues/722)) ([928243c](https://github.com/DemianosHB/neodysk/commit/928243ca6d029ad1822db785ad26bcd5d7d48f8d))
+* **ui:** first-run, security and provider checks on the recommendations page ([#702](https://github.com/DemianosHB/neodysk/issues/702)) ([65bf261](https://github.com/DemianosHB/neodysk/commit/65bf2615553143651f182b507eee178921d420e9))
+* **ui:** group a player's probe reads with their playback ([5e5712f](https://github.com/DemianosHB/neodysk/commit/5e5712fe29340675f0a9031c2dd778bf42de1cbf)), closes [#709](https://github.com/DemianosHB/neodysk/issues/709)
+* **ui:** recent reads and the sessions panel show a player's probes as part of its playback ([#714](https://github.com/DemianosHB/neodysk/issues/714)) ([5e5712f](https://github.com/DemianosHB/neodysk/commit/5e5712fe29340675f0a9031c2dd778bf42de1cbf))
+* **web:** pin single files and whole folders from the Explorer ([#736](https://github.com/DemianosHB/neodysk/issues/736)) ([88aa53e](https://github.com/DemianosHB/neodysk/commit/88aa53e12dd16e84cc5839ce06f14e11340b17dd))
+* **web:** serve neodysk below a URL base for reverse-proxy subfolders ([#577](https://github.com/DemianosHB/neodysk/issues/577)) ([f263006](https://github.com/DemianosHB/neodysk/commit/f2630066efe53e84a26b8a1df614b067c93b3286))
+* **web:** serve neodysk below a URL base for reverse-proxy subfolders ([#734](https://github.com/DemianosHB/neodysk/issues/734)) ([f263006](https://github.com/DemianosHB/neodysk/commit/f2630066efe53e84a26b8a1df614b067c93b3286))
+
+
+### Bug Fixes
+
+* **db:** start every writing transaction with BEGIN IMMEDIATE on SQLite ([#745](https://github.com/DemianosHB/neodysk/issues/745)) ([2ded472](https://github.com/DemianosHB/neodysk/commit/2ded472262859cda7bd358093efffb1c57b2cfbc))
+* **metrics:** updates during playback no longer restart the remove-unread recording period ([#713](https://github.com/DemianosHB/neodysk/issues/713)) ([b286158](https://github.com/DemianosHB/neodysk/commit/b286158d416624f62ef5e98179476442f0f5e54f))
+* **play:** end a stalled direct-play head read at the click budget ([#740](https://github.com/DemianosHB/neodysk/issues/740)) ([3081329](https://github.com/DemianosHB/neodysk/commit/3081329ecaf69fa9c83853a980875c59636343c5))
+* **vfs:** finished reads stay visible in the sessions panel instead of vanishing within seconds ([#712](https://github.com/DemianosHB/neodysk/issues/712)) ([864559d](https://github.com/DemianosHB/neodysk/commit/864559defe8d262f030b9f7c46cc4b439f885fd5))
+
+
+### Performance Improvements
+
+* **core:** look up a repeated archive key in a hash map instead of scanning ([0ad6d0c](https://github.com/DemianosHB/neodysk/commit/0ad6d0ccfacd72610aff447b2be2e601ba0bfeed))
+* **core:** repeated archive keys are looked up in a hash map instead of scanned ([#715](https://github.com/DemianosHB/neodysk/issues/715)) ([0ad6d0c](https://github.com/DemianosHB/neodysk/commit/0ad6d0ccfacd72610aff447b2be2e601ba0bfeed))
+
+## [2.7.1](https://github.com/DemianosHB/neodysk/compare/v2.7.0...v2.7.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **play:** the first play of a large, uncached release no longer fails after 8 seconds ([#692](https://github.com/DemianosHB/neodysk/issues/692)) ([86f1bf6](https://github.com/DemianosHB/neodysk/commit/86f1bf6213ab885b7791a7ff67384095a5693066))
+* **watchtower:** large NZBs are now prefetched by the watchtower and preflight instead of timing out ([#697](https://github.com/DemianosHB/neodysk/issues/697)) ([de0dd62](https://github.com/DemianosHB/neodysk/commit/de0dd62ebfaa89a8bd065d3bb1dfd3a9cd178deb)), closes [#693](https://github.com/DemianosHB/neodysk/issues/693)
+
+## [2.7.0](https://github.com/DemianosHB/neodysk/compare/v2.6.0...v2.7.0) (2026-12-13)
+
+
+### Features
+
+* **history:** list finished direct plays on the Queue page ([#668](https://github.com/DemianosHB/neodysk/issues/668)) ([f963bf4](https://github.com/DemianosHB/neodysk/commit/f963bf4d1913c78f7c679a959adea5b53a932941))
+* **import:** add import-rollback to restore altmount links after the sweep ([#679](https://github.com/DemianosHB/neodysk/issues/679)) ([b470d8b](https://github.com/DemianosHB/neodysk/commit/b470d8beb43242ed453a5b3d7ccb78abf410263f))
+* **import:** keep altmount symlinks and STRM links playing after the import ([#640](https://github.com/DemianosHB/neodysk/issues/640)) ([52e4358](https://github.com/DemianosHB/neodysk/commit/52e43580231bec695c7e61dd739eeb0f8496cdbc))
+* **import:** rewrite leftover altmount links and retire the compatibility ([#678](https://github.com/DemianosHB/neodysk/issues/678)) ([97c89dc](https://github.com/DemianosHB/neodysk/commit/97c89dce015855d85dca76f97a9865eafbc861cc))
+* **import:** warn about old altmount Arr webhooks and show the altmount sweep in the library page ([#681](https://github.com/DemianosHB/neodysk/issues/681)) ([32761d5](https://github.com/DemianosHB/neodysk/commit/32761d51a15671bddf73a66faa2216f734ce63f0))
+* **play:** the next play tries another release when the player keeps giving up after the start ([#648](https://github.com/DemianosHB/neodysk/issues/648)) ([19bed84](https://github.com/DemianosHB/neodysk/commit/19bed8419a6b0065c9a10a51b1acaa87e28dec25))
+
+
+### Bug Fixes
+
+* **archive:** a malformed 7z archive can no longer make the server run out of memory ([#638](https://github.com/DemianosHB/neodysk/issues/638)) ([7c4881d](https://github.com/DemianosHB/neodysk/commit/7c4881d3e349a29d808706a86b01e271283bd56b))
+* **nntp:** oversized articles use less memory and split headers obey the same length limit ([#677](https://github.com/DemianosHB/neodysk/issues/677)) ([1836696](https://github.com/DemianosHB/neodysk/commit/1836696aed5be56070981c4f706395a483256f69))
+* **par2:** damaged or malicious PAR2 files no longer cause long CPU spikes ([#637](https://github.com/DemianosHB/neodysk/issues/637)) ([9abb456](https://github.com/DemianosHB/neodysk/commit/9abb45697e9996c8902bfbb5b2f75b984b9a63a8))
+* **play:** first play of a new release starts reliably, and paused players keep their connection ([#644](https://github.com/DemianosHB/neodysk/issues/644)) ([be22cc8](https://github.com/DemianosHB/neodysk/commit/be22cc8c4dc0419cce9b241d00f51f6c31a06893))
+* **play:** seeks keep the playing release and indexer hiccups no longer mark releases dead ([#665](https://github.com/DemianosHB/neodysk/issues/665)) ([5d4e413](https://github.com/DemianosHB/neodysk/commit/5d4e413ae3574acfafe5f67b5f472cf6163d2811))
+* **queue:** a release with a damaged PAR2 index no longer fails to import media posted with a wrong size ([#655](https://github.com/DemianosHB/neodysk/issues/655)) ([443871d](https://github.com/DemianosHB/neodysk/commit/443871d6a87c2aa549d8d842acad752951ff3527))
+* **queue:** cut long names before checking for reserved stems ([b5b59d3](https://github.com/DemianosHB/neodysk/commit/b5b59d34b48878933de2039248a965a092c1b9fb)), closes [#616](https://github.com/DemianosHB/neodysk/issues/616)
+* **queue:** keep a corrected file length when an unrelated PAR2 index hit the rescan budget ([443871d](https://github.com/DemianosHB/neodysk/commit/443871d6a87c2aa549d8d842acad752951ff3527)), closes [#645](https://github.com/DemianosHB/neodysk/issues/645)
+* **queue:** very long file names no longer shorten to a reserved Windows name ([#636](https://github.com/DemianosHB/neodysk/issues/636)) ([b5b59d3](https://github.com/DemianosHB/neodysk/commit/b5b59d34b48878933de2039248a965a092c1b9fb))
+* **search:** NZB links returned by indexers now follow the same network safety rules as added URLs ([#652](https://github.com/DemianosHB/neodysk/issues/652)) ([9b4ff05](https://github.com/DemianosHB/neodysk/commit/9b4ff05fca28b1bceb2a3c98621929187664617d))
+* **watchtower:** Watchtower now uses the configured proxy and refuses oversized list responses ([#650](https://github.com/DemianosHB/neodysk/issues/650)) ([6103e00](https://github.com/DemianosHB/neodysk/commit/6103e000968fdf7a0d4e907542cf13a53f2095af))
+* **webdav:** repeated wrong WebDAV passwords now lock the client out for a while, like the web login ([#654](https://github.com/DemianosHB/neodysk/issues/654)) ([d94801c](https://github.com/DemianosHB/neodysk/commit/d94801cde8135ee55c3545ccede33e60ad2ed095))
+* **webdav:** WebDAV passwords are no longer stored in plain text ([#684](https://github.com/DemianosHB/neodysk/issues/684)) ([7e668c9](https://github.com/DemianosHB/neodysk/commit/7e668c96be441dc980c93196585013ca54b31331))
+
+
+### Performance Improvements
+
+* **archive:** decode all LZMA streams with lzma-rust2 and bound the 7z header decoder ([#671](https://github.com/DemianosHB/neodysk/issues/671)) ([5cbf74b](https://github.com/DemianosHB/neodysk/commit/5cbf74b07366a5e764c7f0a681cefff71eff830d))
+* **indexer:** reuse HTTP clients through a new shared infinidysk-http crate ([d37a356](https://github.com/DemianosHB/neodysk/commit/d37a356e8e8d730034c6ef6d12eb48b737af2478)), closes [#630](https://github.com/DemianosHB/neodysk/issues/630) [#625](https://github.com/DemianosHB/neodysk/issues/625)
+* **indexer:** searches and playback start faster because connections to indexers are reused ([#649](https://github.com/DemianosHB/neodysk/issues/649)) ([d37a356](https://github.com/DemianosHB/neodysk/commit/d37a356e8e8d730034c6ef6d12eb48b737af2478))
+* **play:** faster repeat plays of packed releases, larger body chunks ([#666](https://github.com/DemianosHB/neodysk/issues/666)) ([7aefb39](https://github.com/DemianosHB/neodysk/commit/7aefb39c2ef00e8d861c539e82d2b9af79364cdf))
+
 ## [2.6.0](https://github.com/DemianosHB/neodysk/compare/v2.5.0...v2.6.0) (2026-12-11)
 
 

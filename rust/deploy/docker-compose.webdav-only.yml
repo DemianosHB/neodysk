@@ -1,0 +1,59 @@
+# neodysk, WebDAV-only: no FUSE mount (#833).
+#
+# For hosts that cannot hand a container /dev/fuse, SYS_ADMIN or a shared mount
+# propagation: most managed platforms, Kubernetes without privileged pods, and some NAS
+# and shared-hosting setups. The library is then served over WebDAV on port 3000 only,
+# and your media server reads it over the network instead of from a folder.
+#
+# Copy this file somewhere persistent, set PUID/PGID/TZ below, then:
+#
+#   docker compose -f docker-compose.webdav-only.yml up -d
+#
+# and open http://<host>:3000: the first-run wizard creates the admin account.
+#
+# Every setting that differs from docker-compose.yml is marked "WebDAV-only" below. The
+# full guide, including what changes for Plex/Jellyfin/Emby/Kodi and how to move back to
+# the FUSE mount later, is the wiki page "WebDAV-only operation".
+#
+# The image tag defaults to `latest`, which every release moves. Pin a release with
+# NEODYSK_TAG instead — the current version is in rust/version.txt:
+#
+#   NEODYSK_TAG=v2.5.0 docker compose -f docker-compose.webdav-only.yml up -d
+services:
+  neodysk:
+    image: ghcr.io/demianoshb/neodysk-rust:${NEODYSK_TAG:-latest}
+    container_name: neodysk
+    restart: unless-stopped
+    environment:
+      # Owner of the files neodysk writes into the library folders; use the uid/gid the
+      # process that reads them runs as.
+      PUID: 1000
+      PGID: 1000
+      # Your time zone, e.g. Europe/Oslo. The maintenance window and the log timestamps
+      # follow it.
+      TZ: Etc/UTC
+      # WebDAV-only: do not start the built-in FUSE mount, and do not look for /dev/fuse.
+      # The same switch is Settings -> Mount -> "Serve the built-in FUSE mount".
+      INFINIDYSK__MOUNT__FUSE: "false"
+    ports:
+      # The UI, the SABnzbd API and WebDAV all answer on this port.
+      - "3000:3000"
+      # Optional: HTTPS (Settings -> System -> HTTPS and certificates), once switched on.
+      # - "3443:3443"
+      # NNTP listener (nntp_listener.enabled), plain/STARTTLS port and optional NNTPS port.
+      # - "1119:1119"
+      # - "563:563"
+    volumes:
+      # Settings, SQLite database, repairs and backups. This is the folder to back up
+      # before an upgrade, and the one to move when the install moves.
+      - ./config:/config
+      # WebDAV-only: the library folders where Arr handoff writes STRM files and symlinks.
+      # No `:rshared` — nothing is mounted here, so the propagation is not needed.
+      - /mnt:/mnt
+      # Optional: the kernel tunes read-ahead per disk through these attributes. Drop this
+      # line if the host refuses the bind mount.
+      - /sys/devices/virtual/bdi:/sys/devices/virtual/bdi:rw
+    # WebDAV-only: no `devices: /dev/fuse`, no `cap_add: SYS_ADMIN` and no
+    # `security_opt: apparmor:unconfined`. Nothing below the app needs them, because no
+    # filesystem is mounted into the container. The container still reports healthy:
+    # /healthz answers `"mount": "off"` and the mount does not count.

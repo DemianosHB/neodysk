@@ -9,6 +9,7 @@ import { api, body, HttpError, type Schemas } from "../api/client";
 import { ago, bytes, fixed, num, stamp } from "../format";
 import type { MessageKey } from "../i18n";
 import { actOn, type Action, type ActionResult, errorText } from "../lib/action-batch";
+import { useHashTarget } from "../lib/hash-target";
 import { useSettings } from "../settings";
 import { Par2Jobs } from "../par2";
 import { cn } from "@/lib/utils";
@@ -18,7 +19,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   CheckStatus,
   checkResults,
@@ -46,7 +46,10 @@ function parts(path: string) {
   return { name: path.slice(path.lastIndexOf("/") + 1), category: path.split("/")[2] };
 }
 
-/** The file's name, linked to it in the explorer when `id` is set, over its category. */
+/**
+ * The file's name, linked to it in the explorer when `id` is set, over its category.
+ * Without a link the name is the only place to read it, so it wraps instead of truncating: a `title` needs a hover.
+ */
 function Item({ name, category, id, children }: { name: string; category?: string | null; id?: string; children?: ReactNode }) {
   return (
     <TableCell className="w-full max-w-0">
@@ -59,7 +62,7 @@ function Item({ name, category, id, children }: { name: string; category?: strin
           <ReleaseName name={name} />
         </Link>
       ) : (
-        <div className="truncate" title={name}>
+        <div className="break-words whitespace-normal">
           <ReleaseName name={name} />
         </div>
       )}
@@ -69,14 +72,19 @@ function Item({ name, category, id, children }: { name: string; category?: strin
   );
 }
 
-/** The only row of a three-column table with nothing in it yet, saying when rows will appear. */
+/**
+ * The only row of a three-column table with nothing in it yet, saying when rows will appear. The message spans the two
+ * columns phones show; a cell spanning all three would bring back the third column there (a `table-fixed` table counts
+ * it), so that cell keeps its breakpoint like the column head.
+ */
 function EmptyRow({ title, children }: { title: string; children: ReactNode }) {
   return (
     <TableRow className="hover:bg-transparent">
-      <TableCell colSpan={3} className="py-6 text-center whitespace-normal">
+      <TableCell colSpan={2} className="py-6 text-center whitespace-normal">
         <p className="font-medium">{title}</p>
         <p className="text-muted-foreground mt-1">{children}</p>
       </TableCell>
+      <TableCell className="hidden sm:table-cell" />
     </TableRow>
   );
 }
@@ -137,7 +145,9 @@ function DirectPlay() {
   return (
     <section className="mb-6">
       <h2 className="mb-1 font-medium">{t("health.adhoc.title")}</h2>
-      <p className="text-muted-foreground mb-3">{t("health.adhoc.description")}</p>
+      <p className="text-muted-foreground mb-3">
+        <Trans i18nKey="health.adhoc.scope" components={{ wd: <Link to="/watchdog" className="text-foreground underline underline-offset-4" />, ss: <Link to="/system#sessions" className="text-foreground underline underline-offset-4" /> }} />
+      </p>
       <div className="flex flex-wrap gap-x-6 gap-y-2">
         {adhoc.open > 0 && <Status tone="primary">{t("health.adhoc.open", { count: adhoc.open })}</Status>}
         {adhoc.recent > 0 && <Status tone="muted">{t("health.adhoc.recent", { count: adhoc.recent })}</Status>}
@@ -432,6 +442,7 @@ function Outcome({
 
 function Attention() {
   const { t } = useTranslation();
+  useHashTarget("health-attention");
   const client = useQueryClient();
   // Each is `undefined` until the settings load, and stays so if they fail: no action guesses the policy.
   const settings = useSettings().data?.settings;
@@ -529,8 +540,8 @@ function Attention() {
   const closeDialog = (open: boolean) => !open && setAsking(undefined);
   const confirmAsked = () => asking && act.mutate(asking);
   return (
-    <section className="mb-6">
-      <h2 className="mb-1 font-medium">
+    <section id="health-attention" tabIndex={-1} aria-labelledby="health-attention-title" className="mb-6 scroll-mt-16 outline-none">
+      <h2 id="health-attention-title" className="mb-1 font-medium">
         {t("health.attention.title")}{" "}
         {data && <span className="text-muted-foreground tabular-nums">{num(total)}</span>}
       </h2>
@@ -585,17 +596,14 @@ function Attention() {
               {t("health.attention.replace")}
             </Button>
           ) : (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button variant="outline" size="sm" aria-disabled="true" className="aria-disabled:opacity-50">
-                  <Wrench />
-                  {t("health.attention.replace")}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent className="max-w-xs text-pretty">
-                {t("health.attention.replace_off")}
-              </TooltipContent>
-            </Tooltip>
+            // A tooltip on the button would not open on tap; the info button opens on hover, focus and tap.
+            <span className="inline-flex items-center gap-2">
+              <Button variant="outline" size="sm" disabled>
+                <Wrench />
+                {t("health.attention.replace")}
+              </Button>
+              <InfoTip label={t("health.attention.replace_off_about")}>{t("health.attention.replace_off")}</InfoTip>
+            </span>
           )}
           <Button variant="outline" size="sm" disabled={!selected.size || busy} onClick={() => start("remove", chosen)}>
             {pending("remove") ? <Loader2 className="animate-spin" /> : <Trash2 />}
@@ -836,7 +844,11 @@ function ScanLibrary() {
 
 const REJECTED_ROWS = 10;
 
-/** Releases health asked an Arr to replace; matching NZBs fail to import until each expires. */
+/**
+ * Releases health asked an Arr to replace. Until each expires, an NZB fails to import if a single
+ * file's first article ID matches a remembered ID; other positions are not compared. An NZB
+ * matching only a name imports with a 100% availability check, never during an inspection.
+ */
 function Rejected() {
   const { t } = useTranslation();
   const [limit, setLimit] = useState(REJECTED_ROWS);
@@ -848,7 +860,7 @@ function Rejected() {
   return (
     <section className="mb-6">
       <h2 className="mb-1 font-medium">{t("health.rejected.title")}</h2>
-      <p className="text-muted-foreground mb-3">{t("health.rejected.description")}</p>
+      <p className="text-muted-foreground mb-3 text-pretty">{t("health.rejected.summary")}</p>
       <Panel>
         <Table>
           <TableHeader>
@@ -991,12 +1003,17 @@ export function Health() {
 
   return (
     <>
-      <PageHeader title={t("health.title")} description={t("health.description")} />
+      <PageHeader
+        title={t("health.heading")}
+        description={
+          <Trans i18nKey="health.scope" components={{ wd: <Link to="/watchdog" className="text-foreground underline underline-offset-4" />, ss: <Link to="/system#sessions" className="text-foreground underline underline-offset-4" /> }} />
+        }
+      />
       <Disabled />
+      <Attention />
       <Summary />
       <DirectPlay />
       <Reconcile />
-      <Attention />
       <ScanLibrary />
       <Schedule />
       <Par2Jobs />
@@ -1043,11 +1060,12 @@ export function Health() {
       ) : (
         <>
           <Panel>
-            <Table>
+            {/* Fixed, so a long result cannot take the file names' width; the result wraps instead. */}
+            <Table className="table-fixed">
               <TableHeader className={cn(health.data.length === 0 && "opacity-50")}>
                 <TableRow>
                   <TableHead>{t("health.column.item")}</TableHead>
-                  <TableHead className="w-48">{t("health.history.result")}</TableHead>
+                  <TableHead className="w-36 sm:w-48">{t("health.history.result")}</TableHead>
                   <TableHead className="hidden w-32 sm:table-cell">{t("health.history.checked")}</TableHead>
                 </TableRow>
               </TableHeader>
@@ -1066,7 +1084,7 @@ export function Health() {
                   <TableRow key={`${check.item_id}-${check.created_at}`}>
                     <Item {...parts(check.path)} id={check.in_library ? check.item_id : undefined}>
                       {check.message && (
-                        <div lang="en" className="text-muted-foreground truncate text-xs">
+                        <div lang="en" className="text-muted-foreground text-xs break-words whitespace-normal">
                           {check.message}
                         </div>
                       )}

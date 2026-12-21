@@ -8,7 +8,7 @@ Open your media server (Plex, Jellyfin, Emby, Kodi) as usual and play the item. 
 
 ## Request new content
 
-In Sonarr/Radarr (or another Arr app), search and request as usual. neodysk picks up the release, and a symlink or STRM file appears in your library folder within moments — see [Connect Arr apps](Connect‐Arr‐Apps). The Queue page in neodysk shows progress; the Overview page shows what is being read right now.
+In Sonarr/Radarr (or another Arr app), search and request as usual. neodysk picks up the release, and a symlink or STRM file appears in your library folder within moments — see [Connect Arr apps](Connect-Arr-Apps). The Queue page in neodysk shows progress, and **Mark all as seen** hides the finished imports (completed or failed) you have looked at (kept per browser; search or filter by status to find them again, nothing is deleted from the history). A line says when imports are hidden in this browser, with **Show all** to bring them back, the toast after marking offers **Undo**, and the marker stays in sync across tabs and after leaving and reopening the Queue (#1039); the Overview page shows what is being read right now and, with a Plex, Jellyfin or Emby server set up under Notifications, who is watching and whether it is paused ([Media servers](Media-Servers#who-is-watching)).
 
 ## Search and grab manually
 
@@ -18,7 +18,7 @@ You can also add NZB files by hand: drop them on the **Queue** page. An upload c
 
 ## Play directly in Stremio-based apps
 
-If you connected a Stremio addon (Nuvio, Streamio, AiOstreams), search inside the player app and press play — neodysk streams the chosen release straight from Usenet. See [Stremio addons](Stremio‐Addons).
+If you connected a Stremio addon (Nuvio, Streamio, AiOstreams), search inside the player app and press play — neodysk streams the chosen release straight from Usenet. See [Stremio addons](Stremio-Addons).
 
 ## Keep a file on disk
 
@@ -26,9 +26,19 @@ Streaming keeps only a small, size- and age-limited disk cache. To keep one file
 
 Pinning needs the disk cache enabled (Settings → Platform → Performance → "Disk cache"). Pinned files share the cache's size limit unless you set a separate **Pinned files limit** there (`performance.pin_cache_gb`, default 0 = no separate limit, env `INFINIDYSK__PERFORMANCE__PIN_CACHE_GB`). A pin is refused with a clear message when that budget would be exceeded or when it would leave less than 1 GB free on the cache volume.
 
+To keep a whole category (music, audiobooks) on disk, use **Pin everything inside** in the row menu of its folder in the Explorer; single files have **Pin** / **Unpin** in their row menu too. The folder is pinned in path order until the pinned-files limit or the free-space floor is reached; the files that did not fit are named in the message and stay unpinned (raise the limit, or unpin something, and run it again — what is already pinned stays). **Unpin everything inside** in the same menu releases every pinned file below a folder at once, after a confirmation; nothing is deleted. Nothing is ever pinned automatically.
+
 ## Keep an eye on the library
 
-- **Health page:** the **Needs action** list of files automatic repair gave up on — with its count, a pager over all of them, why each needs action, and live updates as files change; re-check, replace or remove them one by one or in bulk — plus files that failed checks, repairs in progress, and a one-click **Scan library** to re-check everything.
+The menu groups the pages by task: **Operate** (Overview, Queue, Explorer), **Automate** (Watchtower, Feeds, Watchlists), **Diagnose** (Library health, Watchdog, Stats, System) and **More** (Search, Recommendations, Settings). Every page keeps its address. In the status block at the bottom, **warm** connections are open connections waiting for work; a play reuses them without a new handshake.
+
+**Settings** has a search box above its category list: type a word from a title, a description or a group name, in English or in the language you use, and the list narrows (Enter opens the first match, Escape clears). What happens while a stream plays or fails is together under **Playback & streaming**: Playback, Preflight, Stall failover and Repairs (the read-ahead repair of the file being read).
+
+![The Overview page: what is being read right now and a day of activity](https://neodysk.stream/screenshots/overview.png)
+
+
+- **Overview:** what needs a decision comes first — files that need action, Arr queue problems, a paused provider or queue, an unmounted library — before the optional GitHub star notice, whose dismissal is remembered. The **Diagnose playback** links on the **Now** card go to **Watchdog** and **System → Sessions**; the files-that-need-action line opens the list on the Library health page.
+- **Library health page (nav: Health):** it covers article and library checks, not playback diagnosis, so a playback that failed is investigated in **Watchdog** and **System → Sessions**, which the page links to. Files that need action come first, and `/health#health-attention` jumps straight to them; the **Needs action** list of files automatic repair gave up on — with its count, a pager over all of them, why each needs action, and live updates as files change; re-check, replace or remove them one by one or in bulk — plus files that failed checks, repairs in progress, and a one-click **Scan library** to re-check everything. Automatic repair never replaces, hides or deletes a file that is open or was read in the last 15 minutes, because many players close a file between two requests; it waits and tries again. For 15 minutes after a start it also waits for files nobody has read yet. A repair you start yourself skips only that start-up wait.
 - **Watchtower:** upgrades it found and grabbed for you; the **Watchdog** log lists recent play attempts. See [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight).
 - **System page:** version, mount, disk cache (including the pinned size), support pack (for bug reports), backups, maintenance.
 
@@ -38,6 +48,23 @@ When a file leaves neodysk — a health check replaced it, your history was clea
 
 A run that finds more than 5% of your links dead waits for you to review the list, as does an install whose import from 1.x may have skipped files. Each listed link names the Arrs that own it and offers **Search again**: the Arr searches its monitored episodes or movie again while the link stays as it is, so nothing is removed and the replacement lands on the same path. Confirming the report instead removes the remaining links — only links and STRM files, never content — and has each Arr drop that library record and search again. If a library folder is unreadable or an Arr does not answer, the run stops without changing anything and says why.
 
+## Forward unstreamable NZBs to another SABnzbd
+
+A few releases cannot be streamed: full disc images (ISO, BDMV, VIDEO_TS) and releases with no importable file. By default those fail in the history. If you run a second SABnzbd, neodysk can hand them to it instead (**Settings → SABnzbd fallback**):
+
+1. Enter the external SABnzbd's address and API key, pick the categories to forward (they must be categories neodysk offers), and set its completed folder twice: as the external SABnzbd reports it, and as this host sees it (a mount of the same folder).
+2. A job whose import ends as "cannot be streamed" in one of those categories is then uploaded to the external SABnzbd. Missing articles, a wrong password and corrupt archives still fail as before; they are not forwarded.
+3. The job stays in the queue as **Forwarded to SABnzbd** with the external progress. When the external SABnzbd finishes, the history shows it as **Completed · via SABnzbd** and the SAB API reports the real folder, so Sonarr and Radarr import the files from there.
+4. The finished files are also listed read-only under `/forwarded/<category>/<job>` on the WebDAV share and the FUSE mount, so players and media servers can read them without the Arr import.
+
+An unreachable SABnzbd, a refused key or a folder that is not mounted is retried with growing pauses (1 to 30 minutes) and the reason shows on the job; nothing is dropped. Removing a queued job also deletes it, and its files, at the external SABnzbd. Removing a history entry deletes the external files only when the Arr asks for it (`del_files=1`). Deletes the external SABnzbd has not confirmed show as a notice on the Queue page and at `GET /api/v1/queue/forward-deletes`. Pause, resume and priority changes are not forwarded.
+
+## On your phone
+
+neodysk can be put on a phone's home screen like an app. Open the web UI in Chrome on Android and choose **Install app** (or **Add to Home screen**), or in Safari on iOS choose **Share → Add to Home Screen**. The icon opens neodysk full screen, without the browser bar, and the status bar takes the theme's color. It also works under a subfolder (`network.url_base`).
+
+This is a shortcut, not an offline app: neodysk has no service worker, so nothing is cached for offline use and the page always shows live data. Sign-in works as in the browser. If you changed the address neodysk is reached at, remove the icon and add it again.
+
 ## Get notified about problems
 
-Set up notifications (Gotify, ntfy, or any webhook) so health failures, repairs and grabs reach your phone — see [Notifications](Notifications).
+Set up notifications (Discord, Slack, Telegram, Pushover, Gotify, ntfy, or any webhook) so health failures, repairs and grabs reach your phone — see [Notifications](Notifications).

@@ -1,7 +1,7 @@
 //! Admin API for the UI under `/api/v1`, behind [`auth::require`]. `/api/v1/openapi.json`
 //! describes it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +11,7 @@ use axum::extract::{DefaultBodyLimit, Form, Multipart, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::stream;
 use infinidysk_core::gate::BenchmarkGate;
@@ -67,6 +67,8 @@ pub struct Admin {
     pub queue: Arc<Queue>,
     pub client: Arc<Client>,
     pub vfs: Arc<Vfs>,
+    /// Direct play, for the cold starts it has running (#915).
+    pub play: Arc<infinidysk_forkapi::play::Play>,
     pub health: Arc<Health>,
     /// The one manual library-wide availability scan that may run at a time.
     pub scanner: Arc<crate::health_scan::Scanner>,
@@ -87,6 +89,10 @@ pub struct Admin {
     pub backups: Arc<crate::backup::Backups>,
     /// Delivers outbound notification webhooks; emitters publish on its bus.
     pub notifier: Arc<crate::notifications::Notifier>,
+    /// The indexer feed poller and its latest results (#580).
+    pub feeds: Arc<crate::feeds::Feeds>,
+    /// The watchlist sync scheduler (#800).
+    pub watchlists: Arc<crate::watchlists::Watchlists>,
     pub updates: Arc<crate::update::Updates>,
     pub database: Arc<crate::database::Migrator>,
     /// `INFINIDYSK_API_DOCS`: serve the API browser at `/api/v1/docs`.
@@ -106,6 +112,8 @@ pub struct Admin {
         put_settings,
         patch_settings,
         get_recommendations,
+        post_ignore_recommendation,
+        post_unignore_recommendation,
         get_key,
         get_catalog,
         provider_status::post_provider_check,
@@ -116,9 +124,11 @@ pub struct Admin {
         provider_test::post_tune_connections,
         provider_test::get_provider_tests,
         provider_test::delete_provider_tests,
+        provider_test::delete_provider_test,
         quota::get_provider_usage,
         quota::post_reset_usage,
         get_queue,
+        get_forward_deletes,
         post_queue,
         post_queue_from_url,
         get_queue_paused,
@@ -142,18 +152,26 @@ pub struct Admin {
         crate::health_scan::get_scan,
         crate::health_scan::post_scan,
         crate::health_scan::delete_scan,
+        crate::monitoring::get_monitoring,
         files::get_files,
         files::get_file,
         files::post_check,
         files::post_repair,
         files::post_pin,
         files::delete_pin,
+        files::post_pin_folder,
+        files::delete_pin_folder,
         crate::repair::api::get_par2_status,
         crate::repair::api::post_par2_repair,
         crate::repair::api::post_par2_verify,
         crate::repair::api::delete_par2_repair,
         crate::repair::api::delete_par2_verify,
         crate::repair::api::get_par2_jobs,
+        crate::repair::bucket::api::get_bucket,
+        crate::repair::bucket::api::put_bucket_uploads,
+        crate::repair::bucket::api::post_bucket_check,
+        crate::repair::bucket::detach::post_bucket_detach,
+        crate::repair::bucket::estimate::get_bucket_estimate,
         crate::repair::api::delete_par2_job,
         files::post_analyze,
         files::get_nzb,
@@ -161,8 +179,34 @@ pub struct Admin {
         files::delete_file,
         files::post_link,
         get_events,
+        crate::tls::get_certificate,
+        crate::tls::get_certificate_pem,
+        crate::feeds::get_feeds,
+        crate::feeds::get_matches,
+        crate::feeds::post_enqueue,
+        crate::watchlists::get_watchlists,
+        crate::watchlists::post_watchlist_test,
+        crate::watchlists::post_watchlist_seerr_users,
+        crate::watchlists::post_watchlist_run,
+        crate::watchlists::get_watchlist_items,
+        crate::watchlists::post_watchlist_retry,
+        crate::watchlists::post_watchlist_decline,
+        crate::watchlists::post_watchlist_connect,
+        crate::watchlists::post_watchlist_connect_poll,
+        crate::watchlists::delete_watchlist_connect,
+        crate::watchlists::post_watchlist_hook,
+        crate::addon_tokens::get_addon_tokens,
+        crate::addon_tokens::post_addon_token,
+        crate::addon_tokens::post_revoke_addon_token,
+        crate::addon_tokens::delete_addon_token,
+        crate::nntp_tokens::get_tokens,
+        crate::nntp_tokens::post_token,
+        crate::nntp_tokens::put_token,
+        crate::nntp_tokens::post_revoke,
+        crate::nntp_tokens::delete_token,
         crate::notifications::get_notifications,
         crate::notifications::post_notification_test,
+        crate::notifications::post_media_server_test,
         get_status,
         release_notes::get_release_notes,
         post_restart,
@@ -178,6 +222,8 @@ pub struct Admin {
         support::post_support_pack,
         get_reads,
         get_sessions,
+        get_cold_starts,
+        get_playback,
         get_session,
         get_tracing,
         put_tracing,
@@ -186,6 +232,7 @@ pub struct Admin {
         export_trace,
         metrics::get_overview,
         metrics::get_file_reads,
+        metrics::get_plays,
         metrics::get_live,
         metrics::get_prometheus,
         auth::status,
@@ -194,9 +241,23 @@ pub struct Admin {
         auth::logout,
         auth::change_password,
         auth::list_users,
+        auth::list_ip_blocks,
+        auth::delete_ip_block,
         auth::create_user,
         auth::delete_user,
         auth::reset_user_password,
+        auth::login_totp,
+        auth::totp_status,
+        auth::totp_setup,
+        auth::totp_confirm,
+        auth::totp_disable,
+        auth::reset_user_totp,
+        auth::passkey::list,
+        auth::passkey::register_start,
+        auth::passkey::register_finish,
+        auth::passkey::remove,
+        auth::passkey::login_start,
+        auth::passkey::login_finish,
         upgrade::get_upgrade_status,
         upgrade::get_upgrade_report,
         upgrade::post_upgrade_report_seen,
@@ -212,6 +273,10 @@ pub struct Admin {
         library::post_library_check,
         library::post_library_revoke_keys,
         library::post_library_legacy_stop,
+        library::post_library_altmount_paths_stop,
+        library::post_library_decypharr_paths_stop,
+        library::post_library_altmount_strm_stop,
+        library::post_library_decypharr_strm_stop,
         maintenance::get_maintenance,
         maintenance::post_run,
         maintenance::post_cancel,
@@ -220,6 +285,7 @@ pub struct Admin {
         maintenance::post_search,
         maintenance::delete_report,
         database::get_database,
+        database::delete_rollback,
         database::post_database_check,
         database::post_migration,
         database::delete_migration,
@@ -230,6 +296,7 @@ pub struct Admin {
         backup::api::patch_backup,
         backup::api::delete_backup,
         backup::api::post_verify,
+        backup::api::post_remote_test,
         backup::api::delete_legacy,
         backup::api::post_restore,
         backup::api::post_undo,
@@ -258,6 +325,13 @@ impl Modify for Security {
     }
 }
 
+fn provider_test_job_route() -> Router<Arc<Admin>> {
+    Router::new().route(
+        "/api/v1/provider-tests/{id}",
+        delete(provider_test::delete_provider_test),
+    )
+}
+
 pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
     let docs = docs::router(&auth, admin.api_docs);
     Router::new()
@@ -266,6 +340,14 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             get(get_settings).put(put_settings).patch(patch_settings),
         )
         .route("/api/v1/settings/recommendations", get(get_recommendations))
+        .route(
+            "/api/v1/settings/recommendations/ignore",
+            post(post_ignore_recommendation),
+        )
+        .route(
+            "/api/v1/settings/recommendations/unignore",
+            post(post_unignore_recommendation),
+        )
         .route("/api/v1/settings/keys/{name}", get(get_key))
         .route("/api/v1/catalog", get(get_catalog))
         .route(
@@ -296,6 +378,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             "/api/v1/provider-tests",
             get(provider_test::get_provider_tests).delete(provider_test::delete_provider_tests),
         )
+        .merge(provider_test_job_route())
         .route("/api/v1/provider-usage", get(quota::get_provider_usage))
         .route(
             "/api/v1/providers/{id}/usage/reset",
@@ -308,6 +391,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
                 .layer(DefaultBodyLimit::max(sab::MAX_NZB)),
         )
         .route("/api/v1/queue/from-url", post(post_queue_from_url))
+        .route("/api/v1/queue/forward-deletes", get(get_forward_deletes))
         .route(
             "/api/v1/queue/paused",
             get(get_queue_paused).put(put_queue_paused),
@@ -324,6 +408,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             post(preview::post_nzb_preview).layer(DefaultBodyLimit::max(sab::MAX_NZB)),
         )
         .route("/api/v1/history", get(get_history))
+        .route("/api/v1/history/plays", get(metrics::get_plays))
         .route("/api/v1/history/{id}", delete(delete_history_job))
         .route("/api/v1/history/{id}/nzb", get(get_history_nzb))
         .route("/api/v1/history/{id}/retry", post(post_retry))
@@ -332,6 +417,26 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route(
             "/api/v1/health/par2",
             get(crate::repair::api::get_par2_jobs),
+        )
+        .route(
+            "/api/v1/health/par2/bucket",
+            get(crate::repair::bucket::api::get_bucket),
+        )
+        .route(
+            "/api/v1/health/par2/bucket/uploads",
+            put(crate::repair::bucket::api::put_bucket_uploads),
+        )
+        .route(
+            "/api/v1/health/par2/bucket/check",
+            post(crate::repair::bucket::api::post_bucket_check),
+        )
+        .route(
+            "/api/v1/health/par2/bucket/detach",
+            post(crate::repair::bucket::detach::post_bucket_detach),
+        )
+        .route(
+            "/api/v1/health/par2/bucket/estimate",
+            get(crate::repair::bucket::estimate::get_bucket_estimate),
         )
         .route(
             "/api/v1/files/{id}/par2",
@@ -372,6 +477,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             post(files::post_pin).delete(files::delete_pin),
         )
         .route(
+            "/api/v1/files/{id}/pin-folder",
+            post(files::post_pin_folder).delete(files::delete_pin_folder),
+        )
+        .route(
             "/api/v1/health/par2-jobs/{id}",
             delete(crate::repair::api::delete_par2_job),
         )
@@ -382,7 +491,13 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/links", post(files::post_link))
         .route("/api/v1/events", get(get_events))
         .merge(crate::notifications::router())
+        .merge(crate::feeds::router())
+        .merge(crate::watchlists::router())
+        .merge(crate::addon_tokens::router())
+        .merge(crate::nntp_tokens::router())
+        .merge(crate::tls::router())
         .route("/api/v1/status", get(get_status))
+        .route("/api/v1/monitoring", get(crate::monitoring::get_monitoring))
         .route(
             "/api/v1/release-notes",
             get(release_notes::get_release_notes),
@@ -409,6 +524,8 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/support-pack", post(support::post_support_pack))
         .route("/api/v1/reads", get(get_reads))
         .route("/api/v1/sessions", get(get_sessions))
+        .route("/api/v1/cold-starts", get(get_cold_starts))
+        .route("/api/v1/playback", get(get_playback))
         .route("/api/v1/sessions/{id}", get(get_session))
         .route("/api/v1/tracing", get(get_tracing).put(put_tracing))
         .route("/api/v1/traces", get(get_traces))
@@ -453,6 +570,22 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             "/api/v1/library/legacy/stop",
             post(library::post_library_legacy_stop),
         )
+        .route(
+            "/api/v1/library/decypharr/paths/stop",
+            post(library::post_library_decypharr_paths_stop),
+        )
+        .route(
+            "/api/v1/library/altmount/paths/stop",
+            post(library::post_library_altmount_paths_stop),
+        )
+        .route(
+            "/api/v1/library/altmount/strm/stop",
+            post(library::post_library_altmount_strm_stop),
+        )
+        .route(
+            "/api/v1/library/decypharr/strm/stop",
+            post(library::post_library_decypharr_strm_stop),
+        )
         .route("/api/v1/maintenance", get(maintenance::get_maintenance))
         .route("/api/v1/maintenance/cancel", post(maintenance::post_cancel))
         .route("/api/v1/maintenance/{job}/run", post(maintenance::post_run))
@@ -470,6 +603,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         )
         .route("/api/v1/database", get(database::get_database))
         .route(
+            "/api/v1/database/rollback/{revision}",
+            delete(database::delete_rollback),
+        )
+        .route(
             "/api/v1/database/check",
             post(database::post_database_check),
         )
@@ -480,6 +617,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/database/cutover", post(database::post_cutover))
         .route("/api/v1/backups", get(backup::api::get_backups))
         .route("/api/v1/backups/legacy", delete(backup::api::delete_legacy))
+        .route(
+            "/api/v1/backups/remote/test",
+            post(backup::api::post_remote_test),
+        )
         .route(
             "/api/v1/backups/undo",
             post(backup::api::post_undo).delete(backup::api::delete_undo),
@@ -505,12 +646,21 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             "/api/v1/backups/{name}/restore",
             post(backup::api::post_restore),
         )
+        // Keep unmatched `/api/v1` paths off the WebDAV fallback and its Basic challenge.
+        // `{*path}` needs a non-empty tail, so `/api/v1` and `/api/v1/` get their own routes.
+        .route("/api/v1", any(not_found))
+        .route("/api/v1/", any(not_found))
+        .route("/api/v1/{*path}", any(not_found))
         .route_layer(axum::middleware::from_fn_with_state(auth, auth::require))
         .route("/api/v1/upgrade/status", get(upgrade::get_upgrade_status))
         .route("/api/v1/database/cutover", get(database::get_cutover_none))
         .route("/api/v1/openapi.json", get(openapi))
         .merge(docs)
         .with_state(admin)
+}
+
+async fn not_found() -> Fail {
+    Fail::NotFound
 }
 
 async fn openapi() -> Json<utoipa::openapi::OpenApi> {
@@ -531,6 +681,8 @@ pub enum Fail {
     /// A bad request about the setting at a dotted path.
     Setting(String, String),
     NotFound,
+    /// The account's role does not allow this action.
+    Forbidden,
     Conflict(String),
     Unavailable(String),
     /// A server-side failure the caller should read.
@@ -575,6 +727,10 @@ impl IntoResponse for Fail {
                     .into_response();
             }
             Self::NotFound => (StatusCode::NOT_FOUND, "not found".to_owned()),
+            Self::Forbidden => (
+                StatusCode::FORBIDDEN,
+                "this needs an admin account".to_owned(),
+            ),
             Self::Conflict(msg) => (StatusCode::CONFLICT, msg),
             Self::Unavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg),
             Self::Failed(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
@@ -641,7 +797,7 @@ async fn save_settings(
     store: &mut ConfigStore,
     settings: Settings,
     probed: Option<String>,
-) -> Result<SettingsView, Fail> {
+) -> Result<(SettingsView, Option<Fail>), Fail> {
     if let Some(dir) = wanted_strm_dir(&store.settings().imports, &settings.imports)
         && probed.as_ref() != Some(&dir)
     {
@@ -652,10 +808,67 @@ async fn save_settings(
     }
     store.save(settings).await?;
     store.generate_missing_secrets().await?;
-    if let Err(error) = admin.live.apply(store.settings()).await {
-        return Err(Fail::Bad(format!("saved, but could not apply: {error:#}")));
+    // The save is committed: a bucket change commits with it even if applying fails.
+    let applied = admin
+        .live
+        .apply(store.settings())
+        .await
+        .err()
+        .map(|error| Fail::Bad(format!("saved, but could not apply: {error:#}")));
+    Ok((view(admin, store), applied))
+}
+
+/// Saves `settings` and commits the bucket change it makes, if any. The bucket does its
+/// network I/O here, before any lock, and commits only if no other save came between.
+/// `probed` is the STRM dir checked before the lock; `expected` the settings revision the
+/// caller built on.
+async fn save_with_bucket(
+    admin: Arc<Admin>,
+    settings: Settings,
+    probed: Option<String>,
+    expected: Option<Uuid>,
+) -> Result<SettingsView, Fail> {
+    let (saved_bucket, revision) = {
+        let store = admin.config.read().await;
+        (store.settings().par2_bucket.clone(), store.revision())
+    };
+    let bucket = admin.repairs.bucket();
+    let planned = bucket
+        .prepare(&saved_bucket, &settings.par2_bucket, revision)
+        .await?;
+    let changing = planned.is_some();
+    let save = async move {
+        let bucket = admin.repairs.bucket();
+        let transition = match &planned {
+            Some(_) => Some(bucket.lock().await),
+            None => None,
+        };
+        let mut store = admin.config.write().await;
+        if store.settings().par2_bucket != saved_bucket
+            || expected.is_some_and(|revision| revision != store.revision())
+            || planned
+                .as_ref()
+                .is_some_and(|planned| planned.revision() != store.revision())
+        {
+            return Err(Fail::Conflict(STALE_REVISION.to_owned()));
+        }
+        let (view, applied) = Box::pin(save_settings(&admin, &mut store, settings, probed)).await?;
+        let saved_bucket = store.settings().par2_bucket.clone();
+        drop(store);
+        // Outside the settings lock: the commit waits for staging.
+        if let Some(planned) = planned {
+            bucket.commit(planned, &saved_bucket).await?;
+        }
+        drop(transition);
+        applied.map_or(Ok(view), Err)
+    };
+    // After the first durable write a disconnected caller must not leave the old bucket
+    // running with settings that have already changed.
+    if changing {
+        tokio::spawn(save).await.map_err(|_| Fail::Internal)?
+    } else {
+        save.await
     }
-    Ok(view(admin, store))
 }
 
 /// Replaces every setting; provider, `WebDAV` and Arr changes apply at once.
@@ -683,9 +896,7 @@ async fn put_settings(
             format!("Cannot write STRM files in {dir:?}: {reason}"),
         ));
     }
-    let mut store = admin.config.write().await;
-    let view = save_settings(&admin, &mut store, settings, probed).await?;
-    drop(store);
+    let view = Box::pin(save_with_bucket(admin, settings, probed, None)).await?;
     Ok(Json(view))
 }
 
@@ -715,7 +926,7 @@ async fn patch_settings(
     Json(patch): Json<SettingsPatch>,
 ) -> Result<Json<SettingsView>, Fail> {
     // The probe can hang on a dead share, so it runs before the settings lock.
-    let (probed, mut imports) = {
+    let (probed, mut imports, merged) = {
         let store = admin.config.read().await;
         // A stale patch is refused before its probe creates the folder with modes nobody
         // will save; the check below stays for a save that lands during the probe.
@@ -727,9 +938,8 @@ async fn patch_settings(
             .map_err(|error| Fail::Bad(format!("invalid changes: {error}")))?;
         let probed = wanted_strm_dir(&store.settings().imports, &merged.imports);
         let imports = merged.imports.clone();
-        drop(merged);
         drop(store);
-        (probed, imports)
+        (probed, imports, merged)
     };
     // A mode the write cannot parse would make the probed folder with the default one.
     imports.check_modes()?;
@@ -741,29 +951,269 @@ async fn patch_settings(
             format!("Cannot write STRM files in {dir:?}: {reason}"),
         ));
     }
-    let mut store = admin.config.write().await;
-    if store.revision() != patch.revision {
-        return Err(Fail::Conflict(STALE_REVISION.to_owned()));
-    }
-    let merged = store
-        .merged(&patch.changes)
-        .map_err(|error| Fail::Bad(format!("invalid changes: {error}")))?;
-    let view = save_settings(&admin, &mut store, merged, probed).await?;
-    drop(store);
+    // `merged` was built on `patch.revision`, which the save checks again under the lock.
+    let view = Box::pin(save_with_bucket(
+        admin,
+        merged,
+        probed,
+        Some(patch.revision),
+    ))
+    .await?;
     Ok(Json(view))
 }
 
-/// Best-practice recommendations computed read-only from the current settings; applying
-/// one is a deliberate `PATCH /api/v1/settings` with its `changes`, never automatic.
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct RecommendationsQuery {
+    /// Only recommendations of this severity: `warning` or `info`.
+    severity: Option<recommendations::Severity>,
+}
+
+/// Best-practice recommendations computed read-only from the current settings and the live
+/// provider connections; applying one is a deliberate `PATCH /api/v1/settings` with its
+/// `changes`, never automatic.
 #[utoipa::path(get, path = "/api/v1/settings/recommendations", tag = "settings",
+    params(RecommendationsQuery),
     responses((status = 200, body = Vec<recommendations::Recommendation>)))]
 async fn get_recommendations(
     State(admin): State<Arc<Admin>>,
+    Query(query): Query<RecommendationsQuery>,
 ) -> Json<Vec<recommendations::Recommendation>> {
-    let store = admin.config.read().await;
+    let mut recs = analyze_now(&admin).await;
+    if let Some(severity) = query.severity {
+        recs.retain(|r| r.severity == severity);
+    }
+    Json(recs)
+}
+
+/// The recommendations for the settings saved now.
+async fn analyze_now(admin: &Admin) -> Vec<recommendations::Recommendation> {
     // Masked settings, so a recommendation's `changes` never carry secrets; a `PATCH`
     // sent back with the mask keeps them.
-    Json(recommendations::analyze(&store.settings().masked()))
+    let settings = admin.config.read().await.settings().masked();
+    let default_cache_dir = admin.live.default_cache_dir().to_owned();
+    let probes = recommendations_probes(admin, &settings, &default_cache_dir).await;
+    recommendations::analyze(&settings, &probes)
+}
+
+/// How often the recommendations are checked for a warning that was not open before.
+const WARNING_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Sends a `recommendation.warning` event for each warning that turns up between checks.
+/// Runs until `admin.cancel` fires.
+pub async fn watch_recommendation_warnings(admin: Arc<Admin>) {
+    let mut seen = None;
+    loop {
+        for rec in recommendations::new_warnings(&mut seen, &analyze_now(&admin).await) {
+            admin.notifier.emit(
+                crate::notifications::EventKind::RecommendationWarning,
+                format!("New recommendation warning: {}", rec.id),
+                Some(rec.key.clone()),
+            );
+        }
+        tokio::select! {
+            () = admin.cancel.cancelled() => return,
+            () = tokio::time::sleep(WARNING_WATCH_INTERVAL) => {}
+        }
+    }
+}
+
+/// The live state the analyzer needs: each provider's connection (already tracked by the
+/// pools, so no new login), whether the disk cache folder takes a file, and the memory budget.
+async fn recommendations_probes(
+    admin: &Admin,
+    settings: &config::Settings,
+    default_cache_dir: &str,
+) -> recommendations::Probes {
+    use recommendations::{CacheProbe, Probes, Reach};
+    let providers = admin
+        .client
+        .stats()
+        .into_iter()
+        .filter_map(|p| {
+            let id = p.key.parse().ok()?;
+            let reach = match provider_status::connection_state(
+                p.paused.as_ref(),
+                p.connect_error.as_deref(),
+                p.open_for.is_some(),
+                p.connected,
+            ) {
+                (provider_status::ConnectionState::Connected, _) => Reach::Connected,
+                (provider_status::ConnectionState::Waiting, _) => Reach::Unchecked,
+                (_, error) => Reach::Failing(error.unwrap_or_default()),
+            };
+            Some((id, reach))
+        })
+        .collect();
+    let tuning = crate::app::effective_tuning(&settings.performance, default_cache_dir);
+    let cache = if tuning.disk_cache_enabled {
+        let dir = tuning.disk_cache_dir;
+        let probe_dir = dir.clone();
+        let writable = tokio::task::spawn_blocking(move || folder_is_writable(&probe_dir))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(reason = %error, "the disk cache folder check did not finish");
+                false
+            });
+        Some(CacheProbe { dir, writable })
+    } else {
+        None
+    };
+    let memory = crate::metrics::cgroup_memory_limit().and_then(|(limit, container)| {
+        crate::metrics::check_memory_budget(&settings.performance, limit, container)
+    });
+    let usage = admin
+        .live
+        .quotas()
+        .view()
+        .into_iter()
+        .filter_map(|(id, u)| Some((id, (u.used, u.cap?))))
+        .collect();
+    let ignored = ignored_keys(admin).await.into_keys().collect();
+    let admin_without_totp = admin_without_totp(admin).await;
+    Probes {
+        providers,
+        cache,
+        memory,
+        usage,
+        ignored,
+        access_tokens: admin.search.access().any(),
+        admin_without_totp,
+    }
+}
+
+/// Whether a local admin account exists that has neither an authenticator app nor a
+/// passkey. A failed read counts as no, so a database hiccup never produces a warning.
+async fn admin_without_totp(admin: &Admin) -> bool {
+    let db = admin.queue.db();
+    let (accounts, totp, passkeys) = (
+        db.accounts().await,
+        db.totp_secrets().await,
+        db.passkey_counts().await,
+    );
+    let (Ok(accounts), Ok(totp), Ok(passkeys)) = (accounts, totp, passkeys) else {
+        return false;
+    };
+    accounts.iter().any(|(name, _, role)| {
+        *role == infinidysk_db::Role::Admin
+            && !totp.iter().any(|(user, _)| user == name)
+            && !passkeys.iter().any(|(user, _)| user == name)
+    })
+}
+
+/// Config key of the findings the user ignored: finding key to the Unix ms the snooze ends
+/// (0 = until un-ignored). Not part of [`config::Settings`], so changing it never
+/// rebuilds anything.
+const IGNORED_KEY: &str = "recommendation_ignored";
+
+/// The ignored findings whose snooze has not ended.
+async fn ignored_keys(admin: &Admin) -> std::collections::HashMap<String, i64> {
+    let now = crate::metrics::unix_ms(std::time::SystemTime::now());
+    let rows = match admin.queue.db().config().await {
+        Ok(rows) => rows,
+        Err(error) => {
+            // Ignored findings show as open until the database answers again.
+            tracing::warn!(reason = %error, "could not read the ignored recommendations");
+            Vec::new()
+        }
+    };
+    let stored = rows
+        .into_iter()
+        .find(|(key, _)| key == IGNORED_KEY)
+        .and_then(|(_, value)| {
+            serde_json::from_str::<std::collections::HashMap<String, i64>>(&value).ok()
+        })
+        .unwrap_or_default();
+    stored
+        .into_iter()
+        .filter(|&(_, until)| until == 0 || until > now)
+        .collect()
+}
+
+#[derive(Deserialize, ToSchema)]
+struct IgnoreFinding {
+    /// The `key` of the recommendation.
+    key: String,
+    /// Snooze for this many days; absent ignores it until it is brought back.
+    days: Option<u32>,
+}
+
+/// Ignores a recommendation, for some days or until it is brought back. It stays listed
+/// but no longer counts as open.
+#[utoipa::path(post, path = "/api/v1/settings/recommendations/ignore", tag = "settings",
+    request_body = IgnoreFinding,
+    responses((status = 204), (status = 400, body = ApiError)))]
+async fn post_ignore_recommendation(
+    State(admin): State<Arc<Admin>>,
+    Json(body): Json<IgnoreFinding>,
+) -> Result<StatusCode, Fail> {
+    if body.key.is_empty() || body.key.len() > 200 {
+        return Err(Fail::Bad("invalid recommendation key".to_owned()));
+    }
+    let now = crate::metrics::unix_ms(std::time::SystemTime::now());
+    let until = body
+        .days
+        .map_or(0, |days| now + i64::from(days.clamp(1, 365)) * 86_400_000);
+    let mut ignored = ignored_keys(&admin).await;
+    ignored.insert(body.key, until);
+    store_ignored(&admin, &ignored).await
+}
+
+#[derive(Deserialize, ToSchema)]
+struct UnignoreFinding {
+    key: String,
+}
+
+/// Brings an ignored recommendation back among the open ones.
+#[utoipa::path(post, path = "/api/v1/settings/recommendations/unignore", tag = "settings",
+    request_body = UnignoreFinding, responses((status = 204)))]
+async fn post_unignore_recommendation(
+    State(admin): State<Arc<Admin>>,
+    Json(body): Json<UnignoreFinding>,
+) -> Result<StatusCode, Fail> {
+    let mut ignored = ignored_keys(&admin).await;
+    ignored.remove(&body.key);
+    store_ignored(&admin, &ignored).await
+}
+
+async fn store_ignored(
+    admin: &Admin,
+    ignored: &std::collections::HashMap<String, i64>,
+) -> Result<StatusCode, Fail> {
+    let json = serde_json::to_string(ignored).map_err(|e| Fail::Bad(e.to_string()))?;
+    admin
+        .queue
+        .db()
+        .write_config(&[(IGNORED_KEY, &json)], &[])
+        .await
+        .map_err(|e| Fail::Bad(e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Whether a file can be created in `dir`: the test file is removed again at once.
+fn folder_is_writable(dir: &str) -> bool {
+    // Unique per call: two requests at once must not collide on one probe file.
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let probe = std::path::Path::new(dir).join(format!(
+        ".infinidysk-write-check-{}-{unique}",
+        std::process::id()
+    ));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(error) => {
+            tracing::warn!(dir, reason = %error, "the disk cache folder is not writable");
+            false
+        }
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -773,7 +1223,7 @@ struct RevealedKey {
 
 /// A stored key in plain text, so it can be copied. Passwords are never revealed.
 #[utoipa::path(get, path = "/api/v1/settings/keys/{name}", tag = "settings",
-    params(("name" = String, Path, description = "`sab.api_key`, `sab.unread_api_key`, `auth.api_key`, `webdav.download_key` or `imports.strm_key`")),
+    params(("name" = String, Path, description = "`sab.api_key`, `sab.unread_api_key`, `auth.api_key`, `webdav.download_key`, `imports.strm_key` or `watchlists.{id}.hook_token`")),
     responses((status = 200, body = RevealedKey), (status = 404, body = ApiError)))]
 async fn get_key(
     State(admin): State<Arc<Admin>>,
@@ -786,7 +1236,19 @@ async fn get_key(
         "auth.api_key" => settings.auth.api_key,
         "webdav.download_key" => settings.webdav.download_key,
         "imports.strm_key" => settings.imports.strm_key,
-        _ => return Err(Fail::NotFound),
+        other => {
+            // The webhook token of an Overseerr/Jellyseerr watchlist, to paste into Seerr.
+            let id = other
+                .strip_prefix("watchlists.")
+                .and_then(|rest| rest.strip_suffix(".hook_token"))
+                .ok_or(Fail::NotFound)?;
+            settings
+                .watchlists
+                .into_iter()
+                .find(|w| w.id == id && !w.hook_token.0.is_empty())
+                .ok_or(Fail::NotFound)?
+                .hook_token
+        }
     };
     Ok(Json(RevealedKey { value: key.0 }))
 }
@@ -863,6 +1325,36 @@ enum QueueStatus {
     Paused,
     /// Waiting to retry until `retry_at`, for `last_error`.
     Waiting,
+    /// Moved to the external SABnzbd because it cannot be streamed; see `forward`.
+    Forwarded,
+}
+
+/// Where a job forwarded to the external SABnzbd stands.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum ForwardPhase {
+    /// The NZB is not at the external SABnzbd yet.
+    Sending,
+    /// The external SABnzbd has it: queued or downloading, see `external_status`.
+    Sent,
+    /// The external SABnzbd finished; the result is being recorded.
+    Importing,
+}
+
+#[derive(Serialize, ToSchema)]
+struct QueueForward {
+    phase: ForwardPhase,
+    /// Why the import could not stream the job.
+    reason: String,
+    /// The last status the external SABnzbd reported, like `Queued` or `Downloading`.
+    external_status: Option<String>,
+    /// Download progress `0..=1000`.
+    progress_permille: Option<i32>,
+    /// Failed attempts to reach the external SABnzbd since the last answer.
+    attempts: u32,
+    /// Unix milliseconds the next attempt waits for after a failure.
+    next_attempt_at: Option<i64>,
+    last_error: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -883,6 +1375,8 @@ struct QueueJob {
     /// Times the import stopped making progress and was put back.
     stuck_count: u32,
     last_error: Option<String>,
+    /// Set while the job is forwarded to the external SABnzbd.
+    forward: Option<QueueForward>,
 }
 
 /// Jobs in import order; importing ones first.
@@ -891,14 +1385,40 @@ struct QueueJob {
 async fn get_queue(State(admin): State<Arc<Admin>>) -> Result<Json<Vec<QueueJob>>, Fail> {
     let active = admin.queue.active();
     let now = infinidysk_db::now_ms();
+    let mut forwards: HashMap<JobId, infinidysk_db::Forward> = admin
+        .queue
+        .db()
+        .forwards()
+        .await?
+        .into_iter()
+        .map(|f| (f.job, f))
+        .collect();
     let mut jobs: Vec<QueueJob> = admin
         .queue
         .db()
         .queue()
         .await?
         .into_iter()
-        .map(|j| QueueJob {
-            status: if active.contains(&j.id) {
+        .map(|j| {
+            let forward = forwards.remove(&j.id).map(|f| QueueForward {
+                phase: match f.state {
+                    infinidysk_db::ForwardState::Sending => ForwardPhase::Sending,
+                    infinidysk_db::ForwardState::Sent => ForwardPhase::Sent,
+                    infinidysk_db::ForwardState::Importing => ForwardPhase::Importing,
+                },
+                reason: f.reason,
+                external_status: f.external_status,
+                progress_permille: f.progress_permille,
+                attempts: f.attempts,
+                next_attempt_at: f.next_attempt_at,
+                last_error: f.last_error,
+            });
+            (j, forward)
+        })
+        .map(|(j, forward)| QueueJob {
+            status: if forward.is_some() {
+                QueueStatus::Forwarded
+            } else if active.contains(&j.id) {
                 QueueStatus::Importing
             } else if j.paused {
                 QueueStatus::Paused
@@ -918,10 +1438,63 @@ async fn get_queue(State(admin): State<Arc<Admin>>) -> Result<Json<Vec<QueueJob>
             attempts: j.attempts,
             stuck_count: j.stuck_count,
             last_error: j.last_error,
+            forward,
         })
         .collect();
     jobs.sort_by_key(|j| !matches!(j.status, QueueStatus::Importing));
     Ok(Json(jobs))
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum ForwardDeleteTarget {
+    Queue,
+    History,
+}
+
+/// A delete the external SABnzbd has not confirmed yet.
+#[derive(Serialize, ToSchema)]
+struct ForwardDelete {
+    /// The job's id at the external SABnzbd.
+    external_id: String,
+    target: ForwardDeleteTarget,
+    /// Whether the external SABnzbd also deletes the files.
+    del_files: bool,
+    /// Unix milliseconds.
+    created_at: i64,
+    attempts: u32,
+    /// Unix milliseconds the next attempt waits for after a failure.
+    next_attempt_at: Option<i64>,
+    last_error: Option<String>,
+}
+
+/// Deletes that the external SABnzbd has not confirmed. They are retried until it does.
+#[utoipa::path(get, path = "/api/v1/queue/forward-deletes", tag = "queue",
+    responses((status = 200, body = [ForwardDelete])))]
+async fn get_forward_deletes(
+    State(admin): State<Arc<Admin>>,
+) -> Result<Json<Vec<ForwardDelete>>, Fail> {
+    Ok(Json(
+        admin
+            .queue
+            .db()
+            .forward_deletes()
+            .await?
+            .into_iter()
+            .map(|d| ForwardDelete {
+                external_id: d.external_id,
+                target: match d.target {
+                    infinidysk_db::DeleteTarget::Queue => ForwardDeleteTarget::Queue,
+                    infinidysk_db::DeleteTarget::History => ForwardDeleteTarget::History,
+                },
+                del_files: d.del_files,
+                created_at: d.created_at,
+                attempts: d.attempts,
+                next_attempt_at: d.next_attempt_at,
+                last_error: d.last_error,
+            })
+            .collect(),
+    ))
 }
 
 /// One NZB to queue, or an archive holding several.
@@ -935,9 +1508,9 @@ struct Upload {
 }
 
 #[derive(Serialize, ToSchema)]
-struct Queued {
+pub struct Queued {
     /// The jobs the upload queued: one per NZB it carried, so an archive holding several queues several.
-    ids: Vec<Uuid>,
+    pub ids: Vec<Uuid>,
     /// The members the upload carried that were recorded as failed instead of queued.
     rejected: Vec<Uuid>,
     /// Why the upload stopped before it was done, when it did: the ids above still queued.
@@ -1041,7 +1614,23 @@ async fn post_queue_from_url(
     State(admin): State<Arc<Admin>>,
     Form(form): Form<FromUrl>,
 ) -> Result<(StatusCode, Json<Queued>), Fail> {
-    let url = form.url.trim();
+    let queued = queue_from_url(&admin, &form.url, form.nzbname, form.category, true).await?;
+    Ok((StatusCode::CREATED, Json(queued)))
+}
+
+/// Fetches an NZB from `url` and queues it: the import path behind `POST /api/v1/queue/from-url`,
+/// shared with the feed list (#580), so an enqueue from a feed gets the same network safety
+/// rules, indexer attribution and queue checks as any other URL. When the NZB cannot be
+/// fetched, `record_failure` decides: the job is recorded as failed, as `addurl` does, or
+/// nothing is recorded and the call fails, so a retry from a list adds no failed jobs.
+pub(crate) async fn queue_from_url(
+    admin: &Admin,
+    url: &str,
+    nzbname: Option<String>,
+    category: Option<String>,
+    record_failure: bool,
+) -> Result<Queued, Fail> {
+    let url = url.trim();
     if url.is_empty() || !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(Fail::Bad("A http(s) NZB URL is required".to_owned()));
     }
@@ -1056,13 +1645,18 @@ async fn post_queue_from_url(
         drop(store);
         out
     };
-    let category = match form.category.filter(|c| !c.trim().is_empty()) {
+    let category = match category.filter(|c| !c.trim().is_empty()) {
         None => sab.manual_category,
         Some(c) if sab.categories().any(|known| known == c) => c,
         Some(c) => return Err(Fail::Bad(format!("unknown category {c:?}"))),
     };
     let fetcher = crate::fetch::Fetcher::new().map_err(|_| Fail::Internal)?;
     let fetched = fetcher.fetch(url, &fetch_policy).await;
+    if !record_failure && fetched.is_err() {
+        return Err(Fail::Failed(
+            "The NZB could not be fetched from the indexer".to_owned(),
+        ));
+    }
     let fallback = format!(
         "Unnamed NZB {}",
         SystemTime::now()
@@ -1071,8 +1665,7 @@ async fn post_queue_from_url(
             .and_then(|d| i64::try_from(d.as_millis()).ok())
             .unwrap_or(0)
     );
-    let name = form
-        .nzbname
+    let name = nzbname
         .filter(|n| !n.trim().is_empty())
         .or_else(|| fetched.as_ref().ok().and_then(|f| f.names.first().cloned()))
         .unwrap_or(fallback);
@@ -1104,14 +1697,11 @@ async fn post_queue_from_url(
     };
     drop(writing);
     match queued {
-        Ok(id) => Ok((
-            StatusCode::CREATED,
-            Json(Queued {
-                ids: vec![id.0],
-                rejected: Vec::new(),
-                error: None,
-            }),
-        )),
+        Ok(id) => Ok(Queued {
+            ids: vec![id.0],
+            rejected: Vec::new(),
+            error: None,
+        }),
         Err(error @ (service::Error::Nzb(_) | service::Error::Invalid { .. })) => {
             Err(Fail::Bad(error.to_string()))
         }
@@ -1209,6 +1799,8 @@ struct HistoryFilter {
     status: Option<HistoryStatus>,
     /// Hides old stored failures without deleting them; missing-folder completed jobs still match `status=failed` at any age but return `completed`.
     failed_max_age_ms: Option<u64>,
+    /// Hide finished jobs at or before this finish time (Unix milliseconds).
+    finished_after_ms: Option<i64>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1225,6 +1817,10 @@ struct HistoryJob {
     created_at: i64,
     /// The job's directory under `/content`, while it exists.
     path: Option<String>,
+    /// The external SABnzbd downloaded it (#571); its files are in `storage`.
+    forwarded: bool,
+    /// The folder with the files of a forwarded job, as this host sees it.
+    storage: Option<String>,
 }
 
 /// Finished jobs, newest first.
@@ -1244,6 +1840,7 @@ async fn get_history(
         failed_since: filter.failed_max_age_ms.map(|age| {
             infinidysk_db::now_ms().saturating_sub(i64::try_from(age).unwrap_or(i64::MAX))
         }),
+        finished_after: filter.finished_after_ms,
         offset: page.offset.unwrap_or(0),
         limit: Some(page.limit.unwrap_or(DEFAULT_PAGE).min(MAX_PAGE)),
         ..HistoryQuery::default()
@@ -1265,6 +1862,8 @@ async fn get_history(
                 download_seconds: h.download_seconds,
                 created_at: h.created_at,
                 path,
+                forwarded: h.external_id.is_some(),
+                storage: h.external_id.as_ref().and(h.storage),
             })
             .collect(),
     ))
@@ -1640,8 +2239,10 @@ async fn get_health_schedule(
     ))
 }
 
-/// A release health asked an Arr to replace. NZBs with its name or any of its articles
-/// fail to import until it expires.
+/// A release health asked an Arr to replace. Until it expires, an NZB fails to import if
+/// a single file's first article id matches one of its remembered ids; other article
+/// positions are not compared. An NZB matching only its name imports with a full 100%
+/// availability check of the files it keeps, never during an inspection.
 #[derive(Serialize, ToSchema)]
 struct RejectedRelease {
     name: String,
@@ -1783,7 +2384,7 @@ async fn get_action_needed(
 #[derive(Serialize, ToSchema)]
 pub struct ActionNeededIds {
     /// Every file that needs action, newest first, in the order of the list.
-    ids: Vec<Uuid>,
+    pub ids: Vec<Uuid>,
 }
 
 /// The ids of every file that needs action, read at once for "Select all".
@@ -1818,7 +2419,7 @@ pub struct ActionNeededRequest {
     action: ActionNeededAction,
     /// The files the user confirmed, 1 to 1000. Each one is acted on only while it still
     /// needs action; the others are skipped and counted.
-    ids: Vec<Uuid>,
+    pub ids: Vec<Uuid>,
 }
 
 /// Why a file was left alone.
@@ -1860,8 +2461,15 @@ pub struct ActionNeededResult {
     responses((status = 200, body = ActionNeededResult), (status = 400, body = ApiError)))]
 async fn post_action_needed(
     State(admin): State<Arc<Admin>>,
+    role: Option<axum::Extension<auth::Role>>,
     Json(req): Json<ActionNeededRequest>,
 ) -> Result<Json<ActionNeededResult>, Fail> {
+    // A `user` account re-checks or replaces; deleting from the library is for admins.
+    if matches!(req.action, ActionNeededAction::Remove)
+        && role.is_some_and(|axum::Extension(r)| r != auth::Role::Admin)
+    {
+        return Err(Fail::Forbidden);
+    }
     if req.ids.is_empty() || req.ids.len() > ACTION_NEEDED_MAX as usize {
         return Err(Fail::Bad(format!("send 1 to {ACTION_NEEDED_MAX} file ids")));
     }
@@ -2407,6 +3015,9 @@ struct ReadView {
     handle: Option<u64>,
     /// FUSE read requests in the daemon and not answered yet, oldest first.
     pending: Vec<PendingView>,
+    /// A finished read that served less than 10 MB or 1 % of the file, whichever is
+    /// smaller (a probe). An open read is never short: every playback starts small.
+    short: bool,
 }
 
 /// A FUSE read request in the daemon, as of the response.
@@ -2422,6 +3033,11 @@ struct PendingView {
     stage: &'static str,
     /// Time in `stage`.
     stage_ms: u64,
+}
+
+/// Whether a read is shown as a probe: only a closed one can be.
+fn read_is_short(closed: bool, size: u64, served: u64) -> bool {
+    closed && metrics::short_read(size, served)
 }
 
 fn read_view(session: &Session, now: Instant) -> ReadView {
@@ -2449,6 +3065,11 @@ fn read_view(session: &Session, now: Instant) -> ReadView {
         stall_ms: ms(stalled),
         seeks: session.seeks(),
         handle: session.handle(),
+        short: read_is_short(
+            session.closed_at().is_some(),
+            session.size,
+            session.served(),
+        ),
         pending: session
             .requests_at(now)
             .into_iter()
@@ -2536,6 +3157,115 @@ async fn get_sessions(
             .map(|s| session_view(s, now))
             .collect(),
     )
+}
+
+#[derive(Serialize, ToSchema)]
+struct ColdStartView {
+    /// The release being prepared.
+    title: String,
+    /// `inspecting-archive`: the archive set is read before the first byte can be served.
+    phase: String,
+    /// What the NZB declares for the release, in bytes.
+    declared_bytes: u64,
+    /// Seconds since the phase began.
+    elapsed_secs: u64,
+}
+
+/// Direct-play cold starts in progress, longest first: a packed release is inspected before
+/// its first byte, which can take over a minute and goes on after a player has given up
+/// (#915). Empty when nothing is being prepared.
+#[utoipa::path(get, path = "/api/v1/cold-starts", tag = "sessions",
+    responses((status = 200, body = [ColdStartView])))]
+async fn get_cold_starts(State(admin): State<Arc<Admin>>) -> Json<Vec<ColdStartView>> {
+    Json(
+        admin
+            .play
+            .cold_starts()
+            .into_iter()
+            .map(|c| ColdStartView {
+                title: c.title,
+                phase: c.phase.to_owned(),
+                declared_bytes: c.declared_bytes,
+                elapsed_secs: c.elapsed_secs,
+            })
+            .collect(),
+    )
+}
+
+/// One viewer on a media server (#792).
+#[derive(Serialize, ToSchema)]
+struct PlaybackView {
+    /// Id of the configured media server.
+    server_id: String,
+    /// Its display name.
+    server: String,
+    state: crate::playback::PlayState,
+    /// The viewer's account name on the media server.
+    user: String,
+    /// The player's device name.
+    device: String,
+    /// Where the viewer is, in milliseconds.
+    position_ms: u64,
+    /// Length of the item; 0 when the server does not say.
+    duration_ms: u64,
+    /// The open read session on the same file, when one matches by the end of its path.
+    read_session: Option<u64>,
+}
+
+/// A media server that could not be asked.
+#[derive(Serialize, ToSchema)]
+struct PlaybackUnknown {
+    server_id: String,
+    server: String,
+    /// Why, without URL or token.
+    reason: String,
+}
+
+#[derive(Serialize, ToSchema)]
+struct PlaybackReport {
+    sessions: Vec<PlaybackView>,
+    /// Servers whose sessions are unknown right now.
+    unknown: Vec<PlaybackUnknown>,
+}
+
+/// Who is watching now, as the configured Plex, Jellyfin and Emby servers report it: user,
+/// device, playing or paused, and the viewer's position (#792). Asked on request and reused
+/// for 10 seconds; with no media server configured nothing is sent and the lists are empty.
+#[utoipa::path(get, path = "/api/v1/playback", tag = "sessions",
+    responses((status = 200, body = PlaybackReport)))]
+async fn get_playback(State(admin): State<Arc<Admin>>) -> Json<PlaybackReport> {
+    let snapshot = admin.notifier.playback().snapshot().await;
+    let open = admin.vfs.sessions().open();
+    let reads: Vec<(u64, &str)> = open.iter().map(|s| (s.id, s.path.as_str())).collect();
+    Json(PlaybackReport {
+        sessions: snapshot
+            .sessions
+            .iter()
+            .map(|s| PlaybackView {
+                server_id: s.server_id.clone(),
+                server: s.server.clone(),
+                state: s.playing.state,
+                user: s.playing.user.clone(),
+                device: s.playing.device.clone(),
+                position_ms: s.playing.position_ms,
+                duration_ms: s.playing.duration_ms,
+                read_session: s
+                    .playing
+                    .path
+                    .as_deref()
+                    .and_then(|p| crate::playback::best_read(p, reads.iter().copied())),
+            })
+            .collect(),
+        unknown: snapshot
+            .unknown
+            .into_iter()
+            .map(|u| PlaybackUnknown {
+                server_id: u.server_id,
+                server: u.server,
+                reason: u.reason,
+            })
+            .collect(),
+    })
 }
 
 #[derive(Serialize, ToSchema)]
@@ -2788,6 +3518,20 @@ fn trace_coverage(session: &Session, dropped: u64) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_provider_test_job_route_is_registered() {
+        let routes = format!("{:?}", super::provider_test_job_route());
+        assert!(routes.contains("/api/v1/provider-tests/{id}"), "{routes}");
+    }
+
+    #[test]
+    fn an_open_read_is_never_short() {
+        // The same 500 KB of a 2 GB file: a probe once closed, a starting playback while open.
+        assert!(!super::read_is_short(false, 2_000_000_000, 500_000));
+        assert!(super::read_is_short(true, 2_000_000_000, 500_000));
+        assert!(!super::read_is_short(true, 2_000_000_000, 100_000_000));
+    }
+
     use infinidysk_core::{FileMeta, ItemId, NzbFile, Segment, Segments};
     use infinidysk_db::Db;
     use infinidysk_nntp::Client;
@@ -2813,8 +3557,8 @@ mod tests {
     }
 
     /// One streamable file: an 8-byte video in a single article.
-    fn meta() -> FileMeta {
-        FileMeta::Nzb(NzbFile {
+    fn meta() -> Arc<FileMeta> {
+        Arc::new(FileMeta::Nzb(NzbFile {
             segments: Segments {
                 items: vec![Segment {
                     id: "adhoc@loopback".to_owned(),
@@ -2825,7 +3569,7 @@ mod tests {
                 ..Segments::default()
             },
             proof: None,
-        })
+        }))
     }
 
     fn play_origin() -> Origin {

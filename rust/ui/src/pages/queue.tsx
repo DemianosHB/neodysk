@@ -1,11 +1,12 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Download, Eye, Info, Loader2, Pause, Play, RotateCcw, Search, Trash2, TriangleAlert, Upload } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { CheckCheck, ChevronRight, Download, Eye, Info, Loader2, Pause, Play, RotateCcw, Search, Trash2, TriangleAlert, Upload } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
 import { ago, bytes, duration, pct, stamp } from "../format";
+import { useHashTarget } from "../lib/hash-target";
 import { useSettings } from "../settings";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -21,6 +22,44 @@ import { NzbPreviewDialog } from "../nzb-preview";
 
 const RING = 2 * Math.PI * 6;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const SEEN = "infinidysk.queue.seen-through";
+
+function readSeenThrough() {
+  try {
+    const value = localStorage.getItem(SEEN);
+    return value !== null && value.trim() !== "" && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Fired on `window` after this tab changes the seen marker, so a mounted Queue reads it again. */
+const SEEN_CHANGED = "infinidysk:queue-seen";
+/**
+ * Counts marker changes in this tab, including ones another tab made. An Undo acts only while
+ * the count is the one its own mark left: the stored timestamp alone cannot tell a later mark of
+ * the same imports from the mark the Undo belongs to.
+ */
+let seenChanges = 0;
+// Registered once with the module, so marks from other tabs count while no Queue is on screen.
+addEventListener("storage", (e) => {
+  if (e.key !== SEEN && e.key !== null) return;
+  seenChanges++;
+  dispatchEvent(new Event(SEEN_CHANGED));
+});
+
+/** Stores the seen marker; `undefined` clears it. False when the browser refused to store it. */
+function writeSeenThrough(value: number | undefined) {
+  try {
+    if (value === undefined) localStorage.removeItem(SEEN);
+    else localStorage.setItem(SEEN, String(value));
+    seenChanges++;
+    dispatchEvent(new Event(SEEN_CHANGED));
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function Importing({ id }: { id: string }) {
   const { t } = useTranslation();
@@ -85,9 +124,35 @@ function Importing({ id }: { id: string }) {
   );
 }
 
+/** Where a job stands at the external SABnzbd it was forwarded to (#571). */
+function Forwarded({ job }: { job: Schemas["QueueJob"] }) {
+  const { t } = useTranslation();
+  const forward = job.forward;
+  if (!forward) return null;
+  const retrying = forward.attempts > 0 && forward.next_attempt_at != null && forward.phase !== "importing";
+  const text = retrying
+    ? t("queue.status.forwarded_retrying", { time: stamp(forward.next_attempt_at ?? 0) })
+    : forward.phase === "sending"
+      ? t("queue.status.forwarded_sending")
+      : forward.phase === "importing"
+        ? t("queue.status.forwarded_finishing")
+        : (forward.progress_permille ?? 0) > 0
+          ? t("queue.status.forwarded_downloading", { percent: pct((forward.progress_permille ?? 0) / 10) })
+          : t("queue.status.forwarded_queued");
+  return (
+    <span title={t("queue.forwarded.reason", { reason: forward.reason })}>
+      <Status tone={retrying ? "warning" : "muted"} compact>
+        {text}
+      </Status>
+    </span>
+  );
+}
+
 function JobStatus({ job }: { job: Schemas["QueueJob"] }) {
   const { t } = useTranslation();
   switch (job.status) {
+    case "forwarded":
+      return <Forwarded job={job} />;
     case "importing":
       return <Importing id={job.id} />;
     case "waiting":
@@ -111,6 +176,26 @@ function JobStatus({ job }: { job: Schemas["QueueJob"] }) {
         </Status>
       );
   }
+}
+
+/** Deletes the external SABnzbd has not confirmed yet, so a stuck one is not silent. */
+function PendingForwardDeletes() {
+  const { t } = useTranslation();
+  const pending = useQuery({
+    queryKey: ["forward-deletes"],
+    queryFn: () => body(api.GET("/api/v1/queue/forward-deletes")),
+    refetchInterval: 15_000,
+  });
+  const count = pending.data?.length ?? 0;
+  if (count === 0) return null;
+  const oldest = pending.data?.find((d) => d.last_error);
+  return (
+    <Alert className="mb-4">
+      <TriangleAlert />
+      <AlertTitle>{t("queue.forwarded.deletes_title", { count })}</AlertTitle>
+      <AlertDescription>{oldest?.last_error ?? t("queue.forwarded.deletes_body")}</AlertDescription>
+    </Alert>
+  );
 }
 
 /** An active job's status; with an error from an earlier attempt, it opens that error. */
@@ -143,6 +228,7 @@ function FinishedStatus({ job, onRetry }: { job: Schemas["HistoryJob"]; onRetry:
     return (
       <Status tone="success" compact>
         {t("queue.status.completed")}
+        {job.forwarded && <span className="text-muted-foreground ml-1 font-normal">· {t("queue.forwarded.via")}</span>}
       </Status>
     );
   }
@@ -366,6 +452,9 @@ function ArrIssues() {
   const { t } = useTranslation();
   const client = useQueryClient();
   const [removing, setRemoving] = useState<{ id: string; name: string; count: number } | null>(null);
+  // Overview links here with this hash: open the list, since the Arr's messages are the point of the visit.
+  const { hash } = useLocation();
+  useHashTarget("arr-issues");
   const status = useQuery({
     queryKey: ["arr-status"],
     queryFn: () => body(api.GET("/api/v1/arr/status")),
@@ -415,7 +504,7 @@ function ArrIssues() {
         </Alert>
       )}
       {issues.length > 0 && (
-        <Alert className="mb-6">
+        <Alert id="arr-issues" tabIndex={-1} className="mb-6 scroll-mt-16 outline-none">
           <TriangleAlert className="text-warning-text" />
           <AlertTitle>
             {t("queue.issues.title", { count: issues.length })}
@@ -435,7 +524,7 @@ function ArrIssues() {
                 </Button>
               </div>
             ))}
-            <Collapsible className="group/issues w-full">
+            <Collapsible className="group/issues w-full" defaultOpen={hash === "#arr-issues"}>
               <CollapsibleTrigger className="text-muted-foreground hover:text-foreground relative mt-2 flex items-center gap-1 rounded-sm text-xs font-medium tracking-wide uppercase outline-none after:absolute after:-inset-x-2 after:-inset-y-3 focus-visible:ring-3 focus-visible:ring-ring/50">
                 <ChevronRight className="size-3.5 transition-transform group-data-[state=open]/issues:rotate-90" />
                 {t("queue.issues.downloads")}
@@ -448,8 +537,9 @@ function ArrIssues() {
                         <ReleaseName name={issue.title} />
                         <span className="text-muted-foreground"> · {issue.arr}</span>
                       </div>
+                      {/* The Arr's reason is what the user must act on, so it wraps instead of truncating. */}
                       {issue.messages.map((m, j) => (
-                        <div key={j} lang="en" className="truncate text-xs" title={m}>
+                        <div key={j} lang="en" className="text-xs break-words text-pretty">
                           {m}
                         </div>
                       ))}
@@ -482,12 +572,76 @@ function ArrIssues() {
 }
 
 /** Active jobs first, then finished ones, paged as one list. */
+/** Finished direct plays: streamed straight from an NZB, so they are no import and not in the history above (#633). */
+function Plays() {
+  const { t } = useTranslation();
+  const plays = useQuery({
+    queryKey: ["history", "plays"],
+    queryFn: () => body(api.GET("/api/v1/history/plays")),
+    refetchInterval: 30_000,
+  });
+  if (plays.error) return <Failure error={plays.error} className="mt-6" />;
+  const rows = plays.data ?? [];
+  if (rows.length === 0) return null;
+  return (
+    <section className="mt-8">
+      <h2 className="mb-1 font-medium">{t("queue.plays.title")}</h2>
+      <p className="text-muted-foreground mb-3 text-sm">{t("queue.plays.description")}</p>
+      <Panel>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t("queue.plays.release")}</TableHead>
+              <TableHead className="hidden sm:table-cell">{t("queue.plays.closed")}</TableHead>
+              <TableHead className="text-right">{t("queue.plays.served")}</TableHead>
+              <TableHead className="hidden text-right sm:table-cell">{t("queue.plays.duration")}</TableHead>
+              <TableHead className="hidden text-right md:table-cell">{t("queue.plays.stalls")}</TableHead>
+              <TableHead className="hidden text-right md:table-cell">{t("queue.plays.seeks")}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => {
+              const name = r.label ?? r.path;
+              return (
+                <TableRow key={`${r.opened_at}-${r.closed_at}-${r.path}`}>
+                  <TableCell className="w-full max-w-0">
+                    <span className="block font-medium whitespace-normal wrap-anywhere" title={name}>
+                      <ReleaseName name={name} />
+                    </span>
+                    <span className="text-muted-foreground block text-xs whitespace-normal wrap-anywhere">{r.client}</span>
+                  </TableCell>
+                  <TableCell className="text-muted-foreground hidden sm:table-cell">{ago(r.closed_at)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{bytes(r.served)}</TableCell>
+                  <TableCell className="hidden text-right tabular-nums sm:table-cell">{duration(Math.max(1, Math.round((r.closed_at - r.opened_at) / 1000)))}</TableCell>
+                  <TableCell className="hidden text-right tabular-nums md:table-cell">{r.stalls}</TableCell>
+                  <TableCell className="hidden text-right tabular-nums md:table-cell">{r.seeks}</TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </Panel>
+    </section>
+  );
+}
+
 export function Queue() {
   const { t } = useTranslation();
   const client = useQueryClient();
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<"any" | Schemas["HistoryStatus"]>("any");
+  const [seenThrough, setSeenThrough] = useState(readSeenThrough);
+  // The toast's Undo can run after this page was left and opened again, and another tab can
+  // move the marker: follow the stored value either way.
+  useEffect(() => {
+    const sync = () => {
+      setSeenThrough(readSeenThrough());
+      setOffset(0);
+    };
+    addEventListener(SEEN_CHANGED, sync);
+    return () => removeEventListener(SEEN_CHANGED, sync);
+  }, []);
   const term = search.trim();
   const filtered = term !== "" || status !== "any";
   const queue = useQuery({ queryKey: ["queue"], queryFn: () => body(api.GET("/api/v1/queue")) });
@@ -512,8 +666,9 @@ export function Queue() {
     offset: historyOffset,
     search: term || undefined,
     status: status === "any" ? undefined : status,
-    // Old failures stay in history; only the unfiltered view leaves them out.
+    // Search and status filters include the full history.
     failed_max_age_ms: filtered ? undefined : DAY_MS,
+    finished_after_ms: filtered ? undefined : seenThrough,
   };
   const history = useQuery({
     queryKey: ["history", historyQuery],
@@ -539,12 +694,44 @@ export function Queue() {
   const finished = history.data?.slice(0, historyLimit) ?? [];
   const more = queued.length > offset + PAGE || (history.data?.length ?? 0) > historyLimit;
   const blank = offset === 0 && active.length === 0 && finished.length === 0 && !filtered;
-  // An empty default view can still hide old failures; the filters must stay reachable then.
+  const canMarkSeen = !filtered && !history.isPlaceholderData && (history.data?.length ?? 0) > 0;
+  // Check for hidden history when blank. On later pages, get the newest finish time across all pages.
   const anyHistory = useQuery({
     queryKey: ["history", { limit: 1 }],
     queryFn: () => body(api.GET("/api/v1/history", { params: { query: { limit: 1 } } })),
-    enabled: blank && history.isSuccess,
+    enabled: history.isSuccess && (blank || (canMarkSeen && historyOffset > 0)),
   });
+  // Use the server's timestamps so a fast browser clock can't hide future imports.
+  const newest = (historyOffset === 0 ? history.data : anyHistory.data)?.[0]?.created_at;
+  const markSeenUnavailable = historyOffset > 0 && (anyHistory.isFetching || anyHistory.isError);
+  const auxError = anyHistory.isEnabled ? anyHistory.error : null;
+  const seenActive = !filtered && seenThrough !== undefined;
+  const setSeen = (value: number | undefined) => {
+    setSeenThrough(value);
+    setOffset(0);
+    return writeSeenThrough(value);
+  };
+  const markSeen = (at: number) => {
+    // Another tab may already have marked newer imports.
+    const before = readSeenThrough();
+    const through = Math.max(at, before ?? at);
+    if (!setSeen(through)) {
+      toast.warning(t("queue.toast.finished_seen_not_saved"));
+      return;
+    }
+    const mark = seenChanges;
+    toast.success(t("queue.toast.marked_finished_seen"), {
+      action: {
+        label: t("queue.toast.undo"),
+        // Only while nothing has changed the marker since, in this tab or another: a later
+        // mark, even of the same imports, or Show all wins.
+        // Writes storage only: the Queue on screen, maybe a newer one, follows SEEN_CHANGED.
+        onClick: () => {
+          if (seenChanges === mark) writeSeenThrough(before);
+        },
+      },
+    });
+  };
   const error = queue.error ?? history.error;
   const clearFilters = () => {
     setSearch("");
@@ -626,15 +813,58 @@ export function Queue() {
                 <SelectItem value="failed">{t("queue.status.failed")}</SelectItem>
               </SelectContent>
             </Select>
+            {canMarkSeen && newest !== undefined && (seenThrough === undefined || newest > seenThrough) && (
+              // InfoTip, not a hover tooltip: the explanation must open on tap and keyboard before the action runs.
+              <span className="ml-auto inline-flex items-center gap-2">
+                <InfoTip label={t("queue.action.mark_seen_about")}>{t("queue.action.mark_finished_seen_hint")}</InfoTip>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-disabled={markSeenUnavailable || undefined}
+                  className="aria-disabled:opacity-50"
+                  onClick={() => {
+                    if (!markSeenUnavailable) markSeen(newest);
+                  }}
+                >
+                  <CheckCheck aria-hidden />
+                  {t("queue.action.mark_seen")}
+                </Button>
+              </span>
+            )}
           </div>
-          {blank && anyHistory.error && <Failure error={anyHistory.error} className="mb-3 break-all" />}
+          {seenActive && !blank && (
+            <p className="text-muted-foreground mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+              <span>{t("queue.seen.hidden")}</span>
+              <Button
+                variant="link"
+                size="sm"
+                className="relative h-auto p-0 text-xs after:absolute after:-inset-x-2 after:-inset-y-1.5"
+                onClick={() => setSeen(undefined)}
+              >
+                {t("queue.seen.show_all")}
+              </Button>
+            </p>
+          )}
+          {auxError && <Failure error={auxError} className="mb-3 break-all" />}
           {blank ? (
             <div className="rounded-lg border border-dashed px-6 py-10 text-center">
-              <p className="font-medium">{t("queue.quiet.title")}</p>
-              <p className="text-muted-foreground mt-1">{t("queue.quiet.description")}</p>
-              <Button variant="outline" size="sm" className="mt-4" onClick={() => setStatus("failed")}>
-                {t("queue.quiet.show_failed")}
-              </Button>
+              <p className="font-medium">{t("queue.quiet.no_new_imports")}</p>
+              <p className="text-muted-foreground mt-1">{t("queue.quiet.hidden_finished")}</p>
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                {seenThrough !== undefined && (
+                  <Button variant="outline" size="sm" onClick={() => setSeen(undefined)}>
+                    {t("queue.seen.show_all")}
+                  </Button>
+                )}
+                {seenThrough !== undefined && (
+                  <Button variant="outline" size="sm" onClick={() => setStatus("completed")}>
+                    {t("queue.quiet.show_completed")}
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" onClick={() => setStatus("failed")}>
+                  {t("queue.quiet.show_failed")}
+                </Button>
+              </div>
             </div>
           ) : offset === 0 && active.length === 0 && finished.length === 0 ? (
             <div className="rounded-lg border border-dashed px-6 py-10 text-center">
@@ -757,6 +987,8 @@ export function Queue() {
           )}
         </>
       )}
+      <PendingForwardDeletes />
+      <Plays />
     </>
   );
 }

@@ -181,8 +181,18 @@ async fn queue_budgeted(
 }
 
 async fn run(queue: &Queue, db: &Db, xml: &[u8]) -> infinidysk_db::HistoryEntry {
+    run_as(queue, db, "job.nzb", xml).await
+}
+
+/// [`run`] with the NZB submitted as `file_name`.
+async fn run_as(
+    queue: &Queue,
+    db: &Db,
+    file_name: &str,
+    xml: &[u8],
+) -> infinidysk_db::HistoryEntry {
     let job = Submission {
-        file_name: "job.nzb",
+        file_name,
         category: "tv",
         priority: 0,
         post_processing: 0,
@@ -658,6 +668,49 @@ async fn rar_volumes_inside_a_7z_are_read_through_the_outer_segments() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_rar_inside_a_rar_streams_the_inner_video() {
+    let clip = mkv(40_000, 7);
+    let inner = rar5_set("Clip.mkv", &clip, 1).remove(0);
+    let outer = rar5_volume(
+        0,
+        true,
+        &[Chunk {
+            name: "inner.rar",
+            total: inner.len() as u64,
+            data: &inner,
+            split_before: false,
+            split_after: false,
+            service: 0,
+        }],
+    );
+    let (_server, db, history) = import_one("pack.rar", &outer).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    // The lone video is named after the job, as for any single-video release; the
+    // archives around it are gone.
+    let video = meta(&db, "/content/tv/job/job.mkv").await.unwrap();
+    assert_eq!(read_parts(&video, &outer), clip);
+    assert!(
+        meta(&db, "/content/tv/job/inner.rar").await.is_none(),
+        "the inner archive is opened, not served"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archive_that_contains_itself_fails_with_its_path() {
+    let inner = sevenzip(&[("Clip.mkv", &mkv(1000, 3))]);
+    let outer = sevenzip(&[("x.7z", &inner)]);
+    let (_server, _db, history) = import_one("x.7z", &outer).await;
+    assert_eq!(history.status, JobStatus::Failed);
+    let message = history.fail_message.unwrap();
+    assert!(message.contains("the archive contains itself"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn archives_open_three_levels_deep_and_compressed_inner_members_fail() {
     let clip = mkv(40_000, 7);
     let five = sevenzip(&[("Deep.Clip.mkv", &mkv(1000, 8))]);
@@ -761,6 +814,105 @@ async fn missing_import(complete_during_import: bool) {
         .unwrap()
         .unwrap();
     assert_eq!(repair.state, if complete_during_import { 3 } else { 0 });
+    // A finished repair needs no backoff; a pending one keeps it.
+    let due = db.next_jobs(infinidysk_db::now_ms(), 10).await.unwrap();
+    assert_eq!(due.iter().any(|j| j.id == id), complete_during_import);
+}
+
+/// How the repair a waiting import asked for ends.
+#[derive(Clone, Copy, Debug)]
+enum RepairEnd {
+    Unavailable,
+    Cancelled,
+    Deferred,
+}
+
+#[tokio::test]
+async fn a_waiting_import_continues_as_soon_as_its_repair_ends() {
+    for end in [
+        RepairEnd::Unavailable,
+        RepairEnd::Cancelled,
+        RepairEnd::Deferred,
+    ] {
+        repair_ends(end).await;
+    }
+}
+
+async fn repair_ends(end: RepairEnd) {
+    let missing = post("missing-obfuscated", "obfuscated", &[1; 1000], 1000);
+    let parity = fixture("par2/tests/fixtures/set.par2");
+    let index = post("surviving-index", "set.par2", &parity, 32 << 10);
+    let xml = nzb(&[
+        ("obfuscated", &missing, 1000, 1000),
+        ("set.par2", &index, parity.len(), 32 << 10),
+    ]);
+    let (_server, queue) = setup(index).await;
+    queue.enable_par2();
+    let db = queue.db();
+    // Four failed attempts put the next wait at 15 minutes.
+    let job = infinidysk_db::QueueEntry {
+        id: infinidysk_core::JobId::new(),
+        created_at: 1,
+        file_name: "input.nzb".into(),
+        job_name: "input".into(),
+        category: "tv".into(),
+        priority: 0,
+        post_processing: 0,
+        nzb_blob: infinidysk_core::BlobId::new(),
+        nzb_size: xml.len() as u64,
+        total_bytes: 1000,
+        paused: false,
+        retry_at: None,
+        attempts: 4,
+        stuck_count: 0,
+        last_error: None,
+        content_hash: None,
+        indexer_name: None,
+        content_group_key: None,
+    };
+    db.enqueue(&job, &blob::encode_nzb(&xml).unwrap())
+        .await
+        .unwrap();
+    assert!(queue.process_next().await);
+    let parked = db.queue().await.unwrap()[0].retry_at.unwrap();
+    assert!(parked - infinidysk_db::now_ms() > 14 * 60_000, "{end:?}");
+    assert!(!queue.process_next().await, "{end:?}: parked");
+    let repair = db
+        .par2_result(infinidysk_db::repair::Owner::Queue(job.id), false)
+        .await
+        .unwrap()
+        .unwrap();
+    let now = infinidysk_db::now_ms();
+    match end {
+        RepairEnd::Cancelled => db.cancel_par2(repair.id, now).await.unwrap(),
+        RepairEnd::Unavailable | RepairEnd::Deferred => {
+            let claimed = db.claim_par2(now).await.unwrap().unwrap();
+            assert_eq!(claimed.id, repair.id);
+            let (state, retry) = match end {
+                RepairEnd::Deferred => (4, Some(now + 6 * 3_600_000)),
+                _ => (5, None),
+            };
+            db.finish_par2(claimed.claim(), state, "result", 0, 0, now, retry, 0)
+                .await
+                .unwrap();
+        }
+    }
+    if matches!(end, RepairEnd::Deferred) {
+        assert!(
+            !queue.process_next().await,
+            "a deferred repair keeps it waiting"
+        );
+        assert!(db.history_entry(job.id).await.unwrap().is_none());
+        return;
+    }
+    assert!(queue.process_next().await, "{end:?}: due at once");
+    let failed = db.history_entry(job.id).await.unwrap().unwrap();
+    assert_eq!(failed.status, JobStatus::Failed, "{end:?}");
+    let message = failed.fail_message.unwrap();
+    assert!(
+        message.starts_with("Missing articles: "),
+        "{end:?}: {message}"
+    );
 }
 
 #[tokio::test]
@@ -3368,6 +3520,271 @@ async fn an_inspection_of_a_rejected_release_fetches_nothing() {
     assert!(queue.db().history().await.unwrap().is_empty(), "in history");
 }
 
+/// The failure of an NZB sharing articles with a release health replaced.
+const REJECTED: &str =
+    "Rejected: this NZB shares an article with a release that health recently replaced.";
+/// Parts of the clips below: enough that the default sample probes fewer than all.
+const PARTS: usize = 50;
+/// A part outside the default sample of [`PARTS`] parts.
+const UNSAMPLED: usize = 25;
+
+/// A clip of [`PARTS`] distinct 1000-byte parts posted under `prefix`, and its NZB.
+fn rejection_clip(prefix: &str, seed: u64) -> (Vec<Article>, Vec<u8>) {
+    let data = noisy_mkv(seed, PARTS * 1000);
+    let articles = post(prefix, "Clip.mkv", &data, 1000);
+    let xml = nzb(&[("Clip.mkv", &articles, data.len(), 1000)]);
+    (articles, xml)
+}
+
+/// `articles` without the part [`UNSAMPLED`], which the default sample skips.
+fn without_unsampled(articles: &[Article]) -> Vec<Article> {
+    let sampled = media::sample(PARTS, media::SAMPLE_PERCENT);
+    assert!(sampled.len() < PARTS && !sampled.contains(&UNSAMPLED));
+    [&articles[..UNSAMPLED], &articles[UNSAMPLED + 1..]].concat()
+}
+
+/// The `check_percent` the queue's saved rules hold.
+fn saved_check_percent(queue: &Queue) -> u8 {
+    let mut percent = 0;
+    queue.update_rules(|r| percent = r.check_percent);
+    percent
+}
+
+/// Health remembers the release `job` with one article no NZB below lists.
+async fn reject_name(queue: &Queue) {
+    queue
+        .db()
+        .reject_release("job", &["replaced-0@loopback"], 0, i64::MAX)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_matched_nzb_checks_every_article_and_imports() {
+    let (articles, xml) = rejection_clip("name-healthy", 81);
+    let (server, queue) = setup(articles).await;
+    let db = queue.db().clone();
+    assert_eq!(saved_check_percent(&queue), media::SAMPLE_PERCENT);
+    reject_name(&queue).await;
+
+    let history = run(&queue, &db, &xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    assert_eq!(server.stat_commands(), PARTS, "every article answered STAT");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_matched_nzb_missing_an_unsampled_article_fails() {
+    let (articles, xml) = rejection_clip("name-missing", 82);
+    let (_server, queue) = setup(without_unsampled(&articles)).await;
+    let db = queue.db().clone();
+    assert_eq!(saved_check_percent(&queue), media::SAMPLE_PERCENT);
+    reject_name(&queue).await;
+
+    let history = run(&queue, &db, &xml).await;
+    assert_eq!(history.status, JobStatus::Failed);
+    let reason = history.fail_message.unwrap();
+    assert!(reason.starts_with("Missing articles: "), "{reason}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_nzb_sharing_a_rejected_article_is_refused_without_a_request() {
+    let (articles, xml) = rejection_clip("articles", 83);
+    let (server, queue) = setup(articles.clone()).await;
+    let db = queue.db().clone();
+    assert_eq!(saved_check_percent(&queue), media::SAMPLE_PERCENT);
+    let submit = |file_name| Submission {
+        file_name,
+        category: "tv",
+        priority: 0,
+        post_processing: 0,
+        indexer_name: None,
+    };
+    let refused = async |file_name| {
+        let id = queue.enqueue(&submit(file_name), &xml).await.unwrap();
+        db.history_entry(id).await.unwrap().unwrap()
+    };
+
+    // Queued before health rejected the release.
+    let id = queue.enqueue(&submit("queued.nzb"), &xml).await.unwrap();
+    db.reject_release("job", &[articles[0].message_id.as_str()], 0, i64::MAX)
+        .await
+        .unwrap();
+    // The same content sent again returns the queued job: the duplicate wins.
+    let again = queue.enqueue(&submit("queued.nzb"), &xml).await.unwrap();
+    assert_eq!(again, id, "the duplicate returns the queued job");
+    assert!(db.history().await.unwrap().is_empty(), "nothing failed yet");
+    // The worker fails it before importing.
+    assert!(queue.process_next().await);
+    let queued = db.history_entry(id).await.unwrap().unwrap();
+    // Submitted after: an article match wins over a name match, and refuses alone too.
+    for history in [queued, refused("job.nzb").await, refused("other.nzb").await] {
+        assert_eq!(
+            (history.status, history.fail_message.as_deref()),
+            (JobStatus::Failed, Some(REJECTED))
+        );
+    }
+    assert_eq!(
+        (server.stat_commands(), server.body_commands()),
+        (0, 0),
+        "nothing was asked"
+    );
+}
+
+/// Files of an NZB before the one whose first article health remembers.
+const EARLY_FILES: usize = 1000;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_article_in_a_late_file_refuses_a_same_named_nzb() {
+    let posted: Vec<(String, Vec<Article>)> = (0..=EARLY_FILES)
+        .map(|i| {
+            let name = format!("f{i:04}.bin");
+            let articles = post(&format!("late{i}"), &name, &[0; 100], 1000);
+            (name, articles)
+        })
+        .collect();
+    let files: Vec<_> = posted
+        .iter()
+        .map(|(name, articles)| (name.as_str(), articles.as_slice(), 100, 1000))
+        .collect();
+    let xml = nzb(&files);
+    let (server, queue) = setup(Vec::new()).await;
+    let db = queue.db().clone();
+    let submit = |file_name| Submission {
+        file_name,
+        category: "tv",
+        priority: 0,
+        post_processing: 0,
+        indexer_name: None,
+    };
+    let queued = queue.enqueue(&submit("job.nzb"), &xml).await.unwrap();
+    // Health remembers only the last file's first article; the name matches too.
+    let late = posted[EARLY_FILES].1[0].message_id.as_str();
+    db.reject_release("job", &[late], 0, i64::MAX)
+        .await
+        .unwrap();
+
+    let failure = inspect(&queue, &xml, None)
+        .await
+        .failure
+        .expect("health replaced this release");
+    assert_eq!(
+        (failure.kind, failure.step),
+        (import::FailureKind::Rejected, import::Step::Starting)
+    );
+    // Queued before the rejection, the worker fails it; submitted after, it is refused.
+    assert!(queue.process_next().await);
+    let refused = queue.enqueue(&submit("job.nzb"), &xml).await.unwrap();
+    for id in [queued, refused] {
+        let history = db.history_entry(id).await.unwrap().unwrap();
+        assert_eq!(
+            (history.status, history.fail_message.as_deref()),
+            (JobStatus::Failed, Some(REJECTED))
+        );
+    }
+    assert_eq!(
+        (server.stat_commands(), server.body_commands()),
+        (0, 0),
+        "nothing was asked"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_nzb_after_a_name_matched_import_is_sampled_again() {
+    let (matched, matched_xml) = rejection_clip("name-first", 84);
+    let (next, next_xml) = rejection_clip("name-next", 85);
+    let (server, queue) = setup([matched, without_unsampled(&next)].concat()).await;
+    let db = queue.db().clone();
+    assert_eq!(saved_check_percent(&queue), media::SAMPLE_PERCENT);
+    reject_name(&queue).await;
+
+    let history = run(&queue, &db, &matched_xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    assert_eq!(server.stat_commands(), PARTS);
+    assert_eq!(
+        saved_check_percent(&queue),
+        media::SAMPLE_PERCENT,
+        "the full check was for that job only"
+    );
+
+    // The sample skips the part the server lacks.
+    let history = run_as(&queue, &db, "next.nzb", &next_xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    assert_eq!(
+        server.stat_commands() - PARTS,
+        media::sample(PARTS, media::SAMPLE_PERCENT).len()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inspection_of_a_name_matched_nzb_runs_without_a_full_check() {
+    let (articles, xml) = rejection_clip("name-inspect", 86);
+    let (server, queue) = setup(articles).await;
+    assert_eq!(saved_check_percent(&queue), media::SAMPLE_PERCENT);
+    reject_name(&queue).await;
+
+    let report = inspect(&queue, &xml, None).await;
+    assert!(report.failure.is_none(), "{:?}", report.failure);
+    assert!(report.manifest_complete);
+    assert_eq!(server.stat_commands(), 0, "no availability check");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inner_nzb_of_a_name_matched_job_keeps_the_full_check() {
+    let (clip, release) = rejection_clip("name-inner", 87);
+    let mut articles = without_unsampled(&clip);
+    let outer = wrap("name-wrapper", &release, &mut articles);
+    let (_server, queue) = setup(articles).await;
+    let db = queue.db().clone();
+    assert_eq!(saved_check_percent(&queue), media::SAMPLE_PERCENT);
+    reject_name(&queue).await;
+
+    let history = run(&queue, &db, &outer).await;
+    assert_eq!(history.status, JobStatus::Failed);
+    let reason = history.fail_message.unwrap();
+    assert!(reason.starts_with("Missing articles: "), "{reason}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inner_nzb_sharing_a_rejected_article_fails_the_job() {
+    let (clip, release) = rejection_clip("articles-inner", 88);
+    let mut articles = clip.clone();
+    let outer = wrap("articles-wrapper", &release, &mut articles);
+    let (server, queue) = setup(articles).await;
+    let db = queue.db().clone();
+    assert_eq!(saved_check_percent(&queue), media::SAMPLE_PERCENT);
+    queue
+        .db()
+        .reject_release("other", &[clip[0].message_id.as_str()], 0, i64::MAX)
+        .await
+        .unwrap();
+
+    let history = run(&queue, &db, &outer).await;
+    assert_eq!(
+        (history.status, history.fail_message.as_deref()),
+        (JobStatus::Failed, Some(REJECTED))
+    );
+    assert_eq!(
+        server.stat_commands(),
+        0,
+        "the inner release was not checked"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_inspection_follows_an_nzb_file_like_the_import() {
     // The inner NZB opens its archive with its own password, not the request's.
@@ -4251,6 +4668,17 @@ async fn a_zip_release_imports_with_stored_and_deflate_members_streamable() {
     assert_eq!(stored_member.size(), stored.len() as u64);
 }
 
+/// A real LZMA2 stream of `plain`.
+fn lzma2_compress(plain: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut writer =
+        lzma_rust2::Lzma2Writer::new(Vec::new(), lzma_rust2::Lzma2Options::with_preset(1));
+    writer
+        .write_all(plain)
+        .expect("writing into a Vec cannot fail");
+    writer.finish().expect("finishing into a Vec cannot fail")
+}
+
 /// A single-file 7z archive with one LZMA2 folder (one coder, one packed stream,
 /// one substream) holding `plain` lzma2-compressed.
 fn sevenzip_lzma2(name: &str, plain: &[u8]) -> Vec<u8> {
@@ -4259,8 +4687,7 @@ fn sevenzip_lzma2(name: &str, plain: &[u8]) -> Vec<u8> {
         out.push((0xFF00u16 >> extra).to_le_bytes()[0] | v.to_le_bytes()[extra]);
         out.extend_from_slice(&v.to_le_bytes()[..extra]);
     }
-    let mut packed = Vec::new();
-    lzma_rs::lzma2_compress(&mut &plain[..], &mut packed).unwrap();
+    let packed = lzma2_compress(plain);
     // One pack stream, one LZMA2 folder (coder id 0x21 with a one-byte dict-size
     // attribute), one substream the size of `plain`.
     let mut h = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
@@ -4296,8 +4723,7 @@ fn sevenzip_lzma2(name: &str, plain: &[u8]) -> Vec<u8> {
 async fn a_7z_release_imports_with_an_lzma2_member_streamable() {
     let video = mkv(200_000, 7);
     let archive = sevenzip_lzma2("Release.Name.mkv", &video);
-    let mut packed = Vec::new();
-    lzma_rs::lzma2_compress(&mut &video[..], &mut packed).unwrap();
+    let packed = lzma2_compress(&video);
     let articles = post("z", "release.7z", &archive, 16 << 10);
     let xml = nzb(&[("release.7z", &articles, archive.len(), 16 << 10)]);
     let (server, queue) = setup(articles).await;
@@ -4322,7 +4748,8 @@ async fn a_7z_release_imports_with_an_lzma2_member_streamable() {
     else {
         panic!("lzma2 member imports as an archive member");
     };
-    assert_eq!(member.codec, infinidysk_core::Codec::Lzma2);
+    // The coder's dictionary-size byte (0x14, 4 MiB) is kept for the decoder's window.
+    assert_eq!(member.codec, infinidysk_core::Codec::Lzma2Dict(0x14));
     assert_eq!(member.plain, video.len() as u64);
     let covered: u64 = member.parts.iter().map(|p| p.data.len()).sum();
     assert_eq!(
@@ -4340,6 +4767,66 @@ async fn a_7z_release_imports_with_an_lzma2_member_streamable() {
         })
         .collect();
     assert_eq!(mapped, packed, "member parts hold the lzma2 payload");
+}
+
+/// A 7z release with a multi-MiB LZMA2 member plays end to end: the posted articles are
+/// imported, the member is opened through the VFS like a player would and read back
+/// sequentially, backward (decoded again from the member's start), forward and at
+/// scattered offsets, each byte-for-byte against the plain video.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_7z_lzma2_member_plays_through_the_vfs_with_seeks() {
+    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+    // Noise followed by a repeat of its head: the stream mixes literals and matches.
+    let mut video = noisy_mkv(41, 3 << 20);
+    let head = video[4..200_000].to_vec();
+    video.extend_from_slice(&head);
+    let archive = sevenzip_lzma2("Release.Name.mkv", &video);
+    let articles = post("p", "release.7z", &archive, 16 << 10);
+    let xml = nzb(&[("release.7z", &articles, archive.len(), 16 << 10)]);
+    let (server, queue) = setup(articles).await;
+    let db = queue.db().clone();
+    let history = run(&queue, &db, &xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    let paths = published(&db).await;
+    let Some((path, size)) = paths
+        .iter()
+        .find(|(p, _)| p.to_ascii_lowercase().ends_with(".mkv"))
+    else {
+        panic!("video member published: {paths:?}");
+    };
+    assert_eq!(*size, video.len() as u64);
+    let vfs = vfs_on(&server, &db);
+    let full = format!("/content/tv/job/{path}");
+    let (size, mut reader) = open(&vfs, &full).await;
+    assert_eq!(size, video.len() as u64);
+
+    let mut all = Vec::new();
+    reader.read_to_end(&mut all).await.unwrap();
+    assert!(all == video, "the whole video reads back");
+
+    // Backward to the start, then forward past a decode window, then back again.
+    for at in [0usize, 1_234_567, 17, video.len() - 1_000, 500_000, 3 << 20] {
+        reader
+            .seek(std::io::SeekFrom::Start(at as u64))
+            .await
+            .unwrap();
+        let mut buf = vec![0; 4096.min(video.len() - at)];
+        reader.read_exact(&mut buf).await.unwrap();
+        assert!(buf == video[at..at + buf.len()], "read at {at}");
+    }
+    // A read that ends exactly at the member's end, and nothing past it.
+    reader.seek(std::io::SeekFrom::End(-10)).await.unwrap();
+    let mut tail = Vec::new();
+    reader.read_to_end(&mut tail).await.unwrap();
+    assert!(
+        tail == video[video.len() - 10..],
+        "the last bytes read back"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4433,6 +4920,734 @@ async fn reaching_history_wakes_every_watcher() {
         .expect("the queue is still alive");
     assert!(*history.borrow() > seen);
     assert!(db.history_entry(failed).await.unwrap().is_some());
+}
+
+/// An NZB with `files` (archive fixtures by posted name) and the queue that serves it.
+async fn fixture_release(files: &[(&str, &str)]) -> (Vec<u8>, LoopbackServer, Queue) {
+    let posted: Vec<_> = files
+        .iter()
+        .enumerate()
+        .map(|(i, (name, file))| {
+            let data = fixture(&format!("archive/tests/fixtures/{file}"));
+            (
+                *name,
+                post(&format!("v{i}"), name, &data, 16 << 10),
+                data.len(),
+            )
+        })
+        .collect();
+    let xml = nzb(&posted
+        .iter()
+        .map(|(n, a, len)| (*n, a.as_slice(), *len, 16 << 10))
+        .collect::<Vec<_>>());
+    let articles = posted.into_iter().flat_map(|(_, a, _)| a).collect();
+    let (server, queue) = setup(articles).await;
+    (xml, server, queue)
+}
+
+async fn process(queue: &Queue, category: &str, xml: &[u8]) -> infinidysk_core::JobId {
+    let job = Submission {
+        file_name: "job.nzb",
+        category,
+        priority: 0,
+        post_processing: 0,
+        indexer_name: None,
+    };
+    let id = queue.enqueue(&job, xml).await.unwrap();
+    assert!(queue.process_next().await);
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unstreamable_nzb_of_an_opted_in_category_is_forwarded_not_failed() {
+    let (xml, _server, queue) = fixture_release(&[("p.7z", "7Zip.LZMA.7z")]).await;
+    let db = queue.db().clone();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let events = Arc::clone(&events);
+        queue.set_events(Arc::new(move |event| events.lock().unwrap().push(event)));
+    }
+    queue.set_forward_categories(["TV".to_owned()]);
+
+    let id = process(&queue, "tv", &xml).await;
+    assert!(db.history_entry(id).await.unwrap().is_none(), "no history");
+    assert!(db.queued(id).await.unwrap(), "the job stays queued");
+    let forward = db.forward(id).await.unwrap().expect("forwarded");
+    assert!(
+        forward
+            .reason
+            .contains("compressed 7z archives cannot be streamed"),
+        "{}",
+        forward.reason
+    );
+    assert_eq!(forward.state, infinidysk_db::ForwardState::Sending);
+    assert_eq!(
+        db.next_jobs(i64::MAX, 10).await.unwrap(),
+        [],
+        "the importer never claims it again"
+    );
+    assert!(!queue.process_next().await, "nothing left to import");
+    assert!(matches!(
+        events.lock().unwrap().as_slice(),
+        [infinidysk_queue::QueueEvent::Forwarded { job, .. }] if *job == id
+    ));
+}
+
+/// A stored import tells the notifier once, so media servers can rescan (#568); a failed
+/// one only reports the failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_completed_import_emits_import_completed_and_a_failed_one_does_not() {
+    let data = vec![7u8; 40 << 10];
+    let articles = post("o", "notes.bin", &data, 16 << 10);
+    let xml = nzb(&[("notes.bin", &articles, data.len(), 16 << 10)]);
+    let (_server, queue) = setup(articles).await;
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let events = Arc::clone(&events);
+        queue.set_events(Arc::new(move |event| events.lock().unwrap().push(event)));
+    }
+    let id = process(&queue, "tv", &xml).await;
+    assert!(matches!(
+        events.lock().unwrap().as_slice(),
+        [infinidysk_queue::QueueEvent::ImportCompleted { job, .. }] if *job == id
+    ));
+
+    let (xml, _server, queue) = fixture_release(&[("p.7z", "7Zip.LZMA.7z")]).await;
+    let failed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let failed = Arc::clone(&failed);
+        queue.set_events(Arc::new(move |event| failed.lock().unwrap().push(event)));
+    }
+    process(&queue, "tv", &xml).await;
+    assert!(matches!(
+        failed.lock().unwrap().as_slice(),
+        [infinidysk_queue::QueueEvent::ImportFailed { .. }]
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_opt_in_an_unstreamable_nzb_fails_as_before() {
+    let (xml, _server, queue) = fixture_release(&[("p.7z", "7Zip.LZMA.7z")]).await;
+    let db = queue.db().clone();
+    // Another category opted in; a different one, and none at all, behave as today.
+    queue.set_forward_categories(["movies".to_owned()]);
+    let id = process(&queue, "tv", &xml).await;
+    let history = db.history_entry(id).await.unwrap().expect("failed");
+    assert_eq!(history.status, JobStatus::Failed);
+    assert!(
+        history
+            .fail_message
+            .as_deref()
+            .is_some_and(|m| m.contains("compressed 7z archives cannot be streamed")),
+        "{:?}",
+        history.fail_message
+    );
+    assert_eq!(db.forwards().await.unwrap(), []);
+
+    queue.set_forward_categories([]);
+    let id = process(&queue, "tv", &xml).await;
+    assert_eq!(
+        db.history_entry(id).await.unwrap().unwrap().status,
+        JobStatus::Failed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_articles_and_wrong_passwords_are_never_forwarded() {
+    // Articles gone on the only provider.
+    let c = post("c", "Clip.mkv", &mkv(4000, 1), 1000);
+    let xml = nzb(&[("Clip.mkv", &c, 4000, 1000)]);
+    let (_server, queue) = setup([c[..1].to_vec(), c[2..].to_vec()].concat()).await;
+    let db = queue.db().clone();
+    queue.set_forward_categories(["tv".to_owned()]);
+    let id = process(&queue, "tv", &xml).await;
+    let history = db.history_entry(id).await.unwrap().expect("failed");
+    assert_eq!(history.status, JobStatus::Failed);
+    assert!(
+        history
+            .fail_message
+            .unwrap()
+            .starts_with("Missing articles")
+    );
+    assert_eq!(db.forwards().await.unwrap(), []);
+
+    // An encrypted archive without its password.
+    let volumes = [
+        ("p.part1.rar", "aes-5v.part1.rar"),
+        ("p.part2.rar", "aes-5v.part2.rar"),
+        ("p.part3.rar", "aes-5v.part3.rar"),
+    ];
+    let (xml, _server, queue) = fixture_release(&volumes).await;
+    let db = queue.db().clone();
+    queue.set_forward_categories(["tv".to_owned()]);
+    let id = process(&queue, "tv", &xml).await;
+    assert_eq!(
+        db.history_entry(id).await.unwrap().expect("failed").status,
+        JobStatus::Failed
+    );
+    assert_eq!(db.forwards().await.unwrap(), []);
+}
+
+/// Deterministic 100 KB payload matching `a.bin` in `par2/tests/fixtures/set.par2`.
+fn set_fixture_a_bin() -> Vec<u8> {
+    (0..100_000usize)
+        .map(|i| ((i * 31 + i / 251) % 256).to_le_bytes()[0])
+        .collect()
+}
+
+/// One checksum-valid PAR2 2.0 packet.
+fn par2_packet(set: [u8; 16], kind: &[u8; 16], body: &[u8]) -> Vec<u8> {
+    use md5::Digest as _;
+    let len = (64 + body.len()) as u64;
+    let mut packet = Vec::with_capacity(64 + body.len());
+    packet.extend_from_slice(b"PAR2\0PKT");
+    packet.extend_from_slice(&len.to_le_bytes());
+    packet.extend_from_slice(&[0; 16]);
+    packet.extend_from_slice(&set);
+    packet.extend_from_slice(kind);
+    packet.extend_from_slice(body);
+    let hash = md5::Md5::digest(&packet[32..]);
+    packet[16..32].copy_from_slice(&hash);
+    packet
+}
+
+/// A synthetic 64-byte PAR2 packet header claiming `claimed_len` bytes, padded to `total_len`.
+fn par2_header_blob(set: [u8; 16], kind: &[u8; 16], claimed_len: u64, total_len: usize) -> Vec<u8> {
+    let mut blob = vec![0u8; total_len];
+    blob[..8].copy_from_slice(b"PAR2\0PKT");
+    blob[8..16].copy_from_slice(&claimed_len.to_le_bytes());
+    blob[32..48].copy_from_slice(&set);
+    blob[48..64].copy_from_slice(kind);
+    blob
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disguised_par2_files_supply_metadata_and_are_excluded_from_outputs() {
+    let indexed = set_fixture_a_bin();
+    let index_bytes = fixture("par2/tests/fixtures/set.par2");
+    let volume_bytes = fixture("par2/tests/fixtures/set.vol0+3.par2");
+    let expected_set = infinidysk_par2::read(&index_bytes).set_id;
+    assert!(expected_set.is_some());
+
+    // Each variant stands alone as the sole PAR2 source so `read_par2` cannot skip `.vol` files.
+    for (par_name, par_bytes) in [
+        ("file.vol-01.par", &volume_bytes),
+        ("file.vol00+01.par", &volume_bytes),
+        ("file.par", &index_bytes),
+        ("deadbeef1234", &index_bytes),
+        ("deadbeef1234.rar", &index_bytes),
+        ("deadbeef1234.7z", &index_bytes),
+    ] {
+        let (report, history, db) = inspect_then_import(&[
+            ("0123abcdef", indexed.clone()),
+            (par_name, par_bytes.clone()),
+        ])
+        .await;
+        assert_eq!(
+            history.status,
+            JobStatus::Completed,
+            "{par_name}: {:?}",
+            history.fail_message
+        );
+        assert!(report.manifest_complete, "{par_name}: {:?}", report.failure);
+        assert!(report.failure.is_none(), "{par_name}: {:?}", report.failure);
+        assert_eq!(report.files.len(), 1, "{par_name}: {:?}", report.files);
+        assert_eq!(report.files[0].planned_name, "a.bin", "{par_name}");
+        assert_eq!(
+            report.files[0].source,
+            import::NameSource::Par2,
+            "{par_name}"
+        );
+        assert_eq!(
+            published(&db).await,
+            vec![("a.bin".to_owned(), 100_000)],
+            "{par_name}"
+        );
+        let Some(FileMeta::Nzb(file)) = meta(&db, "/content/tv/job/a.bin").await else {
+            panic!("{par_name}: deobfuscated file not published");
+        };
+        let proof = file.proof.expect("PAR2 proof");
+        assert_eq!(proof.set_id, expected_set, "{par_name}");
+        assert_eq!(proof.file_length, 100_000, "{par_name}");
+        assert_eq!(proof.slice_size, 4096, "{par_name}");
+        assert!(!proof.slice_md5.is_empty(), "{par_name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skipped_and_large_slice_disguised_par2_volumes_need_no_extra_fetches() {
+    let indexed = set_fixture_a_bin();
+    let index_bytes = fixture("par2/tests/fixtures/set.par2");
+    let volume_bytes = fixture("par2/tests/fixtures/set.vol0+3.par2");
+    let expected_set = infinidysk_par2::read(&index_bytes).set_id.unwrap();
+    // 2 × 16 KiB articles; first RecvSlic packet extends past article 0 (24 KiB > 16 KiB).
+    let large_vol = par2_header_blob(expected_set, b"PAR 2.0\0RecvSlic", 24 << 10, 32 << 10);
+
+    // Case 1: Coexisting index + skipped small-slice and large-slice `.par` recovery volumes.
+    let (xml, articles) = release_of(&[
+        ("0123abcdef", indexed),
+        ("x.par2", index_bytes),
+        ("file.vol-01.par", volume_bytes),
+        ("file.vol-02.par", large_vol.clone()),
+    ]);
+    let (server, queue) = setup(articles).await;
+    let db = queue.db().clone();
+    let report = inspect(&queue, &xml, None).await;
+    assert!(report.manifest_complete && report.failure.is_none());
+    assert_eq!(report.files.len(), 1);
+    assert_eq!(report.files[0].planned_name, "a.bin");
+    // 4 first articles + 1 last article for `0123abcdef`; segment 1 of `file.vol-02.par` stays unread.
+    assert_eq!(server.body_commands(), 5);
+    let history = run(&queue, &db, &xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    assert_eq!(published(&db).await, vec![("a.bin".to_owned(), 100_000)]);
+    let Some(FileMeta::Nzb(file)) = meta(&db, "/content/tv/job/a.bin").await else {
+        panic!("a.bin not published");
+    };
+    assert_eq!(
+        file.proof.as_ref().and_then(|p| p.set_id),
+        Some(expected_set)
+    );
+
+    // Case 2: Standalone multi-segment large-slice `.par` volume read in the main `read_par2` loop.
+    let (xml, articles) = release_of(&[
+        ("Video.Clip.mkv", mkv(4000, 1)),
+        ("file.vol-02.par", large_vol),
+    ]);
+    let (server, queue) = setup(articles).await;
+    let db = queue.db().clone();
+    let report = inspect(&queue, &xml, None).await;
+    assert!(report.manifest_complete && report.failure.is_none());
+    assert_eq!(report.files.len(), 1);
+    assert_eq!(report.files[0].planned_name, "Video.Clip.mkv");
+    // 2 first articles only; `reached_recovery` stops `read_par2` before segment 1.
+    assert_eq!(server.body_commands(), 2);
+    let history = run(&queue, &db, &xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    assert_eq!(
+        published(&db).await,
+        vec![("Video.Clip.mkv".to_owned(), 4000)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unrelated_par_files_and_invalid_par2_headers_are_preserved() {
+    let indexed = set_fixture_a_bin();
+    let index_bytes = fixture("par2/tests/fixtures/set.par2");
+    let expected_set = infinidysk_par2::read(&index_bytes).set_id;
+
+    let mut bad_md5 = par2_packet([1; 16], b"PAR 2.0\0Main\0\0\0\0", &[0; 44]);
+    bad_md5[16] ^= 0xFF;
+    // Single-segment and two-segment files with bogus truncated headers + foreign set IDs.
+    let fake_vol = par2_header_blob([0xAA; 16], b"PAR 2.0\0RecvSlic", 100_000, 128);
+    let fake_multi_vol = par2_header_blob([0xBB; 16], b"PAR 2.0\0RecvSlic", 100_000, 32 << 10);
+
+    let keep: Vec<(&str, Vec<u8>)> = vec![
+        ("foo.par", b"parameter data".to_vec()),
+        ("data-01.par", b"non-par2 volume name".to_vec()),
+        ("short-magic.par", b"PAR2\0PKTnot-par2".to_vec()),
+        ("bad-md5.par", bad_md5),
+        ("fake-01.par", fake_vol),
+        ("fake-02.par", fake_multi_vol),
+    ];
+    let mut files = vec![("0123abcdef", indexed), ("x.par2", index_bytes)];
+    files.extend(keep.iter().map(|(name, data)| (*name, data.clone())));
+
+    let (report, history, db) = inspect_then_import(&files).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    assert!(report.manifest_complete && report.failure.is_none());
+
+    let mut expected: Vec<(String, u64)> = keep
+        .iter()
+        .map(|(name, data)| ((*name).to_owned(), data.len() as u64))
+        .collect();
+    expected.push(("a.bin".to_owned(), 100_000));
+    expected.sort();
+
+    let mut planned: Vec<(String, u64)> = report
+        .files
+        .iter()
+        .map(|f| (f.planned_name.clone(), f.size.unwrap()))
+        .collect();
+    planned.sort();
+    assert_eq!(planned, expected);
+    assert_eq!(published(&db).await, expected);
+
+    // Invalid `fake-01.par` must not trigger `unread` and strip `set_id` from `a.bin`.
+    let Some(FileMeta::Nzb(file)) = meta(&db, "/content/tv/job/a.bin").await else {
+        panic!("a.bin not published");
+    };
+    assert_eq!(file.proof.and_then(|p| p.set_id), expected_set);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn protected_source_file_starting_with_par2_magic_is_preserved() {
+    use md5::Digest as _;
+
+    // The protected file's own payload is valid PAR2 data, described under a non-`.par2` name.
+    let payload = fixture("par2/tests/fixtures/set.par2");
+    let hash_full: [u8; 16] = md5::Md5::digest(&payload).into();
+    let hash_16k = infinidysk_par2::hash_16k(&payload);
+    let len = payload.len() as u64;
+    let file_name = b"fixture.bin";
+    let mut id_input = Vec::new();
+    id_input.extend_from_slice(&hash_16k);
+    id_input.extend_from_slice(&len.to_le_bytes());
+    id_input.extend_from_slice(file_name);
+    let file_id: [u8; 16] = md5::Md5::digest(&id_input).into();
+
+    let mut main_body = Vec::new();
+    main_body.extend_from_slice(&4096u64.to_le_bytes());
+    main_body.extend_from_slice(&1u32.to_le_bytes());
+    main_body.extend_from_slice(&file_id);
+    let set_id: [u8; 16] = md5::Md5::digest(&main_body).into();
+
+    let mut desc_body = Vec::new();
+    desc_body.extend_from_slice(&file_id);
+    desc_body.extend_from_slice(&hash_full);
+    desc_body.extend_from_slice(&hash_16k);
+    desc_body.extend_from_slice(&len.to_le_bytes());
+    desc_body.extend_from_slice(file_name);
+    desc_body.resize(desc_body.len().next_multiple_of(4), 0);
+
+    let mut outer_par2 = par2_packet(set_id, b"PAR 2.0\0Main\0\0\0\0", &main_body);
+    outer_par2.extend_from_slice(&par2_packet(set_id, b"PAR 2.0\0FileDesc", &desc_body));
+
+    let (report, history, db) = inspect_then_import(&[
+        ("0123abcdef", payload.clone()),
+        ("outer.par2", outer_par2.clone()),
+    ])
+    .await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    assert!(report.manifest_complete && report.failure.is_none());
+    assert_eq!(published(&db).await, vec![("fixture.bin".to_owned(), len)]);
+    assert_eq!(report.files.len(), 1);
+    assert_eq!(report.files[0].planned_name, "fixture.bin");
+    assert_eq!(report.files[0].source, import::NameSource::Par2);
+
+    // The NZB size falls outside the naming window. The decoded length and hash
+    // still identify the source, even when the prefix spans three articles.
+    for size in [16 << 10, 512] {
+        let posted_src = post("src", "fixture.bin", &payload, size);
+        let posted_par = post("par", "outer.par2", &outer_par2, 16 << 10);
+        let xml = nzb(&[
+            ("fixture.bin", &posted_src, payload.len() + 200, size),
+            ("outer.par2", &posted_par, outer_par2.len(), 16 << 10),
+        ]);
+        let (report, history, db) =
+            inspect_then_import_nzb(&xml, [posted_src, posted_par].concat(), None).await;
+        assert_eq!(
+            history.status,
+            JobStatus::Completed,
+            "{:?}",
+            history.fail_message
+        );
+        assert!(report.manifest_complete && report.failure.is_none());
+        assert_eq!(published(&db).await, vec![("fixture.bin".to_owned(), len)]);
+        assert_eq!(report.files.len(), 1);
+        assert_eq!(report.files[0].planned_name, "fixture.bin");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parity_only_job_with_disguised_par2_fails_as_no_importable_files() {
+    let (report, history, db) = inspect_then_import(&[(
+        "file.vol-01.par",
+        fixture("par2/tests/fixtures/set.vol0+3.par2"),
+    )])
+    .await;
+    assert_eq!(report.files, []);
+    assert_eq!(
+        report.failure.as_ref().map(|f| f.message.as_str()),
+        Some("No importable files found.")
+    );
+    assert_eq!(history.status, JobStatus::Failed);
+    assert_eq!(
+        history.fail_message.as_deref(),
+        Some("No importable files found.")
+    );
+    assert_eq!(db.children(ItemId::CONTENT).await.unwrap(), []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inner_nzb_wrapper_ignores_disguised_par2() {
+    let video = mkv(4000, 1);
+    let inner_articles = post("inner", "Video.Clip.mkv", &video, 4000);
+    let inner_xml = nzb(&[("Video.Clip.mkv", &inner_articles, video.len(), 4000)]);
+    let wrapped_nzb = post("wrap", "inner.nzb", &inner_xml, 16 << 10);
+    let par_bytes = fixture("par2/tests/fixtures/set.vol0+3.par2");
+    let wrapped_par = post("par", "file.vol-01.par", &par_bytes, 16 << 10);
+    let outer_xml = nzb(&[
+        ("inner.nzb", &wrapped_nzb, inner_xml.len(), 16 << 10),
+        ("file.vol-01.par", &wrapped_par, par_bytes.len(), 16 << 10),
+    ]);
+    let articles = [inner_articles, wrapped_nzb, wrapped_par].concat();
+
+    let (report, history, db) = inspect_then_import_nzb(&outer_xml, articles, None).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    assert!(report.manifest_complete, "{:?}", report.failure);
+    assert_eq!((report.inner_nzbs, report.failure), (1, None));
+    assert_eq!(
+        published(&db).await,
+        vec![("Video.Clip.mkv".to_owned(), 4000)]
+    );
+}
+
+/// What an import reads of a packed release, per scenario (#957). The play inspection runs
+/// this same import, so its reads are these. Clean posts and a wrong `size=` are pinned at two
+/// articles per volume, a repeated article by a ceiling; every case is also
+/// printed (`--nocapture`) as the measurement the issue asks for.
+mod reads {
+    use super::*;
+
+    const ARTICLE: usize = 16 << 10;
+    const VOLUMES: usize = 12;
+
+    /// How the volumes are posted.
+    #[derive(Clone, Copy, Debug)]
+    enum Post {
+        Clean,
+        /// Every article's yEnc header claims another file size (`size=`).
+        WrongSize,
+        /// The last article of each volume is listed twice in the NZB.
+        LastTwice,
+    }
+
+    /// Imports `volumes` posted as `post` and returns the articles asked for per volume
+    /// and the share of the posted bytes that was fetched.
+    async fn read(
+        names: &[String],
+        volumes: &[Vec<u8>],
+        post_as: Post,
+    ) -> (Vec<usize>, usize, bool, infinidysk_queue::import::Reads) {
+        let mut posted: Vec<_> = volumes
+            .iter()
+            .zip(names)
+            .enumerate()
+            .map(|(v, (data, name))| {
+                (
+                    name.clone(),
+                    post(&format!("v{v}"), name, data, ARTICLE),
+                    data.len(),
+                )
+            })
+            .collect();
+        for (name, articles, _) in &mut posted {
+            match post_as {
+                Post::Clean => {}
+                Post::WrongSize => {
+                    for (i, a) in articles.iter_mut().enumerate() {
+                        let line = a.wire.iter().position(|&b| b == b'\n').unwrap();
+                        let claim = format!(
+                            "=ybegin part={} total={} line=128 size={} name={name}\r\n",
+                            i + 1,
+                            40 + i,
+                            5000 + 7 * i
+                        );
+                        a.wire.splice(..=line, claim.into_bytes());
+                    }
+                }
+                Post::LastTwice => {
+                    let last = articles.last().unwrap().clone();
+                    articles.push(last);
+                }
+            }
+        }
+        let xml = nzb(&posted
+            .iter()
+            .map(|(n, a, len)| {
+                let len = if matches!(post_as, Post::LastTwice) {
+                    *len + ARTICLE
+                } else {
+                    *len
+                };
+                (n.as_str(), a.as_slice(), len, ARTICLE)
+            })
+            .collect::<Vec<_>>());
+        let all: Vec<Article> = posted.iter().flat_map(|(_, a, _)| a.clone()).collect();
+        let sizes: std::collections::HashMap<String, usize> = all
+            .iter()
+            .map(|a| (a.message_id.clone(), a.wire.len()))
+            .collect();
+        let posted_bytes: usize = posted
+            .iter()
+            .map(|(_, a, _)| {
+                a[..a.len() - usize::from(matches!(post_as, Post::LastTwice))]
+                    .iter()
+                    .map(|a| a.wire.len())
+                    .sum::<usize>()
+            })
+            .sum();
+        let server = LoopbackServer::start(all).await.unwrap();
+        let path = std::env::temp_dir().join(format!("infinidysk-queue-{}.sqlite", ItemId::new()));
+        let (queue, client) = queue_budgeted(&[&server], &path, 5, 32).await;
+        let db = queue.db().clone();
+        let history = run(&queue, &db, &xml).await;
+        let counts = server.body_counts();
+        let per_volume = (0..volumes.len())
+            .map(|v| {
+                let prefix = format!("v{v}-");
+                counts
+                    .iter()
+                    .filter(|(id, _)| id.starts_with(&prefix))
+                    .map(|(_, n)| n)
+                    .sum()
+            })
+            .collect();
+        let fetched: usize = counts.iter().map(|(id, n)| sizes[id] * n).sum();
+        // The same import once more, to read the summary the play inspection logs: it must
+        // agree with what the server was asked for (#957).
+        let before: usize = counts.values().sum();
+        let parsed = infinidysk_queue::nzb::parse(&xml).unwrap();
+        let progress = Arc::new(infinidysk_queue::import::Progress::default());
+        infinidysk_queue::import::import(
+            &client,
+            &parsed,
+            "job",
+            "tv",
+            &infinidysk_queue::import::Rules {
+                check_percent: 0,
+                ..Default::default()
+            },
+            None,
+            Arc::clone(&progress),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let summary = progress.reads();
+        let asked = server.body_counts().values().sum::<usize>() - before;
+        assert_eq!(summary.bodies, asked as u64, "{summary:?}");
+        (
+            per_volume,
+            fetched * 100 / posted_bytes,
+            history.status == JobStatus::Completed,
+            summary,
+        )
+    }
+
+    fn report(label: &str, per_volume: &[usize], percent: usize, ok: bool) {
+        let total: usize = per_volume.iter().sum();
+        println!(
+            "{label:<28} ok={ok:<5} articles/volume={} (min {} max {}) total={total} fetched={}% of posted",
+            total / per_volume.len(),
+            per_volume.iter().min().unwrap(),
+            per_volume.iter().max().unwrap(),
+            percent,
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_an_import_reads_of_a_packed_release() {
+        // 8 articles per volume, so a read of every article is easy to tell from two.
+        let video = mkv(VOLUMES * 8 * ARTICLE, 5);
+        let rar = rar5_set("Clip.mkv", &video, VOLUMES);
+        let rar_names: Vec<String> = (0..rar.len())
+            .map(|i| format!("k3j9x0q2.part{:02}.rar", i + 1))
+            .collect();
+        for post_as in [Post::Clean, Post::WrongSize, Post::LastTwice] {
+            let (per_volume, share, ok, summary) = read(&rar_names, &rar, post_as).await;
+            report(&format!("rar5 {post_as:?}"), &per_volume, share, ok);
+            assert!(ok, "rar5 {post_as:?}");
+            let volumes = VOLUMES as u64;
+            match post_as {
+                // The first article and the last: two per volume, a seventh or less of the
+                // posted bytes.
+                Post::Clean | Post::WrongSize => {
+                    assert!(per_volume.iter().all(|&n| n == 2), "{per_volume:?}");
+                    assert!(share <= 15, "{share}% of the posted bytes");
+                    assert_eq!(
+                        (summary.quick_volumes, summary.measured_repeated),
+                        (volumes, 0),
+                        "{summary:?}"
+                    );
+                }
+                // A repeated article makes each volume read whole. Pinned as a ceiling so a
+                // change that reads more shows here; the exact count is what #957 measured:
+                // 13 bodies a volume, the 8 posted articles among them.
+                Post::LastTwice => {
+                    assert_eq!(
+                        (summary.quick_volumes, summary.measured_repeated),
+                        (0, volumes),
+                        "{summary:?}"
+                    );
+                    assert!(per_volume.iter().all(|&n| n <= 13), "{per_volume:?}");
+                    assert!(share <= 115, "{share}% of the posted bytes");
+                }
+            }
+        }
+        let rar4 = rar4_set(
+            "Clip.mkv",
+            &video,
+            video.len().div_ceil(VOLUMES),
+            0x30,
+            false,
+        );
+        let rar4_names: Vec<String> = (0..rar4.len())
+            .map(|i| format!("k3j9x0q2.part{:02}.rar", i + 1))
+            .collect();
+        let (per_volume, share, ok, summary) = read(&rar4_names, &rar4, Post::Clean).await;
+        report("rar4 Clean", &per_volume, share, ok);
+        assert_eq!(
+            (
+                summary.quick_volumes,
+                summary.measured_repeated + summary.measured_tail + summary.measured_geometry
+            ),
+            (VOLUMES as u64, 0),
+            "{summary:?}"
+        );
+
+        assert!(ok);
+        assert!(per_volume.iter().all(|&n| n == 2), "{per_volume:?}");
+        assert!(share <= 15, "{share}% of the posted bytes");
+        let archive = sevenzip(&[("Clip.mkv", &video)]);
+        let chunk = archive.len().div_ceil(VOLUMES);
+        let parts: Vec<Vec<u8>> = archive.chunks(chunk).map(<[u8]>::to_vec).collect();
+        let names: Vec<String> = (0..parts.len())
+            .map(|i| format!("x.7z.{:03}", i + 1))
+            .collect();
+        let (per_volume, share, ok, summary) = read(&names, &parts, Post::Clean).await;
+        report("7z Clean", &per_volume, share, ok);
+        assert_eq!(
+            (
+                summary.quick_volumes,
+                summary.measured_repeated + summary.measured_tail + summary.measured_geometry
+            ),
+            (VOLUMES as u64, 0),
+            "{summary:?}"
+        );
+
+        assert!(ok);
+        assert!(per_volume.iter().all(|&n| n == 2), "{per_volume:?}");
+        assert!(share <= 15, "{share}% of the posted bytes");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

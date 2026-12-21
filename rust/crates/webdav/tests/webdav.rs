@@ -23,8 +23,8 @@ use infinidysk_testkit::{
 };
 use infinidysk_vfs::{Delivery, Node, Origin, Removal, Vfs};
 use infinidysk_webdav::{
-    Access, AltmountStrm, Auth, SUBTITLE_GRACE_SECS, WebDav, WriteRejected, router, sign_view,
-    strm_key,
+    ALTMOUNT_RETIRED_BIT, Access, AltmountStrm, Auth, PlaybackBody, SUBTITLE_GRACE_SECS, Shutdown,
+    WebDav, WriteRejected, router, router_with_shutdown, sign_view, strm_key,
 };
 use sha2::{Digest as _, Sha256};
 use tower::ServiceExt;
@@ -151,6 +151,7 @@ async fn setup_published(
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(
         &history,
@@ -174,20 +175,23 @@ async fn setup_published(
     let (legacy, previous) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
     let dav = Arc::new(WebDav {
         vfs: Arc::clone(&vfs),
-        queue: Arc::new(Queue::new(db, client)),
+        queue: Arc::new(Queue::new(db.clone(), client)),
         events: RwLock::new(None),
         idle_timeout_secs: Arc::new(AtomicU64::new(0)),
         subtitle_grace_secs: AtomicU64::new(SUBTITLE_GRACE_SECS),
         login_throttle: infinidysk_core::throttle::SharedThrottle::default(),
+        ip_blocker: Arc::new(infinidysk_db::IpBlocker::new(db.clone())),
         access: RwLock::new(Access {
             auth: Auth::Basic(infinidysk_webdav::Basic {
                 admin: infinidysk_webdav::Credential {
                     user: "user".into(),
                     password: "pass".into(),
+                    hash_key: String::new(),
                 },
                 read_only: Some(infinidysk_webdav::Credential {
                     user: "reader".into(),
                     password: "read".into(),
+                    hash_key: String::new(),
                 }),
             }),
             download_key: Some("key".into()),
@@ -197,6 +201,7 @@ async fn setup_published(
             legacy_strm: Some(Arc::clone(&legacy)),
             altmount_strm: None,
             trusted_proxies: Vec::new(),
+            ip_block: infinidysk_db::IpBlockPolicy::default(),
         }),
     });
     (
@@ -1237,6 +1242,68 @@ fn sha256_hex(text: &str) -> String {
 }
 
 #[tokio::test]
+async fn decypharr_streams_bind_signatures_to_one_item_and_url_base() {
+    let data: Vec<u8> = (0..10_000)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let (_server, app, file, _, vfs, dav) = setup(&data).await;
+    let db = vfs.db().clone();
+    let id = "00112233-4455-6677-8899-aabbccddeeff/0123456789abcdef";
+    let sig = "be08f3245ba31044e61bc1e843493f18d4eb64301a3c281493b06192f97dfa33";
+    let hash = infinidysk_webdav::altmount_download_key_verifier(sig);
+    let path = "__all__/1/1.mkv".to_owned();
+    db.import_legacy_paths(&[(path.clone(), file.id)])
+        .await
+        .unwrap();
+    db.import_decypharr_streams(&[(path, id.into(), hash.clone())])
+        .await
+        .unwrap();
+    let streams = infinidysk_webdav::DecypharrStreams::load(&db, "/media/view", Some("/view"))
+        .await
+        .unwrap();
+    let uses = Arc::new(AtomicU64::new(0));
+
+    let url = format!("/view/stream/{id}/1%20%23.mkv?s={sig}");
+    let denied = send(&app, "GET", &url, &[], Vec::new()).await;
+    assert!(!denied.status().is_success());
+    dav.access.write().unwrap().altmount_strm = Some(AltmountStrm {
+        decypharr: Some(Arc::new(streams)),
+        key_hashes: Vec::new(),
+        uses: Arc::clone(&uses),
+    });
+    for bad in [
+        url.replace(sig, &hash),
+        url.replace("/view/", "/wrong/"),
+        url.replace(id, "1/2"),
+        format!("{url}&s={sig}"),
+    ] {
+        let r = send(&app, "GET", &bad, &[], Vec::new()).await;
+        assert!(!r.status().is_success());
+    }
+    assert_eq!(uses.load(Ordering::Relaxed), 0);
+    let r = send(&app, "GET", &url, &[("range", "bytes=100-199")], Vec::new()).await;
+    assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(body(r).await, data[100..200]);
+    let r = send(
+        &app,
+        "HEAD",
+        &url.replace("/view/", "/media/view/")
+            .replace("1%20%23", "2"),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(body(r).await.len(), 0);
+    assert_eq!(uses.load(Ordering::Relaxed), 2);
+    uses.store(infinidysk_webdav::ALTMOUNT_RETIRED_BIT, Ordering::Release);
+    assert_eq!(
+        send(&app, "GET", &url, &[], Vec::new()).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn altmount_stream_and_legacy_paths_enforce_flags_keys_and_counters() {
     let data: Vec<u8> = (0..10_000)
         .map(|i| u8::try_from(i % 251).unwrap())
@@ -1280,6 +1347,7 @@ async fn altmount_stream_and_legacy_paths_enforce_flags_keys_and_counters() {
 
     // Only `altmount_strm` on: the route works without the `legacy_paths` lookup flag.
     dav.access.write().unwrap().altmount_strm = Some(AltmountStrm {
+        decypharr: None,
         key_hashes: vec![key_verifier.clone()],
         uses: Arc::clone(&strm_uses),
     });
@@ -1375,6 +1443,43 @@ async fn altmount_stream_and_legacy_paths_enforce_flags_keys_and_counters() {
     )
     .await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
+}
+
+/// Once a retirement set the retired bit, a use is refused and not counted, whichever route
+/// it came by, so no hit can slip past the retirement check.
+async fn get(app: &Router, uri: &str) -> Response {
+    send(app, "GET", uri, &[("authorization", BASIC)], Vec::new()).await
+}
+
+#[tokio::test]
+async fn a_retiring_altmount_route_refuses_and_never_counts_a_use() {
+    let data: Vec<u8> = (0..1_000).map(|i| u8::try_from(i % 251).unwrap()).collect();
+    let (_server, app, file, _, vfs, dav) = setup(&data).await;
+    vfs.db()
+        .import_legacy_paths(&[("tv/1.mkv".to_owned(), file.id)])
+        .await
+        .unwrap();
+    let download_key = sha256_hex("altmount-admin-key");
+    let strm_uses = Arc::new(AtomicU64::new(0));
+    let path_uses = Arc::new(AtomicU64::new(0));
+    dav.access.write().unwrap().altmount_strm = Some(AltmountStrm {
+        decypharr: None,
+        key_hashes: vec![sha256_hex(&download_key)],
+        uses: Arc::clone(&strm_uses),
+    });
+    vfs.set_legacy_paths(Some(Arc::clone(&path_uses)));
+    let strm_uri = format!("/api/files/stream?path=/tv/1.mkv&download_key={download_key}");
+    assert_eq!(get(&app, &strm_uri).await.status(), StatusCode::OK);
+    assert_eq!(get(&app, "/tv/1.mkv").await.status(), StatusCode::OK);
+    assert_eq!(strm_uses.load(Ordering::Relaxed), 1);
+    assert_eq!(path_uses.load(Ordering::Relaxed), 1);
+
+    strm_uses.fetch_or(ALTMOUNT_RETIRED_BIT, Ordering::AcqRel);
+    path_uses.fetch_or(ALTMOUNT_RETIRED_BIT, Ordering::AcqRel);
+    assert_eq!(get(&app, &strm_uri).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(get(&app, "/tv/1.mkv").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(strm_uses.load(Ordering::Relaxed), ALTMOUNT_RETIRED_BIT | 1);
+    assert_eq!(path_uses.load(Ordering::Relaxed), ALTMOUNT_RETIRED_BIT | 1);
 }
 
 #[tokio::test]
@@ -1477,11 +1582,12 @@ async fn altmount_stream_resolves_literal_plus_ampersand_and_embedded_key_collis
     ));
     let dav = Arc::new(WebDav {
         vfs,
-        queue: Arc::new(Queue::new(db, client)),
+        queue: Arc::new(Queue::new(db.clone(), client)),
         events: RwLock::new(None),
         idle_timeout_secs: Arc::new(AtomicU64::new(0)),
         subtitle_grace_secs: AtomicU64::new(SUBTITLE_GRACE_SECS),
         login_throttle: infinidysk_core::throttle::SharedThrottle::default(),
+        ip_blocker: Arc::new(infinidysk_db::IpBlocker::new(db.clone())),
         access: RwLock::new(Access {
             auth: Auth::Disabled,
             download_key: None,
@@ -1490,10 +1596,12 @@ async fn altmount_stream_resolves_literal_plus_ampersand_and_embedded_key_collis
             previous_strm: Vec::new(),
             legacy_strm: None,
             altmount_strm: Some(AltmountStrm {
+                decypharr: None,
                 key_hashes: vec![sha256_hex(&download_key)],
                 uses: Arc::new(AtomicU64::new(0)),
             }),
             trusted_proxies: Vec::new(),
+            ip_block: infinidysk_db::IpBlockPolicy::default(),
         }),
     });
     let app = router(dav);
@@ -1644,4 +1752,251 @@ async fn behind_a_trusted_proxy_the_forwarded_client_is_throttled() {
     assert_eq!(other.status(), StatusCode::MULTI_STATUS);
     let direct = send_from(&app, proxy, &[("authorization", BASIC)]).await;
     assert_ne!(direct.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn failures_block_the_forwarded_client_until_it_is_unblocked() {
+    let (_server, app, _, _, _, dav) = setup(b"data").await;
+    {
+        let mut access = dav.access.write().unwrap();
+        access.trusted_proxies = vec![infinidysk_webdav::parse_proxy("10.0.0.0/8").unwrap()];
+        access.ip_block.threshold = 3;
+    }
+    let proxy = "10.0.0.2";
+    let bad = [
+        ("authorization", WRONG),
+        ("x-forwarded-for", "198.51.100.1"),
+    ];
+    for _ in 0..3 {
+        let r = send_from(&app, proxy, &bad).await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+    // The block is the second line: a day-long Retry-After, not the throttle's 60 seconds,
+    // and the right password does not get through.
+    let good = [
+        ("authorization", BASIC),
+        ("x-forwarded-for", "198.51.100.1"),
+    ];
+    let blocked = send_from(&app, proxy, &good).await;
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry: u64 = blocked.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(retry > 3600, "{retry}");
+    // It is stored, and shows the real client, not the proxy.
+    let rows = dav.ip_blocker.list().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].address, "198.51.100.1");
+    // Other clients and the proxy itself are unaffected.
+    let other = [
+        ("authorization", BASIC),
+        ("x-forwarded-for", "198.51.100.2"),
+    ];
+    assert_eq!(
+        send_from(&app, proxy, &other).await.status(),
+        StatusCode::MULTI_STATUS
+    );
+    assert!(dav.ip_blocker.unblock("198.51.100.1").await.unwrap());
+    assert_eq!(
+        send_from(&app, proxy, &good).await.status(),
+        StatusCode::MULTI_STATUS
+    );
+}
+
+#[tokio::test]
+async fn a_disabled_block_list_never_blocks() {
+    let (_server, app, _, _, _, dav) = setup(b"data").await;
+    {
+        let mut access = dav.access.write().unwrap();
+        access.ip_block.enabled = false;
+        access.ip_block.threshold = 1;
+    }
+    // Four wrong passwords stay under the throttle's five; none of them blocks.
+    for _ in 0..4 {
+        send_from(&app, "203.0.113.30", &[("authorization", WRONG)]).await;
+    }
+    assert_eq!(dav.ip_blocker.list().await.unwrap(), []);
+    let r = send_from(&app, "203.0.113.30", &[("authorization", BASIC)]).await;
+    assert_eq!(r.status(), StatusCode::MULTI_STATUS);
+}
+
+/// The fixture of [`setup`], served through a router that ends playback on `Shutdown`.
+async fn setup_with_shutdown(data: &[u8]) -> (LoopbackServer, Router, Item, Arc<Vfs>, Shutdown) {
+    let (server, _app, file, _, vfs, dav) = setup(data).await;
+    let shutdown = Shutdown::new();
+    let app = router_with_shutdown(dav, shutdown.clone());
+    (server, app, file, vfs, shutdown)
+}
+
+#[tokio::test]
+async fn shutdown_cancels_active_stream_and_refuses_late_opens() {
+    // Larger than one 256 KiB WebDAV chunk so the body streams across multiple frames.
+    let data = vec![0x5a_u8; 600 * 1024];
+    let (_server, app, _file, vfs, shutdown) = setup_with_shutdown(&data).await;
+
+    let response = send(
+        &app,
+        "GET",
+        "/content/tv/my%20job/a.mkv",
+        &[("authorization", BASIC)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.extensions().get::<PlaybackBody>().is_some(),
+        "a tracked read is marked as a playback body"
+    );
+    assert_eq!(vfs.sessions().open().len(), 1);
+    let mut body = response.into_body();
+    let first = body
+        .frame()
+        .await
+        .expect("first frame")
+        .expect("first frame ok")
+        .into_data()
+        .expect("data frame");
+    assert!(!first.is_empty());
+    assert_eq!(vfs.sessions().open().len(), 1);
+
+    // A queued NZB is a memory body, not a tracked read: it is not marked as playback and
+    // shutdown does not end a download already in flight.
+    let nzb =
+        b"<nzb><file poster=\"p\" date=\"0\" subject=\"x.mkv\"><groups><group>a.b</group></groups>\
+        <segments><segment bytes=\"10\" number=\"1\">x@y</segment></segments></file></nzb>";
+    let auth = [("authorization", BASIC)];
+    let put = send(&app, "PUT", "/nzbs/tv/x.nzb", &auth, nzb.to_vec()).await;
+    assert_eq!(put.status(), StatusCode::CREATED);
+    let queued = send(&app, "GET", "/nzbs/tv/x.nzb", &auth, Vec::new()).await;
+    assert_eq!(queued.status(), StatusCode::OK);
+    assert!(queued.extensions().get::<PlaybackBody>().is_none());
+
+    shutdown.trigger();
+    let next = tokio::time::timeout(Duration::from_secs(5), body.frame())
+        .await
+        .expect("stream ends promptly on shutdown");
+    assert!(
+        matches!(next, Some(Err(_))),
+        "truncated stream must end with an error, got {next:?}"
+    );
+    // Inner reader, session guard and budget release immediately even before `body` drops.
+    assert!(vfs.sessions().open().is_empty());
+    let ended = vfs.sessions().take_ended();
+    assert_eq!(ended.len(), 1);
+    assert!(ended[0].served() >= first.len() as u64);
+    let budget = vfs.budget();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while budget.available() != budget.capacity() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("read-ahead budget released after shutdown");
+    drop(body);
+
+    // Late requests after shutdown get a retryable 503 and open no session.
+    let late = send(
+        &app,
+        "GET",
+        "/content/tv/my%20job/a.mkv",
+        &[("authorization", BASIC)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(late.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        late.headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    assert!(
+        late.extensions().get::<PlaybackBody>().is_none(),
+        "a shutdown 503 is not a playback body, so its socket keeps the normal drain"
+    );
+    assert!(vfs.sessions().open().is_empty());
+    assert!(vfs.sessions().take_ended().is_empty());
+
+    // The queued NZB download started before shutdown still completes.
+    assert_eq!(crate::body(queued).await, nzb);
+}
+
+#[tokio::test]
+async fn shutdown_interrupts_blocked_read_fence_before_and_during_stream() {
+    let data = vec![0x3c_u8; 600 * 1024];
+
+    // 1. Blocked before headers while awaiting `vfs.open` / `fence.read()`.
+    let (_server, app, file, vfs, shutdown) = setup_with_shutdown(&data).await;
+    let write = vfs.read_fence(file.id).write().await;
+    // Its own task, so only the shutdown notification (not a poll from here) can wake it.
+    let req = tokio::spawn({
+        let app = app.clone();
+        async move {
+            send(
+                &app,
+                "GET",
+                "/content/tv/my%20job/a.mkv",
+                &[("authorization", BASIC)],
+                Vec::new(),
+            )
+            .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!req.is_finished(), "request is blocked on the read fence");
+    shutdown.trigger();
+    let response = tokio::time::timeout(Duration::from_secs(5), req)
+        .await
+        .expect("blocked open returns promptly on shutdown")
+        .expect("request task");
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    assert!(vfs.sessions().open().is_empty());
+    drop(write);
+
+    // 2. Blocked mid-stream on the second chunk while awaiting `fence.read()`.
+    let (_server2, app2, file2, vfs2, shutdown2) = setup_with_shutdown(&data).await;
+    let response = send(
+        &app2,
+        "GET",
+        "/content/tv/my%20job/a.mkv",
+        &[("authorization", BASIC)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    let first = body
+        .frame()
+        .await
+        .expect("first frame")
+        .expect("first frame ok");
+    // Drop the first chunk so its `ReadLease` releases before acquiring the write fence.
+    drop(first);
+    let write2 = tokio::time::timeout(Duration::from_secs(5), vfs2.read_fence(file2.id).write())
+        .await
+        .expect("write fence acquired once first chunk dropped");
+    // Its own task, so only the shutdown notification (not a poll from here) can wake it.
+    let next_frame = tokio::spawn(async move { body.frame().await.map(|frame| frame.is_err()) });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        !next_frame.is_finished(),
+        "second chunk is blocked on the read fence"
+    );
+    shutdown2.trigger();
+    let next = tokio::time::timeout(Duration::from_secs(5), next_frame)
+        .await
+        .expect("blocked mid-stream chunk wakes on shutdown")
+        .expect("frame task");
+    assert_eq!(next, Some(true), "the blocked chunk ends with an error");
+    assert!(vfs2.sessions().open().is_empty());
+    drop(write2);
 }

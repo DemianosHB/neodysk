@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Send, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { MessageKey } from "../i18n";
 import { toast } from "sonner";
@@ -14,6 +14,7 @@ import {
 } from "../api/notifications";
 import { ago, stamp } from "../format";
 import { MASK, notAPassword, useSaveSettings, useSettings, uuid } from "../settings";
+import { MediaServers } from "./media-servers";
 import { Empty, Failure, Loading, SettingsSection, Status } from "../ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,12 +33,20 @@ const FORMATS: { value: WebhookFormat; label: string }[] = [
   { value: "generic", label: "Generic JSON" },
   { value: "gotify", label: "Gotify" },
   { value: "ntfy", label: "ntfy" },
+  { value: "discord", label: "Discord" },
+  { value: "slack", label: "Slack" },
+  { value: "telegram", label: "Telegram" },
+  { value: "pushover", label: "Pushover" },
 ];
 
 const formatHints: Record<WebhookFormat, MessageKey> = {
   generic: "notifications.format.generic_hint",
   gotify: "notifications.format.gotify_hint",
   ntfy: "notifications.format.ntfy_hint",
+  discord: "notifications.format.discord_hint",
+  slack: "notifications.format.slack_hint",
+  telegram: "notifications.format.telegram_hint",
+  pushover: "notifications.format.pushover_hint",
 };
 
 /** One whole message per event, so a translator sees the name without the server's identifier. */
@@ -49,9 +58,18 @@ const eventLabels: Record<NotificationEventKind, MessageKey> = {
   "watchtower.found": "notifications.event.watchtower_found",
   "watchtower.grab.failed": "notifications.event.watchtower_grab_failed",
   "queue.import.failed": "notifications.event.import_failed",
+  "queue.forwarded": "notifications.event.queue_forwarded",
+  "queue.import.completed": "notifications.event.import_completed_grouped",
+  "media.scan.failed": "notifications.event.media_scan_failed",
   "provider.unreachable": "notifications.event.provider_unreachable",
+  "provider.recovered": "notifications.event.provider_recovered",
   takedown: "notifications.event.takedown",
   "write.rejected": "notifications.event.write_rejected",
+  "recommendation.warning": "notifications.event.recommendation_warning",
+  "backup.remote.failed": "notifications.event.backup_remote_failed",
+  "ip.blocked": "notifications.event.ip_blocked",
+  "ip.unblocked": "notifications.event.ip_unblocked",
+  "login.new_device": "notifications.event.login_new_device",
 };
 
 function emptyWebhook(): NotificationWebhook {
@@ -63,6 +81,7 @@ function emptyWebhook(): NotificationWebhook {
     enabled: true,
     events: [],
     secret: null,
+    recipient: "",
   };
 }
 
@@ -162,6 +181,9 @@ export function NotificationsPanel({ title, description }: { title: string; desc
           <TableBody>
             {webhooks.map((w) => {
               const last = lastById.get(w.id) ?? null;
+              // The icon buttons name the webhook they act on, so a row's buttons differ for a screen reader.
+              const named = (action: string) =>
+                t("notifications.action_for", { action, name: w.name || t("notifications.unnamed") });
               return (
                 <TableRow key={w.id}>
                   <TableCell>
@@ -176,8 +198,10 @@ export function NotificationsPanel({ title, description }: { title: string; desc
                         }
                       />
                       <div>
-                        <div className="font-medium">{w.name || t("notifications.unnamed")}</div>
-                        <div className="text-muted-foreground max-w-72 truncate text-xs">{w.url}</div>
+                        <div className="font-medium break-words">{w.name || t("notifications.unnamed")}</div>
+                        <div className="text-muted-foreground max-w-72 truncate text-xs" title={w.url}>
+                          {w.url}
+                        </div>
                       </div>
                     </div>
                   </TableCell>
@@ -204,13 +228,26 @@ export function NotificationsPanel({ title, description }: { title: string; desc
                   </TableCell>
                   <TableCell className="w-0">
                     <div className="flex items-center gap-1">
-                      <Button size="sm" variant="ghost" onClick={() => test.mutate(w.id)} disabled={test.isPending} title={t("notifications.send_test")}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => test.mutate(w.id)}
+                        disabled={test.isPending}
+                        title={t("notifications.send_test")}
+                        aria-label={named(t("notifications.send_test"))}
+                      >
                         <Send className="size-4" />
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => setEditing(w)} title={t("notifications.edit")}>
+                      <Button size="sm" variant="ghost" onClick={() => setEditing(w)} title={t("notifications.edit")} aria-label={named(t("notifications.edit"))}>
                         <span className="text-xs underline">{t("notifications.edit")}</span>
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => setDeleting(w.id)} title={t("notifications.delete_webhook")}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setDeleting(w.id)}
+                        title={t("notifications.delete_webhook")}
+                        aria-label={named(t("notifications.delete_webhook"))}
+                      >
                         <Trash2 className="size-4" />
                       </Button>
                     </div>
@@ -247,6 +284,8 @@ export function NotificationsPanel({ title, description }: { title: string; desc
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <MediaServers />
     </SettingsSection>
   );
 }
@@ -264,6 +303,9 @@ function WebhookDialog({
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<NotificationWebhook | null>(null);
+  // A missing address is said under its field and focus goes there: the buttons may be out of sight in a long dialog.
+  const [urlMissing, setUrlMissing] = useState(false);
+  const urlInput = useRef<HTMLInputElement>(null);
   const current = draft ?? webhook;
   if (!open || !current) return null;
   const set = (next: Partial<NotificationWebhook>) => setDraft({ ...current, ...next });
@@ -290,7 +332,24 @@ function WebhookDialog({
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="webhook-url">{t("notifications.field.url")}</Label>
-            <Input id="webhook-url" value={current.url} onChange={(e) => set({ url: e.target.value })} placeholder="https://…" {...notAPassword} />
+            <Input
+              id="webhook-url"
+              ref={urlInput}
+              value={current.url}
+              aria-invalid={urlMissing || undefined}
+              aria-describedby={urlMissing ? "webhook-url-error" : undefined}
+              onChange={(e) => {
+                set({ url: e.target.value });
+                setUrlMissing(false);
+              }}
+              placeholder="https://…"
+              {...notAPassword}
+            />
+            {urlMissing && (
+              <p id="webhook-url-error" role="alert" className="text-destructive text-xs">
+                {t("notifications.error.url_required")}
+              </p>
+            )}
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="webhook-format">{t("notifications.field.format")}</Label>
@@ -306,6 +365,12 @@ function WebhookDialog({
             </Select>
             <p className="text-muted-foreground text-xs">{t(formatHints[current.format])}</p>
           </div>
+          {(current.format === "telegram" || current.format === "pushover") && (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="webhook-recipient">{current.format === "telegram" ? t("notifications.field.recipient_telegram") : t("notifications.field.recipient_pushover")}</Label>
+              <Input id="webhook-recipient" value={current.recipient} onChange={(e) => set({ recipient: e.target.value })} {...notAPassword} />
+            </div>
+          )}
           <div className="flex flex-col gap-1.5">
             <Label>{t("notifications.field.events")}</Label>
             <div className="grid gap-2 sm:grid-cols-2">
@@ -341,7 +406,18 @@ function WebhookDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button>
-          <Button onClick={() => onSave(current)}>{t("common.save")}</Button>
+          <Button
+            onClick={() => {
+              if (current.url.trim() === "") {
+                setUrlMissing(true);
+                urlInput.current?.focus();
+                return;
+              }
+              onSave(current);
+            }}
+          >
+            {t("common.save")}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

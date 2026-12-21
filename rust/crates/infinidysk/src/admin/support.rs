@@ -443,7 +443,8 @@ async fn build(
     Ok((pack, redactor))
 }
 
-/// Settings with secrets, usernames and the rclone RC destination masked.
+/// Settings with secrets, usernames, the rclone RC destination and the repair bucket's
+/// endpoint, name and prefix masked.
 fn masked_copy(settings: &Settings) -> Settings {
     let mut settings = settings.masked();
     for p in &mut settings.providers {
@@ -454,7 +455,26 @@ fn masked_copy(settings: &Settings) -> Settings {
     for value in [&mut rc.user, &mut rc.url, &mut rc.fs] {
         mask(value);
     }
+    let bucket = &mut settings.par2_bucket;
+    for value in [&mut bucket.endpoint, &mut bucket.bucket, &mut bucket.prefix] {
+        mask(value);
+    }
     settings
+}
+
+/// The bucket keys and what names the bucket in logs: the endpoint host and the bucket.
+/// The prefix is masked in the settings only; the default would match the app's name.
+fn bucket_identifiers(bucket: &crate::config::Par2Bucket) -> [String; 4] {
+    let host = reqwest::Url::parse(&bucket.endpoint)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    [
+        bucket.access_key_id.0.clone(),
+        bucket.secret_access_key.0.clone(),
+        host,
+        bucket.bucket.clone(),
+    ]
 }
 
 fn mask(value: &mut String) {
@@ -686,36 +706,25 @@ struct Redactor {
 
 impl Redactor {
     fn new(settings: &Settings) -> Self {
-        let mut secrets: Vec<String> = [
-            &settings.sab.api_key,
-            &settings.sab.unread_api_key,
-            &settings.auth.api_key,
-            &settings.auth.session_key,
-            &settings.auth.oidc.client_secret,
-            &settings.webdav.password,
-            &settings.webdav.download_key,
-            &settings.rclone_rc.password,
-            &settings.imports.strm_key,
-        ]
-        .into_iter()
-        .chain(settings.providers.iter().map(|p| &p.password))
-        .chain(settings.arr_instances.iter().map(|a| &a.api_key))
-        .map(|s| s.0.clone())
-        .chain(settings.providers.iter().map(|p| p.username.clone()))
-        .chain([settings.rclone_rc.user.clone()])
-        .filter(|s| s.chars().count() >= 4)
-        .flat_map(|s| {
-            // As it appears inside JSON strings too.
-            let escaped = serde_json::to_string(&s).unwrap_or_default();
-            let escaped = escaped
-                .strip_prefix('"')
-                .and_then(|e| e.strip_suffix('"'))
-                .unwrap_or_default()
-                .to_owned();
-            [s, escaped]
-        })
-        .filter(|s| !s.is_empty())
-        .collect();
+        let mut secrets: Vec<String> = settings
+            .secrets()
+            .into_iter()
+            .chain(settings.providers.iter().map(|p| p.username.clone()))
+            .chain([settings.rclone_rc.user.clone()])
+            .chain(bucket_identifiers(&settings.par2_bucket))
+            .filter(|s| s.chars().count() >= 4)
+            .flat_map(|s| {
+                // As it appears inside JSON strings too.
+                let escaped = serde_json::to_string(&s).unwrap_or_default();
+                let escaped = escaped
+                    .strip_prefix('"')
+                    .and_then(|e| e.strip_suffix('"'))
+                    .unwrap_or_default()
+                    .to_owned();
+                [s, escaped]
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
         secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         secrets.dedup();
         Self {
@@ -817,6 +826,136 @@ mod tests {
     use crate::config::{MASK, Provider, RcloneRc, Secret};
     use std::io::Cursor;
 
+    /// Every `Secret` field of the settings, set to a marker that appears in nothing else.
+    fn seeded_settings() -> (Settings, Vec<String>) {
+        use crate::config::{ArrInstance, Webhook};
+        let mut next = 0;
+        let mut seed = || {
+            next += 1;
+            Secret(format!("SEEDMARK-{next:02}-q7Zk4mW9"))
+        };
+        let mut s = Settings::default();
+        s.sab.api_key = seed();
+        s.sab_fallback.api_key = seed();
+        s.feeds.push(crate::config::FeedSource {
+            url: seed(),
+            ..crate::config::FeedSource::default()
+        });
+        s.watchlists.push(crate::config::WatchlistSource {
+            trakt_client_secret: seed(),
+            mdblist_api_key: seed(),
+            seerr_api_key: seed(),
+            hook_token: seed(),
+            ..crate::config::WatchlistSource::default()
+        });
+        s.sab.unread_api_key = seed();
+        s.auth.api_key = seed();
+        s.auth.session_key = seed();
+        s.auth.oidc.client_secret = seed();
+        s.webdav.password = seed();
+        s.webdav.read_only_password = seed();
+        s.webdav.hash_key = seed();
+        s.webdav.download_key = seed();
+        s.rclone_rc.password = seed();
+        s.imports.strm_key = seed();
+        s.maintenance.backup.passphrase = seed();
+        s.maintenance.backup.remote.s3.secret_key = seed();
+        s.maintenance.backup.remote.webdav.password = seed();
+        s.prowlarr.api_key = seed();
+        s.providers.push(Provider {
+            password: seed(),
+            ..Provider::default()
+        });
+        s.arr_instances.push(ArrInstance {
+            id: uuid::Uuid::now_v7(),
+            name: "tv".to_owned(),
+            profile: crate::config::ArrProfile::Sonarr,
+            url: "http://sonarr:8989".to_owned(),
+            api_key: seed(),
+            enabled: true,
+        });
+        s.notifications.webhooks.push(Webhook {
+            secret: Some(seed()),
+            ..Webhook::default()
+        });
+        s.notifications
+            .media_servers
+            .push(crate::config::MediaServer {
+                token: seed(),
+                ..crate::config::MediaServer::default()
+            });
+        (
+            s,
+            (1..=next)
+                .map(|n| format!("SEEDMARK-{n:02}-q7Zk4mW9"))
+                .collect(),
+        )
+    }
+
+    /// The pack and its logs hold no value of any `Secret` field, wherever it shows up:
+    /// in the settings copy, in a log message or in a JSON body.
+    #[test]
+    fn the_pack_and_logs_hold_no_secret_field_value() {
+        let (settings, seeds) = seeded_settings();
+        // A new `Secret` field has to be seeded above, or this guard fails.
+        let declared = include_str!("../../../config/src/lib.rs")
+            .lines()
+            .map(str::trim)
+            .filter(|l| {
+                l.starts_with("pub ")
+                    && (l.ends_with(": Secret,") || l.ends_with(": Option<Secret>,"))
+            })
+            .count();
+        assert_eq!(
+            declared,
+            seeds.len(),
+            "a Secret field was added or removed: seed it in seeded_settings()"
+        );
+
+        let all = seeds.join(" ");
+        let entry = |message: String| logs::Entry {
+            time: 1,
+            level: Level::Warn,
+            target: "infinidysk::admin".to_owned(),
+            message,
+            fields: format!("value={all}"),
+            task: None,
+            run: None,
+        };
+        let mut pack = Pack::default();
+        pack.json("settings.json", Ok(masked_copy(&settings)));
+        pack.add(
+            "logs/recent.jsonl",
+            lines(&[entry(format!("saved {all}")), entry(format!("\"{all}\""))]),
+        );
+        pack.json(
+            "status/other.json",
+            Ok(json!({ "note": all, "list": seeds })),
+        );
+        pack.add("status/plain.txt", format!("secrets: {all}"));
+        let mut buf = Vec::new();
+        write(
+            &mut buf,
+            pack,
+            Redactor::new(&settings),
+            false,
+            Stamp::of(0, 0),
+        )
+        .expect("an in-memory ZIP cannot fail to write");
+        let mut zip = zip::ZipArchive::new(Cursor::new(buf)).expect("the ZIP was just written");
+        for index in 0..zip.len() {
+            let mut file = zip.by_index(index).expect("the entry exists");
+            let mut body = String::new();
+            std::io::Read::read_to_string(&mut file, &mut body).expect("the entry is UTF-8");
+            for seed in &seeds {
+                assert!(
+                    !body.contains(seed.as_str()),
+                    "{seed} leaked into entry {index}: {body}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn redacts_secrets_credentials_and_public_addresses() {
         let mut settings = Settings::default();
@@ -888,6 +1027,38 @@ mod tests {
 
     /// A configured secret ending in `\` does not strip the escape from a quote inside a
     /// quoted API key header value.
+    #[test]
+    fn bucket_keys_endpoint_and_name_stay_out_of_support_packs() {
+        let settings = Settings {
+            par2_bucket: crate::config::Par2Bucket {
+                endpoint: "https://s3.storage.example.invalid".into(),
+                bucket: "private-repairs".into(),
+                prefix: "host-7/".into(),
+                access_key_id: Secret("AKIAEXAMPLEKEYID".into()),
+                secret_access_key: Secret("bucket/secret+key".into()),
+                ..crate::config::Par2Bucket::default()
+            },
+            ..Settings::default()
+        };
+        let safe = serde_json::to_string(&masked_copy(&settings)).unwrap();
+        for leak in [
+            "storage.example",
+            "private-repairs",
+            "host-7",
+            "AKIAEXAMPLE",
+            "secret+key",
+        ] {
+            assert!(!safe.contains(leak), "{leak} in {safe}");
+        }
+        let mut r = Redactor::new(&settings);
+        assert_eq!(
+            r.redact(
+                "PUT https://private-repairs.s3.storage.example.invalid/x Credential=AKIAEXAMPLEKEYID/ k=bucket/secret+key"
+            ),
+            "PUT https://[REDACTED].[REDACTED]/x Credential=[REDACTED]/ k=[REDACTED]"
+        );
+    }
+
     #[test]
     fn redacts_quoted_api_key_header_after_a_secret_ending_in_a_backslash() {
         let mut settings = Settings::default();

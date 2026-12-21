@@ -85,6 +85,30 @@ async fn damaged_local_bytes_do_not_mask_a_definitive_health_miss() {
 }
 
 #[tokio::test]
+async fn a_repair_storage_outage_asks_providers_and_is_never_a_miss() {
+    let article = Corpus::generate(1025, 1, 1024).articles.remove(0);
+    let id = article.message_id.clone();
+    let server = LoopbackServer::start([article]).await.unwrap();
+    let client = Client::new([provider(server.addr().port(), 0, None, &Downloads::new(1))]);
+    client.set_repairs(Box::new(|_| {
+        Some(Box::pin(async { Err(Error::RepairUnavailable) }))
+    }));
+    // A provider copy answers; a provider miss returns the outage, never NotFound.
+    assert!(client.stat(&id, Workload::Health, None).await.is_ok());
+    assert!(client.body(&id, Workload::Health, None).await.is_ok());
+    for workload in [Workload::Health, Workload::Stream] {
+        assert!(matches!(
+            client.stat("outage-stat@test", workload, None).await,
+            Err(Error::RepairUnavailable)
+        ));
+        assert!(matches!(
+            client.body("outage-body@test", workload, None).await,
+            Err(Error::RepairUnavailable)
+        ));
+    }
+}
+
+#[tokio::test]
 async fn repaired_bodies_and_effective_stat_use_no_provider_or_download_permit() {
     let server = LoopbackServer::start([]).await.unwrap();
     let downloads = Downloads::new(1);
@@ -716,6 +740,52 @@ async fn a_complete_trailerless_part_with_a_split_header_is_kept() {
     let body = body(&client, "a@test").await.unwrap();
     assert_eq!(&*body.data, b"abcd");
     assert_eq!(downloads.available_permits(), 16);
+}
+
+/// A `=ypart` line for bytes 1..=4 that is `total` bytes long, `\r\n` included.
+fn ypart_line(total: usize) -> Vec<u8> {
+    let prefix = b"=ypart begin=1 end=4 name=";
+    let mut line = prefix.to_vec();
+    line.resize(total - 2, b'x');
+    line.extend_from_slice(b"\r\n");
+    assert_eq!(line.len(), total);
+    line
+}
+
+/// Fetches the four-byte part behind a `=ypart` line of `total` bytes, whole or split
+/// after its first `split` bytes, on a fresh connection.
+async fn ypart_of(total: usize, split: Option<usize>) -> Result<infinidysk_nntp::Body, Error> {
+    let head = [REPLY, b"=ybegin part=1 line=128 size=100 name=x\r\n"].concat();
+    let line = ypart_line(total);
+    let chunks = if let Some(at) = split {
+        vec![
+            [&head[..], &line[..at]].concat(),
+            trailerless(&line[at..], b"abcd"),
+        ]
+    } else {
+        vec![trailerless(&[&head[..], &line].concat(), b"abcd")]
+    };
+    let port = raw_body_server(chunks).await;
+    let downloads = Downloads::new(16);
+    let client = Client::new([provider(port, 0, None, &downloads)]);
+    body(&client, "a@test").await
+}
+
+/// The longest accepted header line is the same wherever the reads split it: right after
+/// `=y` (the decoder took those two bytes), inside `=ypart`, and after `=ypart ` (the
+/// whole-line path). A split line is not given extra bytes.
+#[tokio::test]
+async fn a_part_header_has_one_length_limit_whole_or_split() {
+    const LIMIT: usize = 64 * 1024;
+    for split in [None, Some(2), Some(5), Some(7), Some(1000)] {
+        let kept = ypart_of(LIMIT, split).await.unwrap();
+        assert_eq!(&*kept.data, b"abcd", "split: {split:?}");
+        let too_long = ypart_of(LIMIT + 1, split).await;
+        assert!(
+            matches!(too_long, Err(Error::Protocol)),
+            "split: {split:?}, got {too_long:?}"
+        );
+    }
 }
 
 /// Asks with `wrong`, then `right`, on one connection: a misplaced article fails before
@@ -1385,6 +1455,115 @@ async fn a_hedge_does_not_reach_into_a_fallback_level() {
     assert_eq!(fallback.body_commands(), 0);
 }
 
+/// Two backbones. The first (id 0) has a spare connection but lacks article 0; the second
+/// (id 1) has a single connection that is busy with a held fetch of article 0.
+async fn one_ready_one_busy() -> (
+    Arc<Client>,
+    Corpus,
+    LoopbackServer,
+    LoopbackServer,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let corpus = Corpus::generate(1025, 3, ARTICLE_SIZE);
+    let ready = LoopbackServer::start(corpus.articles[1..].to_vec())
+        .await
+        .unwrap();
+    let busy = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let downloads = Downloads::new(8);
+    let port = busy.addr().port();
+    let client = Arc::new(Client::new([
+        provider(ready.addr().port(), 0, Some("one"), &downloads),
+        Provider {
+            pool: single_connection(port, 1, &downloads),
+            ..provider(port, 0, Some("two"), &downloads)
+        },
+    ]));
+    let id = corpus.articles[0].message_id.clone();
+    let (arrived, release) = busy.hold_article(&id);
+    let fetch = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move {
+            body(&client, &id).await.map(drop).unwrap();
+        }
+    });
+    arrived.await.unwrap();
+    (client, corpus, ready, busy, release, fetch)
+}
+
+#[tokio::test]
+async fn a_hedge_asks_a_provider_that_can_start_before_one_that_would_make_it_wait() {
+    let (client, corpus, ready, busy, release, fetch) = one_ready_one_busy().await;
+    let size = u32::try_from(ARTICLE_SIZE).unwrap();
+    let before = (ready.body_commands(), busy.body_commands());
+
+    // The stalled fetch is on the first provider. Another backbone is preferred, but the
+    // only one's connection is busy: the race goes to the stalled provider's spare socket
+    // instead of waiting for it.
+    assert!(client.can_hedge(size, Some(0)));
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        client.provider_hedge(&corpus.articles[1].message_id, None, None, Some(0)),
+    )
+    .await
+    .expect("the hedge does not queue behind the busy provider")
+    .unwrap();
+    assert_eq!(
+        (
+            ready.body_commands() - before.0,
+            busy.body_commands() - before.1
+        ),
+        (1, 0)
+    );
+
+    release.send(()).unwrap();
+    fetch.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_idle_other_backbone_still_comes_first() {
+    // Both providers can start at once: the diversion rank decides, as before.
+    let corpus = Corpus::generate(1025, 2, ARTICLE_SIZE);
+    let first = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let other = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let downloads = Downloads::new(8);
+    let client = Client::new([
+        provider(first.addr().port(), 0, Some("one"), &downloads),
+        provider(other.addr().port(), 0, Some("two"), &downloads),
+    ]);
+    client
+        .provider_hedge(&corpus.articles[0].message_id, None, None, Some(0))
+        .await
+        .unwrap();
+    assert_eq!((first.body_commands(), other.body_commands()), (0, 1));
+}
+
+#[tokio::test]
+async fn a_hedge_does_not_count_a_provider_known_to_lack_the_article() {
+    let (client, corpus, ready, _busy, release, fetch) = one_ready_one_busy().await;
+    let size = u32::try_from(ARTICLE_SIZE).unwrap();
+    let lacking = corpus.articles[0].message_id.as_str();
+    assert!(
+        client.can_hedge(size, None),
+        "the first provider has a spare connection"
+    );
+    // The held fetch's walk met the first provider's miss and remembered it, so a hedge
+    // for article 0 would skip that provider; only the busy one is left.
+    assert!(!client.can_hedge_for(Some(lacking), size, None));
+    // Another article is not affected.
+    assert!(client.can_hedge_for(Some(&corpus.articles[1].message_id), size, None));
+    assert_eq!(ready.body_commands(), 1, "the miss was a real BODY command");
+
+    release.send(()).unwrap();
+    fetch.await.unwrap();
+}
+
 fn single_connection(port: u16, depth: usize, downloads: &Arc<Downloads>) -> Pool {
     let endpoint = Endpoint::new(
         "127.0.0.1",
@@ -1850,6 +2029,104 @@ async fn warm_keeps_the_floor_only_where_eligible_and_never_during_a_lease() {
 }
 
 #[tokio::test]
+async fn exclusive_all_drains_every_pool_and_restores_all_warm_floors() {
+    let servers = [
+        LoopbackServer::start([]).await.unwrap(),
+        LoopbackServer::start([]).await.unwrap(),
+    ];
+    let downloads = Downloads::new(16);
+    let floored = |server: &LoopbackServer, floor| {
+        let port = server.addr().port();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            port,
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let config = PoolConfig {
+            max_connections: 4,
+            pipeline_depth: 2,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: floor,
+        };
+        Provider {
+            pool: Pool::new(endpoint, config, Arc::clone(&downloads)).unwrap(),
+            ..provider(port, 0, None, &downloads)
+        }
+    };
+    let client = Client::new([floored(&servers[0], 2), floored(&servers[1], 1)]);
+    let open = || servers.each_ref().map(LoopbackServer::open_connections);
+    let settle = |want: [usize; 2]| async move {
+        for _ in 0..100 {
+            if open() == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(open(), want);
+    };
+
+    client.warm().await;
+    settle([2, 1]).await;
+    let lease = client.exclusive_all(Duration::from_secs(1)).await.unwrap();
+    settle([0, 0]).await;
+    assert_eq!(
+        servers.each_ref().map(LoopbackServer::quit_commands),
+        [2, 1]
+    );
+    client.warm().await;
+    settle([0, 0]).await;
+
+    drop(lease);
+    client.warm().await;
+    settle([2, 1]).await;
+}
+
+#[tokio::test]
+async fn exclusive_all_timeout_leaves_no_lease_and_opens_no_more_connections() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let downloads = Downloads::new(16);
+    let client = Arc::new(Client::new([provider(
+        server.addr().port(),
+        0,
+        None,
+        &downloads,
+    )]));
+    let (arrived, release) = server.hold_article(&corpus.articles[0].message_id);
+    let running = tokio::spawn({
+        let client = Arc::clone(&client);
+        let id = corpus.articles[0].message_id.clone();
+        async move { client.body(&id, Workload::Queue, None).await }
+    });
+    arrived.await.unwrap();
+
+    let lease = client.exclusive_all(Duration::from_millis(50)).await;
+    assert!(lease.is_none(), "a busy pool must not yield a lease");
+    drop(lease);
+    assert_eq!(server.open_connections(), 1);
+    assert_eq!(server.peak_connections(), 1);
+    assert_eq!(server.body_commands(), 1);
+
+    release.send(()).unwrap();
+    running.await.unwrap().unwrap();
+    let lease = client.exclusive_all(Duration::from_secs(1)).await.unwrap();
+    for _ in 0..100 {
+        if server.open_connections() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(server.open_connections(), 0);
+    assert_eq!(server.peak_connections(), 1);
+    drop(lease);
+}
+
+#[tokio::test]
 async fn background_connects_that_fail_are_counted_without_a_trip() {
     let dead = TcpListener::bind("127.0.0.1:0")
         .await
@@ -1907,4 +2184,205 @@ async fn requests_during_the_connect_backoff_count_one_connect_failure() {
         stats.workloads[0].failed, 21,
         "every caller still saw its failure"
     );
+}
+
+fn limited_provider(
+    port: u16,
+    max_connections: usize,
+    min_connections: usize,
+    downloads: &Arc<Downloads>,
+) -> Provider {
+    let endpoint = Endpoint::new(
+        "127.0.0.1",
+        port,
+        TlsMode::Plain,
+        None,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let config = PoolConfig {
+        max_connections,
+        pipeline_depth: 1,
+        idle_timeout: Duration::from_secs(5),
+        min_connections,
+    };
+    Provider {
+        pool: Pool::new(endpoint, config, Arc::clone(downloads)).unwrap(),
+        key: port.to_string(),
+        name: port.to_string(),
+        priority: 0,
+        backbone: None,
+    }
+}
+
+/// Failed requests the provider's counters hold for every workload.
+fn failed(client: &Client) -> u64 {
+    client
+        .stats()
+        .iter()
+        .flat_map(|p| p.workloads.iter())
+        .map(|w| w.failed)
+        .sum()
+}
+
+#[tokio::test]
+async fn saving_settings_keeps_the_provider_within_its_connection_limit() {
+    let corpus = Corpus::generate(1025, 3, ARTICLE_SIZE);
+    // A third socket would be turned away, as a provider does with a 502.
+    let server = LoopbackServer::start_limited(corpus.articles.clone(), 2)
+        .await
+        .unwrap();
+    let port = server.addr().port();
+    let downloads = Downloads::new(8);
+    let client = Arc::new(Client::new([limited_provider(port, 2, 0, &downloads)]));
+    let ids: Vec<String> = corpus
+        .articles
+        .iter()
+        .map(|a| a.message_id.clone())
+        .collect();
+    let (arrived_a, release_a) = server.hold_article(&ids[0]);
+    let (arrived_b, release_b) = server.hold_article(&ids[1]);
+    let fetch = |id: String| {
+        let client = Arc::clone(&client);
+        tokio::spawn(async move { client.body(&id, Workload::Stream, None).await })
+    };
+    let first = fetch(ids[0].clone());
+    let second = fetch(ids[1].clone());
+    arrived_a.await.unwrap();
+    arrived_b.await.unwrap();
+    assert_eq!(server.open_connections(), 2);
+
+    // The save replaces the pool while both sockets are busy.
+    client.replace([limited_provider(port, 2, 0, &downloads)]);
+    let third = fetch(ids[2].clone());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !third.is_finished(),
+        "the new pool waits for the sockets of the old one"
+    );
+    assert_eq!(server.peak_connections(), 2);
+
+    // The old sockets finish their requests, say QUIT, and make room.
+    release_a.send(()).unwrap();
+    release_b.send(()).unwrap();
+    assert!(first.await.unwrap().is_ok());
+    assert!(second.await.unwrap().is_ok());
+    let third = tokio::time::timeout(Duration::from_secs(5), third)
+        .await
+        .expect("the new pool opens once the old sockets closed")
+        .unwrap();
+    assert!(third.is_ok());
+    assert_eq!(server.peak_connections(), 2, "never more than the limit");
+    assert_eq!(failed(&client), 0);
+    assert!(
+        server.quit_commands() >= 2,
+        "the old sockets said QUIT instead of lingering"
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_reaches_a_replaced_pool_follows_the_settings_to_the_new_one() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let id = corpus.articles[0].message_id.clone();
+    // The first provider lacks the article and answers late; the second has it.
+    let first = LoopbackServer::start([]).await.unwrap();
+    let second = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (first_port, second_port) = (first.addr().port(), second.addr().port());
+    let downloads = Downloads::new(4);
+    let providers = || {
+        [
+            provider(first_port, 0, None, &downloads),
+            provider(second_port, 1, None, &downloads),
+        ]
+    };
+    let client = Arc::new(Client::new(providers()));
+    let (arrived, release) = first.hold_article(&id);
+    let request = {
+        let (client, id) = (Arc::clone(&client), id.clone());
+        tokio::spawn(async move { client.body(&id, Workload::Stream, None).await })
+    };
+    arrived.await.unwrap();
+
+    // The save lands while the request waits on the first provider. Its walk then
+    // reaches the second provider's replaced pool, which turns it away.
+    client.replace(providers());
+    release.send(()).unwrap();
+
+    let body = tokio::time::timeout(Duration::from_secs(5), request)
+        .await
+        .expect("the request ends")
+        .unwrap()
+        .expect("the current second provider answers");
+    assert_eq!(body.data.as_ref(), corpus.data.as_slice());
+    assert_eq!(failed(&client), 0, "a replaced pool is no provider failure");
+}
+
+#[tokio::test]
+async fn warming_after_a_save_waits_for_the_old_sockets_and_fills_the_floor() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let server = LoopbackServer::start_limited(corpus.articles.clone(), 2)
+        .await
+        .unwrap();
+    let port = server.addr().port();
+    let downloads = Downloads::new(4);
+    let client = Client::new([limited_provider(port, 2, 2, &downloads)]);
+    client.warm().await;
+    assert_eq!(server.open_connections(), 2);
+
+    client.replace([limited_provider(port, 2, 2, &downloads)]);
+    tokio::time::timeout(Duration::from_secs(10), client.warm_after_retire())
+        .await
+        .expect("warming ends");
+    assert_eq!(server.peak_connections(), 2, "old and new never overlap");
+    assert_eq!(server.open_connections(), 2, "the new pool has its floor");
+}
+
+#[tokio::test]
+async fn a_repair_storage_outage_falls_back_to_providers_and_is_never_a_miss() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let client = Client::new([provider(server.addr().port(), 0, None, &Downloads::new(1))]);
+    client.set_repairs(Box::new(|_| {
+        Some(Box::pin(async { Err(Error::RepairUnavailable) }))
+    }));
+    let present = &corpus.articles[0].message_id;
+    for workload in [Workload::Health, Workload::Stream, Workload::Queue] {
+        // A provider's copy still serves a named article.
+        let body = client.body(present, workload, None).await.unwrap();
+        assert_eq!(body.data.as_ref(), &corpus.data[..]);
+        client.stat(present, workload, None).await.unwrap();
+        // A provider miss never stands in for the repair: Health stays inconclusive.
+        assert!(matches!(
+            client
+                .body(
+                    &format!("missing-body-{}@test", workload.label()),
+                    workload,
+                    None
+                )
+                .await,
+            Err(Error::RepairUnavailable)
+        ));
+        assert!(matches!(
+            client
+                .stat(
+                    &format!("missing-stat-{}@test", workload.label()),
+                    workload,
+                    None
+                )
+                .await,
+            Err(Error::RepairUnavailable)
+        ));
+    }
+    assert!(matches!(
+        client.hedge("missing-hedge@test", None, None, None).await,
+        Err(Error::RepairUnavailable)
+    ));
+    // The outage never reaches the provider's breaker or failure counters.
+    let stats = &client.stats()[0];
+    assert_eq!((stats.trips, stats.connect_failures), (0, 0));
+    assert!(stats.workloads.iter().all(|w| w.failed == 0));
 }

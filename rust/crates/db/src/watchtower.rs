@@ -352,6 +352,28 @@ impl Db {
         Ok(rows.into_iter().map(WantedItemRow::from).collect())
     }
 
+    /// Rows whose shortlist JSON mentions `nzb_url` (play-feedback demotion lookups).
+    pub async fn wanted_shortlist_contains(
+        &self,
+        nzb_url: &str,
+    ) -> Result<Vec<WantedItemRow>, Error> {
+        let sql = format!(
+            "SELECT {WANTED_COLUMNS} FROM wanted_items WHERE shortlist LIKE $1 ESCAPE '\\'"
+        );
+        let pattern = format!(
+            "%{}%",
+            nzb_url
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        let rows = on!(self, pool => sqlx::query_as::<_, WantedRow>(sqlx::AssertSqlSafe(sql))
+            .bind(pattern)
+            .fetch_all(pool)
+            .await?);
+        Ok(rows.into_iter().map(WantedItemRow::from).collect())
+    }
+
     /// Rows of type `season` whose `content_id` starts with `prefix` (parked-fallback lookups).
     pub async fn season_ids_with_prefix(
         &self,

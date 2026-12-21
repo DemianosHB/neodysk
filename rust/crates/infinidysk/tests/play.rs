@@ -30,7 +30,7 @@ use infinidysk_profiles::cache::Candidate;
 use infinidysk_queue::Queue;
 use infinidysk_queue::nzb;
 use infinidysk_stream::{Budget, HealedGeometry};
-use infinidysk_testkit::{Article, Corpus, LoopbackServer, post};
+use infinidysk_testkit::{Article, Corpus, Impairment, LoopbackServer, post};
 use infinidysk_vfs::{Delivery, Origin, Vfs};
 use jiff::Timestamp;
 use serde_json::Value;
@@ -188,6 +188,25 @@ async fn build_app_with_verifier(
     Arc<PreflightCache>,
     Arc<CandidateNegativeCache>,
 ) {
+    build_app_with_segment_cache(indexer_url, profiles_json, extra_env, nntp, verifier, None).await
+}
+
+/// As [`build_app_with_verifier`], with `segments` as the segment cache of both the
+/// stream and the verifier's geometry measurement (the app shares one).
+async fn build_app_with_segment_cache(
+    indexer_url: &str,
+    profiles_json: &str,
+    extra_env: &[(&str, &str)],
+    nntp: Arc<Client>,
+    verifier: Arc<Client>,
+    segments: Option<Arc<infinidysk_stream::Cache>>,
+) -> (
+    Router,
+    Arc<Play>,
+    Db,
+    Arc<PreflightCache>,
+    Arc<CandidateNegativeCache>,
+) {
     let path = std::env::temp_dir().join(format!("infinidysk-play-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
@@ -250,7 +269,10 @@ async fn build_app_with_verifier(
         config: Arc::clone(&config),
         cache: Arc::clone(&preflight_cache),
         sessions: Arc::new(SessionRegistry::new()),
-        verifier: Arc::new(FastVerifier::new(verifier)),
+        verifier: Arc::new(match &segments {
+            Some(cache) => FastVerifier::new(verifier).with_cache(Arc::clone(cache)),
+            None => FastVerifier::new(verifier),
+        }),
         coalescer: Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
         warden: Arc::clone(&warden),
         negative: Arc::clone(&negative),
@@ -258,13 +280,17 @@ async fn build_app_with_verifier(
     });
     fork_ctx_impl.set_preflight(Arc::clone(&preflight));
     let queue = Arc::new(Queue::new(db.clone(), Arc::new(Client::new([]))));
-    let vfs = Arc::new(Vfs::new(
+    let mut vfs = Vfs::new(
         db.clone(),
         nntp,
         Budget::new(1 << 20),
         1 << 20,
         "/mnt/dysk/",
-    ));
+    );
+    if let Some(cache) = segments {
+        vfs = vfs.with_cache(cache);
+    }
+    let vfs = Arc::new(vfs);
     let play = play::build(
         Arc::clone(&fork_ctx),
         search_state,
@@ -360,6 +386,29 @@ async fn stream_route_gates_token_adapter_and_cors() {
 }
 
 #[tokio::test]
+async fn stream_name_has_no_tier_when_the_title_names_no_resolution() {
+    const NO_RESOLUTION: &str = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>"#,
+        r#"<item><title>Dune.1984.German.DL</title><guid>g3</guid><link>http://nzb.example/dune-de.nzb</link><pubDate>Thu, 08 Jan 2026 12:00:00 +0000</pubDate><enclosure url="http://nzb.example/dune-de.nzb" length="3000"/></item>"#,
+        r#"</channel></rss>"#
+    );
+    let (addr, _t) = http_server(200, NO_RESOLUTION).await;
+    let (app, _play, _db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/tt123.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let v = r.json();
+    let streams = v["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 1);
+    assert_eq!(streams[0]["name"], "[NZB] a");
+}
+
+#[tokio::test]
 async fn stream_route_lists_candidates_with_play_urls() {
     let (addr, _t) = http_server(200, RSS).await;
     let (app, _play, _db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
@@ -380,11 +429,19 @@ async fn stream_route_lists_candidates_with_play_urls() {
     let streams = v["streams"].as_array().unwrap();
     assert_eq!(streams.len(), 2);
     let s = &streams[0];
-    assert_eq!(s["name"], "[NZB] a");
+    // The resolution tier is part of `name`, so clients can sort and filter on it (#762).
+    assert_eq!(s["name"], "[NZB] a · 2160p");
+    assert_eq!(streams[1]["name"], "[NZB] a · 1080p");
     assert_eq!(s["behaviorHints"]["filename"], "Dune.2024.2160p.WEB-DL");
     assert_eq!(s["behaviorHints"]["videoSize"], 5000);
     assert_eq!(s["behaviorHints"]["bingeGroup"], "nzbdav|a|movie");
     assert_eq!(s["behaviorHints"]["notWebReady"], true);
+    // The hints AIOStreams reads: its service id with the cached flag (no ready or verified
+    // marker here), the indexer and the posting date.
+    assert_eq!(s["behaviorHints"]["service"], "nzbdav");
+    assert_eq!(s["behaviorHints"]["cached"], false);
+    assert_eq!(s["behaviorHints"]["indexer"], "a");
+    assert_eq!(s["behaviorHints"]["publishDate"], "2026-01-09T12:00:00Z");
     assert_eq!(s["meta"]["indexer"], "a");
     let url = s["url"].as_str().unwrap();
     assert!(url.starts_with("http://"), "{url}");
@@ -397,7 +454,7 @@ async fn stream_route_lists_candidates_with_play_urls() {
         "{url}"
     );
     let failover = s["failoverId"].as_str().unwrap();
-    assert_eq!(failover.len(), 16);
+    assert_eq!(failover.len(), 32);
     assert!(url.contains(failover));
     assert_eq!(s["extra"]["failoverId"], failover);
     assert!(
@@ -451,7 +508,7 @@ async fn stream_route_resolves_a_catalog_search_id() {
         play.search
             .service
             .cache()
-            .get_by_content_group("movie:search:dune")
+            .find_for_release("movie:search:dune", |_| true)
             .is_some(),
         "the tile's group is the query's group"
     );
@@ -608,6 +665,7 @@ async fn play_redirects_to_view_for_completed_history() {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(&history, &[dir, video], &[]).await.unwrap();
 
@@ -741,6 +799,7 @@ async fn play_marks_ready_stream_in_library() {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(&history, &[dir, video], &[]).await.unwrap();
 
@@ -962,6 +1021,48 @@ async fn play_streams_on_demand_by_default() {
         &format!("bytes 10-19/{}", data.len())
     );
     assert_eq!(r.body, data[10..20].to_vec());
+
+    // Every direct-play read names the release its play link was for, so the play history
+    // shows more than the file name inside the release (#633).
+    let reads = play.vfs.sessions().adhoc();
+    assert!(!reads.is_empty(), "the plays are adhoc reads");
+    for read in &reads {
+        assert_eq!(read.label(), Some("<release-name>"));
+    }
+}
+
+/// A client over two loopback providers on separate backbones, so their answers can
+/// form a placement quorum.
+fn two_provider_client(a: &LoopbackServer, b: &LoopbackServer) -> Arc<Client> {
+    let providers = [a, b].into_iter().zip(0..).map(|(server, priority)| {
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 4,
+                pipeline_depth: 4,
+                idle_timeout: Duration::from_secs(5),
+                min_connections: 0,
+            },
+            Downloads::new(32),
+        )
+        .unwrap();
+        Provider {
+            pool,
+            key: format!("p{priority}"),
+            name: String::new(),
+            priority,
+            backbone: Some(format!("b{priority}")),
+        }
+    });
+    Arc::new(Client::new(providers))
 }
 
 /// A fresh release whose NZB claims the wrong layout is measured before the first byte:
@@ -977,37 +1078,7 @@ async fn play_measures_a_fresh_releases_geometry_before_the_first_byte() {
     let articles = post("rel9", "release-name.mkv", &data, ARTICLE);
     let a = LoopbackServer::start(articles.clone()).await.unwrap();
     let b = LoopbackServer::start(articles.clone()).await.unwrap();
-    let client = {
-        let providers = [&a, &b].into_iter().zip(0..).map(|(server, priority)| {
-            let endpoint = Endpoint::new(
-                "127.0.0.1",
-                server.addr().port(),
-                TlsMode::Plain,
-                None,
-                Duration::from_secs(5),
-            )
-            .unwrap();
-            let pool = Pool::new(
-                endpoint,
-                PoolConfig {
-                    max_connections: 4,
-                    pipeline_depth: 4,
-                    idle_timeout: Duration::from_secs(5),
-                    min_connections: 0,
-                },
-                Downloads::new(32),
-            )
-            .unwrap();
-            Provider {
-                pool,
-                key: format!("p{priority}"),
-                name: String::new(),
-                priority,
-                backbone: Some(format!("b{priority}")),
-            }
-        });
-        Arc::new(Client::new(providers))
-    };
+    let client = two_provider_client(&a, &b);
     // The NZB claims 4 bytes fewer for the first segment than were posted.
     let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len()).replacen(
         "bytes=\"700\"",
@@ -1047,9 +1118,14 @@ async fn play_measures_a_fresh_releases_geometry_before_the_first_byte() {
     )
     .await;
     assert_eq!(r.code, StatusCode::OK, "{}", r.text());
-    // The response length is the NZB's claim, so it ends 4 bytes short of the posted file.
-    assert_eq!(r.body, data[..r.body.len()], "the posted bytes play");
-    assert!(r.body.len() >= data.len() - 4);
+    // The measurement runs before the headers, so the response has the measured length,
+    // not the NZB's claim, and the whole posted file plays (#916).
+    assert_eq!(
+        r.headers[header::CONTENT_LENGTH],
+        data.len().to_string().as_str(),
+        "the response announces the measured length"
+    );
+    assert_eq!(r.body, data, "the whole posted file plays");
     assert!(
         play.vfs.geometry().get(&key).is_some(),
         "the geometry was measured and cached"
@@ -1063,6 +1139,223 @@ async fn play_measures_a_fresh_releases_geometry_before_the_first_byte() {
         a.body_commands(),
         ARTICLES + 1,
         "the measurement plus one fetch per segment, no placement sweeps"
+    );
+}
+
+/// A `HEAD` never starts a provider measurement (#948): a cold one answers from the NZB's
+/// claim without a BODY at any provider, a `GET` measures once, and a warm `HEAD` (with or
+/// without `Range` and `If-Range`) then answers the measured length, again without a BODY.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_head_never_measures_but_uses_what_a_get_measured() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 6;
+    let data = Corpus::generate(92, ARTICLES, ARTICLE).data;
+    let articles = post("rel10", "release-name.mkv", &data, ARTICLE);
+    let a = LoopbackServer::start(articles.clone()).await.unwrap();
+    let b = LoopbackServer::start(articles.clone()).await.unwrap();
+    let client = two_provider_client(&a, &b);
+    // The NZB claims 4 bytes fewer for the first segment than were posted, so a
+    // measurement happens and shows another length than the claim.
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len()).replacen(
+        "bytes=\"700\"",
+        "bytes=\"696\"",
+        1,
+    );
+    let key = {
+        let doc = nzb::parse(&nzb::decompress(xml.as_bytes()).unwrap()).unwrap();
+        doc.files[0].content_hash()
+    };
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db, _cache, _negative) = build_app_with_verifier(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        Arc::clone(&client),
+        client,
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt948",
+        Timestamp::now(),
+    );
+    let uri = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    let bodies = || a.body_commands() + b.body_commands();
+
+    // Cold HEAD, plain and with a Range: no BODY anywhere, nothing cached.
+    let cold = send(&app, "HEAD", &uri, &[]).await;
+    assert_eq!(cold.code, StatusCode::OK, "{}", cold.text());
+    assert!(cold.headers.contains_key(header::CONTENT_LENGTH));
+    let cold_range = send(&app, "HEAD", &uri, &[("range", "bytes=0-9")]).await;
+    assert_eq!(cold_range.code, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(cold_range.headers[header::CONTENT_LENGTH], "10");
+    assert_eq!(bodies(), 0, "a cold HEAD reads no segment from a provider");
+    assert!(
+        play.vfs.geometry().get(&key).is_none(),
+        "a cold HEAD leaves no measurement behind"
+    );
+
+    // A cold GET is the control case: it measures, and the body is the whole file.
+    let get = send(&app, "GET", &uri, &[]).await;
+    assert_eq!(get.code, StatusCode::OK, "{}", get.text());
+    assert!(get.body == data, "the whole posted file plays");
+    assert!(play.vfs.geometry().get(&key).is_some(), "the GET measured");
+    let after_get = bodies();
+    assert!(after_get > 0, "the GET read segments");
+
+    // Warm HEADs answer the measured length and read nothing.
+    let warm = send(&app, "HEAD", &uri, &[]).await;
+    assert_eq!(warm.code, StatusCode::OK);
+    assert_eq!(
+        warm.headers[header::CONTENT_LENGTH],
+        data.len().to_string().as_str(),
+        "a warm HEAD announces the measured length"
+    );
+    let warm_range = send(&app, "HEAD", &uri, &[("range", "bytes=10-19")]).await;
+    assert_eq!(warm_range.code, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        warm_range.headers[header::CONTENT_RANGE],
+        format!("bytes 10-19/{}", data.len()).as_str()
+    );
+    // An If-Range that does not match ignores the Range: the whole measured entity.
+    let stale = send(
+        &app,
+        "HEAD",
+        &uri,
+        &[("range", "bytes=10-19"), ("if-range", "\"another-entity\"")],
+    )
+    .await;
+    assert_eq!(stale.code, StatusCode::OK);
+    assert_eq!(
+        stale.headers[header::CONTENT_LENGTH],
+        data.len().to_string().as_str()
+    );
+    // An If-Range that matches the ETag keeps the Range.
+    let etag = warm.headers[header::ETAG].to_str().unwrap().to_owned();
+    let fresh = send(
+        &app,
+        "HEAD",
+        &uri,
+        &[("range", "bytes=10-19"), ("if-range", &etag)],
+    )
+    .await;
+    assert_eq!(fresh.code, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(bodies(), after_get, "a warm HEAD reads no segment either");
+}
+
+/// The first segment the geometry measurement fetched is the first segment the stream
+/// reads: a release whose copies fit the NZB's layout downloads segment 0 once, not once
+/// to measure and once to play (#663).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_measured_first_segment_is_not_fetched_again_by_the_stream() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 6;
+    let corpus = Corpus::generate(92, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel10", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let client = loopback_client(&server);
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let segments = Arc::new(infinidysk_stream::Cache::new(true, 64 << 20));
+    let (app, play, _db, _cache, _negative) = build_app_with_segment_cache(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        Arc::clone(&client),
+        client,
+        Some(segments),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt557",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.body, data, "the posted bytes play");
+    assert_eq!(
+        server.body_commands(),
+        ARTICLES,
+        "one BODY per segment: the measured first segment is read from memory"
+    );
+}
+
+/// The play body leaves in frames of the `WebDAV` path's size, not `ReaderStream`'s 4 KiB
+/// default: after the head, a frame carries what the reader had ready (#661).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_play_body_is_framed_in_large_chunks() {
+    const ARTICLE: usize = 100_000;
+    const ARTICLES: usize = 8;
+    let corpus = Corpus::generate(93, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel11", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt558",
+        Timestamp::now(),
+    );
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/search/tok/play/{}.mkv", tokens[0]))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let mut body = res.into_body();
+    let (mut total, mut largest_after_head, mut frames) = (0usize, 0usize, 0usize);
+    while let Some(frame) = body.frame().await {
+        if let Ok(data) = frame.unwrap().into_data() {
+            if frames > 0 {
+                largest_after_head = largest_after_head.max(data.len());
+            }
+            total += data.len();
+            frames += 1;
+        }
+    }
+    assert_eq!(total, data.len(), "the whole release plays");
+    assert!(
+        largest_after_head >= 64 * 1024,
+        "frames after the head were at most {largest_after_head} bytes"
     );
 }
 
@@ -1151,6 +1444,159 @@ async fn a_candidate_whose_lead_article_is_gone_yields_to_the_next_one() {
     );
 }
 
+/// A group of three releases on loopback: `lead` first, then the two backups. Returns the
+/// app, the intact release's bytes and the NZB servers' request logs (lead, backup A,
+/// backup B). `lead_xml` / `backup_a_xml` are cached as verified; `None` leaves the release
+/// to its NZB server, which answers 404.
+struct HedgeGroup {
+    app: Router,
+    data: Vec<u8>,
+    fetched: [Arc<std::sync::Mutex<Vec<String>>>; 3],
+    token: String,
+}
+
+async fn hedge_group(
+    lead_xml: Option<&str>,
+    lead_intact: bool,
+    backup_a_intact: bool,
+) -> HedgeGroup {
+    const ARTICLE: usize = 700;
+    let data = Corpus::generate(91, 4, ARTICLE).data;
+    let articles = post("hedge", "hedge.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("hedge.mkv yEnc", &articles, ARTICLE, data.len());
+    let (lead_addr, lead_log) = http_server(404, "gone").await;
+    let (a_addr, a_log) = http_server(404, "gone").await;
+    let (b_addr, b_log) = http_server(404, "gone").await;
+    let (app, play, _db, cache, _negative) = build_app_with_preflight(
+        &format!("http://{a_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            // The backups must not wait for this: a hedge that is already used up (or never
+            // needed) is the case under test.
+            ("INFINIDYSK__PLAY__HEDGE_DELAY_SECONDS", "30"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    let lead_url = format!("http://{lead_addr}/lead.nzb");
+    let a_url = format!("http://{a_addr}/a.nzb");
+    let b_url = format!("http://{b_addr}/b.nzb");
+    let verified = |url: &str, bytes: Vec<u8>| {
+        cache.set_verified(
+            url,
+            Some(bytes),
+            infinidysk::preflight::Verdict::Available,
+            None,
+            Duration::from_secs(300),
+        );
+    };
+    if let Some(bytes) = lead_xml {
+        verified(&lead_url, bytes.as_bytes().to_vec());
+    } else if lead_intact {
+        verified(&lead_url, xml.clone().into_bytes());
+    }
+    if backup_a_intact {
+        verified(&a_url, xml.clone().into_bytes());
+    }
+    let size = i64::try_from(data.len()).unwrap();
+    let tokens = play.search.service.cache().add_group(
+        vec![
+            candidate("<lead-release>", &lead_url, size),
+            candidate("<backup-a>", &a_url, size - 1),
+            candidate("<backup-b>", &b_url, size - 2),
+        ],
+        "movie",
+        "tok",
+        "tt943",
+        Timestamp::now(),
+    );
+    // Keep the server alive for the whole test.
+    std::mem::forget(server);
+    HedgeGroup {
+        app,
+        data,
+        fetched: [lead_log, a_log, b_log],
+        token: tokens[0].clone(),
+    }
+}
+
+/// The primary ends early without a usable release (its NZB is gone). The hedge timer is
+/// far away, but the backups must start at once: an intact backup streams long before the
+/// timer, and its NZB is fetched (#943).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_primary_that_ends_early_starts_the_backups_at_once() {
+    let g = hedge_group(None, false, true).await;
+    let started = std::time::Instant::now();
+    let r = send(
+        &g.app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", g.token),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert!(r.body == g.data, "the intact backup streams");
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "the click did not wait for the hedge timer: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        g.fetched[0].lock().unwrap().len(),
+        1,
+        "the primary was tried"
+    );
+}
+
+/// The primary verifies, but it has no streamable file and its queue commit fails. The
+/// backups were never started, so the batch must start them then, not wait on a channel
+/// nothing feeds (#943).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_primary_whose_commit_fails_starts_the_backups() {
+    let g = hedge_group(Some("this is not an nzb"), false, true).await;
+    let started = std::time::Instant::now();
+    let r = send(
+        &g.app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", g.token),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert!(r.body == g.data, "the intact backup streams");
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "the click did not wait for the hedge timer: {:?}",
+        started.elapsed()
+    );
+}
+
+/// A primary that streams ends the click: the backups are not started, so no backup NZB is
+/// fetched (#943).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_primary_that_streams_does_not_start_the_backups() {
+    let g = hedge_group(None, true, false).await;
+    let r = send(
+        &g.app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", g.token),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.body, g.data);
+    assert!(
+        g.fetched[1].lock().unwrap().is_empty(),
+        "backup A untouched"
+    );
+    assert!(
+        g.fetched[2].lock().unwrap().is_empty(),
+        "backup B untouched"
+    );
+}
+
 /// An adhoc direct-play open whose file has a cached quorum-measured geometry starts
 /// pre-healed: every segment is expected where it is posted, so each is fetched once
 /// (#358, #360). Without the cache entry the wrong claimed size pays the placement walk.
@@ -1204,7 +1650,13 @@ async fn adhoc_open_is_prehealed_by_the_geometry_cache() {
     // guess, no quorum forms on one provider, and the segment is fetched again.
     let mut plain = play
         .vfs
-        .open_adhoc(&meta, "release-name.mkv", origin(), None, None)
+        .open_adhoc(
+            &Arc::new(meta.clone()),
+            "release-name.mkv",
+            origin(),
+            None,
+            None,
+        )
         .unwrap();
     let mut buf = Vec::new();
     plain.read_to_end(&mut buf).await.unwrap();
@@ -1226,7 +1678,13 @@ async fn adhoc_open_is_prehealed_by_the_geometry_cache() {
     );
     let mut healed = play
         .vfs
-        .open_adhoc(&meta, "release-name.mkv", origin(), Some(&key), None)
+        .open_adhoc(
+            &Arc::new(meta.clone()),
+            "release-name.mkv",
+            origin(),
+            Some(&key),
+            None,
+        )
         .unwrap();
     let mut buf = Vec::new();
     healed.read_to_end(&mut buf).await.unwrap();
@@ -1236,6 +1694,76 @@ async fn adhoc_open_is_prehealed_by_the_geometry_cache() {
         server.body_commands() - walked,
         ARTICLES,
         "each segment is fetched exactly once, no heal walk"
+    );
+}
+
+/// The analysis open of a file that is not stored (the resume index of a failover swap)
+/// reads it the way the playback does: with the cached posted geometry it serves the posted
+/// bytes though the NZB claims another layout, each segment fetched once, and it leaves no
+/// playback session behind (#947).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_unstored_analysis_open_reads_the_healed_geometry_without_a_session() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 6;
+    let data = Corpus::generate(78, ARTICLES, ARTICLE).data;
+    let articles = post("rel8", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (_app, play, _db) = build_app_with_client(
+        "http://127.0.0.1:9/api",
+        PROFILES,
+        &[],
+        loopback_client(&server),
+    )
+    .await;
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let doc = nzb::parse(&nzb::decompress(xml.as_bytes()).unwrap()).unwrap();
+    let file = &doc.files[0];
+    let key = file.content_hash();
+    // Segment 0 is claimed 4 bytes short: the claimed layout is not the posted one.
+    let meta = Arc::new(FileMeta::Nzb(NzbFile {
+        segments: Segments {
+            items: file
+                .segments
+                .iter()
+                .enumerate()
+                .map(|(i, s)| Segment {
+                    id: s.id.clone(),
+                    size: if i == 0 { s.bytes - 4 } else { s.bytes },
+                    fallbacks: Vec::new(),
+                })
+                .collect(),
+            sizes_trusted: false,
+            ..Segments::default()
+        },
+        proof: None,
+    }));
+    play.vfs.geometry().store(
+        &key,
+        HealedGeometry {
+            part_len: ARTICLE as u64,
+            file_size: data.len() as u64,
+            segments: ARTICLES,
+        },
+    );
+    let mut reader = play
+        .vfs
+        .open_unstored(&meta, "release-name.mkv", Some(&key), None)
+        .unwrap();
+    assert!(
+        play.vfs.sessions().list().is_empty() && play.vfs.sessions().adhoc().is_empty(),
+        "the analysis open starts no session"
+    );
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf).await.unwrap();
+    assert!(buf == data, "the posted bytes, whatever the NZB claims");
+    assert_eq!(
+        server.body_commands(),
+        ARTICLES,
+        "each segment once, no heal walk: the cached geometry was used"
+    );
+    assert!(
+        play.vfs.sessions().list().is_empty() && play.vfs.sessions().adhoc().is_empty(),
+        "and the read left no session behind"
     );
 }
 
@@ -1313,7 +1841,13 @@ async fn adhoc_archive_member_open_is_prehealed_by_the_geometry_cache() {
     // guess, no quorum forms on one provider, and the segment is fetched again.
     let mut plain = play
         .vfs
-        .open_adhoc(&meta, "release-name.mkv", origin(), None, None)
+        .open_adhoc(
+            &Arc::new(meta.clone()),
+            "release-name.mkv",
+            origin(),
+            None,
+            None,
+        )
         .unwrap();
     let mut buf = Vec::new();
     plain.read_to_end(&mut buf).await.unwrap();
@@ -1338,7 +1872,13 @@ async fn adhoc_archive_member_open_is_prehealed_by_the_geometry_cache() {
     );
     let mut healed = play
         .vfs
-        .open_adhoc(&meta, "release-name.mkv", origin(), Some(&key), None)
+        .open_adhoc(
+            &Arc::new(meta.clone()),
+            "release-name.mkv",
+            origin(),
+            Some(&key),
+            None,
+        )
         .unwrap();
     let mut buf = Vec::new();
     healed.read_to_end(&mut buf).await.unwrap();
@@ -1406,6 +1946,159 @@ async fn play_direct_range_seek_fetches_only_the_covered_segments() {
     );
 }
 
+/// An NZB's segment sizes count the encoded articles, so they claim a longer file than
+/// the posted one. Once a provider quorum measured the posted geometry, the direct stream
+/// answers with the measured length: a player's probe of the last bytes gets them instead
+/// of an empty read past the real end (a retryable 503), and a full read is as long as
+/// its `Content-Length` (#916).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_direct_uses_the_measured_length_instead_of_the_nzb_claim() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 6;
+    /// What each NZB segment claims above its decoded size (yEnc overhead and headers).
+    const OVERHEAD: usize = 30;
+    let corpus = Corpus::generate(83, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel916", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let claimed = ARTICLES * (ARTICLE + OVERHEAD);
+    let xml = nzb_xml(
+        "release-name.mkv yEnc",
+        &articles,
+        ARTICLE + OVERHEAD,
+        claimed,
+    );
+    let doc = nzb::parse(&nzb::decompress(xml.as_bytes()).unwrap()).unwrap();
+    let key = doc.files[0].content_hash();
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    // The quorum measurement of this file, as the play's own measurement stores it.
+    play.vfs.geometry().store(
+        &key,
+        HealedGeometry {
+            part_len: ARTICLE as u64,
+            file_size: data.len() as u64,
+            segments: ARTICLES,
+        },
+    );
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel916.nzb"),
+            i64::try_from(claimed).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt916",
+        Timestamp::now(),
+    );
+    let uri = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    let len = data.len();
+
+    // A probe of the last bytes, as players send for container metadata at the end.
+    let r = send(&app, "GET", &uri, &[("range", "bytes=-100")]).await;
+    assert_eq!(r.code, StatusCode::PARTIAL_CONTENT, "{}", r.text());
+    assert_eq!(
+        r.headers[header::CONTENT_RANGE],
+        format!("bytes {}-{}/{len}", len - 100, len - 1).as_str()
+    );
+    assert_eq!(r.body, data[len - 100..].to_vec());
+
+    // The whole file: as long as the measured length, and every byte the posted one.
+    let r = send(&app, "GET", &uri, &[]).await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.headers[header::CONTENT_LENGTH], len.to_string().as_str());
+    assert_eq!(r.body, data);
+
+    // A range past the measured end is unsatisfiable, and says the real length.
+    let r = send(
+        &app,
+        "GET",
+        &uri,
+        &[("range", &format!("bytes={}-", claimed - 100))],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::RANGE_NOT_SATISFIABLE, "{}", r.text());
+    assert_eq!(
+        r.headers[header::CONTENT_RANGE],
+        format!("bytes */{len}").as_str()
+    );
+}
+
+/// When the measurement does not end before the headers are built, the response uses the
+/// NZB's longer claim. A probe of its last bytes then starts past the real end and reads
+/// nothing. Once the real length is known, that probe is answered with a 416 that names it,
+/// not with the retryable 503 that sends the click to another release (#916).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_direct_answers_416_for_a_probe_past_the_measured_end() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 6;
+    const OVERHEAD: usize = 30;
+    let corpus = Corpus::generate(97, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel416", "release-name.mkv", &data, ARTICLE);
+    let a = LoopbackServer::start(articles.clone()).await.unwrap();
+    let b = LoopbackServer::start(articles.clone()).await.unwrap();
+    // The second provider holds the first segment back, so the measurement ends late.
+    b.stall_article(&articles[0].message_id, 1, Duration::from_millis(500));
+    let client = two_provider_client(&a, &b);
+    let claimed = ARTICLES * (ARTICLE + OVERHEAD);
+    let xml = nzb_xml(
+        "release-name.mkv yEnc",
+        &articles,
+        ARTICLE + OVERHEAD,
+        claimed,
+    );
+    let key = {
+        let doc = nzb::parse(&nzb::decompress(xml.as_bytes()).unwrap()).unwrap();
+        doc.files[0].content_hash()
+    };
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db, _cache, _negative) = build_app_with_verifier(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        Arc::clone(&client),
+        client,
+    )
+    .await;
+    play.set_geometry_wait(Duration::from_millis(20));
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel416.nzb"),
+            i64::try_from(claimed).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt917",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[("range", "bytes=-100")],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::RANGE_NOT_SATISFIABLE, "{}", r.text());
+    assert_eq!(
+        r.headers[header::CONTENT_RANGE],
+        format!("bytes */{}", data.len()).as_str()
+    );
+    assert_eq!(
+        play.vfs.geometry().get(&key).map(|healed| healed.file_size),
+        Some(data.len() as u64),
+        "the real length the 416 names is the measured one"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_clicks_on_the_same_play_link_both_stream() {
     const ARTICLE: usize = 700;
@@ -1462,6 +2155,123 @@ async fn concurrent_clicks_on_the_same_play_link_both_stream() {
     })
     .await
     .expect("both clicks left a streamed watchdog row");
+}
+
+/// Two clicks at the same time on different releases of one search list each start the
+/// release they clicked: the second click does not take the stream the first one resolves
+/// (#945). Both NZBs arrive slowly, so the two resolutions overlap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_clicks_on_different_releases_of_a_group_each_stream_their_own() {
+    const ARTICLE: usize = 700;
+    let first = Corpus::generate(47, 4, ARTICLE).data;
+    let second = Corpus::generate(48, 4, ARTICLE).data;
+    let first_articles = post("one", "one.mkv", &first, ARTICLE);
+    let second_articles = post("two", "two.mkv", &second, ARTICLE);
+    let server = LoopbackServer::start(
+        first_articles
+            .iter()
+            .cloned()
+            .chain(second_articles.iter().cloned()),
+    )
+    .await
+    .unwrap();
+    let routes = vec![
+        (
+            "/one.nzb",
+            nzb_xml("one.mkv yEnc", &first_articles, ARTICLE, first.len()),
+        ),
+        (
+            "/two.nzb",
+            nzb_xml("two.mkv yEnc", &second_articles, ARTICLE, second.len()),
+        ),
+    ];
+    let (nzb_addr, _t) = slow_routed_http_server(routes, Duration::from_millis(600)).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![
+            candidate(
+                "<first-release>",
+                &format!("http://{nzb_addr}/one.nzb"),
+                i64::try_from(first.len()).unwrap(),
+            ),
+            candidate(
+                "<second-release>",
+                &format!("http://{nzb_addr}/two.nzb"),
+                i64::try_from(second.len()).unwrap(),
+            ),
+        ],
+        "movie",
+        "tok",
+        "tt945",
+        Timestamp::now(),
+    );
+    let uri0 = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    let uri1 = format!("/api/search/tok/play/{}.mkv", tokens[1]);
+    let app2 = app.clone();
+    let (r1, r2) = tokio::join!(
+        send(&app, "GET", &uri0, &[]),
+        send(&app2, "GET", &uri1, &[])
+    );
+    assert_eq!(r1.code, StatusCode::OK, "{}", r1.text());
+    assert_eq!(r2.code, StatusCode::OK, "{}", r2.text());
+    assert!(r1.body == first, "the first token streams its own release");
+    assert!(
+        r2.body == second,
+        "the second token streams its own release"
+    );
+}
+
+/// As [`routed_http_server`], answering each request after `delay`.
+async fn slow_routed_http_server(
+    routes: Vec<(&'static str, String)>,
+    delay: Duration,
+) -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let targets = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let routes = Arc::new(routes);
+    let t = targets.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let (t, routes) = (t.clone(), routes.clone());
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut tmp).await {
+                        Ok(n) if n > 0 => buf.extend_from_slice(&tmp[..n]),
+                        _ => return,
+                    }
+                }
+                let text = String::from_utf8_lossy(&buf);
+                let target = text.lines().next().unwrap_or("").to_owned();
+                t.lock().unwrap().push(target.clone());
+                tokio::time::sleep(delay).await;
+                let body = routes
+                    .iter()
+                    .find(|(path, _)| target.contains(path))
+                    .map(|(_, body)| body.clone());
+                let resp = match body {
+                    Some(body) => format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\ncontent-type: application/x-nzb\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                    None => {
+                        "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                            .to_owned()
+                    }
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (addr, targets)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1532,6 +2342,312 @@ async fn play_direct_stream_is_reaped_after_the_idle_timeout() {
         Err(_) => true,
     };
     assert!(cut, "the response was cut short");
+}
+
+/// A graceful stop ends the open play and `WebDAV` streams at once (#704): a streaming response
+/// never finishes on its own, so without this the server could not drain and the remove-unread
+/// recording period restarted. The read goes to the recorder like any other finished read, and a
+/// request that arrives after the sweep opens no new endless stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_for_shutdown_ends_a_stalled_play_read_and_refuses_new_ones() {
+    const ARTICLE: usize = 700;
+    // Larger than the first-chunk read, so the rest of the body only flows when polled.
+    let corpus = Corpus::generate(46, 600, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel46", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    // No idle reaping: only the shutdown sweep can end the read.
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__WEBDAV__IDLE_TIMEOUT_SECONDS", "0"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel46.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt546",
+        Timestamp::now(),
+    );
+    let uri = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    let get = || {
+        Request::builder()
+            .method("GET")
+            .uri(&uri)
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    // A stalled player: the response is returned but its body is never consumed.
+    let res = app.clone().oneshot(get()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(play.vfs.sessions().open().len(), 1);
+    let body = res.into_body();
+
+    let closed = play
+        .vfs
+        .sessions()
+        .close_for_shutdown(&[Delivery::WebDav, Delivery::Play]);
+    assert_eq!(closed, 1, "the open play read was closed");
+    assert!(play.vfs.sessions().open().is_empty());
+    // In-flight fetches end on their own, so the budget comes back within a moment.
+    let budget = play.vfs.budget();
+    let released = tokio::time::timeout(Duration::from_secs(10), async {
+        while budget.available() != budget.capacity() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok();
+    assert!(released, "the closed read released its read-ahead budget");
+    // The closed read is listed like any finished one. `list` is used rather than
+    // `take_ended`, which a background sampler may drain first.
+    let ended = play.vfs.sessions().list();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].delivery, Delivery::Play);
+    assert!(ended[0].closed_at().is_some());
+    // The stream ends instead of resuming.
+    let cut = match body.collect().await {
+        Ok(bytes) => bytes.to_bytes().len() < data.len(),
+        Err(_) => true,
+    };
+    assert!(cut, "the response was cut short");
+
+    // A request after the sweep gets a read that is already closed.
+    let late = app.clone().oneshot(get()).await.unwrap();
+    let late_cut = match late.into_body().collect().await {
+        Ok(bytes) => bytes.to_bytes().len() < data.len(),
+        Err(_) => true,
+    };
+    assert!(late_cut, "a late request opens no endless stream");
+    assert!(
+        play.vfs.sessions().open().is_empty(),
+        "the late read is closed too"
+    );
+}
+
+/// A provider that never answers the first segment must not hold the play response past the
+/// click's budget (#726): the head read has a deadline of its own and fails into the same
+/// retryable 503 as an unreadable head. Without the watchdog no batch bounds the candidate, so
+/// only that deadline can end the wait before the provider layer's own no-progress watchdog
+/// (5 s and up) does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_head_read_stalled_at_every_provider_ends_at_the_click_budget() {
+    const ARTICLE: usize = 700;
+    let corpus = Corpus::generate(47, 600, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel47", "release-name.mkv", &data, ARTICLE);
+    // Every BODY reply is held far longer than the test lasts.
+    let server = LoopbackServer::start_impaired(
+        articles.clone(),
+        Impairment {
+            response_delay: Duration::from_secs(120),
+            ..Impairment::default()
+        },
+    )
+    .await
+    .unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", "3"),
+            ("INFINIDYSK__PLAY__WATCHDOG_ENABLED", "false"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    // The click's budget is the bound here, not the 5 s floor.
+    play.set_head_read_min(Duration::ZERO);
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel47.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt547",
+        Timestamp::now(),
+    );
+    let started = std::time::Instant::now();
+    let r = tokio::time::timeout(
+        Duration::from_secs(30),
+        send(
+            &app,
+            "GET",
+            &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+            &[],
+        ),
+    )
+    .await
+    .expect("the response does not hang while every provider stalls");
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
+    assert!(
+        started.elapsed() < Duration::from_millis(4500),
+        "answered after {:?}, past the 3 s budget",
+        started.elapsed()
+    );
+    assert!(
+        play.vfs.sessions().open().is_empty(),
+        "the session is closed"
+    );
+}
+
+/// A short read in the middle of a pinned release that fails (a subtitle hash reads the
+/// file's tail) answers its own 503 and keeps the pin (#940): the next request on the link
+/// streams the same release, `ETag` unchanged; a failed read of the file's start still drops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_tail_read_on_a_pinned_link_keeps_the_pin() {
+    const ARTICLE: usize = 700;
+    let corpus = Corpus::generate(49, 30, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel49", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", "2"),
+            ("INFINIDYSK__PLAY__WATCHDOG_ENABLED", "false"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    play.set_head_read_min(Duration::ZERO);
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel49.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt549",
+        Timestamp::now(),
+    );
+    let url = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    let first = send(&app, "GET", &url, &[("range", "bytes=0-99")]).await;
+    assert_eq!(first.code, StatusCode::PARTIAL_CONTENT, "{}", first.text());
+    let etag = first.headers.get(header::ETAG).cloned();
+    assert!(
+        play.is_pinned("tok", &tokens[0]),
+        "the first click pinned it"
+    );
+
+    // A segment in the middle stalls past the head deadline: that short read fails alone.
+    server.stall_article(&articles[15].message_id, 10, Duration::from_secs(30));
+    let tail = format!("bytes={}-{}", 15 * ARTICLE + 10, 15 * ARTICLE + 109);
+    let failed = send(&app, "GET", &url, &[("range", tail.as_str())]).await;
+    assert_eq!(
+        failed.code,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        failed.text()
+    );
+
+    assert!(
+        play.is_pinned("tok", &tokens[0]),
+        "a failed short read in the middle keeps the pin"
+    );
+    let again = send(&app, "GET", &url, &[("range", "bytes=0-99")]).await;
+    assert_eq!(again.code, StatusCode::PARTIAL_CONTENT, "{}", again.text());
+    assert_eq!(again.headers.get(header::ETAG).cloned(), etag);
+    assert!(again.body == data[..100], "the same release streams");
+    // The file's start failing is about the release itself: that drops the pin.
+    server.stall_article(&articles[0].message_id, 10, Duration::from_secs(30));
+    let at_start = send(&app, "GET", &url, &[("range", "bytes=0-99")]).await;
+    assert_eq!(
+        at_start.code,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        at_start.text()
+    );
+    assert!(
+        !play.is_pinned("tok", &tokens[0]),
+        "a failed read of the file's start drops the pin"
+    );
+}
+
+/// A short read in the middle of the file that fails on a click's very first request is the
+/// player's side request, not a verdict on the release (#940): it answers its own `503`
+/// instead of trying the next release of the group for it, and nothing is marked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_mid_file_read_on_a_first_click_tries_no_other_release() {
+    const ARTICLE: usize = 700;
+    let a = Corpus::generate(50, 30, ARTICLE).data;
+    let b = Corpus::generate(51, 30, ARTICLE).data;
+    let posted_a = post("rel50", "release-name.mkv", &a, ARTICLE);
+    let posted_b = post("rel51", "release-name.mkv", &b, ARTICLE);
+    let mut all = posted_a.clone();
+    all.extend(posted_b.clone());
+    let server = LoopbackServer::start(all).await.unwrap();
+    let xml_a = nzb_xml("release-name.mkv yEnc", &posted_a, ARTICLE, a.len());
+    let xml_b = nzb_xml("release-name.mkv yEnc", &posted_b, ARTICLE, b.len());
+    let (addr_a, _ta) = http_server(200, Box::leak(xml_a.into_boxed_str())).await;
+    let (addr_b, served_b) = http_server(200, Box::leak(xml_b.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{addr_a}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", "2"),
+            ("INFINIDYSK__PLAY__WATCHDOG_ENABLED", "false"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    play.set_head_read_min(Duration::ZERO);
+    let tokens = play.search.service.cache().add_group(
+        vec![
+            candidate(
+                "<release-name>",
+                &format!("http://{addr_a}/rel50.nzb"),
+                i64::try_from(a.len()).unwrap(),
+            ),
+            candidate(
+                "<release-name> b",
+                &format!("http://{addr_b}/rel51.nzb"),
+                i64::try_from(b.len()).unwrap(),
+            ),
+        ],
+        "movie",
+        "tok",
+        "tt550",
+        Timestamp::now(),
+    );
+    server.stall_article(&posted_a[15].message_id, 10, Duration::from_secs(30));
+    let range = format!("bytes={}-{}", 15 * ARTICLE + 10, 15 * ARTICLE + 109);
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[("range", range.as_str())],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
+    assert!(
+        served_b.lock().unwrap().is_empty(),
+        "the second release was never asked for: {:?}",
+        served_b.lock().unwrap()
+    );
 }
 
 /// A HEAD on the direct play URL answers the metadata from the NZB alone: it opens no read,
@@ -1992,6 +3108,176 @@ async fn play_streams_stored_rar_member_on_demand() {
     assert_eq!(r.body, data, "streamed member bytes differ");
 }
 
+/// A packed release's `videoSize` is the stored member's exact length once a click
+/// inspected the archive (#941): before that only the release size is known, and no
+/// provider is asked to find out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_packed_releases_video_size_is_its_inspected_member_after_a_click() {
+    const ARTICLE: usize = 700;
+    let mut data = vec![0x1A, 0x45, 0xDF, 0xA3];
+    data.extend(Corpus::generate(47, 4, ARTICLE).data);
+    let vols = rar5_set("release-name.mkv", &data, 2);
+    let mut articles = Vec::new();
+    let mut files: Vec<(String, Vec<Article>, usize)> = Vec::new();
+    for (i, v) in vols.iter().enumerate() {
+        let posted = post(
+            &format!("psz{i}"),
+            &format!("x.part{:02}.rar", i + 1),
+            v,
+            ARTICLE,
+        );
+        files.push((
+            format!("x.part{:02}.rar yEnc", i + 1),
+            posted.clone(),
+            v.len(),
+        ));
+        articles.extend(posted);
+    }
+    let server = LoopbackServer::start(articles).await.unwrap();
+    let xml = nzb_xml_multi(
+        &files
+            .iter()
+            .map(|(s, a, l)| (s.as_str(), a.as_slice(), ARTICLE, *l))
+            .collect::<Vec<_>>(),
+    );
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let nzb_url = format!("http://{nzb_addr}/rel.nzb");
+    let rss = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item><title>release-name</title><guid>g1</guid><link>{nzb_url}</link><pubDate>Fri, 09 Jan 2026 12:00:00 +0000</pubDate><enclosure url="{nzb_url}" length="99999"/></item></channel></rss>"#
+    );
+    let (rss_addr, _r) = http_server(200, Box::leak(rss.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{rss_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let video_size = || async {
+        let r = send(
+            &app,
+            "GET",
+            "/adapters/addon/tok/stream/movie/tt123.json",
+            &[],
+        )
+        .await;
+        assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+        r.json()["streams"][0]["behaviorHints"]["videoSize"]
+            .as_i64()
+            .unwrap()
+    };
+    assert_eq!(video_size().await, 99_999, "nothing inspected yet");
+
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &nzb_url,
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt557",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        video_size().await,
+        i64::try_from(data.len()).unwrap(),
+        "the inspected member's length"
+    );
+}
+
+/// While a packed release's archive is read before its first byte, the cold start is listed
+/// with its phase and the NZB's declared size, and it is gone once the inspection ends
+/// (#915).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cold_start_is_listed_while_its_archive_is_inspected() {
+    const ARTICLE: usize = 700;
+    let mut data = vec![0x1A, 0x45, 0xDF, 0xA3];
+    data.extend(Corpus::generate(52, 4, ARTICLE).data);
+    let vols = rar5_set("release-name.mkv", &data, 2);
+    let mut articles = Vec::new();
+    let mut files: Vec<(String, Vec<Article>, usize)> = Vec::new();
+    for (i, v) in vols.iter().enumerate() {
+        let posted = post(
+            &format!("cs{i}"),
+            &format!("x.part{:02}.rar", i + 1),
+            v,
+            ARTICLE,
+        );
+        files.push((
+            format!("x.part{:02}.rar yEnc", i + 1),
+            posted.clone(),
+            v.len(),
+        ));
+        articles.extend(posted);
+    }
+    let server = LoopbackServer::start_impaired(
+        articles,
+        Impairment {
+            response_delay: Duration::from_millis(250),
+            ..Impairment::default()
+        },
+    )
+    .await
+    .unwrap();
+    let xml = nzb_xml_multi(
+        &files
+            .iter()
+            .map(|(s, a, l)| (s.as_str(), a.as_slice(), ARTICLE, *l))
+            .collect::<Vec<_>>(),
+    );
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel52.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt552",
+        Timestamp::now(),
+    );
+    assert!(play.cold_starts().is_empty(), "nothing is being prepared");
+    let url = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    let click = tokio::spawn({
+        let app = app.clone();
+        async move { send(&app, "GET", &url, &[]).await }
+    });
+    let mut seen = None;
+    for _ in 0..200 {
+        if let Some(start) = play.cold_starts().into_iter().next() {
+            seen = Some(start);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let seen = seen.expect("the inspection is listed while it runs");
+    assert_eq!(seen.phase, "inspecting-archive");
+    assert_eq!(seen.title, "<release-name>");
+    let r = click.await.unwrap();
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert!(
+        play.cold_starts().is_empty(),
+        "the cold start ends with the inspection"
+    );
+}
+
 /// Direct play opens an encrypted-header archive the same way the queue's import path
 /// does: the password may come from the NZB's own `<head><meta type="password">`, not
 /// only from the `{{password}}` convention in the candidate's NZB file name (#517).
@@ -2176,6 +3462,83 @@ async fn play_streams_the_packed_member_and_not_the_sample_beside_it() {
     assert_eq!(r.body, data, "streamed member bytes differ");
 }
 
+/// A second click on a packed release that streams reuses the archive inspection: a seek
+/// on another play token, a HEAD or a failover swap onto it reads no archive header from
+/// the provider again (#662). The loopback server counts every BODY, and a HEAD reads no
+/// bytes of its own, so the second click must issue none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_click_on_a_packed_release_does_not_inspect_it_again() {
+    const ARTICLE: usize = 700;
+    let mut data = vec![0x1A, 0x45, 0xDF, 0xA3];
+    data.extend(Corpus::generate(45, 4, ARTICLE).data);
+    let vols = rar5_set("release-name.mkv", &data, 2);
+    let mut articles = Vec::new();
+    let mut files: Vec<(String, Vec<Article>, usize)> = Vec::new();
+    for (i, v) in vols.iter().enumerate() {
+        let posted = post(
+            &format!("insp{i}"),
+            &format!("x.part{:02}.rar", i + 1),
+            v,
+            ARTICLE,
+        );
+        files.push((
+            format!("x.part{:02}.rar yEnc", i + 1),
+            posted.clone(),
+            v.len(),
+        ));
+        articles.extend(posted);
+    }
+    let server = LoopbackServer::start(articles).await.unwrap();
+    let xml = nzb_xml_multi(
+        &files
+            .iter()
+            .map(|(s, a, l)| (s.as_str(), a.as_slice(), ARTICLE, *l))
+            .collect::<Vec<_>>(),
+    );
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let nzb_url = format!("http://{nzb_addr}/rel.nzb");
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let size = i64::try_from(data.len()).unwrap();
+    let mut tokens = Vec::new();
+    for id in ["tt561", "tt562"] {
+        let group = play.search.service.cache().add_group(
+            vec![candidate("<release-name>", &nzb_url, size)],
+            "movie",
+            "tok",
+            id,
+            Timestamp::now(),
+        );
+        tokens.push(group[0].clone());
+    }
+    let head = |token: &str| {
+        let uri = format!("/api/search/tok/play/{token}.mkv");
+        let app = app.clone();
+        async move { send(&app, "HEAD", &uri, &[]).await }
+    };
+    let first = head(&tokens[0]).await;
+    assert_eq!(first.code, StatusCode::OK, "{}", first.text());
+    let inspected = server.body_commands();
+    assert!(inspected > 0, "the first click inspected the archive");
+    let second = head(&tokens[1]).await;
+    assert_eq!(second.code, StatusCode::OK, "{}", second.text());
+    assert_eq!(
+        second.headers.get(header::CONTENT_LENGTH).unwrap(),
+        &data.len().to_string(),
+        "the same member answers"
+    );
+    assert_eq!(
+        server.body_commands(),
+        inspected,
+        "the second click read no archive header"
+    );
+}
+
 /// A repeat click on an archive release whose inspection found nothing streamable skips
 /// the re-inspection: the first click's verdict is negative-cached under the candidate's
 /// NZB URL, so the second click inspects nothing and falls straight back to the queue
@@ -2336,6 +3699,214 @@ async fn stream_entries_carry_file_idx_par2_availability_and_quality() {
     assert!(s2["meta"].get("availability").is_none(), "{s2}");
 }
 
+/// `behaviorHints.videoSize` is the size of the file the play URL streams, not the release's
+/// (#941): the measured length when the geometry cache has it, else the picked file's NZB
+/// bytes, else the release size when no NZB bytes are cached. The description keeps the
+/// release size.
+#[tokio::test]
+async fn stream_entries_send_the_streamed_files_size_as_video_size() {
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, play, _db, cache, _negative) = build_app_with_preflight(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[],
+        Arc::new(Client::new([])),
+    )
+    .await;
+    let xml = nzb_xml_par2_and_video();
+    let key = nzb::parse(xml.as_bytes()).unwrap().files[1].content_hash();
+    let sizes = |streams: &serde_json::Value| -> Vec<i64> {
+        streams["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["behaviorHints"]["videoSize"].as_i64().unwrap())
+            .collect()
+    };
+    let fetch = || async {
+        let r = send(
+            &app,
+            "GET",
+            "/adapters/addon/tok/stream/movie/tt123.json",
+            &[],
+        )
+        .await;
+        assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+        r.json()
+    };
+
+    // No NZB bytes cached: the release size the indexer listed (5000 and 3000).
+    assert_eq!(sizes(&fetch().await), vec![5000, 3000]);
+
+    // NZB bytes without a measurement: the picked video file's 700 + 300 bytes, not the
+    // release with its PAR2 file; the other release is untouched.
+    cache.set_verified(
+        "http://nzb.example/dune.nzb",
+        Some(xml.into_bytes()),
+        infinidysk::preflight::Verdict::Available,
+        None,
+        Duration::from_secs(300),
+    );
+    let json = fetch().await;
+    assert_eq!(sizes(&json), vec![1000, 3000]);
+    assert!(
+        json["streams"][0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("4.88 KB"),
+        "the description keeps the release size: {}",
+        json["streams"][0]["description"]
+    );
+
+    // A measurement of this file's run of segments wins; one for another segment count
+    // does not.
+    play.vfs.geometry().store(
+        &key,
+        HealedGeometry {
+            part_len: 480,
+            file_size: 960,
+            segments: 3,
+        },
+    );
+    assert_eq!(sizes(&fetch().await), vec![1000, 3000]);
+    play.vfs.geometry().store(
+        &key,
+        HealedGeometry {
+            part_len: 480,
+            file_size: 960,
+            segments: 2,
+        },
+    );
+    assert_eq!(sizes(&fetch().await), vec![960, 3000]);
+}
+
+/// `behaviorHints.videoHash` is sent only with a hash computed for the measured size that
+/// goes out as `videoSize`; a release that was not warmed carries none (#942).
+#[tokio::test]
+async fn stream_entries_carry_a_video_hash_only_for_the_measured_size_it_was_computed_over() {
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, play, _db, cache, _negative) = build_app_with_preflight(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[],
+        Arc::new(Client::new([])),
+    )
+    .await;
+    let xml = nzb_xml_par2_and_video();
+    let key = nzb::parse(xml.as_bytes()).unwrap().files[1].content_hash();
+    cache.set_verified(
+        "http://nzb.example/dune.nzb",
+        Some(xml.into_bytes()),
+        infinidysk::preflight::Verdict::Available,
+        None,
+        Duration::from_secs(300),
+    );
+    let first = || async {
+        let r = send(
+            &app,
+            "GET",
+            "/adapters/addon/tok/stream/movie/tt123.json",
+            &[],
+        )
+        .await;
+        assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+        r.json()["streams"][0]["behaviorHints"].clone()
+    };
+    let geometry = |size| HealedGeometry {
+        part_len: 480,
+        file_size: size,
+        segments: 2,
+    };
+
+    // Nothing measured: no hash, and the NZB's bytes as the size.
+    assert!(first().await.get("videoHash").is_none());
+    // A hash for a size nobody measured is not sent.
+    play.vfs
+        .subtitle_hashes()
+        .store(&key, 960, "00000000000003c0".into());
+    assert!(first().await.get("videoHash").is_none());
+    // Measured: the size and the hash computed for it go out together.
+    play.vfs.geometry().store(&key, geometry(960));
+    let hints = first().await;
+    assert_eq!(hints["videoSize"], 960);
+    assert_eq!(hints["videoHash"], "00000000000003c0");
+    // A re-measurement to another size drops the stale hash with the old size.
+    play.vfs.geometry().store(&key, geometry(970));
+    let hints = first().await;
+    assert_eq!(hints["videoSize"], 970);
+    assert!(hints.get("videoHash").is_none());
+}
+
+/// Warming a release hashes its first and last 64 KB from the measured geometry through an
+/// unstored read: the hash is the `OpenSubtitles` hash of the posted bytes, nothing shows up
+/// as a playback, and a file the geometry does not cover gets none (#942).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn warming_a_release_computes_its_subtitle_hash_without_a_session() {
+    const ARTICLE: usize = 16_384;
+    const ARTICLES: usize = 9;
+    let data = Corpus::generate(95, ARTICLES, ARTICLE).data;
+    let articles = post("rel95", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (_app, play, _db) = build_app_with_client(
+        "http://127.0.0.1:9/api",
+        PROFILES,
+        &[],
+        loopback_client(&server),
+    )
+    .await;
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let plain = infinidysk_forkapi::play::plain_stream_file(xml.as_bytes()).expect("plain file");
+    // Unmeasured geometry: nothing is read, nothing is hashed.
+    assert!(
+        play.vfs
+            .warm_subtitle_hash(&plain.meta, &plain.name, &plain.key)
+            .await
+            .is_none()
+    );
+    assert_eq!(server.body_commands(), 0);
+
+    play.vfs.geometry().store(
+        &plain.key,
+        HealedGeometry {
+            part_len: ARTICLE as u64,
+            file_size: data.len() as u64,
+            segments: ARTICLES,
+        },
+    );
+    let hash = play
+        .vfs
+        .warm_subtitle_hash(&plain.meta, &plain.name, &plain.key)
+        .await
+        .expect("a hash");
+    let words = |bytes: &[u8]| {
+        bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .fold(0u64, |sum, w| sum.wrapping_add(u64::from_le_bytes(*w)))
+    };
+    let expected = (data.len() as u64)
+        .wrapping_add(words(&data[..65_536]))
+        .wrapping_add(words(&data[data.len() - 65_536..]));
+    assert_eq!(hash, format!("{expected:016x}"));
+    assert_eq!(
+        play.vfs
+            .subtitle_hashes()
+            .get(&plain.key, data.len() as u64)
+            .as_deref(),
+        Some(hash.as_str())
+    );
+    assert!(
+        play.vfs.sessions().list().is_empty() && play.vfs.sessions().adhoc().is_empty(),
+        "the hash read is no playback"
+    );
+    assert!(
+        server.body_commands() <= ARTICLES,
+        "only the first and last segments were read, got {}",
+        server.body_commands()
+    );
+}
+
 #[tokio::test]
 async fn stream_entries_carry_no_native_variant_by_default() {
     let (addr, _t) = http_server(200, RSS).await;
@@ -2417,6 +3988,8 @@ async fn stream_native_variant_points_at_the_nzb_route_with_the_play_token() {
         r"/release-name\.mkv|Dune\.2024\.2160p\.WEB-DL/i"
     );
     // Labelled apart from the play entry, so both are pickable in the client's list.
+    assert_eq!(play["name"], "[NZB] a · 2160p");
+    assert_eq!(native["name"], "[NZB] a · 2160p · native");
     assert_ne!(native["name"], play["name"]);
     assert!(
         native["description"]
@@ -2430,6 +4003,13 @@ async fn stream_native_variant_points_at_the_nzb_route_with_the_play_token() {
             .unwrap()
             .ends_with("|native")
     );
+    // A preflight-verified release counts as cached for AIOStreams; the native variant names
+    // no service, since the player's own Usenet engine plays it.
+    assert_eq!(play["behaviorHints"]["service"], "nzbdav");
+    assert_eq!(play["behaviorHints"]["cached"], true);
+    assert!(native["behaviorHints"].get("service").is_none(), "{native}");
+    assert!(native["behaviorHints"].get("cached").is_none(), "{native}");
+    assert_eq!(native["behaviorHints"]["indexer"], "a");
     // A candidate without a cached NZB keeps the variant, without the file hints.
     let uncached = &streams[3];
     assert!(uncached.get("fileIdx").is_none(), "{uncached}");
@@ -2749,6 +4329,7 @@ async fn subtitles_route_lists_embedded_and_sidecar_subs_of_ready_releases() {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(
         &history,
@@ -3036,6 +4617,7 @@ async fn play_resolves_a_reimported_release_by_content_group() {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[dir, video],
         &[],
@@ -3117,6 +4699,7 @@ async fn play_click_waiting_on_a_finishing_job_records_a_watchdog_row() {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[dir, video],
         &[],
@@ -3158,4 +4741,377 @@ async fn play_click_waiting_on_a_finishing_job_records_a_watchdog_row() {
     })
     .await
     .expect("the waiting click left a watchdog row");
+}
+
+/// A loopback HTTP server that answers each path with its own body, and records the request
+/// lines. A path with no route is a 404.
+async fn routed_http_server(
+    routes: Vec<(&'static str, String)>,
+) -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let targets = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let routes = Arc::new(routes);
+    let t = targets.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let (t, routes) = (t.clone(), routes.clone());
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let Ok(n) = sock.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&buf);
+                let target = text.lines().next().unwrap_or("").to_owned();
+                t.lock().unwrap().push(target.clone());
+                let body = routes
+                    .iter()
+                    .find(|(path, _)| target.contains(path))
+                    .map(|(_, body)| body.clone());
+                let resp = match body {
+                    Some(body) => format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\ncontent-type: application/x-nzb\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                    None => {
+                        "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                            .to_owned()
+                    }
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (addr, targets)
+}
+
+/// Distinct clicks with a `Streamed` watchdog row.
+async fn streamed_clicks(db: &Db) -> usize {
+    let streamed = infinidysk_db::watchdog::WatchdogOutcome::Streamed.as_i16();
+    db.watchdog_list(100)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|row| row.result == streamed)
+        .map(|row| row.click_id.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+/// A player probes the head twice, the release is marked, and then it seeks: the seek must
+/// continue the release the token streamed, with its `ETag` and total, not move to the next
+/// candidate. It resolves nothing again (it works with the resolution entry gone and leaves
+/// no new click in the watchdog trail) (#656).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seek_on_a_play_token_serves_the_release_it_streamed() {
+    const ARTICLE: usize = 700;
+    let a = Corpus::generate(81, 6, ARTICLE).data;
+    let b = Corpus::generate(82, 6, ARTICLE).data;
+    let arts_a = post("pa", "release-a.mkv", &a, ARTICLE);
+    let arts_b = post("pb", "release-b.mkv", &b, ARTICLE);
+    let server = LoopbackServer::start(arts_a.iter().chain(&arts_b).cloned())
+        .await
+        .unwrap();
+    let (nzb_addr, _targets) = routed_http_server(vec![
+        (
+            "/a.nzb",
+            nzb_xml("release-a.mkv yEnc", &arts_a, ARTICLE, a.len()),
+        ),
+        (
+            "/b.nzb",
+            nzb_xml("release-b.mkv yEnc", &arts_b, ARTICLE, b.len()),
+        ),
+    ])
+    .await;
+    let (app, play, db, _cache, negative) = build_app_with_preflight(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let url_a = format!("http://{nzb_addr}/a.nzb");
+    let tokens = play.search.service.cache().add_group(
+        vec![
+            candidate("<release-a>", &url_a, i64::try_from(a.len()).unwrap()),
+            candidate(
+                "<release-b>",
+                &format!("http://{nzb_addr}/b.nzb"),
+                i64::try_from(b.len()).unwrap(),
+            ),
+        ],
+        "movie",
+        "tok",
+        "tt581",
+        Timestamp::now(),
+    );
+    let uri = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+
+    let first = send(&app, "GET", &uri, &[("range", "bytes=0-")]).await;
+    assert_eq!(first.code, StatusCode::PARTIAL_CONTENT, "{}", first.text());
+    let etag = first.headers.get(header::ETAG).unwrap().clone();
+    assert_eq!(first.body, a, "the first click streams the primary release");
+    assert_eq!(streamed_clicks(&db).await, 1);
+
+    // The marks a later request would read: another stream stalled on the release, and the
+    // player gave up on its head twice. The resolution entry is gone as well.
+    negative.mark_stalled(&url_a);
+    negative.note_abandoned(&url_a, 1);
+    play.search.service.cache().purge_expired(
+        jiff::Span::new().hours(1),
+        Timestamp::now() + jiff::Span::new().hours(48),
+    );
+
+    let seek = send(&app, "GET", &uri, &[("range", "bytes=700-1399")]).await;
+    assert_eq!(seek.code, StatusCode::PARTIAL_CONTENT, "{}", seek.text());
+    assert_eq!(seek.headers.get(header::ETAG).unwrap(), &etag);
+    assert_eq!(
+        seek.headers.get(header::CONTENT_RANGE).unwrap(),
+        &format!("bytes 700-1399/{}", a.len())
+    );
+    assert_eq!(seek.body, a[700..1400].to_vec(), "the seek read release A");
+
+    let head = send(&app, "HEAD", &uri, &[]).await;
+    assert_eq!(head.code, StatusCode::OK);
+    assert_eq!(head.headers.get(header::ETAG).unwrap(), &etag);
+    assert_eq!(
+        head.headers.get(header::CONTENT_LENGTH).unwrap(),
+        &a.len().to_string()
+    );
+
+    // A seek is not a click: the trail still holds the one the playback started with.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(streamed_clicks(&db).await, 1);
+}
+
+/// Two requests that open a new token together run one pre-verify and one NZB fetch: the
+/// follower is served from what the leader verified (#657, #659).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_requests_on_a_new_token_verify_and_fetch_once() {
+    const ARTICLE: usize = 700;
+    let data = Corpus::generate(84, 8, ARTICLE).data;
+    let articles = post("pd", "release-d.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-d.mkv yEnc", &articles, ARTICLE, data.len());
+    let mut stats = Vec::new();
+    for parallel in [false, true] {
+        let verifier = LoopbackServer::start(articles.clone()).await.unwrap();
+        let (nzb_addr, targets) = http_server(200, Box::leak(xml.clone().into_boxed_str())).await;
+        let (app, play, _db, _cache, _negative) = build_app_with_verifier(
+            &format!("http://{nzb_addr}/api"),
+            PROFILES,
+            &[
+                ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+                ("INFINIDYSK__PLAY__VERIFY_MODE", "stat"),
+            ],
+            loopback_client(&server),
+            loopback_client(&verifier),
+        )
+        .await;
+        let tokens = play.search.service.cache().add_group(
+            vec![candidate(
+                "<release-d>",
+                &format!("http://{nzb_addr}/d.nzb"),
+                i64::try_from(data.len()).unwrap(),
+            )],
+            "movie",
+            "tok",
+            "tt583",
+            Timestamp::now(),
+        );
+        let uri = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+        if parallel {
+            let app2 = app.clone();
+            let (r1, r2) =
+                tokio::join!(send(&app, "GET", &uri, &[]), send(&app2, "GET", &uri, &[]));
+            assert_eq!((r1.code, r2.code), (StatusCode::OK, StatusCode::OK));
+            assert_eq!((&r1.body, &r2.body), (&data, &data));
+        } else {
+            let r = send(&app, "GET", &uri, &[]).await;
+            assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+        }
+        assert_eq!(targets.lock().unwrap().len(), 1, "one NZB fetch");
+        stats.push(verifier.stat_commands());
+    }
+    assert!(stats[0] > 0, "the verifier probed the release");
+    assert_eq!(
+        stats[0], stats[1],
+        "the follower reused the leader's verification instead of probing again"
+    );
+}
+
+/// A streamed release's sidecar subtitle is served with the search-time preflight off: the
+/// click that streamed the release kept its NZB for it (#657).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_streamed_release_s_sidecar_is_served_with_preflight_off() {
+    const ARTICLE: usize = 700;
+    let corpus = Corpus::generate(85, 4, ARTICLE);
+    let mkv_articles = post("pe", "episode.mkv", &corpus.data, ARTICLE);
+    let srt: &[u8] = b"1\n00:00:01,000 --> 00:00:02,000\nKept\n";
+    let srt_articles = post("pf", "episode.en.srt", srt, ARTICLE);
+    let server = LoopbackServer::start(mkv_articles.iter().chain(&srt_articles).cloned())
+        .await
+        .unwrap();
+    let xml = nzb_xml_multi(&[
+        (
+            "episode.mkv yEnc",
+            &mkv_articles,
+            ARTICLE,
+            corpus.data.len(),
+        ),
+        ("episode.en.srt yEnc", &srt_articles, ARTICLE, srt.len()),
+    ]);
+    let (nzb_addr, _targets) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__PREFLIGHT__MODE", "off"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-e>",
+            &format!("http://{nzb_addr}/e.nzb"),
+            i64::try_from(corpus.data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt584",
+        Timestamp::now(),
+    );
+    let played = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(played.code, StatusCode::OK, "{}", played.text());
+
+    let sidecar = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}/episode.en.srt", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(sidecar.code, StatusCode::OK, "{}", sidecar.text());
+    assert_eq!(sidecar.body, srt);
+}
+
+/// An indexer that refuses the NZB says nothing about the release: the candidate stays out of
+/// the failed cache and out of Warden (#658).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_indexer_failure_does_not_mark_the_release_dead() {
+    let (nzb_addr, _targets) = http_server(429, "").await;
+    let (app, play, _db, _cache, negative) = build_app_with_preflight(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        Arc::new(Client::new([])),
+    )
+    .await;
+    let mut release = candidate(
+        "<release-f>",
+        &format!("http://{nzb_addr}/f.nzb"),
+        1_000_000,
+    );
+    release.poster = Some("poster@example".to_owned());
+    release.usenet_date = Some("2026-01-02T03:04:05Z".parse().unwrap());
+    let fingerprint = infinidysk_profiles::preferred::warden_fingerprint(
+        release.size,
+        release.poster.as_deref(),
+        release.usenet_date,
+    );
+    assert!(fingerprint.is_some());
+    let url = release.nzb_url.clone();
+    let tokens = play.search.service.cache().add_group(
+        vec![release],
+        "movie",
+        "tok",
+        "tt585",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!negative.is_failed(&url, Duration::from_hours(24)));
+    let warden = infinidysk_forkapi::ForkContext::warden(play.ctx.as_ref()).unwrap();
+    assert!(!warden.is_dead_anywhere(fingerprint.as_deref()).await);
+}
+
+/// A batch cancelled while the NZB is downloading records nothing as dead (#658).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancellation_during_the_nzb_download_marks_nothing() {
+    // An indexer that accepts the request and never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let nzb_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = listener.accept().await {
+            held.push(sock);
+        }
+    });
+    let (app, play, _db, _cache, negative) = build_app_with_preflight(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", "3"),
+        ],
+        Arc::new(Client::new([])),
+    )
+    .await;
+    let mut release = candidate(
+        "<release-g>",
+        &format!("http://{nzb_addr}/g.nzb"),
+        2_000_000,
+    );
+    release.poster = Some("poster@example".to_owned());
+    release.usenet_date = Some("2026-01-03T03:04:05Z".parse().unwrap());
+    let fingerprint = infinidysk_profiles::preferred::warden_fingerprint(
+        release.size,
+        release.poster.as_deref(),
+        release.usenet_date,
+    );
+    let url = release.nzb_url.clone();
+    let tokens = play.search.service.cache().add_group(
+        vec![release],
+        "movie",
+        "tok",
+        "tt586",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!negative.is_failed(&url, Duration::from_hours(24)));
+    let warden = infinidysk_forkapi::ForkContext::warden(play.ctx.as_ref()).unwrap();
+    assert!(!warden.is_dead_anywhere(fingerprint.as_deref()).await);
 }

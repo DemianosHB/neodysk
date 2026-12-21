@@ -1,4 +1,5 @@
 //! `replace` against a fake Radarr.
+#![allow(clippy::disallowed_methods)] // Tests talk to loopback servers directly (#630).
 #![allow(clippy::unwrap_used)] // Test helpers outside `#[test]` fns; panics are the assertions.
 
 use std::sync::{Arc, Mutex};

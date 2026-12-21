@@ -8,8 +8,8 @@ use infinidysk_core::trace::{Event, Step, Trace};
 use infinidysk_core::wait::{Stage, Watch};
 use infinidysk_nntp::{Client, Downloads, Endpoint, Expect, Pool, PoolConfig, Provider, TlsMode};
 use infinidysk_stream::{
-    Budget, Cache, CacheConfig, DiskConfig, Fault, Filler, Gaps, Layout, Report, Segment,
-    SegmentReader,
+    Budget, Cache, CacheConfig, ConnectionCap, DiskConfig, Fault, Filler, Gaps, Layout, Report,
+    Segment, SegmentReader,
 };
 use infinidysk_testkit::{Corpus, Impairment, LoopbackServer};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -755,6 +755,56 @@ async fn a_prefetch_that_failed_while_the_reader_paused_is_fetched_again() {
     assert_eq!(server.stalled(id), 2);
 }
 
+#[tokio::test]
+async fn whole_articles_keeps_partial_off_after_failed_prefetch() {
+    let corpus = Corpus::generate(1025, 4, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    // Shorter than the hedge delay, so the head is fetched again on demand, not hedged.
+    let (client, layout) = setup_timed(&corpus, &[&server], Duration::from_millis(200));
+    let cache = Arc::new(Cache::new(true, 64 * ARTICLE_SIZE as u64));
+    let id = &corpus.articles[2].message_id;
+
+    server.stall_article(id, 1, Duration::from_secs(2));
+    let mut reader = SegmentReader::new(client, layout, 8)
+        .with_cache(cache)
+        .with_whole_articles();
+    let mut all = vec![0; 2 * ARTICLE_SIZE];
+    reader.read_exact(&mut all).await.unwrap();
+    paused_until_failed(&server, id).await;
+
+    // Hold the demand retry's `=yend` trailer after all data lines are sent: if
+    // `refetch_head` re-armed partial streaming, the small read below would return early.
+    let (arrived, release) = server.hold_trailer(id);
+    let mut chunk = vec![0; 1024];
+    {
+        let mut read = std::pin::pin!(reader.read(&mut chunk));
+        tokio::select! {
+            result = &mut read => panic!("read returned before trailer was released: {result:?}"),
+            arrived = tokio::time::timeout(Duration::from_secs(5), arrived) => {
+                arrived.expect("refetch_head sent data lines").unwrap();
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut read)
+                .await
+                .is_err(),
+            "whole_articles must wait for the trailer after refetch_head"
+        );
+        let _ = release.send(());
+        let n = tokio::time::timeout(Duration::from_secs(5), read)
+            .await
+            .expect("read finishes once trailer is released")
+            .unwrap();
+        assert!(n > 0);
+        all.extend_from_slice(&chunk[..n]);
+    }
+    reader.read_to_end(&mut all).await.unwrap();
+    assert_eq!(all, corpus.data);
+    assert_eq!(server.stalled(id), 1);
+}
+
 /// Waits until `id`'s stalled request has timed out.
 async fn paused_until_failed(server: &LoopbackServer, id: &str) {
     while server.stalled(id) == 0 {
@@ -891,7 +941,8 @@ async fn a_hedge_asks_a_provider_other_than_the_stalled_one() {
     let client = Arc::new(Client::new(providers));
 
     let trace = Arc::new(Trace::new(10_000));
-    let mut reader = SegmentReader::new(client, layout, 2).with_trace(Arc::clone(&trace));
+    let mut reader =
+        SegmentReader::new(Arc::clone(&client), layout, 2).with_trace(Arc::clone(&trace));
     let mut all = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), reader.read_to_end(&mut all))
         .await
@@ -915,6 +966,13 @@ async fn a_hedge_asks_a_provider_other_than_the_stalled_one() {
         "{summary:?}"
     );
     assert!(summary.hedge_ns > 0, "a won race reports how long it took");
+    // The win is booked against the provider the fetch stalled on, not the helper (#738).
+    let stats = client.stats();
+    assert_eq!(
+        (stats[0].hedge_rescued, stats[1].hedge_rescued),
+        (1, 0),
+        "{stats:?}"
+    );
 }
 
 #[tokio::test]
@@ -1153,6 +1211,82 @@ async fn a_stalled_read_ahead_segment_is_raced_while_the_reader_is_still_on_an_e
             .any(|record| matches!(record.event, Event::Stall { segment: 1, .. })),
         "the reader was never left waiting for the raced segment"
     );
+}
+
+/// A read-ahead body that goes silent halfway on one connection, while the reader is held
+/// on an earlier segment and later segments finish on the provider's other connections.
+#[tokio::test]
+async fn a_read_ahead_body_that_goes_silent_is_raced_once_its_provider_is_shown_alive() {
+    const HEAD_STALL: Duration = Duration::from_secs(6);
+    let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup_timed(&corpus, &[&server], Duration::from_secs(20));
+    // Every reply for segment 0 is late, its hedges too, so the reader stays on it.
+    server.stall_article(&corpus.articles[0].message_id, usize::MAX, HEAD_STALL);
+    // Half of segment 1 arrives, then nothing; the release drops the connection.
+    let (silent, release_silent) = server.drop_midway(&corpus.articles[1].message_id);
+    let trace = Arc::new(Trace::new(10_000));
+    let mut reader = SegmentReader::new(client, layout, 4).with_trace(Arc::clone(&trace));
+    let reading = tokio::spawn(async move {
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).await.unwrap();
+        all
+    });
+
+    silent.await.unwrap();
+    // Segments 2 and 3 finish on other connections of the same provider, so the silence
+    // is the connection's, and the duplicate takes segment 1 before the reader gets there.
+    assert!(
+        raced(&trace, 1, Duration::from_secs(4)).await,
+        "the silent read-ahead body is raced while the reader is on an earlier segment"
+    );
+    let all = tokio::time::timeout(Duration::from_secs(15), reading)
+        .await
+        .expect("a silent read-ahead body never holds the reader")
+        .unwrap();
+    assert!(all == corpus.data, "sequential read");
+    let (records, _) = trace.records();
+    assert!(
+        !records
+            .iter()
+            .any(|record| matches!(record.event, Event::Stall { segment: 1, .. })),
+        "the reader was never left waiting for the raced segment"
+    );
+    drop(release_silent);
+}
+
+#[tokio::test]
+async fn a_silent_read_ahead_body_is_not_raced_without_proof_that_its_provider_is_alive() {
+    const HEAD_STALL: Duration = Duration::from_secs(6);
+    let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup_timed(&corpus, &[&server], Duration::from_secs(20));
+    server.stall_article(&corpus.articles[0].message_id, usize::MAX, HEAD_STALL);
+    let (silent, release_silent) = server.drop_midway(&corpus.articles[1].message_id);
+    let trace = Arc::new(Trace::new(10_000));
+    // A window of two has no later segment that could show the provider answering.
+    let mut reader = SegmentReader::new(client, layout, 2).with_trace(Arc::clone(&trace));
+    let reading = tokio::spawn(async move {
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).await.unwrap();
+        all
+    });
+
+    silent.await.unwrap();
+    assert!(
+        !raced(&trace, 1, Duration::from_millis(3500)).await,
+        "no later segment finished on another connection, so the provider may only be slow"
+    );
+    release_silent.send(()).unwrap();
+    let all = tokio::time::timeout(Duration::from_secs(20), reading)
+        .await
+        .expect("the read finishes once the connection drops")
+        .unwrap();
+    assert!(all == corpus.data, "sequential read");
 }
 
 #[tokio::test]
@@ -1576,6 +1710,34 @@ async fn a_retry_never_mixes_its_bytes_with_a_failed_copy_already_read() {
 }
 
 #[tokio::test]
+async fn whole_articles_waits_for_verified_copy_on_slow_crc_failure() {
+    const SIZE: usize = 256 * 1024;
+    let corpus = Corpus::generate(1025, 1, SIZE);
+    let key = b"pcrc32=";
+    let wire = &corpus.articles[0].wire;
+    let at = wire.windows(key.len()).rposition(|w| w == key).unwrap() + key.len();
+    let good = String::from_utf8(wire[at..at + 8].to_vec()).unwrap();
+    let other = Corpus::generate(7, 1, SIZE).articles[0].wire.clone();
+    let mut first = corpus.articles.clone();
+    first[0].wire = with_crc(&other, &good);
+    let slow = Impairment {
+        bandwidth: Some(SIZE as u64),
+        ..Impairment::default()
+    };
+    let a = LoopbackServer::start_impaired(first, slow).await.unwrap();
+    let b = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup_on(&corpus, &[&a, &b]);
+    let mut reader = SegmentReader::new(client, layout, 1).with_whole_articles();
+    let mut head = vec![0; 1024];
+    reader.read_exact(&mut head).await.unwrap();
+    let mut rest = Vec::new();
+    reader.read_to_end(&mut rest).await.unwrap();
+    assert_eq!([&head[..], &rest[..]].concat(), corpus.data);
+}
+
+#[tokio::test]
 async fn a_retry_after_a_seek_compares_only_the_bytes_read() {
     const SIZE: usize = 256 * 1024;
     let corpus = Corpus::generate(1025, 1, SIZE);
@@ -1691,4 +1853,444 @@ async fn a_gating_head_read_overtakes_the_read_ahead_bulk_of_a_parallel_reader()
     let mut rest = Vec::new();
     a.read_to_end(&mut rest).await.unwrap();
     assert_eq!(rest, corpus.data[1..]);
+}
+
+/// The layout of `corpus.articles[range]`, for sessions that read different files.
+fn slice_layout(corpus: &Corpus, range: std::ops::Range<usize>) -> Arc<Layout> {
+    Arc::new(Layout::new(
+        corpus.articles[range]
+            .iter()
+            .map(|a| Segment {
+                message_id: a.message_id.clone(),
+                size: ARTICLE_SIZE as u64,
+                expect: None,
+                trusted: false,
+            })
+            .collect(),
+    ))
+}
+
+/// A cap of zero is no cap at all (#569).
+#[test]
+fn a_cap_of_zero_is_unlimited_and_builds_nothing() {
+    assert!(ConnectionCap::new(0).is_none());
+    let cap = ConnectionCap::new(3).unwrap();
+    assert_eq!((cap.limit(), cap.available()), (3, 3));
+}
+
+/// Cap 1 still streams the whole file in order, with read-ahead queued behind its one
+/// connection: no deadlock, and the server never sees a second connection (#569).
+#[tokio::test]
+async fn a_cap_of_one_streams_the_file_on_one_connection() {
+    let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let mut reader = SegmentReader::new(client, layout, 8)
+        .with_budget(Budget::new(64 * ARTICLE_SIZE))
+        .with_connection_cap(ConnectionCap::new(1));
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), reader.read_to_end(&mut bytes))
+        .await
+        .expect("read-ahead inside the cap does not deadlock")
+        .unwrap();
+    assert_eq!(bytes, corpus.data);
+    assert_eq!(server.peak_connections(), 1);
+}
+
+/// Seeking inside a capped session aborts its read-ahead and releases the permits it
+/// held, so the new position is not starved by the old window (#569).
+#[tokio::test]
+async fn a_seek_in_a_capped_session_frees_its_permits() {
+    let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let mut reader =
+        SegmentReader::new(client, layout, 8).with_connection_cap(ConnectionCap::new(1));
+    let mut first = [0; 16];
+    reader.read_exact(&mut first).await.unwrap();
+    reader
+        .seek(SeekFrom::Start((9 * ARTICLE_SIZE) as u64))
+        .await
+        .unwrap();
+    let mut after = vec![0; ARTICLE_SIZE];
+    tokio::time::timeout(Duration::from_secs(10), reader.read_exact(&mut after))
+        .await
+        .expect("the seek target is not starved")
+        .unwrap();
+    assert_eq!(after, corpus.data[9 * ARTICLE_SIZE..10 * ARTICLE_SIZE]);
+}
+
+/// With cap N a session never has more than N fetches on the wire, and another session
+/// still gets the pool meanwhile (#569).
+#[tokio::test]
+async fn a_capped_session_leaves_the_pool_to_other_sessions() {
+    const CAP: u32 = 2;
+    let corpus = Corpus::generate(1025, 16, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, _) = setup(&corpus, &server);
+    // Session A reads articles 0..8, every one held at the server; session B reads 8..16.
+    let held: Vec<_> = (0..8)
+        .map(|i| server.hold_article(&corpus.articles[i].message_id))
+        .collect();
+    let mut a = SegmentReader::new(Arc::clone(&client), slice_layout(&corpus, 0..8), 8)
+        .with_connection_cap(ConnectionCap::new(CAP));
+    let a_read = tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        a.read_to_end(&mut bytes).await.unwrap();
+        bytes
+    });
+    let mut b = SegmentReader::new(Arc::clone(&client), slice_layout(&corpus, 8..16), 8);
+    let mut b_bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), b.read_to_end(&mut b_bytes))
+        .await
+        .expect("session B is not starved by the capped session A")
+        .unwrap();
+    assert_eq!(b_bytes, corpus.data[8 * ARTICLE_SIZE..]);
+
+    let (mut arrivals, mut releases): (Vec<_>, Vec<_>) = held.into_iter().unzip();
+    let arrived = |arrivals: &mut Vec<tokio::sync::oneshot::Receiver<()>>| {
+        arrivals
+            .iter_mut()
+            .filter_map(|rx| rx.try_recv().ok())
+            .count()
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        arrived(&mut arrivals),
+        CAP as usize,
+        "A has exactly its cap in flight"
+    );
+    // Releasing them lets the rest through, still within the cap.
+    for release in releases.drain(..) {
+        let _ = release.send(());
+    }
+    let a_bytes = tokio::time::timeout(Duration::from_secs(10), a_read)
+        .await
+        .expect("A finishes once its articles are released")
+        .unwrap();
+    assert_eq!(a_bytes, corpus.data[..8 * ARTICLE_SIZE]);
+}
+
+/// Two sessions under the same cap both finish, neither starves the other, and the pool
+/// stays within its own bound (#569).
+#[tokio::test]
+async fn two_capped_sessions_share_the_pool_fairly() {
+    let corpus = Corpus::generate(1025, 24, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, _) = setup(&corpus, &server);
+    let read = |range: std::ops::Range<usize>| {
+        let mut reader = SegmentReader::new(Arc::clone(&client), slice_layout(&corpus, range), 8)
+            .with_budget(Budget::new(64 * ARTICLE_SIZE))
+            .with_connection_cap(ConnectionCap::new(2));
+        tokio::spawn(async move {
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).await.unwrap();
+            bytes
+        })
+    };
+    let (a, b) = (read(0..12), read(12..24));
+    let (a, b) = tokio::time::timeout(Duration::from_secs(15), async { (a.await, b.await) })
+        .await
+        .expect("both sessions finish");
+    assert_eq!(a.unwrap(), corpus.data[..12 * ARTICLE_SIZE]);
+    assert_eq!(b.unwrap(), corpus.data[12 * ARTICLE_SIZE..]);
+    assert!(server.peak_connections() <= 4, "the pool bound still holds");
+}
+
+#[tokio::test]
+async fn strict_tail_reads_only_a_verified_prefix_at_the_requested_offset() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, _) = setup(&corpus, &server);
+    for cache in [None, Some(Arc::new(Cache::new(true, 1 << 20)))] {
+        for (size, expect, valid) in [
+            (7, Expect::at_least(0, 7), true),
+            (7, Expect::at_least(1, 7), false),
+            (7, Expect::exact(0, 7), false),
+            (7, Expect::at(0), false),
+            (16_385, Expect::at_least(0, 16_385), false),
+        ] {
+            let layout = Arc::new(Layout::new(vec![Segment {
+                message_id: corpus.articles[0].message_id.clone(),
+                size,
+                expect: Some(expect),
+                trusted: false,
+            }]));
+            let mut reader = SegmentReader::new(Arc::clone(&client), layout, 1).with_strict();
+            if let Some(cache) = &cache {
+                reader = reader.with_cache(Arc::clone(cache));
+            }
+            let mut got = Vec::new();
+            let result = reader.read_to_end(&mut got).await;
+            if valid {
+                assert_eq!(result.unwrap(), 7);
+                assert_eq!(&got, &corpus.data[..7]);
+            } else {
+                assert!(result.is_err(), "{expect:?}");
+                assert_eq!(got, [] as [u8; 0]);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn strict_reads_reject_same_length_misplaced_articles_without_retry() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let id = &corpus.articles[0].message_id;
+    let layout = Arc::new(Layout::new(vec![Segment {
+        message_id: id.clone(),
+        size: ARTICLE_SIZE as u64,
+        expect: Some(Expect::exact(1, u32::try_from(ARTICLE_SIZE).unwrap())),
+        trusted: false,
+    }]));
+    for repaired in [false, true] {
+        let (client, _) = setup(&corpus, &server);
+        if repaired {
+            client.set_repairs(Box::new(|_| {
+                Some(Box::pin(async {
+                    let mut body = kept(0, bytes::Bytes::from(vec![1; ARTICLE_SIZE]));
+                    body.file_size = ARTICLE_SIZE as u64;
+                    Ok(Some(body))
+                }))
+            }));
+        }
+        let before = server.body_commands();
+        let mut reader = SegmentReader::new(client, Arc::clone(&layout), 1).with_strict();
+        let mut got = Vec::new();
+        let result = reader.read_to_end(&mut got).await;
+        assert_eq!(server.body_commands() - before, 1);
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Other);
+        assert_eq!(got, [] as [u8; 0]);
+    }
+}
+
+#[tokio::test]
+async fn strict_repair_refetch_keeps_the_offset_after_a_short_cache_hit() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, _) = setup(&corpus, &server);
+    client.set_repairs(Box::new(|_| {
+        Some(Box::pin(async {
+            Err(infinidysk_nntp::Error::Repair("unreadable repair"))
+        }))
+    }));
+    let id = &corpus.articles[0].message_id;
+    let cache = Arc::new(Cache::new(true, 1 << 20));
+    cache.insert(id, &kept(1, bytes::Bytes::from_static(b"short")));
+    let layout = Arc::new(Layout::new(vec![Segment {
+        message_id: id.clone(),
+        size: ARTICLE_SIZE as u64,
+        expect: Some(Expect::at(1)),
+        trusted: false,
+    }]));
+    let mut reader = SegmentReader::new(client, layout, 1)
+        .with_cache(cache)
+        .with_strict();
+    let mut got = Vec::new();
+    let error = reader.read_to_end(&mut got).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "local repair unavailable: unreadable repair"
+    );
+    assert_eq!(server.body_commands(), 1);
+    assert_eq!(got, [] as [u8; 0]);
+}
+
+#[tokio::test]
+async fn strict_reads_use_a_verified_prefix_of_a_local_repair() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let server = LoopbackServer::start([]).await.unwrap();
+    let (client, _) = setup(&corpus, &server);
+    client.set_repairs(Box::new(|_| {
+        Some(Box::pin(async {
+            let mut body = kept(100, bytes::Bytes::from_static(b"abcdef"));
+            body.file_size = 106;
+            Ok(Some(body))
+        }))
+    }));
+    let layout = Arc::new(Layout::new(vec![Segment {
+        message_id: corpus.articles[0].message_id.clone(),
+        size: 3,
+        expect: Some(Expect::at_least(100, 3)),
+        trusted: false,
+    }]));
+    let mut reader = SegmentReader::new(client, layout, 1).with_strict();
+    let mut got = Vec::new();
+    reader.read_to_end(&mut got).await.unwrap();
+    assert_eq!(got, b"abc");
+    assert_eq!(server.body_commands(), 0);
+}
+
+#[tokio::test]
+async fn stalled_same_priority_provider_demotes_for_playback_while_keeping_retention_fallback() {
+    let corpus = Corpus::generate(1025, 10, ARTICLE_SIZE);
+    let stalled = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    // Hold segments 0..9 on p0 so pre-reply hedges cancel and drain-cut p0; keep segment 9
+    // fast and exclusive to p0 while same-priority p1 returns 430 for segment 9.
+    let mut holds = Vec::new();
+    for article in &corpus.articles[..9] {
+        let (_arrived, release) = stalled.hold_article(&article.message_id);
+        holds.push(release);
+    }
+    let peer = LoopbackServer::start(corpus.articles[..9].to_vec())
+        .await
+        .unwrap();
+
+    let make_provider = |srv: &LoopbackServer, key: &str| {
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            srv.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        let config = PoolConfig {
+            max_connections: 2,
+            pipeline_depth: 1,
+            idle_timeout: Duration::from_secs(30),
+            min_connections: 0,
+        };
+        Provider {
+            pool: Pool::new(endpoint, config, Downloads::new(4)).unwrap(),
+            key: key.into(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }
+    };
+    let client = Arc::new(Client::new([
+        make_provider(&stalled, "p0"),
+        make_provider(&peer, "p1"),
+    ]));
+    let layout = Arc::new(Layout::new(
+        corpus
+            .articles
+            .iter()
+            .map(|a| Segment {
+                message_id: a.message_id.clone(),
+                size: ARTICLE_SIZE as u64,
+                expect: None,
+                trusted: false,
+            })
+            .collect(),
+    ));
+
+    let mut reader = SegmentReader::new(Arc::clone(&client), layout, 1).with_prewarm(false);
+    let mut buf = vec![0_u8; ARTICLE_SIZE];
+    let mut got = Vec::with_capacity(corpus.data.len());
+    let wait_p0_idle = || async {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while client.stats()[0].busy != 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("p0 finished draining its cancelled pre-reply request");
+    };
+    let mut demoted = false;
+    let mut p0_after_demote = 0;
+    let mut prev_p0_bodies = 0;
+    for seg in 0..corpus.articles.len() {
+        tokio::time::timeout(Duration::from_secs(5), reader.read_exact(&mut buf))
+            .await
+            .unwrap_or_else(|_| panic!("segment {seg} timed out"))
+            .unwrap();
+        got.extend_from_slice(&buf);
+        if !demoted {
+            let bodies = stalled.body_commands();
+            if bodies > prev_p0_bodies {
+                // Wait for each pre-reply drain cutoff (2 s) to settle before the next
+                // segment so three distinct coalesced stalls demote p0 deterministically.
+                wait_p0_idle().await;
+                prev_p0_bodies = stalled.body_commands();
+                if prev_p0_bodies >= 3 {
+                    demoted = true;
+                    p0_after_demote = prev_p0_bodies;
+                } else {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+            }
+        } else if seg < 9 {
+            assert_eq!(
+                stalled.body_commands(),
+                p0_after_demote,
+                "demoted p0 must not receive new primary playback segment {seg}"
+            );
+        }
+    }
+
+    assert!(demoted, "p0 should have reached 3 pre-reply drain cutoffs");
+    assert_eq!(got, corpus.data);
+    assert_eq!(
+        client.stats()[0].trips,
+        0,
+        "pre-reply drain cutoffs must not trip the shared circuit breaker"
+    );
+    assert!(client.stats()[0].open_for.is_none());
+    assert_eq!(
+        stalled.body_commands(),
+        p0_after_demote + 1,
+        "demoted p0 must serve exactly the retention-gap fallback segment after p1 returns 430"
+    );
+    drop(holds);
+}
+
+#[tokio::test]
+async fn a_repair_storage_outage_serves_providers_and_never_fills_or_reports_a_hole() {
+    let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
+    for provider_has_it in [true, false] {
+        let served = corpus
+            .articles
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| (provider_has_it || i != MISSING).then_some(a.clone()));
+        let server = LoopbackServer::start(served).await.unwrap();
+        let (client, layout) = setup(&corpus, &server);
+        let repaired = corpus.articles[MISSING].message_id.clone();
+        client.set_repairs(Box::new(move |id| {
+            if !matches!(id, infinidysk_nntp::RepairKey::Article(id) if id == repaired) {
+                return None;
+            }
+            Some(Box::pin(async {
+                Err(infinidysk_nntp::Error::RepairUnavailable)
+            }))
+        }));
+        // A known hole would normally play as filler without asking anyone.
+        let gaps = Arc::new(Gaps::default());
+        gaps.refresh([MISSING].into_iter().collect(), true);
+        let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&reported);
+        let mut reader = SegmentReader::new(client, layout, 3)
+            .with_gaps(gaps)
+            .with_report(Arc::new(move |index, _| seen.lock().unwrap().push(index)));
+        let mut bytes = Vec::new();
+        let result = reader.read_to_end(&mut bytes).await;
+        if provider_has_it {
+            result.unwrap();
+            assert_eq!(bytes, corpus.data, "the provider's copy serves the article");
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.to_string(), "repair storage is unavailable");
+            assert_eq!(bytes, &corpus.data[..MISSING * ARTICLE_SIZE], "no filler");
+        }
+        assert!(reported.lock().unwrap().is_empty(), "no hole is reported");
+    }
 }

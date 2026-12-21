@@ -1,0 +1,43 @@
+---
+import Marketing from "../../layouts/Marketing.astro";
+---
+<Marketing
+  title="Passer à neodysk depuis SABnzbd, rclone, altmount ou nzbdav"
+  description="Migrez votre configuration Usenet vers neodysk : client SABnzbd, sans sidecar rclone, ou importez une installation altmount arrêtée."
+  path="/fr/switching/"
+>
+  <section>
+    <div class="wrap prose">
+      <h1>Migration vers <span class="grad">neodysk</span></h1>
+      <p class="lead">Vos applications Arr et votre serveur multimédia restent. Installez d'abord neodysk avec le <a href="/fr/docs/quick-start/">Démarrage rapide</a>, puis suivez la partie qui correspond à votre configuration.</p>
+
+      <h2 id="sabnzbd" style="margin-top:3rem">Depuis SABnzbd avec téléchargements</h2>
+      <ol class="steps">
+        <li>Lancez neodysk et terminez l'assistant de configuration (fournisseurs et un indexeur facultatif).</li>
+        <li>Dans chaque Arr, ajoutez un client de téléchargement <strong>SABnzbd</strong> : l'hôte est celui de neodysk, le port <code>3000</code>, la clé API depuis <em>Paramètres → Automatisation → Client de téléchargement</em>, et une catégorie de la liste de neodysk.</li>
+        <li>Ajoutez chaque Arr dans neodysk sous <em>Paramètres → Automatisation → Instances Arr</em>, avec son URL et sa clé API.</li>
+        <li>Gardez le dossier racine de l'Arr comme un dossier normal, jamais un dossier dans le montage neodysk.</li>
+        <li>Choisissez comment le serveur multimédia lit les fichiers. Les liens symboliques vers le montage conviennent à Plex et à tout ce qui voit le montage. Les fichiers STRM conviennent à Emby, Jellyfin et Kodi, aussi sur d'autres machines, et nécessitent l'URL publique. Les deux types de serveur ? Choisissez les deux : l'Arr reçoit les liens symboliques et les fichiers STRM sont écrits à côté.</li>
+      </ol>
+      <p>Détails : <a href="/fr/docs/connect-arr-apps/">Connecter les applications Arr</a> et <a href="/fr/docs/media-servers/">Serveurs multimédia</a>.</p>
+
+      <h2 id="rclone" style="margin-top:3rem">Depuis un montage rclone</h2>
+      <p>neodysk embarque son propre montage FUSE sur <code>/mnt/infinidysk</code> et un partage WebDAV sur le même port, le sidecar rclone n'est donc pas nécessaire. Pointez le serveur multimédia vers le montage (mode liens symboliques) ou utilisez des fichiers STRM, comme ci-dessus.</p>
+      <p>Si vous gardez un montage rclone du partage WebDAV, neodysk peut dire à rclone d'oublier les listes de dossiers en cache quand elles changent. Voir <a href="/fr/docs/configuration/#rclone-mount-integration">intégration du montage rclone</a>.</p>
+
+      <h2 id="altmount" style="margin-top:3rem">Depuis altmount, Decypharr ou nzbdav</h2>
+      <p><strong>altmount.</strong> Regardez d'abord, importez ensuite. <code>import-report</code> affiche ce qu'un import reprendrait et n'écrit jamais dans le dossier altmount. L'import lui-même nécessite un dossier de configuration neuf et lit l'installation altmount arrêtée : fichiers et ids, historique, jobs en attente, fournisseurs, instances Arr et catégories. Les fichiers chiffrés en AES, les archives dans des archives et les installations sur PostgreSQL sont aussi repris. Les liens altmount restants continuent de fonctionner, et un balayage les réécrit avec le temps. <code>import-rollback</code> peut les restaurer si vous revenez en arrière.</p>
+      <p><strong>Decypharr.</strong> <code>import-report --from decypharr</code> lit une installation Decypharr arrêtée et affiche combien pourrait être repris, sans rien écrire. L'import lui-même prend une installation Decypharr 2.5 à 2.7.2 arrêtée et un dossier de configuration neuf, migre les fichiers Usenet, les paramètres, les liens symboliques de la médiathèque et les liens STRM signés, et peut être annulé tant que les anciens liens sont encore acceptés. Une médiathèque mixte debrid et Usenet nécessite son propre montage. Voir <a href="/fr/docs/upgrade-from-1x/#coming-from-decypharr">Mise à niveau depuis la 1.x, depuis Decypharr</a>.</p>
+      <p><strong>nzbdav.</strong> L'importateur reprend les ids venus de nzbdav via une installation altmount. La documentation ne décrit pas d'importateur nzbdav direct, une configuration nzbdav pure repart donc à zéro avec le Démarrage rapide.</p>
+      <p>Après la migration, retirez ou désactivez le webhook d'altmount dans chaque Arr (<a href="/fr/docs/connect-arr-apps/#special-cases">Connecter les applications Arr, cas particuliers</a>). Étapes et pièges de l'import : <a href="/fr/docs/upgrade-from-1x/#coming-from-altmount">Mise à niveau depuis la 1.x, depuis altmount</a>.</p>
+
+      <h2 style="margin-top:3rem">Depuis neodysk ou infinidysk 1.x</h2>
+      <p>Passer de la 1.x à la 2.x est une rupture : changer seulement le nom de l'image n'est pas une mise à niveau. Un importateur unique lit la configuration, la médiathèque et l'historique de la 1.x. Voir <a href="/fr/docs/upgrade-from-1x/">Mise à niveau depuis la 1.x</a>.</p>
+
+      <div class="actions">
+        <a class="btn primary" href="/fr/docs/quick-start/">Démarrage rapide</a>
+        <a class="btn" href="/fr/docs/troubleshooting/">Dépannage</a>
+      </div>
+    </div>
+  </section>
+</Marketing>

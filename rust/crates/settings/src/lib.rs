@@ -26,16 +26,55 @@ pub enum EventKind {
     WatchtowerGrabFailed,
     #[serde(rename = "queue.import.failed")]
     QueueImportFailed,
+    /// An unstreamable NZB moved to the external SABnzbd (#571).
+    #[serde(rename = "queue.forwarded")]
+    QueueForwarded,
+    /// An import finished and its files are in the library. Opt-in: a webhook with no
+    /// event list does not receive it (it fires for every import); the media server
+    /// scan (#568) reacts to it.
+    #[serde(rename = "queue.import.completed")]
+    QueueImportCompleted,
+    /// A configured Plex, Jellyfin or Emby server did not accept the library scan.
+    #[serde(rename = "media.scan.failed")]
+    MediaScanFailed,
+    /// A provider has been down for several minutes: its breaker is open, or it keeps
+    /// failing to connect.
     #[serde(rename = "provider.unreachable")]
     ProviderUnreachable,
+    /// A provider that was reported as unreachable connects again.
+    #[serde(rename = "provider.recovered")]
+    ProviderRecovered,
     #[serde(rename = "takedown")]
     Takedown,
     #[serde(rename = "write.rejected")]
     WriteRejected,
+    /// A recommendation warning that was not open before (see the recommendations page).
+    #[serde(rename = "recommendation.warning")]
+    RecommendationWarning,
+    /// The off-site copy of a backup could not be uploaded or rotated.
+    #[serde(rename = "backup.remote.failed")]
+    BackupRemoteFailed,
+    /// An address was blocked after repeated failed sign-ins (#828).
+    #[serde(rename = "ip.blocked")]
+    IpBlocked,
+    /// An admin lifted an address block.
+    #[serde(rename = "ip.unblocked")]
+    IpUnblocked,
+    /// An account signed in from an address or browser it had not used before (#830).
+    #[serde(rename = "login.new_device")]
+    LoginNewDevice,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 10] = [
+    /// Whether a webhook with an empty event list receives this kind. The ones that fire
+    /// for every import or every scan are opt-in, so adding them does not flood a webhook
+    /// that was set up to receive "everything".
+    #[must_use]
+    pub const fn in_default_set(self) -> bool {
+        !matches!(self, Self::QueueImportCompleted)
+    }
+
+    pub const ALL: [Self; 19] = [
         Self::HealthFailed,
         Self::HealthRepaired,
         Self::Par2RepairSucceeded,
@@ -43,9 +82,18 @@ impl EventKind {
         Self::WatchtowerFound,
         Self::WatchtowerGrabFailed,
         Self::QueueImportFailed,
+        Self::QueueForwarded,
+        Self::QueueImportCompleted,
+        Self::MediaScanFailed,
         Self::ProviderUnreachable,
+        Self::ProviderRecovered,
         Self::Takedown,
         Self::WriteRejected,
+        Self::RecommendationWarning,
+        Self::BackupRemoteFailed,
+        Self::IpBlocked,
+        Self::IpUnblocked,
+        Self::LoginNewDevice,
     ];
 
     #[must_use]
@@ -58,9 +106,18 @@ impl EventKind {
             Self::WatchtowerFound => "watchtower.found",
             Self::WatchtowerGrabFailed => "watchtower.grab.failed",
             Self::QueueImportFailed => "queue.import.failed",
+            Self::QueueForwarded => "queue.forwarded",
+            Self::QueueImportCompleted => "queue.import.completed",
+            Self::MediaScanFailed => "media.scan.failed",
             Self::ProviderUnreachable => "provider.unreachable",
+            Self::ProviderRecovered => "provider.recovered",
             Self::Takedown => "takedown",
             Self::WriteRejected => "write.rejected",
+            Self::RecommendationWarning => "recommendation.warning",
+            Self::BackupRemoteFailed => "backup.remote.failed",
+            Self::IpBlocked => "ip.blocked",
+            Self::IpUnblocked => "ip.unblocked",
+            Self::LoginNewDevice => "login.new_device",
         }
     }
 
@@ -74,11 +131,20 @@ impl EventKind {
             | Self::WatchtowerGrabFailed
             | Self::QueueImportFailed
             | Self::ProviderUnreachable
+            | Self::BackupRemoteFailed
             | Self::Takedown => "ERROR",
             Self::HealthRepaired
             | Self::Par2RepairSucceeded
             | Self::WatchtowerFound
-            | Self::WriteRejected => "WARNING",
+            | Self::QueueForwarded
+            | Self::QueueImportCompleted
+            | Self::MediaScanFailed
+            | Self::ProviderRecovered
+            | Self::WriteRejected
+            | Self::IpBlocked
+            | Self::IpUnblocked
+            | Self::LoginNewDevice
+            | Self::RecommendationWarning => "WARNING",
         }
     }
 
@@ -93,9 +159,18 @@ impl EventKind {
             Self::WatchtowerFound => "Watchtower found a release",
             Self::WatchtowerGrabFailed => "Watchtower grab failed",
             Self::QueueImportFailed => "Import failed",
+            Self::QueueForwarded => "Forwarded to SABnzbd",
+            Self::QueueImportCompleted => "Import completed",
+            Self::MediaScanFailed => "Media server scan failed",
             Self::ProviderUnreachable => "Provider unreachable",
+            Self::ProviderRecovered => "Provider recovered",
             Self::Takedown => "Takedown detected",
             Self::WriteRejected => "Write rejected (read-only)",
+            Self::RecommendationWarning => "New recommendation warning",
+            Self::BackupRemoteFailed => "Off-site backup copy failed",
+            Self::IpBlocked => "Address blocked after failed sign-ins",
+            Self::IpUnblocked => "Address unblocked",
+            Self::LoginNewDevice => "Sign-in from a new device",
         }
     }
 }
@@ -116,6 +191,17 @@ pub struct Preflight {
     pub ttl_seconds: u32,
     /// v1 default 5, clamp 0..=120.
     pub indexer_max_wait_seconds: u32,
+    /// Candidates verified side by side per round (default 3, clamp 1..=10). A round
+    /// with no available candidate moves on to the next one, so dead releases near the
+    /// top are found in one round instead of one after another.
+    pub parallel_checks: u32,
+    /// How long a stream list waits for the running verification before it answers, in
+    /// milliseconds (default 2000, clamp 0..=5000; `0` answers at once).
+    pub stream_wait_ms: u32,
+    /// The latest a stream list answers, counted from the request's arrival, in
+    /// milliseconds (default 4000, clamp 1000..=5500). It keeps the wait inside the
+    /// time limit of addon hosts such as `AIOStreams` (6 s).
+    pub stream_deadline_ms: u32,
 }
 
 impl Default for Preflight {
@@ -125,6 +211,9 @@ impl Default for Preflight {
             max_attempts: 20,
             ttl_seconds: 120,
             indexer_max_wait_seconds: 5,
+            parallel_checks: 3,
+            stream_wait_ms: 2000,
+            stream_deadline_ms: 4000,
         }
     }
 }
@@ -148,6 +237,18 @@ impl Preflight {
     #[must_use]
     pub fn indexer_max_wait_seconds(&self) -> u32 {
         self.indexer_max_wait_seconds.clamp(0, 120)
+    }
+    #[must_use]
+    pub fn parallel_checks(&self) -> u32 {
+        self.parallel_checks.clamp(1, 10)
+    }
+    #[must_use]
+    pub fn stream_wait_ms(&self) -> u32 {
+        self.stream_wait_ms.min(5000)
+    }
+    #[must_use]
+    pub fn stream_deadline_ms(&self) -> u32 {
+        self.stream_deadline_ms.clamp(1000, 5500)
     }
 }
 
@@ -175,6 +276,10 @@ pub struct Play {
     pub archive_inspect_timeout_seconds: u32,
     /// Extra archive inspect time per declared GB of the NZB, default 2, clamp 0..=60.
     pub archive_inspect_timeout_seconds_per_gb: u32,
+    /// Fork (#687): how long the play path waits for a candidate's NZB from the indexer
+    /// (proxy hop, redirect and download together), default 30, clamp 3..=120. The play path
+    /// caps it at `total_budget_seconds` minus 5 s.
+    pub nzb_fetch_timeout_seconds: u32,
     /// v1 default 3, clamp 1..=30.
     pub hedge_delay_seconds: u32,
     /// v1 default 3, clamp 1..=10.
@@ -214,6 +319,10 @@ pub struct Play {
     /// stays here; `indexer` passes the candidate's indexer URL through unchanged and
     /// saves the one request, at the cost of handing the client the indexer key.
     pub nzb_url_source: String,
+    /// Fork (#569): connections one playback session (an open file) may use at once, on top
+    /// of the global pool. 0 (default) is unlimited, which keeps the old behavior. Read-ahead
+    /// stays inside the cap and a cap of 1 still streams.
+    pub max_connections_per_stream: u32,
 }
 
 impl Default for Play {
@@ -225,6 +334,7 @@ impl Default for Play {
             total_budget_seconds: 30,
             archive_inspect_timeout_seconds: 20,
             archive_inspect_timeout_seconds_per_gb: 2,
+            nzb_fetch_timeout_seconds: 30,
             hedge_delay_seconds: 3,
             max_candidates: 3,
             max_attempts: 10,
@@ -240,11 +350,17 @@ impl Default for Play {
             base_url: String::new(),
             emit_nzb_url: false,
             nzb_url_source: "server".to_owned(),
+            max_connections_per_stream: 0,
         }
     }
 }
 
 impl Play {
+    /// Connections one playback session may use at once; 0 is unlimited.
+    #[must_use]
+    pub const fn max_connections_per_stream(&self) -> u32 {
+        self.max_connections_per_stream
+    }
     #[must_use]
     pub fn stream_mode(&self) -> &str {
         match self.stream_mode.as_str() {
@@ -274,6 +390,10 @@ impl Play {
     #[must_use]
     pub fn archive_inspect_timeout_seconds_per_gb(&self) -> u32 {
         self.archive_inspect_timeout_seconds_per_gb.clamp(0, 60)
+    }
+    #[must_use]
+    pub fn nzb_fetch_timeout_seconds(&self) -> u32 {
+        self.nzb_fetch_timeout_seconds.clamp(3, 120)
     }
     #[must_use]
     pub fn hedge_delay_seconds(&self) -> u32 {

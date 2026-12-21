@@ -1,4 +1,5 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { withBase } from "../base";
 import {
   Archive,
   ChevronDown,
@@ -17,13 +18,17 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
-import { Fragment, useDeferredValue, useEffect, useState, type ReactNode } from "react";
+import { type CSSProperties, Fragment, useDeferredValue, useEffect, useId, useState, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router";
 import { api, body, HttpError, type Schemas } from "../api/client";
-import { ago, bytes, date, fixed, nanos, num, stamp, time } from "../format";
+import { ago, bytes, clock, date, fixed, nanos, num, stamp } from "../format";
 import type { MessageKey } from "../i18n";
 import { deliveryLabel } from "../lib/delivery";
+import { type Playback, playbacks } from "../lib/playbacks";
+import { useHashTarget } from "../lib/hash-target";
+import { playbackRows, playbackSummary } from "../lib/sessions";
+import { ProbeBadge } from "../components/probe";
 import { jobTitles } from "../maintenance";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -34,8 +39,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Empty, Failure, Field, InfoTip, Loading, PageHeader, Panel, Status, Toggle } from "../ui";
-import { ImportReportDialog } from "./overview";
+import { Empty, Failure, Field, InfoTip, Loading, PageHeader, Pager, pageWithin, Panel, ReleaseName, Status, Toggle } from "../ui";
+import { Client, displayName, ImportReportDialog } from "./overview";
 import { Tracing } from "./traces";
 
 type Level = Schemas["Level"];
@@ -76,7 +81,7 @@ export function System() {
       <PageHeader title={t("system.title")} description={t("system.description")}>
         {status.data?.api_docs && (
           <Button variant="outline" size="sm" asChild>
-            <a href="/api/v1/docs" target="_blank" rel="noreferrer">
+            <a href={withBase("/api/v1/docs")} target="_blank" rel="noreferrer">
               <ExternalLink />
               {t("system.api_docs")}
             </a>
@@ -121,6 +126,7 @@ export function System() {
         <Leftovers />
       </div>
       <Tracing />
+      <ColdStarts />
       <Sessions />
       <Logs />
     </>
@@ -181,7 +187,13 @@ function SupportPack() {
         parseAs: "blob",
       });
       if (!response.ok || !data) {
-        throw new HttpError(response.status, (error as { error?: string } | undefined)?.error ?? response.statusText);
+        throw new HttpError(
+          response.status,
+          (error as { error?: string } | undefined)?.error ?? response.statusText,
+          undefined,
+          undefined,
+          true,
+        );
       }
       const name = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1];
       const a = document.createElement("a");
@@ -687,6 +699,8 @@ type SessionDto = {
   stalls: number;
   stall_ms: number;
   seeks: number;
+  /** A finished read of less than 10 MB or 1 % of the file (a probe); an open read never is. */
+  short: boolean;
   handle: number | null;
   pending: { request: number; offset: number; size: number; age_ms: number; stage: string; stage_ms: number }[];
   summary: Summary | null;
@@ -709,29 +723,271 @@ type Summary = {
 };
 
 async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(path, { credentials: "same-origin" });
+  const response = await fetch(withBase(path), { credentials: "same-origin" });
   if (!response.ok) throw new HttpError(response.status, response.statusText);
   return (await response.json()) as T;
 }
 
+type ColdStartDto = { title: string; phase: string; declared_bytes: number; elapsed_secs: number };
+
+/** Releases being prepared before their first byte can play (#915); renders nothing while none are. */
+function ColdStarts() {
+  const { t } = useTranslation();
+  const starts = useQuery({
+    queryKey: ["cold-starts"],
+    queryFn: () => getJson<ColdStartDto[]>("/api/v1/cold-starts"),
+    refetchInterval: 5_000,
+  });
+  if (!starts.data || starts.data.length === 0) return null;
+  return (
+    <section className="mb-6">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <h2 className="mr-auto font-medium">{t("system.cold_starts.title")}</h2>
+        <span className="text-muted-foreground text-xs">{t("system.cold_starts.hint")}</span>
+      </div>
+      <Panel>
+        <Table>
+          <TableBody>
+            {starts.data.map((c, i) => (
+              <TableRow key={`${i}-${c.title}`}>
+                <TableCell className="w-full max-w-0">
+                  <span className="block truncate font-medium" title={c.title}>
+                    {c.title}
+                  </span>
+                  <div className="text-muted-foreground text-xs">
+                    {c.phase === "inspecting-archive" ? t("system.cold_starts.phase_inspecting-archive") : c.phase}
+                    {" · "}
+                    {t("system.cold_starts.declared", { size: bytes(c.declared_bytes) })}
+                  </div>
+                </TableCell>
+                <TableCell className="text-right tabular-nums whitespace-nowrap">
+                  {t("system.cold_starts.elapsed", { count: c.elapsed_secs })}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Panel>
+    </section>
+  );
+}
+
 /** Live and recent read sessions — FUSE, WebDAV and addon play URLs (#193). */
+const SESSIONS_PAGE = 10;
+
+type Session = SessionDto;
+
+/**
+ * Every fact of a session, whole: the full path and client string (a long user agent wraps here),
+ * the absolute open time and what the server measured. The path, client and time come from the list; the rest loads with the details.
+ */
+function SessionFacts({ s, detail }: { s: Session; detail: UseQueryResult<SessionDto> }) {
+  const { t } = useTranslation();
+  const row = "flex justify-between gap-2";
+  return detail.isPending ? (
+    <Loading />
+  ) : detail.isError ? (
+    <Failure error={detail.error} />
+  ) : (
+    <>
+      <dl className="grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2 lg:grid-cols-3">
+        <div className="sm:col-span-full">
+          <dt className="text-muted-foreground">{t("system.sessions.path")}</dt>
+          <dd className="wrap-anywhere">{s.path}</dd>
+        </div>
+        <div className="sm:col-span-full">
+          <dt className="text-muted-foreground">{t("system.sessions.client")}</dt>
+          <dd className="wrap-anywhere">{s.client || t("system.sessions.unknown_client")}</dd>
+        </div>
+        <div className={row}>
+          <dt className="text-muted-foreground">{t("system.sessions.opened")}</dt>
+          <dd className="tabular-nums">{stamp(s.opened_at)}</dd>
+        </div>
+        <div className={row}>
+          <dt className="text-muted-foreground">{t("system.sessions.position")}</dt>
+          <dd className="tabular-nums">{bytes(detail.data.position)}</dd>
+        </div>
+        <div className={row}>
+          <dt className="text-muted-foreground">{t("system.sessions.first_byte")}</dt>
+          <dd className="tabular-nums">{detail.data.first_byte_ms == null ? "–" : `${num(detail.data.first_byte_ms)} ms`}</dd>
+        </div>
+        <div className={row}>
+          <dt className="text-muted-foreground">{t("system.sessions.seeks")}</dt>
+          <dd className="tabular-nums">{num(detail.data.seeks)}</dd>
+        </div>
+        <div className={row}>
+          <dt className="text-muted-foreground">{t("system.sessions.stall_total")}</dt>
+          <dd className="tabular-nums">{fixed(detail.data.stall_ms / 1000, 1)}s</dd>
+        </div>
+        <div className={row}>
+          <dt className="text-muted-foreground">{t("system.sessions.player")}</dt>
+          <dd className="break-all">{detail.data.player ?? "–"}</dd>
+        </div>
+        <div className={row}>
+          <dt className="text-muted-foreground">{t("system.sessions.state")}</dt>
+          <dd>{detail.data.closed_at == null ? t("system.sessions.open") : `${t("system.sessions.closed")} ${ago(detail.data.closed_at)}`}</dd>
+        </div>
+        {detail.data.summary && (
+          <>
+            <div className={row}>
+              <dt className="text-muted-foreground">{t("system.sessions.attempts")}</dt>
+              <dd className="tabular-nums">{num(detail.data.summary.attempts)}</dd>
+            </div>
+            <div className={row}>
+              <dt className="text-muted-foreground">{t("system.sessions.failed")}</dt>
+              <dd className="tabular-nums">{num(detail.data.summary.failed)}</dd>
+            </div>
+            <div className={row}>
+              <dt className="text-muted-foreground">{t("system.sessions.hedges")}</dt>
+              <dd className="tabular-nums">
+                {num(detail.data.summary.hedges)}
+                {detail.data.summary.hedges > 0 &&
+                  ` (${num(detail.data.summary.hedges_won)} ${t("system.sessions.hedges_won")}, ${num(detail.data.summary.hedges_lost)} ${t("system.sessions.hedges_lost")})`}
+              </dd>
+            </div>
+            {detail.data.summary.hedges_won > 0 && detail.data.summary.hedge_ns > 0 && (
+              <div className={row}>
+                <dt className="text-muted-foreground">{t("system.sessions.hedge_time")}</dt>
+                <dd className="tabular-nums">{nanos(detail.data.summary.hedge_ns / detail.data.summary.hedges_won)}</dd>
+              </div>
+            )}
+          </>
+        )}
+        {detail.data.pending.length > 0 && (
+          <div className={row}>
+            <dt className="text-muted-foreground">{t("system.sessions.pending")}</dt>
+            <dd className="tabular-nums">{num(detail.data.pending.length)}</dd>
+          </div>
+        )}
+      </dl>
+      {detail.data.dropped != null && detail.data.dropped > 0 && (
+        <p className="text-warning-text mt-2 text-xs">{t("system.sessions.dropped", { count: detail.data.dropped })}</p>
+      )}
+    </>
+  );
+}
+
+const stallText = (count: number, ms: number) => `${num(count)} · ${fixed(ms / 1000, 1)}s`;
+
+/** One read or probe on a phone: when it opened, what it served, its stalls, and its own details button. */
+function SessionLine({
+  s,
+  probe,
+  open,
+  onToggle,
+  detail,
+}: {
+  s: Session;
+  probe: boolean;
+  open: boolean;
+  onToggle: () => void;
+  detail: UseQueryResult<SessionDto>;
+}) {
+  const { t } = useTranslation();
+  const region = useId();
+  return (
+    <li className={cn("flex min-w-0 flex-col gap-1 px-3 py-2", probe && "text-muted-foreground")}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+        {probe && <ProbeBadge />}
+        {s.closed_at == null && <span className="text-primary">{t("system.sessions.open")}</span>}
+        <span>
+          {t("overview.reads.opened_at", { time: clock(s.opened_at) })} · {ago(s.opened_at)}
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
+        <span>
+          {bytes(s.served)}
+          {s.size > 0 && <span className="text-muted-foreground"> / {bytes(s.size)}</span>}
+        </span>
+        {s.stalls > 0 && <span className="text-warning-text">{t("overview.reads.stall_count", { count: s.stalls })} · {fixed(s.stall_ms / 1000, 1)}s</span>}
+      </div>
+      <div className="-ml-2.5">
+        <Button type="button" variant="ghost" size="sm" aria-expanded={open} aria-controls={region} onClick={onToggle}>
+          <ChevronDown className={cn("transition-transform", open && "rotate-180")} aria-hidden />
+          {t("system.sessions.details_short")}
+        </Button>
+      </div>
+      <div id={region} hidden={!open} className="bg-muted/50 rounded-md px-3 py-2">
+        {open && <SessionFacts s={s} detail={detail} />}
+      </div>
+    </li>
+  );
+}
+
+/** A playback on a phone: its file, delivery and client, how many opens and probes, then every read and probe under it. */
+function PlaybackCard({
+  playback: p,
+  open,
+  onToggle,
+  detail,
+}: {
+  playback: Playback<Session>;
+  open: number | null;
+  onToggle: (id: number) => void;
+  detail: UseQueryResult<SessionDto>;
+}) {
+  const { t } = useTranslation();
+  const sum = playbackSummary(p);
+  const l = p.latest;
+  return (
+    <li>
+      <div className="bg-muted/50 flex min-w-0 flex-col gap-1 px-3 py-2.5">
+        <div className="font-medium whitespace-normal wrap-anywhere">
+          <ReleaseName name={displayName(l.path)} />
+        </div>
+        <div className="text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          <Badge variant="outline">{deliveryLabel(t, l.delivery)}</Badge>
+          {/* One line: the full client is in each read's details. */}
+          <span className="line-clamp-1 min-w-0 break-all">
+            <Client client={l.client} />
+          </span>
+        </div>
+        <div className="text-muted-foreground flex flex-wrap gap-x-2 gap-y-0.5 text-xs">
+          {sum.opens > 0 && <span>{t("overview.reads.opens", { count: sum.opens })}</span>}
+          {sum.probes > 0 && <span>{t("overview.reads.probes", { count: sum.probes })}</span>}
+          {sum.open && <span className="text-primary">{t("system.sessions.open")}</span>}
+          {sum.stalls > 0 && <span className="text-warning-text">{t("overview.reads.stall_count", { count: sum.stalls })} · {fixed(sum.stallMs / 1000, 1)}s</span>}
+        </div>
+      </div>
+      <ol className="divide-y border-y">
+        {playbackRows(p).map(({ s, probe }) => (
+          <SessionLine key={s.id} s={s} probe={probe} open={open === s.id} onToggle={() => onToggle(s.id)} detail={detail} />
+        ))}
+      </ol>
+    </li>
+  );
+}
+
 function Sessions() {
   const { t } = useTranslation();
+  useHashTarget("sessions");
   const sessions = useQuery({
     queryKey: ["sessions"],
     queryFn: () => getJson<SessionDto[]>("/api/v1/sessions"),
     refetchInterval: 5_000,
   });
   const [open, setOpen] = useState<number | null>(null);
+  const toggle = (id: number) => setOpen((o) => (o === id ? null : id));
   const detail = useQuery({
     queryKey: ["sessions", open],
     queryFn: () => getJson<SessionDto>(`/api/v1/sessions/${open}`),
     enabled: open != null,
   });
+  // The list is paged by playback: a playback's reads and probes stay on one page, each with its own details button.
+  const groups = playbacks(sessions.data ?? []);
+  const [offset, setOffset] = useState(0);
+  const start = pageWithin(offset, groups.length, SESSIONS_PAGE);
+  // A list that shrank leaves the last page; keep that page when the list grows again.
+  if (start !== offset) setOffset(start);
+  const page = groups.slice(start, start + SESSIONS_PAGE);
+  // A probe sits under the playback it belongs to, dimmed; every read keeps its own details button.
+  const rows = page.flatMap(playbackRows);
   return (
-    <section className="mb-6">
+    <section id="sessions" tabIndex={-1} aria-labelledby="sessions-title" className="mb-6 scroll-mt-16 outline-none">
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <h2 className="mr-auto font-medium">{t("system.sessions.title")}</h2>
+        <h2 id="sessions-title" className="mr-auto font-medium">
+          {t("system.sessions.title")}
+        </h2>
         <span className="text-muted-foreground text-xs">{t("system.sessions.hint")}</span>
       </div>
       {sessions.isPending ? (
@@ -742,142 +998,98 @@ function Sessions() {
         <Empty title={t("system.sessions.empty_title")}>{t("system.sessions.empty_body")}</Empty>
       ) : (
         <Panel>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t("system.sessions.file")}</TableHead>
-                <TableHead className="hidden w-24 sm:table-cell">{t("system.sessions.delivery")}</TableHead>
-                <TableHead className="hidden w-28 text-right md:table-cell">{t("system.sessions.served")}</TableHead>
-                <TableHead className="w-24 text-right">{t("system.sessions.stalls")}</TableHead>
-                <TableHead className="hidden w-24 text-right sm:table-cell">{t("system.sessions.opened")}</TableHead>
-                <TableHead className="w-12">
-                  <span className="sr-only">{t("system.sessions.actions")}</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {sessions.data.map((s) => (
-                <Fragment key={s.id}>
-                  <TableRow>
-                    <TableCell className="w-full max-w-0">
-                      <span className="block truncate font-medium" title={s.path}>
-                        {s.path.split("/").pop()}
-                      </span>
-                      <div className="text-muted-foreground text-xs whitespace-normal wrap-anywhere">
-                        {s.client || t("system.sessions.unknown_client")}
-                        {s.closed_at == null && <span className="text-primary"> · {t("system.sessions.open")}</span>}
-                      </div>
-                    </TableCell>
-                    <TableCell className="hidden sm:table-cell">
-                      <Badge variant="outline">{deliveryLabel(t, s.delivery)}</Badge>
-                    </TableCell>
-                    <TableCell className="hidden text-right tabular-nums md:table-cell">
-                      {bytes(s.served)}
-                      {s.size > 0 && <span className="text-muted-foreground"> / {bytes(s.size)}</span>}
-                    </TableCell>
-                    <TableCell className={cn("text-right tabular-nums", s.stalls > 0 && "text-warning-text")}>
-                      {s.stalls > 0 ? `${num(s.stalls)} · ${fixed(s.stall_ms / 1000, 1)}s` : "0"}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground hidden text-right tabular-nums sm:table-cell" title={stamp(s.opened_at)}>
-                      {ago(s.opened_at)}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={t("system.sessions.details")}
-                        onClick={() => setOpen(open === s.id ? null : s.id)}
-                      >
-                        {open === s.id ? <ChevronDown /> : <ChevronRight />}
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                  {open === s.id && (
-                    <TableRow>
-                      <TableCell colSpan={6} className="bg-muted/40">
-                        {detail.isPending ? (
-                          <Loading />
-                        ) : detail.isError ? (
-                          <Failure error={detail.error} />
-                        ) : (
-                          <>
-                            <dl className="grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2 lg:grid-cols-3">
-                              <div className="flex justify-between gap-2">
-                                <dt className="text-muted-foreground">{t("system.sessions.position")}</dt>
-                                <dd className="tabular-nums">{bytes(detail.data.position)}</dd>
-                              </div>
-                              <div className="flex justify-between gap-2">
-                                <dt className="text-muted-foreground">{t("system.sessions.first_byte")}</dt>
-                                <dd className="tabular-nums">{detail.data.first_byte_ms == null ? "–" : `${num(detail.data.first_byte_ms)} ms`}</dd>
-                              </div>
-                              <div className="flex justify-between gap-2">
-                                <dt className="text-muted-foreground">{t("system.sessions.seeks")}</dt>
-                                <dd className="tabular-nums">{num(detail.data.seeks)}</dd>
-                              </div>
-                              <div className="flex justify-between gap-2">
-                                <dt className="text-muted-foreground">{t("system.sessions.stall_total")}</dt>
-                                <dd className="tabular-nums">{fixed(detail.data.stall_ms / 1000, 1)}s</dd>
-                              </div>
-                              <div className="flex justify-between gap-2">
-                                <dt className="text-muted-foreground">{t("system.sessions.player")}</dt>
-                                <dd className="truncate">{detail.data.player ?? "–"}</dd>
-                              </div>
-                              <div className="flex justify-between gap-2">
-                                <dt className="text-muted-foreground">{t("system.sessions.state")}</dt>
-                                <dd>{detail.data.closed_at == null ? t("system.sessions.open") : `${t("system.sessions.closed")} ${ago(detail.data.closed_at)}`}</dd>
-                              </div>
-                              {detail.data.summary && (
-                                <>
-                                  <div className="flex justify-between gap-2">
-                                    <dt className="text-muted-foreground">{t("system.sessions.attempts")}</dt>
-                                    <dd className="tabular-nums">{num(detail.data.summary.attempts)}</dd>
-                                  </div>
-                                  <div className="flex justify-between gap-2">
-                                    <dt className="text-muted-foreground">{t("system.sessions.failed")}</dt>
-                                    <dd className="tabular-nums">{num(detail.data.summary.failed)}</dd>
-                                  </div>
-                                  <div className="flex justify-between gap-2">
-                                    <dt className="text-muted-foreground">{t("system.sessions.hedges")}</dt>
-                                    <dd className="tabular-nums">
-                                      {num(detail.data.summary.hedges)}
-                                      {detail.data.summary.hedges > 0 &&
-                                        ` (${num(detail.data.summary.hedges_won)} ${t("system.sessions.hedges_won")}, ${num(detail.data.summary.hedges_lost)} ${t("system.sessions.hedges_lost")})`}
-                                    </dd>
-                                  </div>
-                                  {detail.data.summary.hedges_won > 0 && detail.data.summary.hedge_ns > 0 && (
-                                    <div className="flex justify-between gap-2">
-                                      <dt className="text-muted-foreground">{t("system.sessions.hedge_time")}</dt>
-                                      <dd className="tabular-nums">
-                                        {nanos(detail.data.summary.hedge_ns / detail.data.summary.hedges_won)}
-                                      </dd>
-                                    </div>
-                                  )}
-                                </>
-                              )}
-                              {detail.data.pending.length > 0 && (
-                                <div className="flex justify-between gap-2">
-                                  <dt className="text-muted-foreground">{t("system.sessions.pending")}</dt>
-                                  <dd className="tabular-nums">{num(detail.data.pending.length)}</dd>
-                                </div>
-                              )}
-                            </dl>
-                            {detail.data.dropped != null && detail.data.dropped > 0 && (
-                              <p className="text-warning-text mt-2 text-xs">
-                                {t("system.sessions.dropped", { count: detail.data.dropped })}
-                              </p>
-                            )}
-                          </>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </Fragment>
-              ))}
-            </TableBody>
-          </Table>
+          {/* Below xl: a card per playback, every fact wraps; the table, from xl, shows every column. */}
+          <ul className="divide-y xl:hidden">
+            {page.map((p) => (
+              <PlaybackCard key={p.key} playback={p} open={open} onToggle={toggle} detail={detail} />
+            ))}
+          </ul>
+          <div className="hidden xl:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t("system.sessions.file")}</TableHead>
+                  <TableHead className="w-24">{t("system.sessions.delivery")}</TableHead>
+                  <TableHead className="w-28 text-right">{t("system.sessions.served")}</TableHead>
+                  <TableHead className="w-24 text-right">{t("system.sessions.stalls")}</TableHead>
+                  <TableHead className="w-24 text-right">{t("system.sessions.opened")}</TableHead>
+                  <TableHead className="w-12">
+                    <span className="sr-only">{t("system.sessions.actions")}</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map(({ s, probe, nested }) => (
+                  <SessionRow key={s.id} s={s} probe={probe} nested={nested} open={open === s.id} onToggle={() => toggle(s.id)} detail={detail} />
+                ))}
+              </TableBody>
+            </Table>
+          </div>
         </Panel>
       )}
+      {sessions.data && <Pager offset={start} more={start + SESSIONS_PAGE < groups.length} onChange={setOffset} size={SESSIONS_PAGE} />}
     </section>
+  );
+}
+
+function SessionRow({
+  s,
+  probe,
+  nested,
+  open,
+  onToggle,
+  detail,
+}: {
+  s: Session;
+  probe: boolean;
+  nested: boolean;
+  open: boolean;
+  onToggle: () => void;
+  detail: UseQueryResult<SessionDto>;
+}) {
+  const { t } = useTranslation();
+  const region = useId();
+  return (
+    <>
+      <TableRow className={cn(nested && "bg-muted/30", probe && "text-muted-foreground")}>
+        <TableCell className={cn("w-full max-w-0", nested && "pl-9")}>
+          <span className="block font-medium whitespace-normal wrap-anywhere">
+            <ReleaseName name={displayName(s.path)} />
+          </span>
+          <div className="text-muted-foreground text-xs whitespace-normal wrap-anywhere">
+            {s.client || t("system.sessions.unknown_client")}
+            {s.closed_at == null && <span className="text-primary"> · {t("system.sessions.open")}</span>}
+            {probe && (
+              <>
+                {" "}
+                <ProbeBadge />
+              </>
+            )}
+          </div>
+        </TableCell>
+        <TableCell>
+          <Badge variant="outline">{deliveryLabel(t, s.delivery)}</Badge>
+        </TableCell>
+        <TableCell className="text-right tabular-nums">
+          {bytes(s.served)}
+          {s.size > 0 && <span className="text-muted-foreground"> / {bytes(s.size)}</span>}
+        </TableCell>
+        <TableCell className={cn("text-right tabular-nums", s.stalls > 0 && "text-warning-text")}>
+          {s.stalls > 0 ? stallText(s.stalls, s.stall_ms) : "0"}
+        </TableCell>
+        <TableCell className="text-muted-foreground text-right tabular-nums">{ago(s.opened_at)}</TableCell>
+        <TableCell className="text-right">
+          <Button variant="ghost" size="icon-sm" aria-label={t("system.sessions.details")} aria-expanded={open} aria-controls={region} onClick={onToggle}>
+            {open ? <ChevronDown /> : <ChevronRight />}
+          </Button>
+        </TableCell>
+      </TableRow>
+      <TableRow id={region} hidden={!open} className="hover:bg-transparent">
+        <TableCell colSpan={6} className="bg-muted/40 whitespace-normal">
+          {open && <SessionFacts s={s} detail={detail} />}
+        </TableCell>
+      </TableRow>
+    </>
   );
 }
 
@@ -898,6 +1110,10 @@ function Logs() {
   const shown = (logs.data ?? [])
     .filter((e) => !search || `${e.message} ${e.fields} ${e.target}`.toLowerCase().includes(search))
     .reverse();
+  const rows = shown.slice(0, limit);
+  // Timestamps differ in length ("2:11:25 PM", "12:58:47 PM"). The list is monospace, so the longest one in
+  // characters sets one width for all, and the level and message columns line up.
+  const stampWidth = `${Math.max(0, ...rows.map((e) => stamp(e.time).length))}ch`;
 
   return (
     <section>
@@ -962,11 +1178,15 @@ function Logs() {
       ) : (
         <>
         <ul className="bg-card divide-y rounded-lg border font-mono text-xs">
-          {shown.slice(0, limit).map((e, i) => (
+          {rows.map((e, i) => (
             <Fragment key={`${e.time}-${i}`}>
               <li className="hover:bg-muted/40 flex flex-wrap gap-x-3 px-3 py-1.5 sm:flex-nowrap">
-                <time className="text-muted-foreground shrink-0 tabular-nums" title={stamp(e.time)}>
-                  <span className="sm:hidden">{time(e.time)}</span>
+                <time
+                  className="text-muted-foreground shrink-0 tabular-nums sm:min-w-(--stamp)"
+                  style={{ "--stamp": stampWidth } as CSSProperties}
+                  title={stamp(e.time)}
+                >
+                  <span className="sm:hidden">{clock(e.time)}</span>
                   <span className="hidden sm:inline">{stamp(e.time)}</span>
                 </time>
                 <span className={cn("w-10 shrink-0 uppercase", tone[e.level])}>{e.level}</span>

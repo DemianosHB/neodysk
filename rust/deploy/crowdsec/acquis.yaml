@@ -1,0 +1,7 @@
+# CrowdSec acquisition for neodysk (#828). Append to /etc/crowdsec/acquis.yaml.
+# Reads the container's output straight from Docker, so no log file is needed.
+source: docker
+container_name:
+  - neodysk
+labels:
+  type: neodysk
