@@ -2375,4 +2375,251 @@ mod tests {
         );
         server.await.unwrap();
     }
+
+    /// TLS edge-case tests ported from upstream infinidysk/infinidysk#2281. Step 1 of
+    /// that port: they run against the current tokio-rustls transport and must pass
+    /// before the transport is replaced.
+    mod tls_edge {
+        use super::super::*;
+        use infinidysk_testkit::{Corpus, self_signed_server_config_for};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        /// Minimal async `rustls::ServerConnection` driver over a `TcpStream` so tests can
+        /// control TLS 1.2/1.3 versions, pipelined handshake greetings, `KeyUpdate`, and
+        /// clean vs unclean closure without adding dependencies to `infinidysk-nntp`.
+        struct TestTlsServer {
+            tcp: TcpStream,
+            conn: rustls::ServerConnection,
+            buf: Vec<u8>,
+        }
+
+        impl TestTlsServer {
+            fn new(tcp: TcpStream, config: Arc<rustls::ServerConfig>) -> Self {
+                Self {
+                    tcp,
+                    conn: rustls::ServerConnection::new(config).unwrap(),
+                    buf: Vec::new(),
+                }
+            }
+
+            async fn flush_tls(&mut self) -> io::Result<()> {
+                // Coalesce all queued TLS records into a single write so multi-record
+                // flights (such as ServerFinished + half-RTT greeting + close_notify) land
+                // in one loopback segment rather than splitting across per-record syscalls.
+                let mut out = Vec::new();
+                while self.conn.wants_write() {
+                    if self.conn.write_tls(&mut out)? == 0 {
+                        break;
+                    }
+                }
+                if !out.is_empty() {
+                    self.tcp.write_all(&out).await?;
+                    self.tcp.flush().await?;
+                }
+                Ok(())
+            }
+
+            async fn read_once(&mut self) -> io::Result<usize> {
+                let mut raw = [0u8; 8192];
+                let n = self.tcp.read(&mut raw).await?;
+                if n == 0 {
+                    return Ok(0);
+                }
+                let mut slice = &raw[..n];
+                while !slice.is_empty() {
+                    let taken = self.conn.read_tls(&mut slice)?;
+                    if taken == 0 {
+                        break;
+                    }
+                    self.conn
+                        .process_new_packets()
+                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                }
+                Ok(n)
+            }
+
+            async fn complete_handshake(&mut self) -> io::Result<()> {
+                while self.conn.is_handshaking() {
+                    if self.conn.wants_read() && self.read_once().await? == 0 {
+                        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                    }
+                    self.flush_tls().await?;
+                }
+                Ok(())
+            }
+
+            /// Waits for a real TLS `close_notify` alert from the peer (failing on raw TCP
+            /// EOF).
+            async fn expect_clean_close(&mut self) -> io::Result<()> {
+                let mut byte = [0u8; 1];
+                loop {
+                    match io::Read::read(&mut self.conn.reader(), &mut byte) {
+                        Ok(0) => return Ok(()),
+                        Ok(_) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "unexpected data before close_notify",
+                            ));
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            if self.read_once().await? == 0 {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::UnexpectedEof,
+                                    "TCP EOF before TLS close_notify",
+                                ));
+                            }
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+
+            async fn write_plain(&mut self, data: &[u8]) -> io::Result<()> {
+                io::Write::write_all(&mut self.conn.writer(), data)?;
+                self.flush_tls().await
+            }
+
+            async fn read_line(&mut self) -> io::Result<Option<String>> {
+                let mut chunk = [0u8; 4096];
+                loop {
+                    if let Some(nl) = self.buf.iter().position(|&b| b == b'\n') {
+                        let line: Vec<u8> = self.buf.drain(..=nl).collect();
+                        return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+                    }
+                    let mut eof = false;
+                    loop {
+                        match io::Read::read(&mut self.conn.reader(), &mut chunk) {
+                            Ok(0) => {
+                                eof = true;
+                                break;
+                            }
+                            Ok(n) => {
+                                self.buf.extend_from_slice(&chunk[..n]);
+                                if self.buf.contains(&b'\n') {
+                                    break;
+                                }
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    if self.buf.contains(&b'\n') {
+                        continue;
+                    }
+                    if eof || self.read_once().await? == 0 {
+                        return Ok(None);
+                    }
+                    self.flush_tls().await?;
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn tls_clean_close_notify_vs_unclean_tcp_eof() {
+            for (clean, with_key_update) in [(true, false), (true, true), (false, false)] {
+                let config = self_signed_server_config_for(&[&rustls::version::TLS13]).unwrap();
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
+                let server = tokio::spawn(async move {
+                    let (tcp, _) = listener.accept().await.unwrap();
+                    let mut srv = TestTlsServer::new(tcp, config);
+                    srv.complete_handshake().await.unwrap();
+                    srv.write_plain(b"200 ready\r\n").await.unwrap();
+                    let _ = close_rx.await;
+                    if with_key_update {
+                        srv.conn.refresh_traffic_keys().unwrap();
+                    }
+                    if clean {
+                        srv.conn.send_close_notify();
+                        srv.flush_tls().await.unwrap();
+                    }
+                    let _ = srv.tcp.shutdown().await;
+                });
+
+                let endpoint = Endpoint::new(
+                    "localhost",
+                    port,
+                    TlsMode::Unverified,
+                    None,
+                    Duration::from_secs(5),
+                )
+                .unwrap();
+                let mut conn = Connection::connect(&endpoint).await.unwrap();
+                let _ = close_tx.send(());
+                let err = conn.read_status().await.unwrap_err();
+                if clean {
+                    assert!(
+                        matches!(err, Error::Closed),
+                        "close_notify must report Error::Closed, got {err:?}"
+                    );
+                } else {
+                    assert!(
+                        matches!(&err, Error::Io(io_err) if io_err.kind() == io::ErrorKind::UnexpectedEof),
+                        "unclean TCP EOF without close_notify must report UnexpectedEof, got {err:?}"
+                    );
+                }
+                tokio::time::timeout(Duration::from_secs(5), server)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn tls_12_handshake_pipelined_bodies_and_clean_quit() {
+            let corpus = Corpus::generate(1025, 2, 24 * 1024);
+            let config = self_signed_server_config_for(&[&rustls::version::TLS12]).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let articles = corpus.articles.clone();
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut srv = TestTlsServer::new(tcp, config);
+                srv.complete_handshake().await.unwrap();
+                assert_eq!(
+                    srv.conn.protocol_version(),
+                    Some(rustls::ProtocolVersion::TLSv1_2)
+                );
+                srv.write_plain(b"200 ready\r\n").await.unwrap();
+                for article in &articles {
+                    let cmd = srv.read_line().await.unwrap().unwrap();
+                    assert!(cmd.starts_with("BODY <"), "{cmd}");
+                    let mut reply = format!("222 0 <{}>\r\n", article.message_id).into_bytes();
+                    reply.extend_from_slice(&article.wire);
+                    srv.write_plain(&reply).await.unwrap();
+                }
+                let quit = srv.read_line().await.unwrap().unwrap();
+                assert_eq!(quit, "QUIT\r\n");
+                srv.write_plain(b"205 bye\r\n").await.unwrap();
+                // Client must send a genuine TLS close_notify during `quit`.
+                srv.expect_clean_close().await.unwrap();
+            });
+
+            let endpoint = Endpoint::new(
+                "localhost",
+                port,
+                TlsMode::Unverified,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            let mut conn = Connection::connect(&endpoint).await.unwrap();
+            for article in &corpus.articles {
+                conn.send_body(&article.message_id).unwrap();
+            }
+            conn.flush().await.unwrap();
+            for (i, _) in corpus.articles.iter().enumerate() {
+                let body = conn.read_body().await.unwrap();
+                let start = i * 24 * 1024;
+                assert_eq!(body.data.as_ref(), &corpus.data[start..start + 24 * 1024]);
+            }
+            conn.quit().await;
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
 }
