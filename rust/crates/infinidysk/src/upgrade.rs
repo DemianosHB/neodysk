@@ -2671,7 +2671,7 @@ async fn import_altmount_with_progress(
     if imported.retryable_failures > 0 {
         anyhow::bail!(
             "altmount import paused with {} retryable failure(s) (unreachable provider, \
-             unmounted .altmount-queue folder, or unreadable NZB); {} file(s) already committed \
+             used-up download quota, unmounted .altmount-queue folder, or unreadable NZB); {} file(s) already committed \
              — fix the error and restart to resume",
             imported.retryable_failures,
             imported.files
