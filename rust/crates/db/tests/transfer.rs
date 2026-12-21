@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// Every table, as the copy lists them.
-const ALL: [&str; 32] = [
+const ALL: [&str; 33] = [
     "blobs",
     "repair_patches",
     "repair_patch_copies",
@@ -44,6 +44,7 @@ const ALL: [&str; 32] = [
     "replacement_deleted",
     "replacement_reports",
     "arr_owners",
+    "arr_link_holds",
     "arr_events",
     "config",
     "accounts",
@@ -364,6 +365,16 @@ async fn seed(s: &Sqlite) -> Seeded {
     db.record_owner(instance, file.id, Some(7), "/tv/b.mkv", None)
         .await
         .expect("owner");
+    // A verified link another instance's claim blocks is held, not owned.
+    let claimer = uuid::Uuid::now_v7();
+    db.record_owner(claimer, file.id, Some(8), "/tv/b.mkv", Some(JobId::new()))
+        .await
+        .expect("claiming owner");
+    assert!(
+        !db.record_link_owner(instance, &file, Some(7), "/library/b.strm", None)
+            .await
+            .expect("held link")
+    );
     db.push_arr_event(instance, b"{}").await.expect("event");
     db.write_config(&[("a", "1"), ("b", "2")], &[])
         .await

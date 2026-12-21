@@ -4380,6 +4380,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
         "ALTER TABLE accounts DROP COLUMN totp_secret; ALTER TABLE accounts DROP COLUMN totp_enabled; \
          ALTER TABLE accounts DROP COLUMN totp_last_step; ALTER TABLE accounts DROP COLUMN totp_recovery; \
          ALTER TABLE accounts DROP COLUMN totp_epoch; \
+         DROP TABLE arr_link_holds; \
          DROP TABLE repair_bucket_inventory; DROP TABLE repair_bucket_recovery; DROP TABLE repair_bucket_sets; DROP TABLE repair_patch_copies; DROP TABLE repair_bucket; DROP TABLE watchlist_items; DROP TABLE watchlist_sources; DROP TABLE passkeys; DROP TABLE login_devices; DROP TABLE ip_blocks; DROP TABLE addon_tokens; ALTER TABLE watchdog_entries DROP COLUMN client_label; DROP TABLE feed_items; DROP TABLE nntp_tokens; DROP TABLE sab_forward_deletes; DROP TABLE sab_forwards; \
          ALTER TABLE history DROP COLUMN external_id; \
          DROP TABLE legacy_job_ids; DROP TABLE legacy_paths; \
@@ -4419,6 +4420,101 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
     remove_set(&path);
 }
 
+/// A verified link another instance's download claim blocks protects the file from
+/// deletion without granting ownership; only a verified replacement retires the hold.
+async fn shared_link(db: &Db) {
+    let root = db
+        .item(ItemId::CONTENT)
+        .await
+        .expect("query")
+        .expect("root");
+    let category = Item::child(&root, "shared", ItemKind::Directory).expect("category");
+    let dir = Item::child(&category, "1", ItemKind::Directory).expect("directory");
+    let file = Item::child(&dir, "a.mkv", ItemKind::NzbFile).expect("file");
+    let other = Item::child(&dir, "b.mkv", ItemKind::NzbFile).expect("other file");
+    db.insert(&[category, dir.clone(), file.clone(), other.clone()], &[])
+        .await
+        .expect("insert");
+    let job = JobId::new();
+    db.stamp_jobs(&[(dir.path.clone(), job)])
+        .await
+        .expect("stamp job");
+    let (a, b) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+    db.record_owner(a, file.id, Some(1), "/tv/a.mkv", Some(job))
+        .await
+        .expect("record owner");
+    let path = "/library/a.strm";
+    // Inventory finds the link without a download id. It cannot take over the job.
+    assert!(
+        !db.record_link_owner(b, &file, Some(2), path, None)
+            .await
+            .expect("check conflicting link")
+    );
+    assert_eq!(db.owners(b).await.expect("owners"), []);
+    let owner = db
+        .owners(a)
+        .await
+        .expect("owners")
+        .pop()
+        .expect("original owner");
+    assert_eq!(
+        db.forget_owner(a, &owner).await.expect("forget owner"),
+        Some(file.id)
+    );
+    assert!(!db.delete_unowned(file.id).await.expect("try deletion"));
+    assert_eq!(
+        db.delete_unowned_exact(dir.id, true, None)
+            .await
+            .expect("try folder deletion"),
+        UnownedDelete::Owned
+    );
+    assert_eq!(
+        db.delete_unowned_exact(file.id, false, None)
+            .await
+            .expect("try exact deletion"),
+        UnownedDelete::Owned
+    );
+
+    // Only a verified replacement may clear the hold at this path.
+    assert!(
+        !db.record_link_owner(b, &other, None, path, Some(JobId::new()))
+            .await
+            .expect("check wrong job")
+    );
+    assert!(!db.delete_unowned(file.id).await.expect("try deletion"));
+    assert!(
+        db.record_link_owner(b, &other, None, path, Some(job))
+            .await
+            .expect("record replacement")
+    );
+    assert!(
+        db.delete_unowned(file.id)
+            .await
+            .expect("delete released file")
+    );
+    assert_eq!(
+        db.owner_jobs(other.id).await.expect("owner jobs"),
+        [(b, job)]
+    );
+    let owner = db
+        .owners(b)
+        .await
+        .expect("owners")
+        .pop()
+        .expect("replacement owner");
+    assert_eq!(
+        db.forget_owner(b, &owner)
+            .await
+            .expect("forget replacement owner"),
+        Some(other.id)
+    );
+    assert!(
+        db.delete_unowned(other.id)
+            .await
+            .expect("delete replacement")
+    );
+}
+
 #[tokio::test]
 async fn sqlite_storage_round_trips() {
     let path = std::env::temp_dir().join(format!("infinidysk-db-{}.sqlite", ItemId::new()));
@@ -4426,6 +4522,7 @@ async fn sqlite_storage_round_trips() {
     let db = Db::connect(&url).await.expect("connect");
     exercise(&db).await;
     sab_forwards(&db).await;
+    shared_link(&db).await;
     adoption_during_cleanup_keeps_the_item(&db, &url).await;
     let names = unicode_names(&db).await;
     unicode_names_match(&db, &names).await;
@@ -4512,6 +4609,7 @@ async fn postgres_storage_round_trips() {
     let db = Db::connect(&url).await.expect("connect");
     exercise(&db).await;
     sab_forwards(&db).await;
+    shared_link(&db).await;
     adoption_during_cleanup_keeps_the_item(&db, &url).await;
     let names = unicode_names(&db).await;
     unicode_names_match(&db, &names).await;
