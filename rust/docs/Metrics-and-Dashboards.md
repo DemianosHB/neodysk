@@ -124,11 +124,11 @@ without a readable cgroup v2 as well. They overlap: never add them together or t
 
 | Series | Type | Labels | Meaning |
 |---|---|---|---|
-| `infinidysk_runtime_workers` | gauge | — | Worker threads of the primary Tokio runtime, one per core |
+| `infinidysk_runtime_workers` | gauge | — | Worker threads of the primary Tokio runtime; one thread in the release build, NNTP shards on their own threads are not counted |
 | `infinidysk_runtime_alive_tasks` | gauge | — | Async tasks of the primary runtime, spawned and not finished |
-| `infinidysk_runtime_global_queue_depth` | gauge | — | Ready tasks in the shared injection queue; tasks woken on a worker itself are not counted |
+| `infinidysk_runtime_global_queue_depth` | gauge | — | Ready tasks in the shared queue; on the `current_thread` scheduler these are the tasks another thread woke or spawned (the blocking pool, NNTP shards) |
 | `infinidysk_runtime_worker_busy_seconds_total` | counter | `worker` | Wall time each worker spent running tasks; time off the CPU in the middle of that work counts, so CPU throttling reads as busy |
-| `infinidysk_runtime_scheduler_lag_seconds` | histogram | — | How late a task woken by a 250 ms timer ran, with `_bucket`, `_sum`, `_count`. High: a task blocked a runtime thread, many ready tasks ran ahead of it, or the process was short of CPU. On the multi-thread scheduler a free worker can run the timer task, so the lag can read low while another worker is blocked |
+| `infinidysk_runtime_scheduler_lag_seconds` | histogram | — | How late a task woken by a 250 ms timer ran, with `_bucket`, `_sum`, `_count`. High: a task blocked the runtime thread, many ready tasks ran ahead of it, or the process was short of CPU. On the `current_thread` scheduler the timer task queues behind the other ready tasks, so the lag is close to what a task woken on that thread waits |
 
 ## Grafana queries and alert rules
 
