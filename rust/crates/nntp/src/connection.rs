@@ -2621,5 +2621,141 @@ mod tests {
                 .unwrap()
                 .unwrap();
         }
+
+        impl TestTlsServer {
+            /// Processes `ClientHello`, queues `greeting` (and optional `close_notify`) into
+            /// the `ServerFinished` flight before reading `ClientFinished` (requires
+            /// `ServerConfig::send_half_rtt_data = true`), then finishes the handshake.
+            async fn complete_handshake_half_rtt(
+                &mut self,
+                greeting: &[u8],
+                close_after: bool,
+            ) -> io::Result<()> {
+                while self.conn.wants_read() && !self.conn.wants_write() {
+                    if self.read_once().await? == 0 {
+                        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                    }
+                }
+                io::Write::write_all(&mut self.conn.writer(), greeting)?;
+                if close_after {
+                    self.conn.send_close_notify();
+                }
+                self.flush_tls().await?;
+                while self.conn.is_handshaking() {
+                    if self.conn.wants_read() && self.read_once().await? == 0 {
+                        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                    }
+                    self.flush_tls().await?;
+                }
+                Ok(())
+            }
+        }
+
+        #[tokio::test]
+        async fn tls_post_handshake_key_update_mid_pipeline() {
+            let corpus = Corpus::generate(1025, 2, 20 * 1024);
+            let config = self_signed_server_config_for(&[&rustls::version::TLS13]).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let articles = corpus.articles.clone();
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut srv = TestTlsServer::new(tcp, config);
+                srv.complete_handshake().await.unwrap();
+                srv.write_plain(b"200 ready\r\n").await.unwrap();
+
+                let cmd1 = srv.read_line().await.unwrap().unwrap();
+                assert!(cmd1.starts_with("BODY <"), "{cmd1}");
+                let mut r1 = format!("222 0 <{}>\r\n", articles[0].message_id).into_bytes();
+                r1.extend_from_slice(&articles[0].wire);
+                srv.write_plain(&r1).await.unwrap();
+
+                let cmd2 = srv.read_line().await.unwrap().unwrap();
+                assert!(cmd2.starts_with("BODY <"), "{cmd2}");
+
+                // Force a TLS 1.3 KeyUpdate(UpdateRequested) before sending r2: the client
+                // must rotate its rx key to decrypt r2, then piggyback its KeyUpdate reply
+                // and rotate its tx key on the next command (STAT).
+                srv.conn.refresh_traffic_keys().unwrap();
+                srv.flush_tls().await.unwrap();
+
+                let mut r2 = format!("222 0 <{}>\r\n", articles[1].message_id).into_bytes();
+                r2.extend_from_slice(&articles[1].wire);
+                srv.write_plain(&r2).await.unwrap();
+
+                let cmd3 = srv.read_line().await.unwrap().unwrap();
+                assert_eq!(cmd3, format!("STAT <{}>\r\n", articles[1].message_id));
+                srv.write_plain(format!("223 0 <{}>\r\n", articles[1].message_id).as_bytes())
+                    .await
+                    .unwrap();
+            });
+
+            let endpoint = Endpoint::new(
+                "localhost",
+                port,
+                TlsMode::Unverified,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            let mut conn = Connection::connect(&endpoint).await.unwrap();
+            let b1 = conn.body(&corpus.articles[0].message_id).await.unwrap();
+            assert_eq!(b1.data.as_ref(), &corpus.data[..20 * 1024]);
+            let b2 = conn.body(&corpus.articles[1].message_id).await.unwrap();
+            assert_eq!(b2.data.as_ref(), &corpus.data[20 * 1024..]);
+            conn.send_stat(&corpus.articles[1].message_id).unwrap();
+            conn.flush().await.unwrap();
+            conn.read_stat().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        #[tokio::test]
+        async fn tls_half_rtt_refusal_with_close_notify_is_a_connection_limit() {
+            // Upstream tls_server_pipelined_greeting_during_handshake_is_preserved, case 2:
+            // a half-RTT 502 refusal + immediate close_notify in the ServerFinished flight
+            // must classify as ConnectionLimit, not as a TLS handshake EOF error. Case 1
+            // (greeting preserved in the plain buffer) asserts new-transport internals and
+            // is added with the transport port.
+            let mut raw_cfg = Arc::unwrap_or_clone(
+                self_signed_server_config_for(&[&rustls::version::TLS13]).unwrap(),
+            );
+            raw_cfg.send_half_rtt_data = true;
+            let config = Arc::new(raw_cfg);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let refusal = b"502 too many connections\r\n";
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut srv = TestTlsServer::new(tcp, config);
+                srv.complete_handshake_half_rtt(refusal, true)
+                    .await
+                    .unwrap();
+                let _ = srv.tcp.shutdown().await;
+            });
+
+            let endpoint = Endpoint::new(
+                "localhost",
+                port,
+                TlsMode::Unverified,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            let Err(err) = Connection::connect(&endpoint).await else {
+                panic!("half-RTT 502 refusal must fail connect");
+            };
+            assert!(
+                matches!(err, Error::ConnectionLimit { .. }),
+                "expected ConnectionLimit from half-RTT 502 + close_notify, got {err:?}"
+            );
+
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap()
+                .unwrap();
+        }
     }
 }
