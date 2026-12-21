@@ -690,6 +690,41 @@ fn job(
     })
 }
 
+/// What a file is by its name and its first bytes, with the archive format those bytes show.
+/// `is_par2`: the bytes prove a PAR2 posting that no PAR2 index protects as a source.
+fn classify(kind: Kind, head: &[u8], is_par2: bool) -> (Kind, Option<Format>) {
+    let detected = infinidysk_archive::detect(head);
+    let signed_archive = matches!(detected, Some(Format::Rar4 | Format::Rar5 | Format::Zip));
+    if is_par2
+        && !(matches!(kind, Kind::Rar { .. } | Kind::Zip { .. }) && signed_archive)
+        && matches!(
+            kind,
+            Kind::Rar { .. } | Kind::Zip { .. } | Kind::SevenZip { volume: 0, .. } | Kind::Plain
+        )
+    {
+        return (Kind::Par2, None);
+    }
+    // A volume keeps its kind when its signature confirms it.
+    let keeps = matches!(
+        (&kind, detected),
+        (Kind::Rar { .. }, Some(Format::Rar4 | Format::Rar5))
+            | (Kind::Zip { .. }, Some(Format::Zip))
+    );
+    match (kind, detected) {
+        (kind, f) if keeps => (kind, f),
+        (Kind::Rar { .. } | Kind::Zip { .. }, _) => (Kind::Plain, None),
+        (Kind::Plain, f @ Some(Format::Rar4 | Format::Rar5)) => (
+            Kind::Rar {
+                set: String::new(),
+                volume: u32::MAX,
+            },
+            f,
+        ),
+        (Kind::Plain, f @ Some(Format::Zip)) => (Kind::Zip { set: String::new() }, f),
+        (kind, _) => (kind, None),
+    }
+}
+
 /// The files of `nzb` before filtering and naming: first articles, PAR2 names, segment
 /// layouts, then archive members, with the missing-data error of any dropped sidecar.
 /// `at` gets the time each step ended; `percent` only sizes the progress estimate.
@@ -753,7 +788,7 @@ async fn plan(
             }
         }
     }
-    let inputs: Vec<Input> = nzb
+    let mut inputs: Vec<Input> = nzb
         .files
         .iter()
         .zip(firsts)
@@ -832,7 +867,6 @@ async fn plan(
                 (Kind::Par2, _) => (Kind::Par2, None),
                 (kind, None) => (kind, None),
                 (kind, Some(b)) => {
-                    let detected = infinidysk_archive::detect(&b.data);
                     // A misnamed or obfuscated PAR2 posting stays out of the library, unless
                     // a PAR2 index describes this very file (a protected source whose bytes
                     // merely contain PAR2 packets).
@@ -848,56 +882,7 @@ async fn plan(
                                 })
                             }));
                     let is_par2 = parity[i] && !protected;
-                    let signed_archive =
-                        matches!(detected, Some(Format::Rar4 | Format::Rar5 | Format::Zip));
-                    if is_par2
-                        && !(matches!(kind, Kind::Rar { .. } | Kind::Zip { .. }) && signed_archive)
-                        && matches!(
-                            kind,
-                            Kind::Rar { .. }
-                                | Kind::Zip { .. }
-                                | Kind::SevenZip { volume: 0, .. }
-                                | Kind::Plain
-                        )
-                    {
-                        return Input {
-                            name,
-                            source: if matched.is_some() {
-                                NameSource::Par2
-                            } else {
-                                NameSource::Subject
-                            },
-                            kind: Kind::Par2,
-                            format: None,
-                            ids: file.segments.iter().map(|s| s.id.clone()).collect(),
-                            first,
-                            proof: None,
-                            length_hint: None,
-                        };
-                    }
-                    // A volume keeps its kind when its signature confirms it.
-                    let keeps = |kind: &Kind, f: Option<Format>| {
-                        matches!(
-                            (kind, f),
-                            (Kind::Rar { .. }, Some(Format::Rar4 | Format::Rar5))
-                                | (Kind::Zip { .. }, Some(Format::Zip))
-                        )
-                    };
-                    match (kind, detected) {
-                        (kind, f) if keeps(&kind, f) => (kind, f),
-                        (Kind::Rar { .. } | Kind::Zip { .. }, _) => (Kind::Plain, None),
-                        (Kind::Plain, f @ Some(Format::Rar4 | Format::Rar5)) => (
-                            Kind::Rar {
-                                set: String::new(),
-                                volume: u32::MAX,
-                            },
-                            f,
-                        ),
-                        (Kind::Plain, f @ Some(Format::Zip)) => {
-                            (Kind::Zip { set: String::new() }, f)
-                        }
-                        (kind, _) => (kind, None),
-                    }
+                    classify(kind, &b.data, is_par2)
                 }
             };
             Input {
@@ -919,6 +904,49 @@ async fn plan(
         })
         .collect();
 
+    // The first listed ID may be a later part. A repaired header has no
+    // message ID, so never cache it under that ID (or a shared empty ID).
+    let mut recovered = HashMap::new();
+    let mut headers: HashMap<_, _> = omitted
+        .iter()
+        .filter(|k| k.range.start == 0)
+        .map(|k| ((k.set, k.file, k.file_length), k))
+        .collect();
+    if !headers.is_empty() {
+        for (i, input) in inputs.iter_mut().enumerate() {
+            // A provider may now have part one. If its prefix claims a
+            // repaired source, verify that posting just as strictly.
+            let claims_header = input.proof.as_ref().is_some_and(|p| {
+                p.set_id
+                    .is_some_and(|set| headers.contains_key(&(set, p.file_id, p.file_length)))
+            });
+            if input.kind == Kind::Par2 || (input.first.is_some() && !claims_header) {
+                continue;
+            }
+            // A blocked subject may hide wanted media. Preserve transient
+            // errors before filtering and leave missing sidecars to layout.
+            let result = match recovered_first(job, input, &par2, omitted).await {
+                Ok((volume, head)) => {
+                    input.name.clone_from(&volume.name);
+                    (input.kind, input.format) = match names::classify(&input.name) {
+                        // A verified standalone 7z can have two opaque names.
+                        Kind::Plain
+                            if infinidysk_archive::detect(&head) == Some(Format::SevenZip) =>
+                        {
+                            let set = input.name.clone();
+                            (Kind::SevenZip { set, volume: 0 }, None)
+                        }
+                        kind => classify(kind, &head, false),
+                    };
+                    input.source = NameSource::Par2;
+                    Ok(volume)
+                }
+                Err(error @ Error::Missing(_)) => Err(error),
+                Err(error) => return Err(error),
+            };
+            recovered.insert(i, result);
+        }
+    }
     let wanted: Vec<usize> = (0..inputs.len())
         .filter(|&i| {
             let input = &inputs[i];
@@ -934,12 +962,20 @@ async fn plan(
     if !repairs.is_empty() {
         let mut claimed = HashSet::new();
         for &i in &wanted {
-            if let Some(proof) = &inputs[i].proof
+            let proof = match recovered.get(&i) {
+                Some(Ok(volume)) => &volume.parts[0].proof,
+                _ => &inputs[i].proof,
+            };
+            if let Some(proof) = proof
                 && let Some(set) = proof.set_id
             {
                 let key = (set, proof.file_id, proof.file_length);
                 if repairs.contains_key(&key) && !claimed.insert(key) {
                     return Err(lacks(&inputs[i].name));
+                }
+                // A prefix match alone cannot account for a missing file.
+                if matches!(recovered.get(&i), Some(Ok(_))) {
+                    headers.remove(&key);
                 }
             }
         }
@@ -975,7 +1011,11 @@ async fn plan(
             .as_ref()
             .and_then(|p| repairs.remove(&(p.set_id?, p.file_id, p.file_length)))
             .unwrap_or_default();
+        let recovered = recovered.remove(&i);
         async move {
+            if let Some(result) = recovered {
+                return result;
+            }
             let Some(first) = first else {
                 // The first listed segment may be a later part: the NZB, not the
                 // providers, lacks the start of the file.
@@ -1018,6 +1058,42 @@ async fn plan(
                 }
             }
             Err(error) => return Err(error),
+        }
+    }
+    // An obfuscated subject can look like a disposable sidecar until its
+    // header verifies. Never let another output hide lost media or a volume.
+    if !headers.is_empty() {
+        for (set, _, file) in &par2 {
+            let Some(key) = set.and_then(|set| headers.remove(&(set, file.id, file.length))) else {
+                continue;
+            };
+            match names::classify(&file.name) {
+                Kind::Par2 => continue,
+                // Even the protected name may hide an archive. A vanished
+                // patch cannot establish that this was a disposable sidecar.
+                Kind::Plain if media::kind(&file.name).is_none() || job.blocks(&file.name) => {
+                    let head = patch(job, &file.name, key).await?;
+                    // A small patch can end inside the signature.
+                    if ![
+                        rar::RAR4_SIGNATURE,
+                        rar::RAR5_SIGNATURE,
+                        sevenzip::SIGNATURE,
+                        zip::LOCAL_SIGNATURE_BYTES,
+                    ]
+                    .iter()
+                    .any(|sig| head.starts_with(sig) || sig.starts_with(&head))
+                    {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            return Err(lacks(&file.name));
+        }
+        if !headers.is_empty() {
+            return Err(Error::Missing(
+                "PAR2 cannot identify a repaired first article.".into(),
+            ));
         }
     }
     // Set only now: a layout that failed above fails this step.
@@ -1819,6 +1895,27 @@ async fn layout(
     // A listing in doubt is always measured: each place is a decoded offset. Untrusted, a
     // read would play a copy posted elsewhere, and an id listed twice has one there.
     let trusted = trusted || unordered || !repairs.is_empty();
+    let prefix = proof
+        .as_ref()
+        .filter(|_| !repairs.is_empty() && part < HEAD as u64)
+        .map(|p| p.md5_16k);
+    let volume = posted_volume(name, sizes, trusted, proof);
+    if let Some(hash) = prefix {
+        let head = volume.read(job, 0, HEAD as u64).await?;
+        if infinidysk_par2::hash_16k(&head) != hash {
+            return Err(lacks(&volume.name));
+        }
+    }
+    Ok(volume)
+}
+
+/// One posted file as a volume of segments with these IDs and sizes.
+fn posted_volume(
+    name: String,
+    sizes: Vec<(String, u64)>,
+    trusted: bool,
+    proof: Option<Par2Proof>,
+) -> Volume {
     let end = sizes.iter().map(|&(_, size)| size).sum();
     let segments: Vec<Segment> = sizes
         .into_iter()
@@ -1828,11 +1925,7 @@ async fn layout(
             fallbacks: Vec::new(),
         })
         .collect();
-    let prefix = proof
-        .as_ref()
-        .filter(|_| !repairs.is_empty() && part < HEAD as u64)
-        .map(|p| p.md5_16k);
-    let volume = Volume::new(
+    Volume::new(
         name,
         vec![FilePart {
             segments: Segments {
@@ -1846,14 +1939,166 @@ async fn layout(
             split_after: false,
             proof,
         }],
-    );
-    if let Some(hash) = prefix {
-        let head = volume.read(job, 0, HEAD as u64).await?;
-        if infinidysk_par2::hash_16k(&head) != hash {
-            return Err(lacks(&volume.name));
+    )
+}
+
+/// With no first article the patch alone cannot identify this posting. Use
+/// the posted length to narrow the search, then verify the complete source,
+/// including the surviving articles, before using its name or header.
+///
+/// The whole source is verified here, so a rescan budget that hid PAR2 packets cannot make
+/// this match wrong, unlike a prefix match.
+async fn recovered_first(
+    job: &Job,
+    input: &Input,
+    par2: &[(Option<infinidysk_par2::Id>, u64, infinidysk_par2::File)],
+    omitted: &[Omitted],
+) -> Result<(Volume, Vec<u8>), Error> {
+    let name = &input.name;
+    let ids = &input.ids;
+    // A leading spare may have expired since repair. Probe one more ID
+    // for the posted size without scanning an unrelated expired listing.
+    let mut bodies = Vec::with_capacity(ids.len());
+    let mut probes = ids.iter().take(2);
+    let first = loop {
+        let id = probes.next().ok_or_else(|| missing(name))?;
+        let expect = (bodies.is_empty() && input.first.is_some()).then_some(0);
+        if let Some(body) = fetch(job, id, expect).await? {
+            break body;
         }
+        bodies.push(None);
+    };
+    let length = first.file_size;
+    // ponytail: without an existing proof, reject multiple first patches of
+    // this length (#353). Distinguishing them needs repair's surviving-slice checks.
+    let mut starts = omitted.iter().filter(|k| {
+        k.range.start == 0
+            && k.file_length == length
+            && input
+                .proof
+                .as_ref()
+                .is_none_or(|p| (p.set_id, p.file_id) == (Some(k.set), k.file))
+    });
+    let start = match (starts.next(), starts.next()) {
+        (Some(start), None) => start,
+        (None, _) if !bodies.is_empty() => return Err(missing(name)),
+        _ => return Err(lacks(name)),
+    };
+    let (header, begin) = if first.offset == 0 {
+        (first.data.clone(), 0)
+    } else {
+        (patch(job, name, start).await?, start.range.end)
+    };
+    // Equal-sized volumes can have distinct prefixes. A short patch still
+    // needs a unique length until the posted bytes complete the prefix.
+    let hash = (header.len() >= HEAD).then(|| infinidysk_par2::hash_16k(&header));
+    let mut candidates = par2
+        .iter()
+        .filter(|(_, _, f)| f.length == length && hash.is_none_or(|h| h == f.hash_16k));
+    let (Some((Some(set), size, file)), None) = (candidates.next(), candidates.next()) else {
+        return Err(lacks(name));
+    };
+    if (*set, file.id) != (start.set, start.file) {
+        return Err(lacks(name));
     }
-    Ok(volume)
+    let proof = proof(Some(*set), *size, file).ok_or_else(|| lacks(name))?;
+    let repairs: Vec<_> = omitted
+        .iter()
+        .copied()
+        .filter(|k| k.set == *set && k.file == file.id && k.file_length == length)
+        .collect();
+    let mut verifier = infinidysk_par2::Verifier::new(length, file.hash, *size, &file.slices)
+        .map_err(|_| lacks(name))?;
+    let mut head = Vec::with_capacity(HEAD);
+    let mut verify = |data: &[u8]| {
+        head.extend_from_slice(&data[..data.len().min(HEAD - head.len())]);
+        verifier.push(data, || false).map_err(|_| lacks(name))
+    };
+    let mut checked = Vec::new();
+    if begin != 0 {
+        verify(&header)?;
+        checked.push((String::new(), begin));
+    }
+
+    // Hash in posted order as we measure. A surplus entry ahead of its
+    // offset can wait for its other copy. Keep only the placement of each
+    // body, even for a listing that is entirely out of order.
+    let mut end = begin;
+    let rest = stream::iter(bodies.len() + 1..ids.len())
+        .map(|i| fetch(job, &ids[i], None))
+        .buffered(CONCURRENCY);
+    let mut reads = stream::once(std::future::ready(Ok(Some(first))))
+        .chain(rest)
+        .boxed();
+    while let Some(result) = reads.next().await {
+        let id = &ids[bodies.len()];
+        let Some(body) = result? else {
+            bodies.push(None);
+            continue;
+        };
+        let len = body.data.len() as u64;
+        if body.file_size != length
+            || (body.offset < begin && (body.offset != 0 || body.data != header))
+            || body.offset.checked_add(len).is_none_or(|n| n > length)
+            || len == 0
+        {
+            return Err(lacks(name));
+        }
+        // A later ID may now supply the exact header we already verified.
+        if body.offset < begin && checked[0].0.is_empty() {
+            checked[0].0.clone_from(id);
+        } else if body.offset == end {
+            verify(&body.data)?;
+            checked.push((id.clone(), len));
+            end += len;
+        }
+        bodies.push(Some((body.offset, len)));
+    }
+    let mut sizes = place(job, name, ids, &bodies, |n| n == length, &repairs).await?;
+    if sizes.len() < checked.len() || sizes.iter().zip(&checked).any(|(s, c)| s.1 != c.1) {
+        return Err(lacks(name));
+    }
+    // Another ID can claim the same place as a verified one. Keep the ID
+    // whose bytes were hashed: the other was never read at that place.
+    for ((id, _), (verified, _)) in sizes.iter_mut().zip(&checked) {
+        id.clone_from(verified);
+    }
+    // Only a displaced suffix or another omission needs a second read.
+    for (id, len) in &sizes[checked.len()..] {
+        let data = if id.is_empty() {
+            let key = repairs
+                .iter()
+                .find(|k| k.range.start == end)
+                .ok_or_else(|| lacks(name))?;
+            patch(job, name, key).await?
+        } else {
+            let body = fetch(job, id, Some(end))
+                .await?
+                .ok_or_else(|| missing(name))?;
+            if body.file_size != length || body.data.len() as u64 != *len {
+                return Err(lacks(name));
+            }
+            body.data
+        };
+        verify(&data)?;
+        end += len;
+    }
+    verifier.finish(|| false).map_err(|_| lacks(name))?;
+    if hash.is_none() && infinidysk_par2::hash_16k(&head) != file.hash_16k {
+        return Err(lacks(name));
+    }
+    Ok((
+        posted_volume(file.name.clone(), sizes, true, Some(proof)),
+        head,
+    ))
+}
+
+/// The committed PAR2 repair of an article the NZB omits.
+async fn patch(job: &Job, name: &str, key: &Omitted) -> Result<Bytes, Error> {
+    job.omitted(key).await.map_err(|error| match error {
+        infinidysk_nntp::Error::NotFound => lacks(name),
+        error => Error::Retry(error),
+    })
 }
 
 /// Sizes of unevenly split files, read from every segment's yEnc header and ordered by the
@@ -1890,6 +2135,19 @@ async fn measure(
     .await
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
+    place(job, name, ids, &bodies, complete, repairs).await
+}
+
+/// Orders the measured `bodies` (offset and length of each ID) by decoded offset; a gap is
+/// filled from another provider's copy or a committed repair.
+async fn place(
+    job: &Job,
+    name: &str,
+    ids: &[String],
+    bodies: &[Option<(u64, u64)>],
+    complete: impl Fn(u64) -> bool,
+    repairs: &[Omitted],
+) -> Result<Vec<(String, u64)>, Error> {
     // The unused entries by decoded offset.
     let mut unused: HashMap<u64, BTreeSet<usize>> = HashMap::new();
     for (i, body) in bodies.iter().enumerate() {
@@ -1926,7 +2184,10 @@ async fn measure(
         // those claiming a later place alone, only the first. A miss rules an entry out
         // at this place only; it may still hold the bytes of a later one. At the file's
         // end nothing is asked unless an unused entry reaches past it.
-        if found.is_none() && (!complete(end) || beyond(&unused, end)) {
+        if found.is_none()
+            && (!complete(end) || beyond(&unused, end))
+            && !(end == 0 && repairs.iter().any(|k| k.range.start == 0))
+        {
             let mut spare = true;
             // An id listed twice names one article: asked once here.
             let mut asked = HashSet::new();
@@ -1958,11 +2219,7 @@ async fn measure(
             if key.range.end != boundary {
                 return Err(lacks(name));
             }
-            match job.omitted(key).await {
-                Ok(_) => {}
-                Err(infinidysk_nntp::Error::NotFound) => return Err(lacks(name)),
-                Err(error) => return Err(Error::Retry(error)),
-            }
+            patch(job, name, key).await?;
             sizes.push((String::new(), key.range.len()));
             end = boundary;
             continue;
