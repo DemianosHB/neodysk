@@ -95,6 +95,9 @@ pub(crate) struct Disk {
     evicted: AtomicU64,
     skipped: AtomicU64,
     failed: AtomicU64,
+    /// One reference per queued or running timestamp update, plus the disk's own.
+    #[cfg(feature = "bench")]
+    pub(crate) touches: Arc<()>,
 }
 
 #[derive(Default)]
@@ -224,6 +227,8 @@ impl Disk {
                 evicted: AtomicU64::new(0),
                 skipped: AtomicU64::new(0),
                 failed: AtomicU64::new(0),
+                #[cfg(feature = "bench")]
+                touches: Arc::default(),
             });
             owners.retain(|(_, disk)| disk.strong_count() > 0);
             owners.push((dir, Arc::downgrade(&disk)));
@@ -231,14 +236,17 @@ impl Disk {
         };
         let weak = Arc::downgrade(&disk);
         let (dir, ours) = (disk.dir.clone(), disk.tmp_suffix.clone());
-        tokio::spawn(async move {
+        infinidysk_nntp::spawn_named("disk-cache-scan", async move {
             scan(weak.clone(), dir, ours).await;
             if let Some(disk) = weak.upgrade() {
                 disk.indexing.store(false, Ordering::Relaxed);
             }
         });
-        tokio::spawn(write_behind(Arc::downgrade(&disk), queue));
-        tokio::spawn(sweep(Arc::downgrade(&disk)));
+        infinidysk_nntp::spawn_named(
+            "disk-cache-writer",
+            write_behind(Arc::downgrade(&disk), queue),
+        );
+        infinidysk_nntp::spawn_named("disk-cache-sweep", sweep(Arc::downgrade(&disk)));
         Ok(disk)
     }
 
@@ -303,7 +311,7 @@ impl Disk {
         }
         let weak = Arc::downgrade(self);
         let dir = self.dir.clone();
-        tokio::spawn(async move {
+        infinidysk_nntp::spawn_named("disk-cache-pins", async move {
             persist_pinned(weak, dir).await;
         });
     }
@@ -347,7 +355,7 @@ impl Disk {
                 return;
             };
             let writes = self.writes.clone();
-            tokio::spawn(async move {
+            infinidysk_nntp::spawn_named("disk-cache-replace", async move {
                 writes.send(write).await.ok();
                 drop(permit);
             });
@@ -393,8 +401,14 @@ impl Disk {
         };
         if stale {
             // The next run's scan reads recency back from the file time.
+            #[cfg(feature = "bench")]
+            let touch = Arc::clone(&self.touches);
             tokio::task::spawn_blocking(move || {
-                std::fs::File::open(path).and_then(|file| file.set_modified(SystemTime::now()))
+                let result =
+                    std::fs::File::open(path).and_then(|file| file.set_modified(SystemTime::now()));
+                #[cfg(feature = "bench")]
+                drop(touch);
+                result
             });
         }
         Some(data)

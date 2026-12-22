@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Expose disk timestamp activity to the benchmark binary.
+bench = []
+
 [dependencies]
 bytes.workspace = true
 crc32fast.workspace = true

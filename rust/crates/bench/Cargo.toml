@@ -17,19 +17,21 @@ infinidysk-db.workspace = true
 infinidysk-health.workspace = true
 infinidysk-nntp.workspace = true
 infinidysk-queue.workspace = true
-infinidysk-stream.workspace = true
+infinidysk-stream = { workspace = true, features = ["bench"] }
 infinidysk-testkit.workspace = true
 infinidysk-vfs.workspace = true
 simd-yenc.workspace = true
 flate2.workspace = true
 lzma-rust2 = { workspace = true, features = ["encoder"] }
 unrar-rs.workspace = true
-nix = { workspace = true, features = ["resource"] }
+nix = { workspace = true, features = ["fs", "resource"] }
 serde_json.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["io-util", "rt-multi-thread", "sync", "time"] }
 tokio-util.workspace = true
 tower.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

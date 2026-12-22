@@ -1866,7 +1866,7 @@ impl Pool {
                     } else {
                         // Joins the pool idle if it ever connects. Register the task while
                         // checking `closing`, so shutdown cannot miss a just-spawned dial.
-                        let task = tokio::spawn(open);
+                        let task = crate::spawn_named("nntp-connection", open);
                         let mut state = self.lock();
                         if state.closing {
                             task.abort();
@@ -1991,13 +1991,17 @@ impl Pool {
                     let dial_endpoint = endpoint.clone();
                     let dial_shutdown = shutdown.clone();
                     let ctx = ShardContext::new(io, Arc::clone(&shard), lease);
-                    let task = shard.handle().spawn(async move {
-                        let result = tokio::select! {
-                            () = dial_shutdown.cancelled() => None,
-                            connected = Connection::connect_staged_until(&dial_endpoint, until) => Some(connected),
-                        };
-                        (result, ctx)
-                    });
+                    let task = crate::spawn_named_on(
+                        "nntp-connection",
+                        shard.handle(),
+                        async move {
+                            let result = tokio::select! {
+                                () = dial_shutdown.cancelled() => None,
+                                connected = Connection::connect_staged_until(&dial_endpoint, until) => Some(connected),
+                            };
+                            (result, ctx)
+                        },
+                    );
                     match task.await {
                         Ok((Some(connected), ctx)) => (Some(ctx), connected),
                         Ok((None, _ctx)) => return Err(Failure::Request(Error::Closed)),
@@ -2412,8 +2416,8 @@ where
         }
     };
     let joined = match handle {
-        Some(handle) => handle.spawn(fut),
-        None => tokio::spawn(fut),
+        Some(handle) => crate::spawn_named_on("nntp-connection", handle, fut),
+        None => crate::spawn_named("nntp-connection", fut),
     };
     if let Err(mut slot) = give.send(slot) {
         slot.release_in(state);
@@ -2575,7 +2579,7 @@ fn try_migrate(
         drop(pool);
         return state.conn.attach_tcp().ok().map(|()| state);
     };
-    let task = target.handle().spawn(async move {
+    let task = crate::spawn_named_on("nntp-connection", target.handle(), async move {
         if let Ok(mut migrated) = take.await
             && migrated.conn.attach_tcp().is_ok()
         {

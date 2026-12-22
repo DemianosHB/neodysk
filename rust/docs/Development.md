@@ -71,6 +71,25 @@ With `par2` installed, benchmark repair-under-playback on loopback NNTP:
 cargo run --release --locked -p infinidysk-bench -- --scenario par2-
 ```
 
+## tokio-console diagnostics build
+
+To see what the server's Tokio tasks are doing while playback stalls, build the diagnostics build and attach the [`tokio-console`](https://github.com/tokio-rs/console) CLI (`cargo install --locked tokio-console`). From `rust/`:
+
+```sh
+RUSTFLAGS="--cfg tokio_unstable" INFINIDYSK_CONFIG_DIR="$PWD/scrap/config" \
+    cargo run -p infinidysk --features tokio-console --target-dir target/console
+```
+
+Then start `tokio-console` in a second terminal. The server serves task data on `127.0.0.1:6669`; set `TOKIO_CONSOLE_BIND` to change it, and `TOKIO_CONSOLE_RETENTION` / `TOKIO_CONSOLE_BUFFER_CAPACITY` to keep more history.
+
+- The port has no authentication.
+- The build is slower, so never use it for benchmarks. Release images never include it.
+- Resume a paused console before you quit it. While it is paused, the server keeps every task that ends in memory, and it stays paused after the console quits.
+
+For a container, the manually started `rust-diagnostics.yml` workflow builds an image from any branch (`ghcr.io/demianoshb/neodysk-diagnostics`); `docker build --build-arg TOKIO_CONSOLE=1 rust` does the same locally. Set `TOKIO_CONSOLE_BIND=0.0.0.0:6669` and publish the port to the host's loopback only (`-p 127.0.0.1:6669:6669`). With host networking Docker ignores `-p`, so keep the default bind address there. Other containers on the same Docker network can reach the port too.
+
+The console shows a name for each task started with `infinidysk_nntp::spawn_named`: the background loops (`health`, `queue`, `maintenance` and others), the provider connections (`nntp-connection`) and the segment fetches. A `playback-fetch` is the segment a read waits for, a `prefetch` is read-ahead, an `analysis-fetch` belongs to a read that checks data instead of playing it, and a `hedge-fetch` is a second fetch of a slow segment. A fetch keeps the name it started with. Start a new background task with `spawn_named`, so it has a name too. PR CI only compiles this build (the `tokio-console` job).
+
 ## Fuzzing
 
 The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, NZB archives, indexer XML, yEnc, NNTP article bodies, archive headers) have [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets in [`rust/fuzz/`](https://github.com/DemianosHB/neodysk/tree/rust/rust/fuzz), a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:

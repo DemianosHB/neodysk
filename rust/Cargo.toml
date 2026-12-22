@@ -23,6 +23,7 @@ base64 = "0.23.1"
 bzip2 = "0.6.1"
 async-trait = "0.1.92"
 bytes = "1.12.1"
+console-subscriber = { version = "0.5.0", default-features = false }
 crc = "3.4.0"
 crc32fast = "1.5.2"
 encoding_rs = "0.8.42"
@@ -128,7 +129,7 @@ unsafe_op_in_unsafe_fn = "deny"
 # `cfg(fuzzing)` is set by cargo-fuzz only (see `crc_ok` in the archive crate);
 # `cfg(turmoil)` selects the simulated network of the nntp simulation tests
 # (RUSTFLAGS="--cfg turmoil --cfg tokio_unstable", see crates/nntp/tests/sim.rs).
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)', 'cfg(turmoil)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)', 'cfg(turmoil)', 'cfg(tokio_unstable)'] }
 
 [workspace.lints.clippy]
 correctness = { level = "deny", priority = -1 }

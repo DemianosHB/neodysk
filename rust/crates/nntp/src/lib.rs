@@ -19,6 +19,7 @@ mod resolve;
 mod sim;
 mod stall;
 mod stats;
+mod task;
 mod tls;
 mod transport;
 mod usage;
@@ -53,6 +54,7 @@ pub use pool::{
 pub use stats::{
     LATENCY_BUCKETS, PauseKind, Paused, ProviderStats, Rescue, Workload, WorkloadStats,
 };
+pub use task::{TASK_SPAN_TARGET, spawn_named, spawn_named_in, spawn_named_on};
 pub use usage::{RunBudget, Usage};
 
 /// Provider login. `Debug` never prints the password.

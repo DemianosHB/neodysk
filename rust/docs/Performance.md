@@ -38,7 +38,18 @@ cargo run --release --locked -p infinidysk-bench -- --io dedicated --scenario pl
 
 # Unimpaired TLS 1.3 loopback saturation, single- and multi-viewer, sharing one pool:
 cargo run --release --locked -p infinidysk-bench -- --scenario sat-tls
+
+# Disk-cache hits (memory tier off): sequential and parallel playback, per-segment latency,
+# seeks and a mixed load, each from hot, aged and (Linux only) cold files. BENCH_PASSES
+# (default 20), BENCH_IDLE_SECS and BENCH_DISK_DIR adjust the run:
+cargo run --release --locked -p infinidysk-bench -- --scenario disk- --json disk.json
 ```
+
+A run fails instead of publishing timings when playback was not correct: the bytes of every
+read must match the corpus, the BODY commands must add up (a disk hit makes none), and all
+download permits must be free again afterwards. The JSON report keeps the failed sample and
+says why in `validationError` (`permitsRestored` for the repair scenarios). An unknown
+`--scenario` filter is an error too.
 
 The `sustained-plain-buffered-*` scenarios read a 1 GiB corpus and need roughly 4 GiB of
 free memory. On a smaller machine, run them one at a time
