@@ -6281,3 +6281,40 @@ async fn import_stat_sample_is_capped_below_full_and_uncapped_at_100_percent() {
     assert!(meta(&db, "/content/tv/job/Drop.srt").await.is_none());
     assert_eq!(server.stat_commands(), media::IMPORT_SAMPLE_CAP);
 }
+
+/// A play commit queues its job with the content group in the same write: the worker may
+/// finish the job at once, and a later update would miss the row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_play_job_is_queued_with_its_content_group() {
+    let (xml, articles) = release_of(&[("Clip.mkv", mkv(20_000, 3))]);
+    let (_server, queue) = setup(articles).await;
+    let job = Submission {
+        file_name: "job.nzb",
+        category: "tv",
+        priority: 0,
+        post_processing: 0,
+        indexer_name: None,
+    };
+    let group = Some("movie:tt0000001");
+    let id = queue
+        .enqueue_for_play(&job, xml.clone(), group)
+        .await
+        .unwrap();
+    assert!(queue.process_next().await);
+    let link = queue.db().queue_play_link(id).await.unwrap().unwrap();
+    assert_eq!(link.content_group_key, "movie:tt0000001");
+
+    // A second click that finds the same NZB still queued names its group on that job.
+    let first = queue.enqueue(&job, &xml).await.unwrap();
+    let again = queue.enqueue_for_play(&job, xml, group).await.unwrap();
+    assert_eq!(again, first);
+    assert_eq!(
+        queue
+            .db()
+            .queue_content_group(first)
+            .await
+            .unwrap()
+            .as_deref(),
+        group
+    );
+}
