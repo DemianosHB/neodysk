@@ -939,7 +939,21 @@ async fn disk_cache_hits_keep_the_ramp() {
         last_queued(&trace)
     );
     drop(reader);
-    std::fs::remove_dir_all(dir).unwrap();
+    // Read-ahead bodies can still be on their way to disk, and a file written between
+    // the listing and the removal of its folder fails the removal. The writer stops
+    // once the reader has gone with the cache, so retry until the removal holds.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Err(error) = std::fs::remove_dir_all(&dir) {
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::DirectoryNotEmpty,
+                "{error}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the disk writer settles");
 }
 
 #[tokio::test]
