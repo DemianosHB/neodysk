@@ -561,6 +561,10 @@ pub async fn serve_with_primary(
         &settings,
     ));
     queue.set_handoff(Arc::clone(&handoff) as _);
+    queue.set_metadata_sink({
+        let vfs = Arc::clone(&vfs);
+        move |id, epoch, meta| vfs.cache_import(id, epoch, meta)
+    });
     queue.set_strm_probe(strm_probe(&settings));
     let analyzes = crate::probe::available(&boot.ffprobe).await;
     queue.set_verifier(Arc::new(FirstCheck {
