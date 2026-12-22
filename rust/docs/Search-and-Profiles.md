@@ -30,4 +30,4 @@ A [watchlist](Watchlists) (Trakt, MDBList or Plex) searches every new title on i
 
 ## Searching without an Arr app
 
-Open the **Search** page, pick a profile, search a title and send a result to the queue — it imports into the library like an Arr download would ([Everyday usage](Everyday-Usage)). This needs at least one indexer ([Prerequisites](Prerequisites)).
+Open the **Search** page, search a title, pick a profile if you want its indexers, exclusions and order, and send a result to the queue — it imports into the library like an Arr download would ([Everyday usage](Everyday-Usage)). This needs at least one indexer ([Prerequisites](Prerequisites)). Without a profile every enabled indexer is asked. The page sorts and filters the loaded results, keeps that in its address, and points out a release that is already in the queue or the history.

@@ -3282,6 +3282,47 @@
       "queued": "Zum Import eingereiht",
       "rejected": "Das Release wurde nicht eingereiht",
       "view_queue": "Warteschlange öffnen"
+    },
+    "profile": {
+      "label": "Suchprofil",
+      "any": "Alle Indexer"
+    },
+    "sort": {
+      "label": "Sortieren nach",
+      "relevance": "Relevanz",
+      "age": "Neueste zuerst",
+      "size": "Größte zuerst",
+      "name": "Name"
+    },
+    "filter": {
+      "text": "Nach Name filtern",
+      "resolution": "Auflösung",
+      "any_resolution": "Jede Auflösung",
+      "indexer": "Indexer",
+      "any_indexer": "Jeder Indexer",
+      "size": "Größe",
+      "any_size": "Jede Größe",
+      "size_small": "Unter 5 GB",
+      "size_medium": "5 bis 20 GB",
+      "size_large": "Ab 20 GB"
+    },
+    "category": "Kategorie",
+    "shown_one": "{{shown}} von {{count}} Ergebnis",
+    "shown_other": "{{shown}} von {{count}} Ergebnissen",
+    "cut": "Ein Indexer hat {{limit}} Ergebnisse geliefert; es kann mehr geben.",
+    "more": "Bis zu {{limit}} laden",
+    "no_match": "Kein Ergebnis passt zu den Filtern",
+    "badge": {
+      "available": "Geprüft: verfügbar",
+      "language": "Sprache: {{language}}",
+      "subs": "Untertitel: {{subs}}",
+      "known": "Schon in Warteschlange oder Verlauf"
+    },
+    "queued": "Eingereiht",
+    "again": {
+      "title": "Noch einmal einreihen?",
+      "message": "Ein Auftrag mit diesem Namen ist schon in der Warteschlange oder im Verlauf.",
+      "confirm": "Erneut einreihen"
     }
   },
   "settings": {

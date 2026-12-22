@@ -12,7 +12,7 @@ In Sonarr/Radarr (or another Arr app), search and request as usual. neodysk pick
 
 ## Search and grab manually
 
-Without an Arr app: open the **Search** page in the neodysk UI, pick a search profile, and search for a title. Send a result to the queue to import it into the library. This needs at least one indexer (see [Prerequisites](Prerequisites)).
+Without an Arr app: open the **Search** page in the neodysk UI, search for a title and, if you like, pick a search profile: only its indexers are then asked, and its exclusions and order apply. Sort and filter the results, choose a category and send a result to the queue to import it into the library. This needs at least one indexer (see [Prerequisites](Prerequisites)).
 
 You can also add NZB files by hand: use **Add NZB** on the **Queue** page or drop the files anywhere on that page; they go into the category shown next to the button. An upload can be one NZB, a gzip or bzip2 one, or a ZIP, RAR or 7z archive holding several — each NZB inside becomes its own queue entry, named after the file in the archive.
 
@@ -32,7 +32,7 @@ To keep a whole category (music, audiobooks) on disk, use **Pin everything insid
 
 ## Keep an eye on the library
 
-The menu groups the pages by task: **Operate** (Overview, Queue, Explorer), **Automate** (Watchtower, Feeds, Watchlists), **Diagnose** (Library health, Watchdog, Stats, System) and **More** (Search, Recommendations, Settings). Every page keeps its address. In the status block at the bottom, **warm** connections are open connections waiting for work; a play reuses them without a new handshake.
+The menu groups the pages by task: **Operate** (Overview, Queue, Explorer, Search), **Automate** (Watchtower, Feeds, Watchlists), **Diagnose** (Library health, Watchdog, Stats, System) and **More** (Recommendations, Settings). Every page keeps its address. In the status block at the bottom, **warm** connections are open connections waiting for work; a play reuses them without a new handshake.
 
 **Settings** has a search box above its category list: type a word from a title, a description or a group name, in English or in the language you use, and the list narrows (Enter opens the first match, Escape clears). What happens while a stream plays or fails is together under **Playback & streaming**: Playback, Preflight, Stall failover and Repairs (the read-ahead repair of the file being read).
 

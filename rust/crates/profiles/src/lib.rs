@@ -27,5 +27,6 @@ pub use access::{Access, AccessTokens};
 pub use resolvers::{ResolverConfig, Resolvers};
 pub use selection::AddonSelections;
 pub use service::{
-    IsDeadHook, PreflightHook, Resolved, SearchOutcome, SearchService, SearchSettings, WarmerHook,
+    IndexerHit, IsDeadHook, PreflightHook, Resolved, SearchOutcome, SearchService, SearchSettings,
+    WarmerHook,
 };

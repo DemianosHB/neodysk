@@ -1201,3 +1201,41 @@ async fn requiring_access_tokens_refuses_the_profile_token() {
     .await;
     assert_eq!(by_access.code, StatusCode::OK);
 }
+
+/// #1139: with `profile`, only its indexers are asked; without it the answer is unchanged.
+#[tokio::test]
+async fn search_indexers_can_be_narrowed_to_a_profile() {
+    let (addr_a, asked_a) = newznab_server(RSS).await;
+    let (addr_b, asked_b) = newznab_server(RSS).await;
+    let indexers = format!(
+        r#"[{{"name":"a","url":"http://{addr_a}/api","apiKey":"k","enabled":true}},
+            {{"name":"b","url":"http://{addr_b}/api","apiKey":"k","enabled":true}}]"#
+    );
+    let (app, _) = build_app_with_indexers(
+        &indexers,
+        r#"[{"token":"only-b","name":"B","indexerNames":["b"],"qualitySort":"ResolutionAndSource"}]"#,
+    )
+    .await;
+    let get = async |query: &str| {
+        let uri = format!("/api/search-indexers?q=dune&apikey=sabkey{query}");
+        send(&app, "GET", &uri, &[]).await
+    };
+
+    let unknown = get("&profile=nope").await;
+    assert_eq!(unknown.code, StatusCode::BAD_REQUEST);
+    assert!(asked_a.lock().unwrap().is_empty() && asked_b.lock().unwrap().is_empty());
+
+    let narrowed = get("&profile=only-b").await.json();
+    assert_eq!(narrowed["indexers"].as_array().unwrap().len(), 1);
+    assert_eq!(narrowed["indexers"][0]["name"], "b");
+    assert!(asked_a.lock().unwrap().is_empty());
+    assert!(narrowed["results"][0].get("resolution").is_none());
+
+    let plain = get("").await.json();
+    assert_eq!(plain["indexers"].as_array().unwrap().len(), 2);
+    assert!(plain["results"][0].get("resolution").is_none());
+
+    let parsed = get("&profile=only-b&quality=1").await.json();
+    assert_eq!(parsed["results"][0]["resolution"], "2160p");
+    assert_eq!(parsed["results"][1]["resolution"], "1080p");
+}

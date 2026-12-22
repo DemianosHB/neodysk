@@ -67,6 +67,7 @@ const pages: { to: string; label: MessageKey; icon: LucideIcon; group: NavGroup 
   { to: "/overview", label: "layout.nav.overview", icon: Gauge, group: "operate" },
   { to: "/queue", label: "layout.nav.queue", icon: ListOrdered, group: "operate" },
   { to: "/explorer", label: "layout.nav.explorer", icon: FolderTree, group: "operate" },
+  { to: "/search", label: "layout.nav.search", icon: Search, group: "operate" },
   { to: "/watchtower", label: "layout.nav.watchtower", icon: Telescope, group: "automate" },
   { to: "/feeds", label: "layout.nav.feeds", icon: Rss, group: "automate" },
   { to: "/watchlists", label: "layout.nav.watchlists", icon: ListChecks, group: "automate" },
@@ -74,7 +75,6 @@ const pages: { to: string; label: MessageKey; icon: LucideIcon; group: NavGroup 
   { to: "/watchdog", label: "layout.nav.watchdog", icon: ShieldAlert, group: "diagnose" },
   { to: "/stats", label: "layout.nav.stats", icon: ChartColumn, group: "diagnose" },
   { to: "/system", label: "layout.nav.system", icon: Terminal, group: "diagnose" },
-  { to: "/search", label: "layout.nav.search", icon: Search, group: "more" },
   { to: "/recommendations", label: "layout.nav.recommendations", icon: Lightbulb, group: "more" },
   { to: "/settings", label: "layout.nav.settings", icon: Settings, group: "more" },
 ];

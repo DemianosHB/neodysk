@@ -334,6 +334,51 @@ impl SearchService {
         })
     }
 
+    /// The names of the enabled indexers the profile `token` asks, or `None` for an unknown token.
+    pub async fn profile_indexers(&self, token: &str) -> Option<Vec<String>> {
+        let s = self.settings.read().await;
+        let profile = s.profiles.find_by_token(token)?;
+        Some(
+            selected_indexers(&s.indexers, profile)
+                .into_iter()
+                .map(|x| x.name)
+                .collect(),
+        )
+    }
+
+    /// `hits` as the profile `token` lists them: excluded names dropped, one entry per NZB,
+    /// in the profile's order. `None` for an unknown token.
+    pub async fn arrange_for_profile(
+        &self,
+        token: &str,
+        hits: &[Vec<IndexerHit>],
+    ) -> Option<Vec<IndexerHit>> {
+        let (profile, indexers) = {
+            let s = self.settings.read().await;
+            let profile = s.profiles.find_by_token(token)?.clone();
+            let indexers = selected_indexers(&s.indexers, &profile);
+            drop(s);
+            (profile, indexers)
+        };
+        let exclude = self.exclude.read().await.clone();
+        let prefer_downloaded = indexers.iter().any(|x| {
+            x.filter
+                .as_ref()
+                .is_some_and(|f| f.enabled && f.prefer_downloaded)
+        });
+        let audio = audio::normalize_preferred(profile.preferred_audio_languages.as_deref());
+        Some(
+            dedupe_and_sort(
+                hits,
+                &exclude,
+                profile.quality_sort,
+                prefer_downloaded,
+                &audio,
+            )
+            .await,
+        )
+    }
+
     pub async fn get_profile(&self, token: &str) -> Option<Profile> {
         self.settings
             .read()

@@ -3332,21 +3332,62 @@
     "unignore_aria": "Bring back: {{finding}}"
   },
   "search": {
+    "again": {
+      "confirm": "Queue again",
+      "message": "A job with this name is already in the queue or history.",
+      "title": "Queue it again?"
+    },
     "aria": "Search your indexers",
+    "badge": {
+      "available": "Checked: available",
+      "known": "Already in queue or history",
+      "language": "Language: {{language}}",
+      "subs": "Subtitles: {{subs}}"
+    },
+    "category": "Category",
+    "cut": "An indexer returned {{limit}} results, so there may be more.",
     "description": "Query your configured indexers and queue an NZB",
     "empty": {
       "body": "Type a query above to search your configured Newznab indexers. Configure them under Settings → Indexers.",
       "title": "Nothing searched yet"
+    },
+    "filter": {
+      "any_indexer": "Any indexer",
+      "any_resolution": "Any resolution",
+      "any_size": "Any size",
+      "indexer": "Indexer",
+      "resolution": "Resolution",
+      "size": "Size",
+      "size_large": "20 GB and more",
+      "size_medium": "5 to 20 GB",
+      "size_small": "Under 5 GB",
+      "text": "Filter by name"
     },
     "indexer": {
       "failed": "{{name}}: failed ({{time}})",
       "results_one": "{{name}}: {{count, number}} result ({{time}})",
       "results_other": "{{name}}: {{count, number}} results ({{time}})"
     },
+    "more": "Load up to {{limit}}",
+    "no_match": "No result matches the filters",
     "no_results": "No results for “{{query}}”",
     "placeholder": "Search your indexers…",
+    "profile": {
+      "any": "All indexers",
+      "label": "Search profile"
+    },
     "queue": "Queue",
+    "queued": "Queued",
     "searching": "Searching…",
+    "shown_one": "{{shown}} of {{count}} result",
+    "shown_other": "{{shown}} of {{count}} results",
+    "sort": {
+      "age": "Newest first",
+      "label": "Sort by",
+      "name": "Name",
+      "relevance": "Relevance",
+      "size": "Largest first"
+    },
     "submit": "Search",
     "title": "Search",
     "toast": {

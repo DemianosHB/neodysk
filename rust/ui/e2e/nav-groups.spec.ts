@@ -2,10 +2,10 @@ import { expect, test } from "./fixtures";
 import { createAdmin } from "./helpers";
 
 const groups: [string, string[]][] = [
-  ["Operate", ["Overview", "Queue", "Explorer"]],
+  ["Operate", ["Overview", "Queue", "Explorer", "Search"]],
   ["Automate", ["Watchtower", "Feeds", "Watchlists"]],
   ["Diagnose", ["Library health", "Watchdog", "Stats", "System"]],
-  ["More", ["Search", "Recommendations", "Settings"]],
+  ["More", ["Recommendations", "Settings"]],
 ];
 
 test.beforeEach(async ({ page }) => {
