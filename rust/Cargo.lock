@@ -2231,6 +2231,8 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tower",
+ "tracing",
+ "tracing-subscriber",
  "unrar-rs",
 ]
 

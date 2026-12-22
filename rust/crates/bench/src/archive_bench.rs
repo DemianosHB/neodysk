@@ -252,6 +252,11 @@ fn fixture(kind: Kind, plain: &[u8]) -> (Vec<Article>, FileMeta, Vec<u8>) {
     }
 }
 
+/// Whether `filter` selects any archive scenario.
+pub fn matches(filter: &str) -> bool {
+    KINDS.iter().any(|k| k.scenario_name().contains(filter))
+}
+
 pub fn run(
     filter: &str,
     json_path: Option<&str>,

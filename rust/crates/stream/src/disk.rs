@@ -95,6 +95,9 @@ pub(crate) struct Disk {
     evicted: AtomicU64,
     skipped: AtomicU64,
     failed: AtomicU64,
+    /// One reference per queued or running timestamp update, plus the disk's own.
+    #[cfg(feature = "bench")]
+    pub(crate) touches: Arc<()>,
 }
 
 #[derive(Default)]
@@ -224,6 +227,8 @@ impl Disk {
                 evicted: AtomicU64::new(0),
                 skipped: AtomicU64::new(0),
                 failed: AtomicU64::new(0),
+                #[cfg(feature = "bench")]
+                touches: Arc::default(),
             });
             owners.retain(|(_, disk)| disk.strong_count() > 0);
             owners.push((dir, Arc::downgrade(&disk)));
@@ -393,8 +398,14 @@ impl Disk {
         };
         if stale {
             // The next run's scan reads recency back from the file time.
+            #[cfg(feature = "bench")]
+            let touch = Arc::clone(&self.touches);
             tokio::task::spawn_blocking(move || {
-                std::fs::File::open(path).and_then(|file| file.set_modified(SystemTime::now()))
+                let result =
+                    std::fs::File::open(path).and_then(|file| file.set_modified(SystemTime::now()));
+                #[cfg(feature = "bench")]
+                drop(touch);
+                result
             });
         }
         Some(data)
