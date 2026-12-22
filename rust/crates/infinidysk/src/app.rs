@@ -363,6 +363,10 @@ pub async fn serve_with_primary(
     infinidysk_core::enable_experiments(&settings.experiments);
     let tuning = effective_tuning(&settings.performance, &default_cache_dir);
     crate::metrics::warn_memory_budget(&settings.performance);
+    // Before any task can read or claim these jobs, also when repairs are off.
+    db.resume_par2(infinidysk_db::now_ms())
+        .await
+        .context("settling interrupted repair jobs")?;
 
     let quotas = Arc::new(
         Quotas::load(db.clone())
