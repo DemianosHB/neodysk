@@ -13,6 +13,7 @@ import { useSettingsForm } from "./settings/form";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { NumberInput } from "@/components/number-input";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -33,8 +34,8 @@ export function WatchtowerSettings({ title, description }: { title: string; desc
   const w = draft.watchtower;
   const patch = (next: Partial<Wt>) => patchDraft("watchtower", next);
 
-  const num = (key: keyof Wt) => (e: React.ChangeEvent<HTMLInputElement>) =>
-    patch({ [key]: Number(e.target.value) } as Partial<Wt>);
+  const num = (key: keyof Wt) => (value: number) =>
+    patch({ [key]: value } as Partial<Wt>);
 
   return (
     <SettingsSection title={title} description={description}>
@@ -119,11 +120,11 @@ export function WatchtowerSettings({ title, description }: { title: string; desc
   );
 }
 
-function Num({ id, label, value, onChange }: { id: string; label: string; value: number; onChange: (e: React.ChangeEvent<HTMLInputElement>) => void }) {
+function Num({ id, label, value, onChange }: { id: string; label: string; value: number; onChange: (value: number) => void }) {
   return (
     <div className="flex flex-col gap-1">
       <Label htmlFor={id}>{label}</Label>
-      <Input id={id} type="number" min={0} required className="w-full" value={value} onChange={onChange} />
+      <NumberInput id={id} min={0} className="w-full" value={value} onChange={onChange} />
     </div>
   );
 }
@@ -696,7 +697,7 @@ export function ProwlarrPanel({ title, description }: { title: string; descripti
           </div>
           <div className="flex flex-col gap-1">
             <Label htmlFor="prowlarr-interval">{t("settings.prowlarr.field.interval")}</Label>
-            <Input id="prowlarr-interval" type="number" min={1} required value={p.sync_interval_minutes} onChange={(e) => patch({ sync_interval_minutes: Number(e.target.value) })} />
+            <NumberInput id="prowlarr-interval" min={1} value={p.sync_interval_minutes} onChange={(value) => patch({ sync_interval_minutes: value })} />
           </div>
           <label className="flex items-center gap-2 self-end pb-2 text-sm">
             <Switch checked={p.sync_enabled} onCheckedChange={(on) => patch({ sync_enabled: on })} />

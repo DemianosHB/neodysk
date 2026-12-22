@@ -22,6 +22,7 @@ import { useSettingsForm } from "./settings/form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { NumberInput } from "@/components/number-input";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -138,28 +139,24 @@ export function WardenPanel({ title, description }: { title: string; description
         <div className="flex flex-wrap items-end gap-3">
           <div className="flex flex-col gap-1">
             <Label htmlFor="warden-quorum">{t("warden.field.quorum")}</Label>
-            <Input
+            <NumberInput
               id="warden-quorum"
               className="w-24"
               form="settings"
-              type="number"
               min={1}
-              required
               value={w.quorum}
-              onChange={(e) => patchWarden({ quorum: Number(e.target.value) })}
+              onChange={(value) => patchWarden({ quorum: value })}
             />
           </div>
           <div className="flex flex-col gap-1">
             <Label htmlFor="warden-max-entries">{t("warden.field.max_entries")}</Label>
-            <Input
+            <NumberInput
               id="warden-max-entries"
               className="w-28"
               form="settings"
-              type="number"
               min={1}
-              required
               value={w.maxSourceEntries}
-              onChange={(e) => patchWarden({ maxSourceEntries: Number(e.target.value) })}
+              onChange={(value) => patchWarden({ maxSourceEntries: value })}
             />
           </div>
         </div>

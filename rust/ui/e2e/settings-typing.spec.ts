@@ -93,6 +93,33 @@ test("a value outside the limits is refused instead of changed", async ({ page }
   }
 });
 
+test("a cleared number stays empty and is not saved as 0", async ({ page }) => {
+  // The limits of the first two allow 0, so only the empty field itself can stop the save.
+  for (const [slug, id, section, key] of [
+    ["preflight", "preflight-indexer-wait", "preflight", "indexerMaxWaitSeconds"],
+    ["watchtower", "wt-floor", "watchtower", "sizeFloorBytes"],
+    ["warden", "warden-quorum", "warden", "quorum"],
+    ["nntp", "nntp-tls-port", "nntp_listener", "tls_port"],
+    ["tls", "tls-port", "tls", "https_port"],
+  ] as const) {
+    const before = (await serverSettings(page))[section][key];
+    await page.goto(`/settings/${slug}`);
+    const field = page.locator(`#${id}`);
+    await field.click();
+    await field.press("ControlOrMeta+a");
+    await field.press("Backspace");
+    await expect(field).toHaveValue("");
+    await saveButton(page).click();
+    await expect(field).toBeFocused();
+    expect((await serverSettings(page))[section][key]).toBe(before);
+    // Typing after clearing leaves no zero in front.
+    await field.pressSequentially("30");
+    await expect(field).toHaveValue("30");
+    await save(page);
+    expect((await serverSettings(page))[section][key]).toBe(30);
+  }
+});
+
 test("a switch waits for Save changes and leaving asks first", async ({ page }) => {
   await page.goto("/settings/play");
   const before = (await serverSettings(page)).play.watchdogEnabled;

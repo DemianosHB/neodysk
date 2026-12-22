@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { TlsCertificate } from "../tls-certificate";
+import { NumberInput } from "@/components/number-input";
 import { Input } from "@/components/ui/input";
 import { Field, SettingsPanel, TextList, Toggle } from "../../ui";
 import { Section } from "./nav";
@@ -28,16 +29,14 @@ export function TlsSettings() {
           hint={t("settings.tls.port_hint")}
           error={fieldError("tls.https_port")}
         >
-          <Input
+          <NumberInput
             id="tls-port"
-            type="number"
             min={1}
             max={65535}
-            required
             className="font-mono"
             disabled={locked("tls.https_port")}
             value={draft.tls.https_port}
-            onChange={(e) => patch("tls", { https_port: Number(e.target.value) })}
+            onChange={(value) => patch("tls", { https_port: value })}
           />
         </Field>
         <Field
