@@ -1,20 +1,23 @@
 name: Rust upstream check
 
 # Daily scan of upstream infinidysk/infinidysk `main` for new feat/fix/perf commits,
-# dependency bumps (`chore(deps)`, `build(deps)`) and chores that net at least 500 code
-# lines (real behaviour behind a chore type) that this fork's `rust` branch does not
-# track yet. For every applicable commit, .github/scripts/upstream-check.sh files
-# one issue labeled `upstream` in the same format as the manually filed candidates
-# (#109-#135) and comments on the open bulk "cherry-pick candidates" tracking issue.
-# The scan state lives in those issues (their bodies carry the upstream SHAs), so
-# re-runs never duplicate; commits already ported (referenced in the `rust` history)
-# and commits with no counterpart under rust/ are skipped. The scan reaches back
-# --lookback-days (14) below its newest tracked commit, so a commit that was skipped
-# for its type or dropped by the --max-issues cap is re-offered instead of being lost
-# once a newer commit moves the watermark past it. Pushes and PRs that touch this
-# workflow or the script run it in dry-run mode (nothing is filed); schedule and
-# manual runs file for real unless the dry_run input is set. All actions are pinned to
-# commit SHAs, checkouts do not persist credentials (see #98).
+# reverts, dependency bumps and chores that net at least 500 code lines (real behaviour
+# behind a chore type) that this fork's `rust` branch does not track yet.
+# .github/scripts/upstream-check.sh files one issue labeled `upstream` per applicable
+# commit, collects routine dependency bumps in one rolling issue (a bump that names a
+# security advisory gets its own) and comments on the open bulk "cherry-pick candidates"
+# tracking issue. The scan state lives in those issues (their bodies carry the upstream
+# SHAs), so re-runs never duplicate; commits already ported (named in a `rust` commit
+# subject or an `Upstream:` trailer) and commits with no counterpart under rust/ are
+# skipped. The scan reaches back --lookback-days (14) below its newest tracked commit,
+# so a commit that was skipped for its type or deferred by the --max-issues cap is
+# re-offered instead of being lost. The run fails when upstream or the issues cannot be
+# read, or an issue cannot be written; the next run picks up what is missing.
+#
+# Pushes and PRs that touch this workflow or the script run the dry-run job (nothing is
+# filed, no write permission); schedule and manual runs file for real unless the dry_run
+# input is set. All actions are pinned to commit SHAs, checkouts do not persist
+# credentials (see #98).
 
 on:
   push:
@@ -30,7 +33,8 @@ on:
       - ".github/scripts/upstream-check.sh"
       - ".github/scripts/test-upstream-check.sh"
   schedule:
-    - cron: "0 7 * * *"
+    # Off the full hour, when GitHub delays scheduled runs the most.
+    - cron: "23 6 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -38,26 +42,49 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: read
-  issues: write
+permissions: {}
 
+# Only a newer push to the same PR cancels a run. Scans that file issues share one group
+# and wait for each other; dry runs stay out of it, so they cannot displace a waiting scan.
 concurrency:
-  group: rust-upstream-check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: rust-upstream-check-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && 'push' || 'scan' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   upstream-check:
-    name: Scan upstream main for new feat/fix commits
+    name: Scan upstream main for new commits
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # Full history: the script greps `git log` for upstream PRs already ported.
+          # Full history: the script searches `git log` for upstream PRs already ported.
           fetch-depth: 0
       - name: Run the upstream check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DRY_RUN: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: bash .github/scripts/upstream-check.sh
+
+  dry-run:
+    name: Dry run
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Run the upstream check without filing anything
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/upstream-check.sh --dry-run
