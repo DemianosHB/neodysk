@@ -22,6 +22,10 @@ ignore = [
     # basic-toml, through age (encrypted backups) -> i18n-embed-fl -> i18n-config: unmaintained, not a vulnerability.
     # It only runs in age's proc-macro at build time and parses age's own i18n.toml. Remove once age drops it.
     { id = "RUSTSEC-2026-0374", reason = "unmaintained notice only; build-time proc-macro dependency of age's translations, never parses our input" },
+    # humantime, through console-subscriber: unmaintained, not a vulnerability. Only the
+    # developer diagnostics build (`tokio-console` feature) compiles it; releases never do.
+    # Remove once console-subscriber drops humantime.
+    { id = "RUSTSEC-2026-0542", reason = "unmaintained notice only; pulled in by console-subscriber, which only a developer diagnostics build compiles" },
 ]
 
 [licenses]

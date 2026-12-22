@@ -13,6 +13,9 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
+#[cfg(feature = "tokio-console")]
+mod console;
+
 fn main() -> anyhow::Result<()> {
     // Tune glibc arenas and thresholds before Tokio spawns worker threads.
     let allocator = infinidysk_allocator::configure();
@@ -133,11 +136,14 @@ async fn run(
         Err(error) => (Capture::MEMORY, Some(error)),
     };
     let filter = logs::filter(std::env::var("RUST_LOG").ok().as_deref());
+    #[cfg(not(feature = "tokio-console"))]
     tracing_subscriber::registry()
         .with(filter)
         .with(tracing_subscriber::fmt::layer().with_writer(logs::Redacting::new(std::io::stdout)))
         .with(capture)
         .init();
+    #[cfg(feature = "tokio-console")]
+    console::init(filter, capture);
     tracing::info!(dir = %boot.home.display(), "using the config folder");
     if infinidysk_allocator::SUPPORTED {
         tracing::info!(
@@ -162,7 +168,7 @@ async fn run(
     let stop = cancel.clone();
     let signalled = Arc::new(AtomicBool::new(false));
     let signal_seen = Arc::clone(&signalled);
-    tokio::spawn(async move {
+    infinidysk_nntp::spawn_named("shutdown-signal", async move {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             _ = term.recv() => {}
