@@ -96,6 +96,9 @@ struct HeldBody {
 
 type Holds = Arc<Mutex<HashMap<String, HeldBody>>>;
 
+/// Per message-id: the one-based BODY command from which the article is gone.
+type Losses = Arc<Mutex<HashMap<String, usize>>>;
+
 #[derive(Clone)]
 struct Acceptor {
     articles: Arc<HashMap<String, Vec<u8>>>,
@@ -112,6 +115,7 @@ struct Acceptor {
     login_reply: LoginReply,
     stalls: Stalls,
     holds: Holds,
+    losses: Losses,
     hang_up: Arc<watch::Sender<()>>,
 }
 
@@ -137,6 +141,7 @@ impl Acceptor {
                     login_reply: Arc::clone(&self.login_reply),
                     stalls: Arc::clone(&self.stalls),
                     holds: Arc::clone(&self.holds),
+                    losses: Arc::clone(&self.losses),
                     hang_up: self.hang_up.subscribe(),
                 };
                 // A failed connection only affects the test that owns it.
@@ -290,6 +295,7 @@ impl LoopbackServer {
             login_reply: Arc::default(),
             stalls: Arc::default(),
             holds: Arc::default(),
+            losses: Arc::default(),
             hang_up: Arc::new(watch::Sender::new(())),
         };
         Ok(Self {
@@ -456,6 +462,16 @@ impl LoopbackServer {
             .insert(message_id.to_owned(), (times, delay, 0));
     }
 
+    /// Answers 430 to the `nth` (one-based, per id) BODY for `message_id` and every later
+    /// one, like a provider that drops the article between two reads. STAT is unaffected.
+    pub fn lose_article(&self, message_id: &str, nth: usize) {
+        self.acceptor
+            .losses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(message_id.to_owned(), nth);
+    }
+
     /// BODY replies for `message_id` stalled so far by [`stall_article`](Self::stall_article).
     #[must_use]
     pub fn stalled(&self, message_id: &str) -> usize {
@@ -509,6 +525,7 @@ struct Limit {
     login_reply: LoginReply,
     stalls: Stalls,
     holds: Holds,
+    losses: Losses,
     hang_up: watch::Receiver<()>,
 }
 
@@ -581,12 +598,19 @@ async fn serve<S: AsyncRead + AsyncWrite>(
                 }
                 delay(impairment.response_delay).await;
                 let id = arg.trim().trim_start_matches('<').trim_end_matches('>');
-                *limit
+                let received = *limit
                     .body_counts
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .entry(id.to_owned())
-                    .or_default() += 1;
+                    .and_modify(|count| *count += 1)
+                    .or_insert(1);
+                let lost = limit
+                    .losses
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(id)
+                    .is_some_and(|&nth| received >= nth);
                 let hold = limit
                     .holds
                     .lock()
@@ -614,7 +638,7 @@ async fn serve<S: AsyncRead + AsyncWrite>(
                 if let Some(duration) = held {
                     delay(duration).await;
                 }
-                if let Some(wire) = articles.get(id) {
+                if let Some(wire) = articles.get(id).filter(|_| !lost) {
                     write
                         .write_all(format!("222 0 <{id}> body follows\r\n").as_bytes())
                         .await?;

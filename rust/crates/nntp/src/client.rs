@@ -251,9 +251,9 @@ impl Flags {
 struct Walk<'a> {
     /// Backbones whose stored copy is missing or corrupt.
     missed: Vec<&'a str>,
-    /// Backbones a migration probe left unchecked for quota; a sibling's miss
-    /// cannot settle the id for them. A provider without a backbone stands alone.
-    migration_quotas: Vec<Option<&'a str>>,
+    /// Backbones skipped for a quota, under [`Tag::strict_quota`] only. A sibling's
+    /// answer covers its backbone. A provider without a backbone stands alone.
+    unchecked_quotas: Vec<Option<&'a str>>,
     /// The first provider that missed or failed, for rescue counts.
     first_miss: Option<(u16, trace::Outcome)>,
     /// The last provider error, with its stats.
@@ -266,12 +266,12 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    /// Records a spent quota; a migration probe remembers the backbone it left
+    /// Records a spent quota; a strict request remembers the backbone it left
     /// unchecked, so a sibling's miss cannot settle the id for it.
     fn skip_quota(&mut self, base: &Tag, backbone: Option<&'a str>) {
         self.flags.skip_quota();
-        if base.migration {
-            self.migration_quotas.push(backbone);
+        if base.strict_quota {
+            self.unchecked_quotas.push(backbone);
         }
     }
 }
@@ -942,11 +942,14 @@ impl Client {
     pub async fn migration_body(&self, message_id: &str) -> Result<Body, Error> {
         let tag = Tag {
             workload: Workload::Queue,
-            migration: true,
+            strict_quota: true,
             ..Tag::UNTRACKED
         };
         let message_id = Arc::<str>::from(message_id);
-        self.body_tagged(&message_id, tag).await
+        match self.body_tagged(&message_id, tag).await {
+            Err(Error::PartialQuota(_)) => Err(Error::QuotaExhausted),
+            result => result,
+        }
     }
 
     /// [`body`](Self::body), sending decoded bytes to `progress` as they arrive once it is
@@ -1003,6 +1006,29 @@ impl Client {
             workload,
             probe: probe.cloned(),
             run: run.cloned(),
+            ..Tag::UNTRACKED
+        };
+        let message_id = Arc::<str>::from(message_id);
+        self.provider_body_tagged(&message_id, tag).await
+    }
+
+    /// [`provider_body_placed_within`](Self::provider_body_placed_within) for a PAR2 repair
+    /// that reads an article again. A miss or corrupt copy is evidence of new damage here,
+    /// so it comes back as [`Error::PartialQuota`] while a provider skipped for its quota
+    /// may still hold the article. An answer from the same backbone covers that provider.
+    pub async fn repair_body(
+        &self,
+        message_id: &str,
+        probe: Option<&Probe>,
+        run: Option<&Arc<RunBudget>>,
+        expect: Option<Expect>,
+    ) -> Result<Body, Error> {
+        let tag = Tag {
+            workload: Workload::Health,
+            probe: probe.cloned(),
+            run: run.cloned(),
+            expect,
+            strict_quota: true,
             ..Tag::UNTRACKED
         };
         let message_id = Arc::<str>::from(message_id);
@@ -1449,7 +1475,7 @@ impl Client {
 
         let mut walk = Walk {
             missed: Vec::new(),
-            migration_quotas: Vec::new(),
+            unchecked_quotas: Vec::new(),
             first_miss: None,
             last_error: None,
             placed: None,
@@ -1571,6 +1597,10 @@ impl Client {
                 break;
             }
             walk.flags.skip = Skipped::Nothing;
+            if base.strict_quota && workload == Workload::Health {
+                // The forced pass checks every provider again, and a quota may have reset.
+                walk.unchecked_quotas.clear();
+            }
         }
         // The pools of an earlier snapshot turned this request away: ask the current one.
         if walk.flags.retired && !Arc::ptr_eq(&self.snapshot(), providers) {
@@ -1590,10 +1620,10 @@ impl Client {
             (last, _) => last,
         };
         // A sibling may have answered after we skipped its exhausted peer: a quota-kept
-        // backbone no miss covered still may hold the article, so a migration probe
-        // stays retryable instead of committing a permanent skip.
+        // backbone no miss covered still may hold the article, so a strict request
+        // reports its answer as inconclusive.
         let pending_quota = walk
-            .migration_quotas
+            .unchecked_quotas
             .iter()
             .any(|backbone| backbone.is_none_or(|name| !walk.missed.contains(&name)));
         Round::Done(Err(match last_error {
@@ -1611,7 +1641,9 @@ impl Client {
                 Error::Unavailable
             }
             // A quota-kept copy may still hold the article: retryable, not a bad copy.
-            Some((error, _)) if error.is_bad_copy() && pending_quota => Error::QuotaExhausted,
+            Some((error, _)) if error.is_bad_copy() && pending_quota => {
+                Error::PartialQuota(Box::new(error))
+            }
             Some((error, stats)) => {
                 stats.failed(workload);
                 error
@@ -1623,13 +1655,12 @@ impl Client {
             }
             // Every provider that could still have the article is over its quota and no
             // remembered miss settles the id: the user's limit, not a missing article.
-            None if pending_quota
-                || (walk.flags.skip == Skipped::Quota && walk.first_miss.is_none()) =>
-            {
+            None if walk.flags.skip == Skipped::Quota && walk.first_miss.is_none() => {
                 // No provider was reached here either, so it shares the counter.
                 self.skipped[workload as usize].fetch_add(1, Ordering::Relaxed);
                 Error::QuotaExhausted
             }
+            None if pending_quota => Error::PartialQuota(Box::new(Error::NotFound)),
             None => Error::NotFound,
         }))
     }
@@ -1935,8 +1966,8 @@ impl Client {
                 Probed::Skipped => walk.flags.skip = Skipped::Transient,
                 Probed::Quota => {
                     walk.flags.skip = Skipped::Quota;
-                    if base.migration {
-                        walk.migration_quotas
+                    if base.strict_quota {
+                        walk.unchecked_quotas
                             .push(entry.provider.backbone.as_deref());
                     }
                 }
