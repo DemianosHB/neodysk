@@ -2355,6 +2355,16 @@
       "check_queued": "Vérification de disponibilité en file d'attente",
       "repair_queued": "Réparation PAR2 en file d'attente"
     },
+    "assessment": {
+      "affected_slices_many": "{{count, number}} blocs concernés dans ce jeu",
+      "affected_slices_one": "{{count, number}} bloc concerné dans ce jeu",
+      "affected_slices_other": "{{count, number}} blocs concernés dans ce jeu",
+      "selected_rows_many": "{{count, number}} lignes de récupération indépendantes sélectionnées",
+      "selected_rows_one": "{{count, number}} ligne de récupération indépendante sélectionnée",
+      "selected_rows_other": "{{count, number}} lignes de récupération indépendantes sélectionnées",
+      "source_left": "Données source restant à traiter dans ce jeu (estimation) : {{size}}",
+      "source_left_unknown": "Les données source restant à traiter dans ce jeu sont inconnues"
+    },
     "bucket": {
       "access": {
         "connecting": "Connexion…",

@@ -2207,6 +2207,14 @@
       "check_queued": "Verfügbarkeitsprüfung eingereiht",
       "repair_queued": "PAR2-Reparatur eingereiht"
     },
+    "assessment": {
+      "affected_slices_one": "{{count, number}} betroffener Block in diesem Satz",
+      "affected_slices_other": "{{count, number}} betroffene Blöcke in diesem Satz",
+      "selected_rows_one": "{{count, number}} unabhängige Wiederherstellungszeile ausgewählt",
+      "selected_rows_other": "{{count, number}} unabhängige Wiederherstellungszeilen ausgewählt",
+      "source_left": "Geschätzte noch zu verarbeitende Quelldaten in diesem Satz: {{size}}",
+      "source_left_unknown": "Die noch zu verarbeitenden Quelldaten in diesem Satz sind unbekannt"
+    },
     "bucket": {
       "access": {
         "connecting": "Verbinde …",
