@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { NntpTokens } from "../nntp-tokens";
-import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/number-input";
 import { Field, SettingsPanel, Toggle } from "../../ui";
 import { Section } from "./nav";
 import { useSettingsForm } from "./form";
@@ -26,15 +26,14 @@ export function NntpSettings() {
             hint={t("settings.nntp_listener.port_hint")}
             error={fieldError("nntp_listener.port")}
           >
-            <Input
+            <NumberInput
               id="nntp-port"
-              type="number"
               min={1}
               max={65535}
               className="font-mono"
               disabled={locked("nntp_listener.port")}
               value={draft.nntp_listener.port}
-              onChange={(e) => patch("nntp_listener", { port: Math.min(65535, Math.max(1, Math.trunc(Number(e.target.value)) || 1)) })}
+              onChange={(value) => patch("nntp_listener", { port: value })}
             />
           </Field>
           <Field
@@ -43,15 +42,14 @@ export function NntpSettings() {
             hint={t("settings.nntp_listener.tls_port_hint")}
             error={fieldError("nntp_listener.tls_port")}
           >
-            <Input
+            <NumberInput
               id="nntp-tls-port"
-              type="number"
               min={0}
               max={65535}
               className="font-mono"
               disabled={locked("nntp_listener.tls_port")}
               value={draft.nntp_listener.tls_port}
-              onChange={(e) => patch("nntp_listener", { tls_port: Math.min(65535, Math.max(0, Math.trunc(Number(e.target.value)) || 0)) })}
+              onChange={(value) => patch("nntp_listener", { tls_port: value })}
             />
           </Field>
           <Toggle
@@ -68,15 +66,14 @@ export function NntpSettings() {
             hint={t("settings.nntp_listener.max_connections_hint")}
             error={fieldError("nntp_listener.max_connections")}
           >
-            <Input
+            <NumberInput
               id="nntp-max"
-              type="number"
               min={1}
               max={1000}
               className="font-mono"
               disabled={locked("nntp_listener.max_connections")}
               value={draft.nntp_listener.max_connections}
-              onChange={(e) => patch("nntp_listener", { max_connections: Math.min(1000, Math.max(1, Math.trunc(Number(e.target.value)) || 1)) })}
+              onChange={(value) => patch("nntp_listener", { max_connections: value })}
             />
           </Field>
           <Field
@@ -85,15 +82,14 @@ export function NntpSettings() {
             hint={t("settings.nntp_listener.idle_hint")}
             error={fieldError("nntp_listener.idle_timeout_seconds")}
           >
-            <Input
+            <NumberInput
               id="nntp-idle"
-              type="number"
               min={5}
               max={3600}
               className="font-mono"
               disabled={locked("nntp_listener.idle_timeout_seconds")}
               value={draft.nntp_listener.idle_timeout_seconds}
-              onChange={(e) => patch("nntp_listener", { idle_timeout_seconds: Math.min(3600, Math.max(5, Math.trunc(Number(e.target.value)) || 5)) })}
+              onChange={(value) => patch("nntp_listener", { idle_timeout_seconds: value })}
             />
           </Field>
         </SettingsPanel>

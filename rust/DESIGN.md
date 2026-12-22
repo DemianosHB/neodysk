@@ -726,6 +726,7 @@ The signature control of the Providers settings (`AGENTS.md`: cascade routing is
 
 - Save stays disabled until something changed; Discard appears only when there is something to discard.
 - A settings category is one `<form id="settings">`. Its actions live in a sticky save bar at the bottom of the page that submits through `form="settings"` (Supabase: use a form ID when the submit button is outside the form). This replaces Supabase's per-card footer because a category saves as a whole. The bar shows while the form is dirty or the last save failed: the state on the left ("You have unsaved changes." or the save error, which also shows under the field it names through the error's `path`), then `Discard` (outline) and `Save changes` (primary).
+- Typing only changes the draft: no field saves on a key press, and no number is corrected while it is typed (typing 300 passes 3 and 30). Numbers use `NumberInput`, which keeps an empty field empty instead of turning it into 0; its limits are `min` and `max`, checked on save. A panel that cannot sit inside the form joins its inputs with `form="settings"`.
 - Pending: the submit button disables and shows a spinner; slow saves read "Saving changes…".
 - Success: a short toast ("Settings saved"); the bar goes away.
 - Failure: shown beside the actions with `role="alert"`, edits kept; never only a toast. Field errors stay on their fields.

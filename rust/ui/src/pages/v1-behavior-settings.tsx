@@ -1,41 +1,27 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
-import { useSaveSettings, useSettings } from "../settings";
-import { Failure, Field, Loading, Locked, SettingsPanel, SettingsSection, Toggle } from "../ui";
+import { Field, Locked, SettingsPanel, SettingsSection, Toggle } from "../ui";
+import { useSettingsForm } from "./settings/form";
+import { NumberInput } from "@/components/number-input";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 
-/** Shared plumbing for the v1-fork behavior panels: settings query, save, env-lock lookup. */
+/** What the panels below share: the draft of the settings page and the env-lock lookup. */
 function usePanel() {
-  const settings = useSettings();
-  const save = useSaveSettings();
-  const view = settings.data;
+  const { draft, patch, view, fieldError } = useSettingsForm();
   // `locked` paths come from INFINIDYSK__ env vars; match casing-insensitively (snake vs camel).
   const norm = (p: string) => p.replace(/_/g, "").toLowerCase();
   const locked = (path: string) =>
-    (view?.locked ?? []).some((l) => {
+    view.locked.some((l) => {
       const n = norm(l);
       const p = norm(path);
       return n === p || p.startsWith(`${n}.`) || n.startsWith(`${p}.`);
     });
-  return { settings, save, view, locked };
+  return { draft, patch, locked, fieldError };
 }
 
-function PanelFrame({
-  title,
-  description,
-  settings,
-  children,
-}: {
-  title: string;
-  description: string;
-  settings: ReturnType<typeof useSettings>;
-  children: ReactNode;
-}) {
-  if (settings.isPending) return <SettingsSection title={title} description={description}><Loading /></SettingsSection>;
-  if (settings.isError) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
+function PanelFrame({ title, description, children }: SectionProps & { children: ReactNode }) {
   return (
     <SettingsSection title={title} description={description}>
       <SettingsPanel>{children}</SettingsPanel>
@@ -48,13 +34,11 @@ type SectionProps = { title: string; description: string };
 /** Repair settings (`repair.*`): read-ahead repair window for active streams. */
 export function RepairSettings({ title, description }: SectionProps) {
   const { t } = useTranslation();
-  const { settings, save, view, locked } = usePanel();
-  if (!view) return <PanelFrame title={title} description={description} settings={settings}><Loading /></PanelFrame>;
-  const r = view.settings.repair;
-  const patch = (next: Partial<typeof r>) =>
-    save.mutate({ ...view.settings, repair: { ...r, ...next } }, { onError: (e) => toast.error((e as Error).message) });
+  const { draft, patch: patchDraft, locked, fieldError } = usePanel();
+  const r = draft.repair;
+  const patch = (next: Partial<typeof r>) => patchDraft("repair", next);
   return (
-    <PanelFrame title={title} description={description} settings={settings}>
+    <PanelFrame title={title} description={description}>
       <p className="text-muted-foreground text-sm">{t("settings.repair.intro")}</p>
       <Toggle
         id="repair-readahead"
@@ -68,16 +52,16 @@ export function RepairSettings({ title, description }: SectionProps) {
         id="repair-readahead-window"
         label={<>{t("settings.repair.window.label")} <Locked locked={locked("repair.readahead_window_seconds")} /></>}
         hint={t("settings.repair.window.hint")}
+        error={fieldError("repair.readahead_window_seconds")}
       >
-        <Input
+        <NumberInput
           id="repair-readahead-window"
-          type="number"
           min={5}
           max={600}
           className="font-mono"
           disabled={locked("repair.readahead_window_seconds")}
           value={r.readahead_window_seconds}
-          onChange={(e) => patch({ readahead_window_seconds: Number(e.target.value) })}
+          onChange={(value) => patch({ readahead_window_seconds: value })}
         />
       </Field>
     </PanelFrame>
@@ -87,13 +71,11 @@ export function RepairSettings({ title, description }: SectionProps) {
 /** Search settings (`search.*`): exclude patterns and user agents. */
 export function SearchSettings({ title, description }: SectionProps) {
   const { t } = useTranslation();
-  const { settings, save, view, locked } = usePanel();
-  if (!view) return <PanelFrame title={title} description={description} settings={settings}><Loading /></PanelFrame>;
-  const s = view.settings.search;
-  const patch = (next: Partial<typeof s>) =>
-    save.mutate({ ...view.settings, search: { ...s, ...next } }, { onError: (e) => toast.error((e as Error).message) });
+  const { draft, patch: patchDraft, locked } = usePanel();
+  const s = draft.search;
+  const patch = (next: Partial<typeof s>) => patchDraft("search", next);
   return (
-    <PanelFrame title={title} description={description} settings={settings}>
+    <PanelFrame title={title} description={description}>
       <Field
         id="search-exclude"
         label={<>{t("settings.search.exclude.label")} <Locked locked={locked("search.exclude_patterns")} /></>}
@@ -147,17 +129,14 @@ export function SearchSettings({ title, description }: SectionProps) {
         label={<>{t("settings.search.result_cache.label")} <Locked locked={locked("search.result_cache_seconds")} /></>}
         hint={t("settings.search.result_cache.hint")}
       >
-        <Input
+        <NumberInput
           id="search-result-cache"
-          type="number"
           min={0}
           max={300}
           className="font-mono"
           disabled={locked("search.result_cache_seconds")}
           value={s.result_cache_seconds}
-          onChange={(e) =>
-            patch({ result_cache_seconds: Math.min(300, Math.max(0, Math.round(Number(e.target.value)) || 0)) })
-          }
+          onChange={(value) => patch({ result_cache_seconds: value })}
         />
       </Field>
     </PanelFrame>
@@ -167,17 +146,15 @@ export function SearchSettings({ title, description }: SectionProps) {
 /** Preflight settings (`preflight.*`): background verification of candidates. */
 export function PreflightSettings({ title, description }: SectionProps) {
   const { t } = useTranslation();
-  const { settings, save, view, locked } = usePanel();
-  if (!view) return <PanelFrame title={title} description={description} settings={settings}><Loading /></PanelFrame>;
-  const p = view.settings.preflight;
-  const patch = (next: Partial<typeof p>) =>
-    save.mutate({ ...view.settings, preflight: { ...p, ...next } }, { onError: (e) => toast.error((e as Error).message) });
+  const { draft, patch: patchDraft, locked } = usePanel();
+  const p = draft.preflight;
+  const patch = (next: Partial<typeof p>) => patchDraft("preflight", next);
   const num =
-    (key: "maxAttempts" | "ttlSeconds" | "indexerMaxWaitSeconds" | "parallelChecks" | "streamWaitMs" | "streamDeadlineMs", min: number, max: number) =>
-    (e: React.ChangeEvent<HTMLInputElement>) =>
-      patch({ [key]: Math.min(max, Math.max(min, Number(e.target.value) || min)) } as Partial<typeof p>);
+    (key: "maxAttempts" | "ttlSeconds" | "indexerMaxWaitSeconds" | "parallelChecks" | "streamWaitMs" | "streamDeadlineMs") =>
+    (value: number) =>
+      patch({ [key]: value } as Partial<typeof p>);
   return (
-    <PanelFrame title={title} description={description} settings={settings}>
+    <PanelFrame title={title} description={description}>
       <Field
         id="preflight-mode"
         label={<>{t("settings.preflight.mode.label")} <Locked locked={locked("preflight.mode")} /></>}
@@ -194,22 +171,22 @@ export function PreflightSettings({ title, description }: SectionProps) {
         </Select>
       </Field>
       <Field id="preflight-max-attempts" label={<>{t("settings.preflight.max_attempts.label")} <Locked locked={locked("preflight.maxAttempts")} /></>} hint={t("settings.preflight.max_attempts.hint")}>
-        <Input id="preflight-max-attempts" type="number" min={1} max={50} className="font-mono" disabled={locked("preflight.maxAttempts")} value={p.maxAttempts} onChange={num("maxAttempts", 1, 50)} />
+        <NumberInput id="preflight-max-attempts" min={1} max={50} className="font-mono" disabled={locked("preflight.maxAttempts")} value={p.maxAttempts} onChange={num("maxAttempts")} />
       </Field>
       <Field id="preflight-ttl" label={<>{t("settings.preflight.ttl.label")} <Locked locked={locked("preflight.ttlSeconds")} /></>} hint={t("settings.preflight.ttl.hint")}>
-        <Input id="preflight-ttl" type="number" min={10} max={1800} className="font-mono" disabled={locked("preflight.ttlSeconds")} value={p.ttlSeconds} onChange={num("ttlSeconds", 10, 1800)} />
+        <NumberInput id="preflight-ttl" min={10} max={1800} className="font-mono" disabled={locked("preflight.ttlSeconds")} value={p.ttlSeconds} onChange={num("ttlSeconds")} />
       </Field>
       <Field id="preflight-indexer-wait" label={<>{t("settings.preflight.indexer_wait.label")} <Locked locked={locked("preflight.indexerMaxWaitSeconds")} /></>} hint={t("settings.preflight.indexer_wait.hint")}>
-        <Input id="preflight-indexer-wait" type="number" min={0} max={120} className="font-mono" disabled={locked("preflight.indexerMaxWaitSeconds")} value={p.indexerMaxWaitSeconds} onChange={num("indexerMaxWaitSeconds", 0, 120)} />
+        <NumberInput id="preflight-indexer-wait" min={0} max={120} className="font-mono" disabled={locked("preflight.indexerMaxWaitSeconds")} value={p.indexerMaxWaitSeconds} onChange={num("indexerMaxWaitSeconds")} />
       </Field>
       <Field id="preflight-parallel-checks" label={<>{t("settings.preflight.parallel_checks.label")} <Locked locked={locked("preflight.parallelChecks")} /></>} hint={t("settings.preflight.parallel_checks.hint")}>
-        <Input id="preflight-parallel-checks" type="number" min={1} max={10} className="font-mono" disabled={locked("preflight.parallelChecks")} value={p.parallelChecks} onChange={num("parallelChecks", 1, 10)} />
+        <NumberInput id="preflight-parallel-checks" min={1} max={10} className="font-mono" disabled={locked("preflight.parallelChecks")} value={p.parallelChecks} onChange={num("parallelChecks")} />
       </Field>
       <Field id="preflight-stream-wait" label={<>{t("settings.preflight.stream_wait.label")} <Locked locked={locked("preflight.streamWaitMs")} /></>} hint={t("settings.preflight.stream_wait.hint")}>
-        <Input id="preflight-stream-wait" type="number" min={0} max={5000} step={100} className="font-mono" disabled={locked("preflight.streamWaitMs")} value={p.streamWaitMs} onChange={num("streamWaitMs", 0, 5000)} />
+        <NumberInput id="preflight-stream-wait" min={0} max={5000} className="font-mono" disabled={locked("preflight.streamWaitMs")} value={p.streamWaitMs} onChange={num("streamWaitMs")} />
       </Field>
       <Field id="preflight-stream-deadline" label={<>{t("settings.preflight.stream_deadline.label")} <Locked locked={locked("preflight.streamDeadlineMs")} /></>} hint={t("settings.preflight.stream_deadline.hint")}>
-        <Input id="preflight-stream-deadline" type="number" min={1000} max={5500} step={100} className="font-mono" disabled={locked("preflight.streamDeadlineMs")} value={p.streamDeadlineMs} onChange={num("streamDeadlineMs", 1000, 5500)} />
+        <NumberInput id="preflight-stream-deadline" min={1000} max={5500} className="font-mono" disabled={locked("preflight.streamDeadlineMs")} value={p.streamDeadlineMs} onChange={num("streamDeadlineMs")} />
       </Field>
     </PanelFrame>
   );
@@ -218,15 +195,13 @@ export function PreflightSettings({ title, description }: SectionProps) {
 /** Playback settings (`play.*`): candidate selection, verification and failover. */
 export function PlaySettings({ title, description }: SectionProps) {
   const { t } = useTranslation();
-  const { settings, save, view, locked } = usePanel();
-  if (!view) return <PanelFrame title={title} description={description} settings={settings}><Loading /></PanelFrame>;
-  const p = view.settings.play;
-  const patch = (next: Partial<typeof p>) =>
-    save.mutate({ ...view.settings, play: { ...p, ...next } }, { onError: (e) => toast.error((e as Error).message) });
+  const { draft, patch: patchDraft, locked } = usePanel();
+  const p = draft.play;
+  const patch = (next: Partial<typeof p>) => patchDraft("play", next);
   const num =
-    (key: "verifySampleCount" | "totalBudgetSeconds" | "archiveInspectTimeoutSeconds" | "archiveInspectTimeoutSecondsPerGb" | "nzbFetchTimeoutSeconds" | "hedgeDelaySeconds" | "maxCandidates" | "maxConnectionsPerStream" | "maxAttempts" | "stallNegativeMarkingMinutes" | "candidateNegativeCacheMinutes" | "resolutionCacheTtlHours", min: number, max: number) =>
-    (e: React.ChangeEvent<HTMLInputElement>) =>
-      patch({ [key]: Math.min(max, Math.max(min, Number(e.target.value) || min)) } as Partial<typeof p>);
+    (key: "verifySampleCount" | "totalBudgetSeconds" | "archiveInspectTimeoutSeconds" | "archiveInspectTimeoutSecondsPerGb" | "nzbFetchTimeoutSeconds" | "hedgeDelaySeconds" | "maxCandidates" | "maxConnectionsPerStream" | "maxAttempts" | "stallNegativeMarkingMinutes" | "candidateNegativeCacheMinutes" | "resolutionCacheTtlHours") =>
+    (value: number) =>
+      patch({ [key]: value } as Partial<typeof p>);
   const numField = (
     id: string,
     path: string,
@@ -238,11 +213,11 @@ export function PlaySettings({ title, description }: SectionProps) {
     value: number,
   ) => (
     <Field id={id} label={<>{label} <Locked locked={locked(path)} /></>} hint={hint}>
-      <Input id={id} type="number" min={min} max={max} className="font-mono" disabled={locked(path)} value={value} onChange={num(key, min, max)} />
+      <NumberInput id={id} min={min} max={max} className="font-mono" disabled={locked(path)} value={value} onChange={num(key)} />
     </Field>
   );
   return (
-    <PanelFrame title={title} description={description} settings={settings}>
+    <PanelFrame title={title} description={description}>
       <Field
         id="play-stream-mode"
         label={<>{t("settings.play.stream_mode.label")} <Locked locked={locked("play.streamMode")} /></>}
@@ -452,15 +427,13 @@ export function PlaySettings({ title, description }: SectionProps) {
 /** Stall failover settings (`grab.*`): what happens when a chosen candidate stalls during playback. */
 export function GrabSettings({ title, description }: SectionProps) {
   const { t } = useTranslation();
-  const { settings, save, view, locked } = usePanel();
-  if (!view) return <PanelFrame title={title} description={description} settings={settings}><Loading /></PanelFrame>;
-  const g = view.settings.grab;
-  const patch = (next: Partial<typeof g>) =>
-    save.mutate({ ...view.settings, grab: { ...g, ...next } }, { onError: (e) => toast.error((e as Error).message) });
-  const num = (key: "stallFailoverWindowSeconds" | "stallFailoverCeilingSeconds", min: number, max: number) => (e: React.ChangeEvent<HTMLInputElement>) =>
-    patch({ [key]: Math.min(max, Math.max(min, Number(e.target.value) || min)) } as Partial<typeof g>);
+  const { draft, patch: patchDraft, locked } = usePanel();
+  const g = draft.grab;
+  const patch = (next: Partial<typeof g>) => patchDraft("grab", next);
+  const num = (key: "stallFailoverWindowSeconds" | "stallFailoverCeilingSeconds") => (value: number) =>
+    patch({ [key]: value } as Partial<typeof g>);
   return (
-    <PanelFrame title={title} description={description} settings={settings}>
+    <PanelFrame title={title} description={description}>
       <Toggle
         id="grab-stall-failover"
         label={<>{t("settings.grab.stall_failover.label")} <Locked locked={locked("grab.stallFailoverEnabled")} /></>}
@@ -470,10 +443,10 @@ export function GrabSettings({ title, description }: SectionProps) {
         onChange={(on) => patch({ stallFailoverEnabled: on })}
       />
       <Field id="grab-window" label={<>{t("settings.grab.window.label")} <Locked locked={locked("grab.stallFailoverWindowSeconds")} /></>} hint={t("settings.grab.window.hint")}>
-        <Input id="grab-window" type="number" min={2} max={60} className="font-mono" disabled={locked("grab.stallFailoverWindowSeconds")} value={g.stallFailoverWindowSeconds} onChange={num("stallFailoverWindowSeconds", 2, 60)} />
+        <NumberInput id="grab-window" min={2} max={60} className="font-mono" disabled={locked("grab.stallFailoverWindowSeconds")} value={g.stallFailoverWindowSeconds} onChange={num("stallFailoverWindowSeconds")} />
       </Field>
       <Field id="grab-ceiling" label={<>{t("settings.grab.ceiling.label")} <Locked locked={locked("grab.stallFailoverCeilingSeconds")} /></>} hint={t("settings.grab.ceiling.hint")}>
-        <Input id="grab-ceiling" type="number" min={5} max={120} className="font-mono" disabled={locked("grab.stallFailoverCeilingSeconds")} value={g.stallFailoverCeilingSeconds} onChange={num("stallFailoverCeilingSeconds", 5, 120)} />
+        <NumberInput id="grab-ceiling" min={5} max={120} className="font-mono" disabled={locked("grab.stallFailoverCeilingSeconds")} value={g.stallFailoverCeilingSeconds} onChange={num("stallFailoverCeilingSeconds")} />
       </Field>
     </PanelFrame>
   );

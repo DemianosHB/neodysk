@@ -811,13 +811,19 @@ mod tests {
 
     #[test]
     fn a_pin_expires_after_its_idle_ttl() {
-        let pins: Pins<u32> = Pins::new(Duration::from_millis(60));
+        let pins: Pins<u32> = Pins::new(Duration::from_secs(60));
+        // Moves the expiry instead of sleeping: a busy machine oversleeps a short TTL.
+        let idle = |secs| {
+            for pinned in locked(&pins.held).values_mut() {
+                pinned.expires_at -= Duration::from_secs(secs);
+            }
+        };
         pins.put("p", "t", 1);
-        std::thread::sleep(Duration::from_millis(40));
+        idle(40);
         assert_eq!(pins.get("p", "t"), Some(1), "a hit refreshes the pin");
-        std::thread::sleep(Duration::from_millis(40));
+        idle(40);
         assert_eq!(pins.get("p", "t"), Some(1));
-        std::thread::sleep(Duration::from_millis(90));
+        idle(60);
         assert_eq!(pins.get("p", "t"), None);
     }
 

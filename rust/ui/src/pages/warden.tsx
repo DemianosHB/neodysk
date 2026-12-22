@@ -17,11 +17,12 @@ import {
 } from "../api/fork";
 import { ago, num } from "../format";
 import type { MessageKey } from "../i18n";
-import { useSaveSettings, useSettings } from "../settings";
 import { Failure, Loading, SettingsSection } from "../ui";
+import { useSettingsForm } from "./settings/form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { NumberInput } from "@/components/number-input";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -45,8 +46,7 @@ function TrustLabel({ value }: { value: string }) {
 
 export function WardenPanel({ title, description }: { title: string; description: string }) {
   const { t } = useTranslation();
-  const settings = useSettings();
-  const save = useSaveSettings();
+  const { draft, patch } = useSettingsForm();
   const client = useQueryClient();
   const warden = useQuery({
     queryKey: ["warden"],
@@ -66,24 +66,18 @@ export function WardenPanel({ title, description }: { title: string; description
     onError: (e) => toast.error((e as Error).message),
   });
 
-  if (settings.isPending || warden.isPending) {
+  if (warden.isPending) {
     return (
       <SettingsSection title={title} description={description}>
         <Loading />
       </SettingsSection>
     );
   }
-  if (settings.isError) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
   if (warden.isError) return <SettingsSection title={title} description={description}><Failure error={warden.error as Error} /></SettingsSection>;
 
-  const view = settings.data;
-  const w = view.settings.warden;
+  const w = draft.warden;
   const data: WardenData = warden.data;
-  const patchWarden = (next: Partial<typeof w>) => {
-    save.mutate({ ...view.settings, warden: { ...w, ...next } }, {
-      onError: (e) => toast.error((e as Error).message),
-    });
-  };
+  const patchWarden = (next: Partial<typeof w>) => patch("warden", next);
 
   const stats: { label: MessageKey; n: number }[] = [
     { label: "warden.stat.dead_entries", n: data.count },
@@ -141,25 +135,28 @@ export function WardenPanel({ title, description }: { title: string; description
           <Switch checked={w.backboneScope} onCheckedChange={(on) => patchWarden({ backboneScope: on })} />
           {t("warden.backbone_scope")}
         </label>
+        {/* The source buttons below must not submit the settings, so the panel sits outside that form and these fields join it by id. */}
         <div className="flex flex-wrap items-end gap-3">
           <div className="flex flex-col gap-1">
             <Label htmlFor="warden-quorum">{t("warden.field.quorum")}</Label>
-            <Input
+            <NumberInput
               id="warden-quorum"
               className="w-24"
-              inputMode="numeric"
-              value={String(w.quorum)}
-              onChange={(e) => patchWarden({ quorum: Number(e.target.value) || 1 })}
+              form="settings"
+              min={1}
+              value={w.quorum}
+              onChange={(value) => patchWarden({ quorum: value })}
             />
           </div>
           <div className="flex flex-col gap-1">
             <Label htmlFor="warden-max-entries">{t("warden.field.max_entries")}</Label>
-            <Input
+            <NumberInput
               id="warden-max-entries"
               className="w-28"
-              inputMode="numeric"
-              value={String(w.maxSourceEntries)}
-              onChange={(e) => patchWarden({ maxSourceEntries: Number(e.target.value) || 1 })}
+              form="settings"
+              min={1}
+              value={w.maxSourceEntries}
+              onChange={(value) => patchWarden({ maxSourceEntries: value })}
             />
           </div>
         </div>

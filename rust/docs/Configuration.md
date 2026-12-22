@@ -34,6 +34,10 @@ INFINIDYSK__PLAY__ARCHIVE_INSPECT_TIMEOUT_SECONDS_PER_GB=2
 
 Everything configurable in the UI (Settings page) can be mirrored this way; the env var wins over the stored value for the keys it sets.
 
+## Saving settings
+
+A changed field or switch in a Settings category is a draft until you press **Save changes** in the bar at the bottom; **Discard** goes back to the saved values, and leaving the page with unsaved changes asks first. A number outside its limits is refused when you save, not changed for you. Lists save each entry on its own: adding, editing, switching or removing a provider, Arr instance, indexer, search profile, webhook or Warden source applies at once.
+
 ## Providers
 
 Providers are picked from a built-in catalog (`rust/providers/`, one TOML per provider, backbones in `providers/backbones.toml`); hostname, port and backbone come from the picked profile. A custom provider may enter its own hostname/port and pick a backbone, but never invent a new backbone — providers sharing a backbone behave like one group.
