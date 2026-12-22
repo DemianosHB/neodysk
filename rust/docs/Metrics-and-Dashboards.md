@@ -230,12 +230,14 @@ The list shows ten playbacks per page; use **Previous** and **Next** to move thr
 A playback is the reads of one file by one program, plus the short reads that belong to it.
 The list refreshes every few seconds and stays on the page you are reading.
 
-A short read is shown under its playback with the same **probe** label, dimmed, and keeps
-its own details button. An open read is never a probe: every playback starts small.
+The short reads of a playback are folded away. Its probe count (for example **7 probes**)
+opens them under the playback, with the same **probe** label, dimmed, each with its own
+details button. A probe with no playback nearby is always shown. An open read is never a
+probe: every playback starts small.
 
 On a phone, and on any window narrower than 1280 px, each playback is a card: the file name
 (wrapping), the delivery, the client on one line, how many opens and probes it has, and
-whether a read is still open. Under it, every read and probe is a line with its time,
+whether a read is still open. Under it, every read and opened probe is a line with its time,
 bytes and stalls and its own **Details** button. **Details** shows the whole path, the whole
 client string (a long user agent wraps there), the exact time and the counters below.
 Wider windows show a table with a details row per session.

@@ -1430,8 +1430,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Finished direct-play reads, newest first (up to 200, kept 90 days): what each streamed,
-         *     how much it served, stalls and seeks. A direct play is no import, so it is not in
+         * Finished direct-play reads of the last 7 days, newest first (up to 200): what each
+         *     streamed, how much it served, stalls and seeks. A direct play is no import, so it is not in
          *     `/api/v1/history`.
          */
         get: operations["get_plays"];
@@ -7221,7 +7221,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a29e1a-cdcc-7725-a47c-e5d348f4c3d0
+             * @default 01a29ed3-e23d-74ec-a4a2-9de0410a3d17
              */
             id: string;
             /**

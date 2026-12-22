@@ -28,7 +28,7 @@ import { deliveryLabel } from "../lib/delivery";
 import { type Playback, playbacks } from "../lib/playbacks";
 import { useHashTarget } from "../lib/hash-target";
 import { playbackRows, playbackSummary } from "../lib/sessions";
-import { ProbeBadge } from "../components/probe";
+import { ProbeBadge, ProbeToggle } from "../components/probe";
 import { jobTitles } from "../maintenance";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -914,14 +914,18 @@ function SessionLine({
   );
 }
 
-/** A playback on a phone: its file, delivery and client, how many opens and probes, then every read and probe under it. */
+/** A playback on a phone: its file, delivery and client, how many opens and probes, then its reads and, once expanded, its probes. */
 function PlaybackCard({
   playback: p,
+  expanded,
+  onToggleProbes,
   open,
   onToggle,
   detail,
 }: {
   playback: Playback<Session>;
+  expanded: boolean;
+  onToggleProbes: () => void;
   open: number | null;
   onToggle: (id: number) => void;
   detail: UseQueryResult<SessionDto>;
@@ -944,13 +948,18 @@ function PlaybackCard({
         </div>
         <div className="text-muted-foreground flex flex-wrap gap-x-2 gap-y-0.5 text-xs">
           {sum.opens > 0 && <span>{t("overview.reads.opens", { count: sum.opens })}</span>}
-          {sum.probes > 0 && <span>{t("overview.reads.probes", { count: sum.probes })}</span>}
+          {sum.probes > 0 &&
+            (sum.probeOnly ? (
+              <span>{t("overview.reads.probes", { count: sum.probes })}</span>
+            ) : (
+              <ProbeToggle count={sum.probes} expanded={expanded} onClick={onToggleProbes} />
+            ))}
           {sum.open && <span className="text-primary">{t("system.sessions.open")}</span>}
           {sum.stalls > 0 && <span className="text-warning-text">{t("overview.reads.stall_count", { count: sum.stalls })} · {fixed(sum.stallMs / 1000, 1)}s</span>}
         </div>
       </div>
       <ol className="divide-y border-y">
-        {playbackRows(p).map(({ s, probe }) => (
+        {playbackRows(p, expanded).map(({ s, probe }) => (
           <SessionLine key={s.id} s={s} probe={probe} open={open === s.id} onToggle={() => onToggle(s.id)} detail={detail} />
         ))}
       </ol>
@@ -973,6 +982,15 @@ function Sessions() {
     queryFn: () => getJson<SessionDto>(`/api/v1/sessions/${open}`),
     enabled: open != null,
   });
+  // The playbacks whose probes show, by the id of their oldest read: unlike `key`, it does not move when that read closes.
+  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const probeId = (p: Playback<Session>) => p.oldest.id;
+  const toggleProbes = (id: number) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   // The list is paged by playback: a playback's reads and probes stay on one page, each with its own details button.
   const groups = playbacks(sessions.data ?? []);
   const [offset, setOffset] = useState(0);
@@ -980,8 +998,14 @@ function Sessions() {
   // A list that shrank leaves the last page; keep that page when the list grows again.
   if (start !== offset) setOffset(start);
   const page = groups.slice(start, start + SESSIONS_PAGE);
-  // A probe sits under the playback it belongs to, dimmed; every read keeps its own details button.
-  const rows = page.flatMap(playbackRows);
+  // A probe sits under the playback it belongs to, dimmed, behind the toggle on the playback's first row.
+  const rows = page.flatMap((p) => {
+    const id = probeId(p);
+    const shown = expanded.has(id);
+    const toggle =
+      p.reads.length > 0 && p.probes.length > 0 ? <ProbeToggle count={p.probes.length} expanded={shown} onClick={() => toggleProbes(id)} /> : null;
+    return playbackRows(p, shown).map((row, i) => ({ ...row, toggle: i === 0 ? toggle : null }));
+  });
   return (
     <section id="sessions" tabIndex={-1} aria-labelledby="sessions-title" className="mb-6 scroll-mt-16 outline-none">
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -1001,7 +1025,15 @@ function Sessions() {
           {/* Below xl: a card per playback, every fact wraps; the table, from xl, shows every column. */}
           <ul className="divide-y xl:hidden">
             {page.map((p) => (
-              <PlaybackCard key={p.key} playback={p} open={open} onToggle={toggle} detail={detail} />
+              <PlaybackCard
+                key={p.key}
+                playback={p}
+                expanded={expanded.has(probeId(p))}
+                onToggleProbes={() => toggleProbes(probeId(p))}
+                open={open}
+                onToggle={toggle}
+                detail={detail}
+              />
             ))}
           </ul>
           <div className="hidden xl:block">
@@ -1019,8 +1051,8 @@ function Sessions() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map(({ s, probe, nested }) => (
-                  <SessionRow key={s.id} s={s} probe={probe} nested={nested} open={open === s.id} onToggle={() => toggle(s.id)} detail={detail} />
+                {rows.map(({ s, probe, nested, toggle: probes }) => (
+                  <SessionRow key={s.id} s={s} probe={probe} nested={nested} probes={probes} open={open === s.id} onToggle={() => toggle(s.id)} detail={detail} />
                 ))}
               </TableBody>
             </Table>
@@ -1036,6 +1068,7 @@ function SessionRow({
   s,
   probe,
   nested,
+  probes,
   open,
   onToggle,
   detail,
@@ -1043,6 +1076,7 @@ function SessionRow({
   s: Session;
   probe: boolean;
   nested: boolean;
+  probes: ReactNode;
   open: boolean;
   onToggle: () => void;
   detail: UseQueryResult<SessionDto>;
@@ -1066,6 +1100,7 @@ function SessionRow({
               </>
             )}
           </div>
+          {probes && <div className="text-muted-foreground text-xs">{probes}</div>}
         </TableCell>
         <TableCell>
           <Badge variant="outline">{deliveryLabel(t, s.delivery)}</Badge>

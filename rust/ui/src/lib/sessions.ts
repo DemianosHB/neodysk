@@ -12,13 +12,15 @@ export type PlaybackRow<R> = { s: R; probe: boolean; nested: boolean };
 
 /**
  * The rows of one playback in the order the list shows them: its reads, then its probes. A
- * probe that joined a playback with reads is nested under them; a probe-only playback is one
- * plain probe row. Every read and every probe is a row, so each keeps its own details button.
+ * probe that joined a playback with reads is nested under them and listed only when
+ * `showProbes`; a probe-only playback is always its one plain probe row. Every row keeps its
+ * own details button.
  */
-export function playbackRows<R extends PlaybackRead>(p: Playback<R>): PlaybackRow<R>[] {
+export function playbackRows<R extends PlaybackRead>(p: Playback<R>, showProbes: boolean): PlaybackRow<R>[] {
+  const nested = p.reads.length > 0;
   return [
     ...p.reads.map((s) => ({ s, probe: false, nested: false })),
-    ...p.probes.map((s) => ({ s, probe: true, nested: p.reads.length > 0 })),
+    ...(showProbes || !nested ? p.probes : []).map((s) => ({ s, probe: true, nested })),
   ];
 }
 
