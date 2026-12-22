@@ -37,6 +37,8 @@ Posters split a file into equal parts, so the importer reads the first and last 
 
 A later read, such as an archive header, can still find an article at another offset than planned. The import then marks that file, drops what it held and plans again, this time measuring the marked files. Each further pass needs at least one newly marked file, so the loop ends. A file whose skipped part numbers point to a repost is measured from the start.
 
+When the first article is missing or damaged and a committed PAR2 repair holds its bytes, the import takes the file's start from the repair: format detection, the PAR2 match and the archive headers all read the repaired bytes. Without a PAR2 proof for the file, more than one candidate for the first range is refused rather than guessed.
+
 ## Runtime model
 
 The process primary Tokio runtime is single-threaded (`current_thread`) and acts as shard 0 of the NNTP I/O runtime (`crates/nntp/src/io_runtime.rs`, #1042): provider socket I/O, TLS decryption, yEnc decoding and the stream reader stay on one cache-hot thread under normal load, with no cross-runtime hops. When every shard sustains ≥90% busy for a full second, dedicated `nntp-io-1..K` overflow shards (each its own `current_thread` runtime on its own OS thread, capped at `(cpus / 2).clamp(1, 4)`) spawn lazily and live sockets migrate between replies without dropping TLS state, buffered bytes or request order; below 25% busy, new connections consolidate back to shard 0. Blocking work (SQLite, PAR2 verify/repair, disk cache, Argon2, NZB parsing, DNS) runs on `spawn_blocking` or dedicated OS threads across the remaining cores.
