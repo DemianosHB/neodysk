@@ -141,6 +141,8 @@ pub struct Admin {
         inspect::post_nzb_inspect,
         preview::post_nzb_preview,
         get_history,
+        post_queue_actions,
+        post_history_remove,
         delete_history_job,
         get_history_nzb,
         post_retry,
@@ -401,6 +403,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             "/api/v1/queue/paused",
             get(get_queue_paused).put(put_queue_paused),
         )
+        .route("/api/v1/queue/actions", post(post_queue_actions))
         .route("/api/v1/queue/{id}", delete(delete_queue_job))
         .route("/api/v1/queue/{id}/paused", put(put_queue_job_paused))
         .route("/api/v1/queue/{id}/nzb", get(get_queue_nzb))
@@ -414,6 +417,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         )
         .route("/api/v1/history", get(get_history))
         .route("/api/v1/history/plays", get(metrics::get_plays))
+        .route("/api/v1/history/remove", post(post_history_remove))
         .route("/api/v1/history/{id}", delete(delete_history_job))
         .route("/api/v1/history/{id}/nzb", get(get_history_nzb))
         .route("/api/v1/history/{id}/retry", post(post_retry))
@@ -1764,6 +1768,120 @@ pub(crate) async fn queue_from_url(
             Err(Fail::Internal)
         }
     }
+}
+
+/// The most entries one bulk action takes.
+const MAX_BULK: usize = 1000;
+
+#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum QueueAction {
+    /// Failed history entries, queued again.
+    Retry,
+    /// Waiting jobs.
+    Pause,
+    Resume,
+    /// Queue jobs only: one that finished meanwhile is not removed from the history.
+    RemoveQueued,
+}
+
+#[derive(Deserialize, ToSchema)]
+struct QueueActions {
+    action: QueueAction,
+    ids: Vec<Uuid>,
+}
+
+#[derive(Deserialize, ToSchema)]
+struct HistoryRemove {
+    ids: Vec<Uuid>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct QueueActionFailure {
+    id: Uuid,
+    error: String,
+}
+
+#[derive(Serialize, ToSchema)]
+struct QueueActionResult {
+    applied: usize,
+    failed: Vec<QueueActionFailure>,
+}
+
+/// One action on several entries, each with the rules of its single route. Repeated ids
+/// count once.
+#[utoipa::path(post, path = "/api/v1/queue/actions", tag = "queue",
+    request_body = QueueActions,
+    responses((status = 200, body = QueueActionResult), (status = 400, body = ApiError)))]
+async fn post_queue_actions(
+    State(admin): State<Arc<Admin>>,
+    Json(body): Json<QueueActions>,
+) -> Result<Json<QueueActionResult>, Fail> {
+    let action = body.action;
+    each_id(body.ids, |id| {
+        let admin = Arc::clone(&admin);
+        async move {
+            match action {
+                QueueAction::Retry => post_retry(State(admin), Path(id)).await.map(drop),
+                QueueAction::Pause | QueueAction::Resume => {
+                    let paused = Paused {
+                        paused: matches!(action, QueueAction::Pause),
+                    };
+                    put_queue_job_paused(State(admin), Path(id), Json(paused))
+                        .await
+                        .map(drop)
+                }
+                QueueAction::RemoveQueued => {
+                    delete_queue_job(State(admin), Path(id)).await.map(drop)
+                }
+            }
+        }
+    })
+    .await
+}
+
+/// Removes several history entries, like the single route. Admins only.
+#[utoipa::path(post, path = "/api/v1/history/remove", tag = "queue",
+    request_body = HistoryRemove,
+    responses((status = 200, body = QueueActionResult), (status = 400, body = ApiError)))]
+async fn post_history_remove(
+    State(admin): State<Arc<Admin>>,
+    Json(body): Json<HistoryRemove>,
+) -> Result<Json<QueueActionResult>, Fail> {
+    each_id(body.ids, |id| {
+        let admin = Arc::clone(&admin);
+        async move { delete_history_job(State(admin), Path(id)).await.map(drop) }
+    })
+    .await
+}
+
+/// Runs `act` on each id once and reports what it refused.
+async fn each_id<F: Future<Output = Result<(), Fail>> + Send>(
+    ids: Vec<Uuid>,
+    act: impl Fn(Uuid) -> F + Send,
+) -> Result<Json<QueueActionResult>, Fail> {
+    if ids.len() > MAX_BULK {
+        return Err(Fail::Bad(format!("at most {MAX_BULK} entries at once")));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut result = QueueActionResult {
+        applied: 0,
+        failed: Vec::new(),
+    };
+    for id in ids.into_iter().filter(|id| seen.insert(*id)) {
+        match act(id).await {
+            Ok(()) => result.applied += 1,
+            Err(fail) => result.failed.push(QueueActionFailure {
+                id,
+                error: match fail {
+                    Fail::Bad(reason) => reason,
+                    Fail::NotFound => "no such entry, or it has moved on".to_owned(),
+                    _ => "the server could not do it".to_owned(),
+                },
+            }),
+        }
+    }
+    Ok(Json(result))
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

@@ -5416,3 +5416,68 @@ async fn an_arr_gets_one_download_client() {
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
+
+/// #1141: one request acts on several queue or history entries and answers per id.
+#[tokio::test]
+async fn queue_actions_answer_per_id() {
+    let (addr, cancel, server, _) = start().await;
+    let act = |action: &str, ids: &[String]| {
+        admin_request(
+            "POST",
+            "/api/v1/queue/actions",
+            &json!({ "action": action, "ids": ids }).to_string(),
+        )
+    };
+    // Held, so the upload stays waiting.
+    let pause = admin_request("PUT", "/api/v1/queue/paused", r#"{"paused":true}"#);
+    assert!(status(addr, &pause).await.contains("200"));
+    let upload = format!(
+        "--x\r\nContent-Disposition: form-data; name=\"nzb\"; filename=\"a.nzb\"\r\n\r\n{NZB}\r\n--x--\r\n"
+    );
+    let request = format!(
+        "POST /api/v1/queue HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-Api-Key: adminkey\r\n\
+         Content-Type: multipart/form-data; boundary=x\r\nContent-Length: {}\r\n\r\n{upload}",
+        upload.len()
+    );
+    let (line, body) = send(addr, &request).await;
+    assert!(line.contains("201"), "{line} {body}");
+    let job = serde_json::from_str::<Value>(&body).unwrap()["ids"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let unknown = "00000000-0000-4000-8000-000000000001".to_owned();
+
+    for action in ["pause", "resume", "remove_queued"] {
+        let (line, body) = send(
+            addr,
+            &act(action, &[job.clone(), unknown.clone(), job.clone()]),
+        )
+        .await;
+        assert!(line.contains("200"), "{action}: {line} {body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["applied"], 1, "{action}: {body}");
+        assert_eq!(
+            body["failed"].as_array().unwrap().len(),
+            1,
+            "{action}: {body}"
+        );
+        assert_eq!(body["failed"][0]["id"], unknown.as_str(), "{action}");
+    }
+    let history = admin_request(
+        "POST",
+        "/api/v1/history/remove",
+        &json!({ "ids": [unknown] }).to_string(),
+    );
+    for request in [act("retry", std::slice::from_ref(&unknown)), history] {
+        let (_, body) = send(addr, &request).await;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["applied"], 0, "{body}");
+        assert!(body["failed"][0]["error"].is_string(), "{body}");
+    }
+    let many = vec![unknown; 1001];
+    let (line, _) = send(addr, &act("retry", &many)).await;
+    assert!(line.contains("400"), "{line}");
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}

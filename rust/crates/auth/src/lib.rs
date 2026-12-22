@@ -728,6 +728,8 @@ const USER_MAY: &[(&str, &str)] = &[
     // Queue: add by NZB upload or by URL (the Search page), pause or resume and delete one entry.
     ("POST", "/api/v1/queue"),
     ("POST", "/api/v1/queue/from-url"),
+    // Only what the single routes a user may use do; removing history stays with admins.
+    ("POST", "/api/v1/queue/actions"),
     ("PUT", "/api/v1/queue/*/paused"),
     ("DELETE", "/api/v1/queue/*"),
     // Look at an NZB before queuing it.
@@ -2366,6 +2368,8 @@ mod tests {
             ("PUT", "/api/v1/queue/paused", true, false, false),
             ("POST", "/api/v1/queue", true, true, false),
             ("POST", "/api/v1/queue/from-url", true, true, false),
+            ("POST", "/api/v1/queue/actions", true, true, false),
+            ("POST", "/api/v1/history/remove", true, false, false),
             ("PUT", "/api/v1/queue/x/paused", true, true, false),
             ("DELETE", "/api/v1/queue/x", true, true, false),
             ("POST", "/api/v1/nzb/inspect", true, true, false),

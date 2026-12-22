@@ -17,8 +17,11 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ConfirmDialog, Empty, Failure, IconButton, InfoTip, Loading, PAGE, PageHeader, Pager, Panel, ReleaseName, RowActions, Status } from "../ui";
+import { ConfirmDialog, Empty, Failure, IconButton, InfoTip, Loading, PAGE, PageCheckbox, PageHeader, Pager, Panel, ReleaseName, RowActions, Status } from "../ui";
 import { NzbPreviewDialog } from "../nzb-preview";
+import { NzbDrop } from "../components/nzb-drop";
+import { QueueBulk, type Row } from "../components/queue-bulk";
+import { Checkbox } from "@/components/ui/checkbox";
 
 const RING = 2 * Math.PI * 6;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -443,6 +446,11 @@ function AddNzbs() {
         }}
       />
       <NzbPreviewDialog source={previewed && { file: previewed }} onClose={() => setPreviewed(null)} />
+      <NzbDrop
+        category={chosen}
+        refused={!sab ? t("queue.drop.not_ready") : upload.isPending ? t("queue.drop.busy") : undefined}
+        onFiles={(files) => upload.mutate(files)}
+      />
     </div>
   );
 }
@@ -733,6 +741,34 @@ export function Queue() {
     });
   };
   const error = queue.error ?? history.error;
+  // A selection belongs to the rows of one page and filter. An entry that left them, or that
+  // turned from a queued job into a history entry, is not selected any more.
+  const rows: Row[] = [
+    ...active.map((job) => ({ id: job.id, kind: "queue" as const, state: job.status, name: job.name })),
+    ...finished.map((job) => ({ id: job.id, kind: "history" as const, state: job.status, name: job.name })),
+  ];
+  const view = JSON.stringify([offset, term, status]);
+  const [selection, setSelection] = useState<{ view: string; kinds: ReadonlyMap<string, Row["kind"]> }>({ view, kinds: new Map() });
+  const kinds = selection.view === view ? selection.kinds : new Map<string, Row["kind"]>();
+  const picked = rows.filter((row) => kinds.get(row.id) === row.kind);
+  const selected = new Set(picked.map((row) => row.id));
+  const select = (ids: ReadonlySet<string>) =>
+    setSelection({ view, kinds: new Map(rows.filter((row) => ids.has(row.id)).map((row) => [row.id, row.kind])) });
+  const toggle = (id: string, on: boolean) => {
+    const next = new Set(selected);
+    if (on) next.add(id);
+    else next.delete(id);
+    select(next);
+  };
+  const box = (id: string, name: string) => (
+    <TableCell className="w-8">
+      <Checkbox
+        aria-label={t("queue.bulk.select_row", { name })}
+        checked={selected.has(id)}
+        onCheckedChange={(on) => toggle(id, on === true)}
+      />
+    </TableCell>
+  );
   const clearFilters = () => {
     setSearch("");
     setStatus("any");
@@ -846,6 +882,16 @@ export function Queue() {
             </p>
           )}
           {auxError && <Failure error={auxError} className="mb-3 break-all" />}
+          <QueueBulk
+            rows={picked}
+            onClear={() => select(new Set())}
+            offerRetryAll={status === "failed" || (status === "any" && finished.some((job) => job.status === "failed"))}
+            failedQuery={{
+              search: term || undefined,
+              failed_max_age_ms: filtered ? undefined : DAY_MS,
+              finished_after_ms: filtered ? undefined : seenThrough,
+            }}
+          />
           {blank ? (
             <div className="rounded-lg border border-dashed px-6 py-10 text-center">
               <p className="font-medium">{t("queue.quiet.no_new_imports")}</p>
@@ -882,6 +928,14 @@ export function Queue() {
                 <Table>
                   <TableHeader>
                     <TableRow>
+                      <TableHead className="w-8">
+                        <PageCheckbox
+                          ids={rows.map((row) => row.id)}
+                          selected={selected}
+                          onChange={select}
+                          label={t("queue.bulk.select_page")}
+                        />
+                      </TableHead>
                       <TableHead>{t("queue.column.name")}</TableHead>
                       <TableHead className="hidden w-32 md:table-cell">{t("queue.column.category")}</TableHead>
                       <TableHead className="hidden w-24 text-right sm:table-cell">{t("queue.column.size")}</TableHead>
@@ -900,7 +954,8 @@ export function Queue() {
                   </TableHeader>
                   <TableBody>
                     {active.map((job) => (
-                      <TableRow key={job.id}>
+                      <TableRow key={job.id} data-state={selected.has(job.id) ? "selected" : undefined}>
+                        {box(job.id, job.name)}
                         <Name name={job.name} status={<ActiveStatus job={job} />} meta={<Meta bytes={job.total_bytes} at={job.created_at} />} />
                         <TableCell className="text-muted-foreground hidden md:table-cell">{job.category}</TableCell>
                         <TableCell className="hidden text-right tabular-nums sm:table-cell">{bytes(job.total_bytes)}</TableCell>
@@ -934,7 +989,8 @@ export function Queue() {
                       </TableRow>
                     ))}
                     {finished.map((job) => (
-                      <TableRow key={job.id}>
+                      <TableRow key={job.id} data-state={selected.has(job.id) ? "selected" : undefined}>
+                        {box(job.id, job.name)}
                         <Name
                           name={job.name}
                           href={job.status === "completed" && job.path ? `/explorer?${new URLSearchParams({ search: `${job.path}/` })}` : undefined}
