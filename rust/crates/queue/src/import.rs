@@ -632,6 +632,7 @@ async fn plan(
     percent: u8,
     started: Instant,
     at: &mut Timings,
+    omitted: &[Omitted],
 ) -> Result<(Vec<Output>, Option<Error>), Error> {
     let data: Vec<_> = nzb
         .files
@@ -665,6 +666,25 @@ async fn plan(
         split_hashes,
     } = read_par2(job, nzb, &firsts).await?;
     at.par2 = Some(started.elapsed());
+    // A short first article cannot identify a protected file on its own.
+    // On retry only, allow a unique candidate and check the assembled prefix
+    // against its PAR2 hash before exposing the volume.
+    let mut retry_lengths = HashMap::new();
+    let mut repairs = HashMap::new();
+    for key in omitted {
+        repairs
+            .entry((key.set, key.file, key.file_length))
+            .or_insert_with(Vec::new)
+            .push(*key);
+        retry_lengths.insert(key.file_length, 0usize);
+    }
+    if !omitted.is_empty() {
+        for first in firsts.iter().flatten() {
+            if let Some(count) = retry_lengths.get_mut(&first.file_size) {
+                *count += 1;
+            }
+        }
+    }
     let inputs: Vec<Input> = nzb
         .files
         .iter()
@@ -679,31 +699,65 @@ async fn plan(
                     split_hashes.get(&i).copied()
                 }
             });
-            let matched = first.as_ref().zip(hash_16k).and_then(|(_, hash)| {
-                let bytes = file.bytes();
-                let mut matches = par2.iter().filter(|(_, _, f)| {
-                    f.hash_16k == hash && f.length <= bytes && f.length * 100 >= bytes * 95
+            let matched = first
+                .as_ref()
+                .zip(hash_16k)
+                .and_then(|(b, hash)| {
+                    let bytes = file.bytes();
+                    let mut matches = par2.iter().filter(|(set, _, f)| {
+                        // A short duplicate can leave the listing smaller than the
+                        // source. A committed gap and matching headers establish its length.
+                        f.hash_16k == hash
+                            && ((f.length <= bytes && f.length * 100 >= bytes * 95)
+                                || (b.file_size == f.length
+                                    && set.is_some_and(|id| {
+                                        repairs.contains_key(&(id, f.id, f.length))
+                                    })))
+                    });
+                    let candidate = matches.next()?;
+                    let others: Vec<_> = matches.collect();
+                    // Disagreeing candidates still name the file. A proof binds only when every
+                    // candidate carries the same one, and
+                    // prefix matching cannot choose between recovery sets.
+                    let agreed = !par2_limited
+                        && others
+                            .iter()
+                            .all(|other| (other.1, &other.2) == (candidate.1, &candidate.2));
+                    let set = candidate
+                        .0
+                        .filter(|_| others.iter().all(|other| *other == candidate));
+                    // A budget-limited scan cannot show that no conflicting description was
+                    // skipped, so no proof binds. The length still counts as a hint: the posted
+                    // segments end exactly there, and a description hidden elsewhere cannot
+                    // move bytes that are already in place.
+                    let hint = (par2_limited
+                        && others.iter().all(|o| o.2.length == candidate.2.length))
+                    .then_some(candidate.2.length);
+                    Some((set, candidate.1, &candidate.2, agreed, hint))
+                })
+                .or_else(|| {
+                    let b = first.as_ref()?;
+                    if omitted.is_empty()
+                        || par2_limited
+                        || hash_16k.is_some()
+                        || b.offset != 0
+                        || retry_lengths.get(&b.file_size) != Some(&1)
+                    {
+                        return None;
+                    }
+                    let mut candidates = par2.iter().filter(|(_, _, f)| f.length == b.file_size);
+                    let (Some((Some(set), size, f)), None) = (candidates.next(), candidates.next())
+                    else {
+                        return None;
+                    };
+                    repairs.contains_key(&(*set, f.id, f.length)).then_some((
+                        Some(*set),
+                        *size,
+                        f,
+                        true,
+                        None,
+                    ))
                 });
-                let first = matches.next()?;
-                let others: Vec<_> = matches.collect();
-                // Disagreeing candidates still name the file. A proof binds only when every
-                // candidate carries the same one, and
-                // prefix matching cannot choose between recovery sets.
-                let agreed = !par2_limited
-                    && others
-                        .iter()
-                        .all(|other| (other.1, &other.2) == (first.1, &first.2));
-                let set = first
-                    .0
-                    .filter(|_| others.iter().all(|other| *other == first));
-                // A budget-limited scan cannot show that no conflicting description was
-                // skipped, so no proof binds. The length still counts as a hint: the posted
-                // segments end exactly there, and a description hidden elsewhere cannot
-                // move bytes that are already in place.
-                let hint = (par2_limited && others.iter().all(|o| o.2.length == first.2.length))
-                    .then_some(first.2.length);
-                Some((set, first.1, &first.2, agreed, hint))
-            });
             let name =
                 matched.map_or_else(|| file.name().to_owned(), |(_, _, f, _, _)| f.name.clone());
             let (kind, format) = match (names::classify(&name), first.as_ref()) {
@@ -807,6 +861,21 @@ async fn plan(
             }
         })
         .collect();
+    // A prefix can match more than one posting. Do not assign the same
+    // committed omission to whichever file happened to be listed first.
+    if !repairs.is_empty() {
+        let mut claimed = HashSet::new();
+        for &i in &wanted {
+            if let Some(proof) = &inputs[i].proof
+                && let Some(set) = proof.set_id
+            {
+                let key = (set, proof.file_id, proof.file_length);
+                if repairs.contains_key(&key) && !claimed.insert(key) {
+                    return Err(lacks(&inputs[i].name));
+                }
+            }
+        }
+    }
     let wanted_media = wanted
         .iter()
         .filter(|&&i| media::kind(&inputs[i].name).is_some())
@@ -832,6 +901,10 @@ async fn plan(
         // RAR headers say how much of each volume the members use, so a volume cut short
         // fails when its sets are read.
         let archive = matches!(input.kind, Kind::Rar { .. });
+        let repairs = proof
+            .as_ref()
+            .and_then(|p| repairs.remove(&(p.set_id?, p.file_id, p.file_length)))
+            .unwrap_or_default();
         async move {
             let Some(first) = first else {
                 // The first listed segment may be a later part: the NZB, not the
@@ -841,7 +914,17 @@ async fn plan(
                     _ => missing(&name),
                 });
             };
-            layout(&job, name, ids, first, (proof, hint), gap, archive).await
+            layout(
+                &job,
+                name,
+                ids,
+                first,
+                (proof, hint),
+                gap,
+                archive,
+                &repairs,
+            )
+            .await
         }
     }))
     .await;
@@ -970,11 +1053,13 @@ pub async fn import(
     verifier: Option<&dyn Verifier>,
     source: Option<(BlobId, i64)>,
     repair: bool,
+    omitted: &[Omitted],
 ) -> Result<Imported, Error> {
     let started = Instant::now();
     let job = &job(client, rules, password, progress, None, source, repair);
     let mut at = Timings::default();
-    let (outputs, dropped_missing) = plan(job, nzb, rules.check_percent, started, &mut at).await?;
+    let (outputs, dropped_missing) =
+        plan(job, nzb, rules.check_percent, started, &mut at, omitted).await?;
     let [firsts_at, par2_at, layouts_at, sets_at] =
         [at.headers, at.par2, at.layouts, at.archives].map(Option::unwrap_or_default);
 
@@ -1458,6 +1543,10 @@ fn proof(
 /// counts when the file is a RAR volume or matches its PAR2 length. `gap`: the NZB skips
 /// part numbers. A file listing an article twice is measured: the extra entry can stand
 /// where a part is lacking while the count and both ends still fit.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "file evidence and the committed repairs for that file"
+)]
 async fn layout(
     job: &Arc<Job>,
     name: String,
@@ -1466,6 +1555,7 @@ async fn layout(
     (proof, hint): (Option<Par2Proof>, Option<u64>),
     gap: bool,
     archive: bool,
+    repairs: &[Omitted],
 ) -> Result<Volume, Error> {
     let n = ids.len() as u64;
     let part = first.data.len() as u64;
@@ -1506,6 +1596,15 @@ async fn layout(
     let mut cached = Vec::new();
     let mut trusted = false;
     let sizes: Vec<(String, u64)> = match last {
+        // The original listing can still have a plausible count and both ends.
+        _ if !repairs.is_empty() => {
+            let why = if repeated {
+                Measured::Repeated
+            } else {
+                Measured::Geometry
+            };
+            measure(job, &name, &ids, complete, false, why, repairs).await?
+        }
         Some(last) if n == 1 => {
             trusted = true;
             ids.into_iter().map(|id| (id, last)).collect()
@@ -1555,7 +1654,7 @@ async fn layout(
                     } else {
                         Measured::Tail
                     };
-                    measure(job, &name, &ids, complete, short, why).await?
+                    measure(job, &name, &ids, complete, short, why, &[]).await?
                 }
             }
         }
@@ -1565,7 +1664,7 @@ async fn layout(
             } else {
                 Measured::Geometry
             };
-            measure(job, &name, &ids, complete, short, why).await?
+            measure(job, &name, &ids, complete, short, why, &[]).await?
         }
     };
     if trusted {
@@ -1579,7 +1678,7 @@ async fn layout(
     );
     // A repeated listing is always measured: each place is a decoded offset. Untrusted, a
     // read would play a copy posted elsewhere, and an id listed twice has one there.
-    let trusted = trusted || repeated;
+    let trusted = trusted || repeated || !repairs.is_empty();
     let end = sizes.iter().map(|&(_, size)| size).sum();
     let segments: Vec<Segment> = sizes
         .into_iter()
@@ -1589,7 +1688,11 @@ async fn layout(
             fallbacks: Vec::new(),
         })
         .collect();
-    Ok(Volume::new(
+    let prefix = proof
+        .as_ref()
+        .filter(|_| !repairs.is_empty() && part < HEAD as u64)
+        .map(|p| p.md5_16k);
+    let volume = Volume::new(
         name,
         vec![FilePart {
             segments: Segments {
@@ -1603,7 +1706,14 @@ async fn layout(
             split_after: false,
             proof,
         }],
-    ))
+    );
+    if let Some(hash) = prefix {
+        let head = volume.read(job, 0, HEAD as u64).await?;
+        if infinidysk_par2::hash_16k(&head) != hash {
+            return Err(lacks(&volume.name));
+        }
+    }
+    Ok(volume)
 }
 
 /// Sizes of unevenly split files, read from every segment's yEnc header and ordered by the
@@ -1621,6 +1731,7 @@ async fn measure(
     complete: impl Fn(u64) -> bool,
     short: bool,
     why: Measured,
+    repairs: &[Omitted],
 ) -> Result<Vec<(String, u64)>, Error> {
     if short {
         return Err(lacks(name));
@@ -1692,7 +1803,28 @@ async fn measure(
             }
         }
         let Some((i, len)) = found else {
-            break;
+            // A committed omission has no provider ID. Accept it only between
+            // the same decoded boundaries the repair verified for this source.
+            let Some(key) = repairs.iter().find(|key| key.range.start == end) else {
+                break;
+            };
+            let boundary = unused
+                .iter()
+                .filter(|(at, entries)| **at > end && !entries.is_empty())
+                .map(|(&at, _)| at)
+                .min()
+                .unwrap_or(key.file_length);
+            if key.range.end != boundary {
+                return Err(lacks(name));
+            }
+            match job.omitted(key).await {
+                Ok(_) => {}
+                Err(infinidysk_nntp::Error::NotFound) => return Err(lacks(name)),
+                Err(error) => return Err(Error::Retry(error)),
+            }
+            sizes.push((String::new(), key.range.len()));
+            end = boundary;
+            continue;
         };
         if let Some(at) = bodies[i].and_then(|(offset, _)| unused.get_mut(&offset)) {
             at.remove(&i);
@@ -4258,5 +4390,110 @@ mod tests {
         assert_eq!(parts[0].segments.items[0].id, "a@x");
         // The chain's own IV opens its first block.
         assert_eq!(vol.chain_iv(&job, 0).await.unwrap(), [9; BLOCK]);
+    }
+
+    /// A job over a loopback server that posts `files` in parts of `article` bytes, and their NZB.
+    async fn posted_job(
+        files: &[(String, Vec<u8>)],
+        article: usize,
+    ) -> (infinidysk_testkit::LoopbackServer, Arc<Job>, Nzb) {
+        use infinidysk_nntp::{Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
+        use infinidysk_testkit::{LoopbackServer, post};
+
+        let mut articles = Vec::new();
+        let mut nzb = Nzb::default();
+        for (i, (name, data)) in files.iter().enumerate() {
+            let posted = post(&format!("v{i}"), name, data, article);
+            nzb.files.push(nzb::File {
+                subject: name.clone(),
+                date: None,
+                segments: posted
+                    .iter()
+                    .zip(1..)
+                    .map(|(a, number)| nzb::Segment {
+                        id: a.message_id.clone(),
+                        bytes: u32::try_from(article).unwrap(),
+                        number,
+                    })
+                    .collect(),
+                gap: false,
+            });
+            articles.extend(posted);
+        }
+        let server = LoopbackServer::start(articles).await.unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let config = PoolConfig {
+            max_connections: 4,
+            pipeline_depth: 4,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        };
+        let client = Arc::new(Client::new([Provider {
+            pool: Pool::new(endpoint, config, Downloads::new(32)).unwrap(),
+            key: "test".to_owned(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }]));
+        let job = job(
+            &client,
+            &Rules::default(),
+            None,
+            Arc::default(),
+            None,
+            None,
+            false,
+        );
+        (server, job, nzb)
+    }
+
+    #[tokio::test]
+    async fn an_omitted_range_needs_one_posting_for_its_protected_file() {
+        let index = include_bytes!("../../par2/tests/fixtures/set.par2");
+        let set = infinidysk_par2::read(index);
+        let file = set.files.iter().find(|f| f.length == 100_000).unwrap();
+        let bytes: Vec<u8> = (0..100_000usize)
+            .map(|i| ((i * 31 + i / 251) % 256).to_le_bytes()[0])
+            .collect();
+        let (_server, job, nzb) = posted_job(
+            &[
+                ("a.bin".into(), bytes.clone()),
+                ("b.bin".into(), bytes),
+                ("set.par2".into(), index.to_vec()),
+            ],
+            20_000,
+        )
+        .await;
+        let key = Omitted {
+            nzb: BlobId::new(),
+            generation: 0,
+            set: set.set_id.unwrap(),
+            file: file.id,
+            file_length: file.length,
+            range: ByteRange {
+                start: 40_000,
+                end: 60_000,
+            },
+        };
+        // Without the ownership check both complete postings would be accepted.
+        let result = plan(
+            &job,
+            &nzb,
+            0,
+            Instant::now(),
+            &mut Timings::default(),
+            &[key],
+        )
+        .await;
+        assert!(
+            matches!(result, Err(Error::Missing(reason)) if reason.ends_with("the NZB lacks segments of this file"))
+        );
     }
 }
