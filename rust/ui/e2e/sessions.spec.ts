@@ -48,3 +48,23 @@ test("the sessions table shows ten sessions per page", async ({ page }) => {
   await expect(visible(page.getByText("film-25.mkv"))).toBeVisible();
   await expect(page.getByRole("button", { name: "Next" })).toBeDisabled();
 });
+
+test("probes show only after their playback is expanded", async ({ page }) => {
+  await createAdmin(page);
+  await page.getByRole("button", { name: "Skip setup" }).click();
+  await page.waitForURL(/overview/);
+  const read = session(1);
+  const probe = { ...session(2), path: read.path, opened_at: read.opened_at - 1_000, closed_at: read.opened_at, short: true };
+  await page.route("**/api/v1/sessions", (route) => route.fulfill({ json: [read, probe] }));
+  await page.goto("/system");
+
+  const section = page.locator("section#sessions");
+  const client = visible(section.getByText("player-2"));
+  const probes = visible(section.getByRole("button", { name: "1 probe" }));
+  await expect(probes).toHaveAttribute("aria-expanded", "false");
+  await expect(client).toHaveCount(0);
+  await probes.click();
+  await expect(client).toBeVisible();
+  await probes.click();
+  await expect(client).toHaveCount(0);
+});
