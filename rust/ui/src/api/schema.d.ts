@@ -1410,9 +1410,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Finished direct-play reads, newest first (up to 200, kept 90 days): what each streamed,
-         *     how much it served, stalls and seeks. A direct play is no import, so it is not in
-         *     `/api/v1/history`.
+         * Finished direct-play reads of the last 7 days, newest first (up to 200): what each
+         *     streamed, how much it served, stalls and seeks. A direct play is no import, so it is
+         *     not in `/api/v1/history`.
          */
         get: operations["get_plays"];
         put?: never;

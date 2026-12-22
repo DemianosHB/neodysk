@@ -68,3 +68,18 @@ test("probes show only after their playback is expanded", async ({ page }) => {
   await probes.click();
   await expect(client).toHaveCount(0);
 });
+
+test("the direct plays on the Queue page show ten per page", async ({ page }) => {
+  await createAdmin(page);
+  await page.getByRole("button", { name: "Skip setup" }).click();
+  await page.waitForURL(/overview/);
+  const plays = Array.from({ length: 12 }, (_, i) => ({ ...session(i + 1), label: `play-${String(i + 1).padStart(2, "0")}`, end_reason: "closed" }));
+  await page.route("**/api/v1/history/plays", (route) => route.fulfill({ json: plays }));
+  await page.goto("/queue");
+
+  await expect(page.getByText("play-10", { exact: true })).toBeVisible();
+  await expect(page.getByText("play-11", { exact: true })).toBeHidden();
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByText("play-11", { exact: true })).toBeVisible();
+  await expect(page.getByText("play-01", { exact: true })).toBeHidden();
+});

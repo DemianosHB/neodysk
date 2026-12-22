@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ConfirmDialog, Empty, Failure, IconButton, InfoTip, Loading, PAGE, PageHeader, Pager, Panel, ReleaseName, RowActions, Status } from "../ui";
+import { ConfirmDialog, Empty, Failure, IconButton, InfoTip, Loading, PAGE, PageHeader, Pager, pageWithin, Panel, ReleaseName, RowActions, Status } from "../ui";
 import { NzbPreviewDialog } from "../nzb-preview";
 
 const RING = 2 * Math.PI * 6;
@@ -572,7 +572,9 @@ function ArrIssues() {
 }
 
 /** Active jobs first, then finished ones, paged as one list. */
-/** Finished direct plays: streamed straight from an NZB, so they are no import and not in the history above (#633). */
+const PLAYS_PAGE = 10;
+
+/** Finished direct plays of the last 7 days: streamed straight from an NZB, so they are no import and not in the history above (#633). */
 function Plays() {
   const { t } = useTranslation();
   const plays = useQuery({
@@ -580,13 +582,18 @@ function Plays() {
     queryFn: () => body(api.GET("/api/v1/history/plays")),
     refetchInterval: 30_000,
   });
+  const [offset, setOffset] = useState(0);
+  const all = plays.data ?? [];
+  // A list that shrank leaves the last page; keep that page when the list grows again.
+  const start = pageWithin(offset, all.length, PLAYS_PAGE);
+  if (start !== offset) setOffset(start);
   if (plays.error) return <Failure error={plays.error} className="mt-6" />;
-  const rows = plays.data ?? [];
-  if (rows.length === 0) return null;
+  if (all.length === 0) return null;
+  const rows = all.slice(start, start + PLAYS_PAGE);
   return (
     <section className="mt-8">
       <h2 className="mb-1 font-medium">{t("queue.plays.title")}</h2>
-      <p className="text-muted-foreground mb-3 text-sm">{t("queue.plays.description")}</p>
+      <p className="text-muted-foreground mb-3 text-sm">{t("queue.plays.recent")}</p>
       <Panel>
         <Table>
           <TableHeader>
@@ -621,6 +628,7 @@ function Plays() {
           </TableBody>
         </Table>
       </Panel>
+      <Pager offset={start} more={start + PLAYS_PAGE < all.length} onChange={setOffset} size={PLAYS_PAGE} />
     </section>
   );
 }

@@ -3050,8 +3050,8 @@
     },
     "plays": {
       "closed": "Closed",
-      "description": "Releases streamed straight from Usenet without an import. They are not in the history above.",
       "duration": "Duration",
+      "recent": "Releases streamed straight from Usenet without an import in the last 7 days. They are not in the history above.",
       "release": "Release",
       "seeks": "Seeks",
       "served": "Served",
