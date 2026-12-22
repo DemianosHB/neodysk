@@ -4590,11 +4590,17 @@ async fn graceful_restart_during_webdav_playback_keeps_unread_observation_window
         got += n;
     }
     assert!(initial.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    // The trickle keeps the read open; once the server is gone, the rest drains at once.
+    let server_gone = CancellationToken::new();
+    let stop_trickle = server_gone.clone();
     let active_task = tokio::spawn(async move {
         let mut total = got;
         let mut buf = [0_u8; 16 * 1024];
         loop {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+                () = stop_trickle.cancelled() => {}
+            }
             match active.read(&mut buf).await {
                 Ok(0) | Err(_) => return total,
                 Ok(n) => total += n,
@@ -4649,6 +4655,7 @@ async fn graceful_restart_during_webdav_playback_keeps_unread_observation_window
         .unwrap()
         .unwrap();
     assert_eq!(exit, Exit::Restart);
+    server_gone.cancel();
 
     let active_bytes = tokio::time::timeout(Duration::from_secs(5), active_task)
         .await

@@ -624,8 +624,9 @@ fn login_code(pending: &str, code: &str) -> String {
     format!(r#"{{"pending":"{pending}","code":"{code}"}}"#)
 }
 
-/// Signs in `admin` and turns two-factor on; returns the session, secret and recovery codes.
-async fn enrol(app: &Router) -> (String, String, Vec<String>, String) {
+/// Signs in `admin` and turns two-factor on; returns the session, secret, recovery codes,
+/// the old session and the code that confirmed the setup.
+async fn enrol(app: &Router) -> (String, String, Vec<String>, String, String) {
     let setup = r#"{"username":"admin","password":"password1"}"#;
     let r = send(app, "POST", "/api/v1/auth/setup", None, setup).await;
     assert_eq!(r.code, StatusCode::NO_CONTENT);
@@ -654,7 +655,8 @@ async fn enrol(app: &Router) -> (String, String, Vec<String>, String) {
     assert_eq!(r.code, StatusCode::UNAUTHORIZED);
     let r = send(app, "GET", "/api/v1/auth/totp", cookie, "").await;
     assert_eq!(r.body["enabled"], false);
-    let confirm = format!(r#"{{"code":"{}"}}"#, code_for(&secret, 0));
+    let used = code_for(&secret, 0);
+    let confirm = format!(r#"{{"code":"{used}"}}"#);
     let r = send(app, "POST", "/api/v1/auth/totp/confirm", cookie, &confirm).await;
     assert_eq!(r.code, StatusCode::OK);
     let codes: Vec<String> = r.body["recovery_codes"]
@@ -667,7 +669,7 @@ async fn enrol(app: &Router) -> (String, String, Vec<String>, String) {
     // Turning it on ends the other sessions of the account; the caller gets a fresh cookie.
     let r2 = send(app, "GET", "/api/v1/auth", cookie, "").await;
     assert!(r2.body["user"].is_null(), "the old session ends");
-    (r.cookie.unwrap(), secret, codes, before)
+    (r.cookie.unwrap(), secret, codes, before, used)
 }
 
 async fn two_step_app() -> Router {
@@ -681,7 +683,7 @@ async fn two_step_app() -> Router {
 #[tokio::test]
 async fn totp_sign_in_needs_a_code_that_works_once() {
     let app = two_step_app().await;
-    let (session, secret, _, _) = enrol(&app).await;
+    let (session, secret, _, _, used) = enrol(&app).await;
     let r = send(&app, "GET", "/api/v1/auth", Some(("cookie", &session)), "").await;
     assert_eq!(
         (r.body["user"].as_str(), r.body["totp"].as_bool()),
@@ -709,7 +711,7 @@ async fn totp_sign_in_needs_a_code_that_works_once() {
     let forged = login_code(&format!("{pending}x"), &code_for(&secret, 1));
     let r = send(&app, "POST", "/api/v1/auth/login/totp", None, &forged).await;
     assert_eq!(r.code, StatusCode::UNAUTHORIZED);
-    let replay = login_code(&pending, &code_for(&secret, 0));
+    let replay = login_code(&pending, &used);
     let r = send(&app, "POST", "/api/v1/auth/login/totp", None, &replay).await;
     assert_eq!(
         r.code,
@@ -731,7 +733,7 @@ async fn totp_sign_in_needs_a_code_that_works_once() {
 #[tokio::test]
 async fn a_recovery_code_signs_in_once() {
     let app = two_step_app().await;
-    let (_, _, codes, _) = enrol(&app).await;
+    let (_, _, codes, _, _) = enrol(&app).await;
     let password = r#"{"username":"admin","password":"password1"}"#;
     let pending = send(&app, "POST", "/api/v1/auth/login", None, password)
         .await
@@ -753,7 +755,7 @@ async fn a_recovery_code_signs_in_once() {
 #[tokio::test]
 async fn failed_codes_are_counted_and_lock_the_sign_in() {
     let app = two_step_app().await;
-    let (_, secret, _, _) = enrol(&app).await;
+    let (_, secret, _, _, _) = enrol(&app).await;
     let password = r#"{"username":"admin","password":"password1"}"#;
     let pending = send(&app, "POST", "/api/v1/auth/login", None, password)
         .await
@@ -784,7 +786,7 @@ async fn failed_codes_are_counted_and_lock_the_sign_in() {
 #[tokio::test]
 async fn an_admin_reset_removes_two_factor_and_ends_the_sessions() {
     let app = two_step_app().await;
-    let (session, _, _, before) = enrol(&app).await;
+    let (session, _, _, before, _) = enrol(&app).await;
     let key = Some(("x-api-key", "adminkey"));
     // A session of a read-only role may not reset; the API key may.
     let r = send(&app, "DELETE", "/api/v1/auth/users/nobody/totp", key, "").await;
@@ -813,7 +815,7 @@ async fn an_admin_reset_removes_two_factor_and_ends_the_sessions() {
 #[tokio::test]
 async fn turning_two_factor_off_needs_the_password_and_a_code() {
     let app = two_step_app().await;
-    let (session, secret, codes, _) = enrol(&app).await;
+    let (session, secret, codes, _, _) = enrol(&app).await;
     let cookie = Some(("cookie", session.as_str()));
     let off =
         |password: &str, code: &str| format!(r#"{{"password":"{password}","code":"{code}"}}"#);
@@ -1653,7 +1655,7 @@ async fn other_accounts_are_watched_only_when_asked() {
 #[tokio::test]
 async fn the_second_step_of_two_factor_alerts_not_the_password_step() {
     let (app, alerts) = alerting_app(&alert_db().await, &[]).await;
-    let (_, secret, _, _) = enrol(&app).await;
+    let (_, secret, _, _, _) = enrol(&app).await;
     assert!(alerts.lock().unwrap().is_empty());
 
     let body = json!({ "username": "admin", "password": "password1" });
