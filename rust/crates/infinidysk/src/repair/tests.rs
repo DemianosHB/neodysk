@@ -3650,6 +3650,13 @@ async fn a_queued_repair_stops_reading_at_adjacent_unavailable_articles() {
         saved.reason.contains("adjacent unavailable articles"),
         "{saved:?}"
     );
+    assert!(
+        saved
+            .reason
+            .starts_with("repair unavailable: Checking source files: "),
+        "{}",
+        saved.reason
+    );
     assert_eq!(saved.missing_requests, 2);
     // The repair ended, so the import continues at its next poll instead of waiting
     // out its retry step.
