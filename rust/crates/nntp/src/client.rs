@@ -18,7 +18,7 @@ use crate::connection::validate_message_id;
 use crate::downloads::Downloads;
 use crate::io_runtime::{IoRuntime, IoRuntimeStats};
 use crate::missing::Missing;
-use crate::pool::{Command, Failure, Load, Pool, Retired, Tag, join_all};
+use crate::pool::{CachePolicy, Command, Failure, Load, Pool, Retired, Tag, join_all};
 use crate::stall::StallGuard;
 use crate::stats::{self, ProviderStats, Rescue, Stats, Workload, WorkloadStats};
 use crate::{ArticleFuture, Error, Progress};
@@ -26,7 +26,7 @@ use crate::{ArticleFuture, Error, Progress};
 mod checks;
 pub use checks::{CheckSlot, ImportChecks};
 
-/// Sees every body a request returns, with the message-id, who asked, and whether the
+/// Sees bodies eligible for caching, with the message-id, who asked, and whether the
 /// caller had already left (the reply was drained to keep the connection in sync).
 pub type BodySink = Box<dyn Fn(&str, Workload, &Body, bool) + Send + Sync>;
 
@@ -1009,6 +1009,31 @@ impl Client {
         self.provider_body_tagged(&message_id, tag).await
     }
 
+    /// Scan queue articles without filling the playback cache. The initial read
+    /// includes committed repairs. A subsequent placement probe (`expect` set)
+    /// asks providers alone, since the local copy's range is already known.
+    pub async fn scan_body(
+        &self,
+        message_id: &str,
+        workload: Workload,
+        probe: &Probe,
+        expect: Option<Expect>,
+    ) -> Result<Body, Error> {
+        let tag = Tag {
+            workload,
+            probe: Some(probe.clone()),
+            expect,
+            cache: CachePolicy::SkipBody,
+            ..Tag::UNTRACKED
+        };
+        let message_id = Arc::<str>::from(message_id);
+        if expect.is_some() {
+            self.provider_body_tagged(&message_id, tag).await
+        } else {
+            self.body_tagged(&message_id, tag).await
+        }
+    }
+
     /// Provider-only BODY after a caller has checked repairs, or for diagnostics.
     pub async fn provider_body_with(
         &self,
@@ -1043,7 +1068,7 @@ impl Client {
             workload,
             probe: probe.cloned(),
             begin,
-            remember: false,
+            cache: CachePolicy::SkipMiss,
             ..Tag::UNTRACKED
         };
         let message_id = Arc::<str>::from(message_id);
@@ -1066,7 +1091,7 @@ impl Client {
             workload,
             probe: probe.cloned(),
             expect,
-            remember: false,
+            cache: CachePolicy::SkipMiss,
             ..Tag::UNTRACKED
         };
         let message_id = Arc::<str>::from(message_id);
@@ -1139,11 +1164,14 @@ impl Client {
 
     async fn provider_body_tagged(&self, message_id: &Arc<str>, tag: Tag) -> Result<Body, Error> {
         let workload = tag.workload;
+        let cache = tag.cache;
         let body = self
             .request(Command::Body, message_id, tag)
             .await?
             .ok_or(Error::Protocol)?;
-        if let Some(sink) = self.sink.get() {
+        if cache != CachePolicy::SkipBody
+            && let Some(sink) = self.sink.get()
+        {
             sink(message_id, workload, &body, false);
         }
         Ok(body)
@@ -1638,7 +1666,7 @@ impl Client {
             stats: Some(Arc::clone(&entry.stats)),
             attempt: Some(attempt.clone()),
             stall,
-            sink: Some(Arc::clone(&self.sink)),
+            sink: (base.cache != CachePolicy::SkipBody).then(|| Arc::clone(&self.sink)),
             ..base.clone()
         };
         Some((attempt, tag))
@@ -1739,7 +1767,7 @@ impl Client {
                 if attempt.finish(outcome) {
                     entry.stats.tripped();
                 }
-                self.fold_failure(entry, message_id, outcome, error, base.remember, walk);
+                self.fold_failure(entry, message_id, outcome, error, base.cache, walk);
                 Walked::Next
             }
         }
@@ -1753,7 +1781,7 @@ impl Client {
         message_id: &Arc<str>,
         outcome: Outcome,
         mut error: Option<Error>,
-        remember: bool,
+        cache: CachePolicy,
         walk: &mut Walk<'a>,
     ) {
         let backbone = entry.provider.backbone.as_deref();
@@ -1762,7 +1790,7 @@ impl Client {
         if matches!(outcome, Outcome::Miss) {
             walk.missed.extend(backbone);
             walk.flags.saw_miss = true;
-            if error.is_none() && remember {
+            if error.is_none() && cache != CachePolicy::SkipMiss {
                 self.missing.insert(group, message_id);
             }
         }
@@ -1889,7 +1917,7 @@ impl Client {
                 }
                 Probed::Reply { outcome, error } => {
                     walk.attempted = true;
-                    self.fold_failure(entry, message_id, outcome, error, base.remember, walk);
+                    self.fold_failure(entry, message_id, outcome, error, base.cache, walk);
                 }
             }
         }

@@ -3655,7 +3655,9 @@
       "retention_hint": "Combien de temps un NZB reste stocké après que sa tâche et ses fichiers ont disparu. 0 le supprime immédiatement.",
       "retention_tip": "Ainsi, le même NZB renvoyé le réutilise. L'historique garde sa propre rétention ci-dessous ; les téléchargements restent dans tous les cas.",
       "sample": "Taille d'échantillon d'import",
-      "sample_hint": "Vérifiée avant qu'un import ne se termine. À 100 %, un import réussi compte comme sa première vérification d'intégrité ; le fichier entier n'est pas téléchargé."
+      "availability_hint": "Vérifie la disponibilité des articles avant qu'un import ne se termine. À 100 %, un import réussi compte comme sa première vérification d'intégrité. L'échantillon seul peut manquer des articles mal placés.",
+      "verify_offsets": "Vérifier la position des articles",
+      "verify_offsets_hint": "Lit les fichiers entiers avant la fin de l'import pour trouver les parties manquantes masquées par des doublons. Cela ralentit les imports et peut consommer beaucoup de quota chez vos fournisseurs."
     },
     "indexers": {
       "add": "Ajouter un indexeur",

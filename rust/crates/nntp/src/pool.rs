@@ -618,6 +618,16 @@ impl Future for TrackedRequest<'_> {
     }
 }
 
+/// Which results a request can add to the shared caches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CachePolicy {
+    Normal,
+    /// Cache successful bodies, but leave misses retryable.
+    SkipMiss,
+    /// Remember misses, but keep scan bodies out of the playback cache.
+    SkipBody,
+}
+
 /// Who a request is for, so its completion lands in the right counters and trace.
 #[derive(Clone)]
 pub(crate) struct Tag {
@@ -639,8 +649,7 @@ pub(crate) struct Tag {
     /// Waits for a connection with nothing in flight rather than pipeline behind
     /// another request: a hedge queued behind a slow article is as slow as it.
     pub(crate) fresh: bool,
-    /// A provider's miss is remembered, so later requests skip that provider.
-    pub(crate) remember: bool,
+    pub(crate) cache: CachePolicy,
     /// A one-time import must be able to retry after a quota reset.
     pub(crate) migration: bool,
     /// The provider that stalled the fetch this request duplicates, asked last within its
@@ -672,7 +681,7 @@ impl Tag {
         begin: None,
         sink: None,
         fresh: false,
-        remember: true,
+        cache: CachePolicy::Normal,
         migration: false,
         avoid: None,
         run: None,

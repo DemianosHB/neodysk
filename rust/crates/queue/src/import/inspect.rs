@@ -559,9 +559,9 @@ impl Inspector {
     }
 
     /// Reads `nzb` as an import does, without the checks that read media content: the
-    /// existence sample, media readiness and the first health check. Names use `release`
-    /// and `rules.blocklist`; encrypted archives open with `password`. Provider misses
-    /// are not remembered.
+    /// optional offset verification, existence sample, media readiness and first health check.
+    /// Names use `release` and `rules.blocklist`. Encrypted archives open with `password`.
+    /// Provider misses are not remembered.
     pub async fn inspect(
         &mut self,
         client: &Arc<Client>,

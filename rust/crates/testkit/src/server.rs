@@ -365,6 +365,26 @@ impl LoopbackServer {
             .clone()
     }
 
+    /// Encoded payload bytes of every BODY served, repeats included. A reply cut short
+    /// counts in full; a 430 counts nothing.
+    #[must_use]
+    pub fn total_wire_bytes(&self) -> usize {
+        self.wire_bytes(|served| served)
+    }
+
+    /// Encoded payload bytes of the second and later BODYs per id.
+    #[must_use]
+    pub fn duplicate_wire_bytes(&self) -> usize {
+        self.wire_bytes(|served| served.saturating_sub(1))
+    }
+
+    fn wire_bytes(&self, counted: impl Fn(usize) -> usize) -> usize {
+        self.body_counts()
+            .iter()
+            .filter_map(|(id, &n)| Some(self.acceptor.articles.get(id)?.len() * counted(n)))
+            .sum()
+    }
+
     pub fn stat_commands(&self) -> usize {
         self.stats.load(Ordering::SeqCst)
     }

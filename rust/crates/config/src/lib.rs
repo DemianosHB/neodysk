@@ -1806,6 +1806,8 @@ pub struct Queue {
     pub nzb_retention_days: u32,
     /// Days a finished history entry is kept; `None` keeps the history forever.
     pub history_retention_days: Option<u32>,
+    /// Read whole files during import to verify each article's decoded offset.
+    pub verify_article_offsets: bool,
 }
 
 impl Default for Queue {
@@ -1815,6 +1817,7 @@ impl Default for Queue {
             extra_blocklist: Vec::new(),
             nzb_retention_days: 30,
             history_retention_days: Some(30),
+            verify_article_offsets: false,
         }
     }
 }

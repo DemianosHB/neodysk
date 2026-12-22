@@ -1469,6 +1469,7 @@ fn external_root(fallback: &config::SabFallback) -> Option<std::path::PathBuf> {
 fn set_rules(queue: &Queue, settings: &Settings) {
     queue.update_rules(|r| {
         r.check_percent = settings.health.import_check_percent;
+        r.verify_article_offsets = settings.queue.verify_article_offsets;
         r.blocklist.clone_from(&settings.queue.extra_blocklist);
         r.stream_compressed = settings.archives.stream_compressed();
     });
@@ -2082,8 +2083,12 @@ mod tests {
             .expect("connect");
         let queue = Queue::new(db.clone(), Arc::new(Client::new([])));
 
-        for (health_percent, import_percent) in [(5, 100), (100, 5)] {
+        for (health_percent, import_percent, verify) in [(5, 100, false), (100, 5, true)] {
             let settings = Settings {
+                queue: config::Queue {
+                    verify_article_offsets: verify,
+                    ..config::Queue::default()
+                },
                 health: config::Health {
                     check_percent: health_percent,
                     import_check_percent: import_percent,
@@ -2094,6 +2099,7 @@ mod tests {
             set_rules(&queue, &settings);
             queue.update_rules(|rules| {
                 assert_eq!(rules.check_percent, import_percent);
+                assert_eq!(rules.verify_article_offsets, verify);
             });
             assert_eq!(
                 health_settings(&settings.health).sample_percent,
