@@ -69,7 +69,7 @@ their own ([Direct play and failover](Direct-play-and-failover) → Health and v
 
 | Route | Purpose |
 |---|---|
-| `/api/search-indexers` | Search the configured indexers |
+| `/api/search-indexers` | Search the configured indexers: `q`, `limit` (100, at most 500), optional `profile` (token: only its indexers, exclusions and order; unknown: 400) and `quality=1` (adds `resolution`) |
 | `/api/search/{token}/lookup`, `/api/search/{token}/nzb/{file}`, `/api/search/{token}/play/{file}` | Profile-token search, NZB and play routes |
 | `/api/get-watchtower`, `/api/watchtower-mutate`, `/api/watchtower-discover-catalogs` | Watchtower list and sources ([Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)) |
 | `/api/get-warden`, `/api/warden-import`, `/api/warden-export`, `/api/warden-sources`, `/api/warden-source-add`, `/api/warden-source-remove`, `/api/warden-source-update`, `/api/warden-sources-import`, `/api/warden-sources-export` | Warden dead-release list and sources |

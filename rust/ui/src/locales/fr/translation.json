@@ -3389,6 +3389,47 @@
       "queued": "Mis en file d'attente pour l'import",
       "rejected": "La publication n'a pas été mise en file d'attente",
       "view_queue": "Ouvrir la file d'attente"
+    },
+    "profile": {
+      "label": "Profil de recherche",
+      "any": "Tous les indexeurs"
+    },
+    "sort": {
+      "label": "Trier par",
+      "relevance": "Pertinence",
+      "age": "Plus récents d’abord",
+      "size": "Plus gros d’abord",
+      "name": "Nom"
+    },
+    "filter": {
+      "text": "Filtrer par nom",
+      "resolution": "Résolution",
+      "any_resolution": "Toute résolution",
+      "indexer": "Indexeur",
+      "any_indexer": "Tout indexeur",
+      "size": "Taille",
+      "any_size": "Toute taille",
+      "size_small": "Moins de 5 Go",
+      "size_medium": "De 5 à 20 Go",
+      "size_large": "20 Go et plus"
+    },
+    "category": "Catégorie",
+    "shown_one": "{{shown}} sur {{count}} résultat",
+    "shown_other": "{{shown}} sur {{count}} résultats",
+    "cut": "Un indexeur a renvoyé {{limit}} résultats ; il peut y en avoir d’autres.",
+    "more": "Charger jusqu’à {{limit}}",
+    "no_match": "Aucun résultat ne correspond aux filtres",
+    "badge": {
+      "available": "Vérifié : disponible",
+      "language": "Langue : {{language}}",
+      "subs": "Sous-titres : {{subs}}",
+      "known": "Déjà dans la file ou l’historique"
+    },
+    "queued": "En file",
+    "again": {
+      "title": "Remettre en file ?",
+      "message": "Une tâche portant ce nom est déjà dans la file ou l’historique.",
+      "confirm": "Remettre en file"
     }
   },
   "settings": {

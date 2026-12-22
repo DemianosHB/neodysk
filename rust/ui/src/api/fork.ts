@@ -217,6 +217,10 @@ export type SearchResult = {
   language: string | null;
   subs: string | null;
   infoHash: string | null;
+  /** `available` when the preflight check recently confirmed the NZB. */
+  availability: string | null;
+  /** What the release name states; missing when it states none. */
+  resolution?: string;
 };
 
 export type SearchIndexersData = {
@@ -225,13 +229,15 @@ export type SearchIndexersData = {
   indexers: { name: string; ok: boolean; resultCount: number; error: string | null; elapsedMs: number }[];
 };
 
-export function searchIndexers(q: string, limit = 100): Promise<SearchIndexersData> {
-  return call(`/api/search-indexers?q=${encodeURIComponent(q)}&limit=${limit}`);
+export function searchIndexers(q: string, limit: number, profile?: string): Promise<SearchIndexersData> {
+  const query = new URLSearchParams({ q, limit: String(limit), quality: "1" });
+  if (profile) query.set("profile", profile);
+  return call(`/api/search-indexers?${query}`);
 }
 
 /** A fetch that failed is recorded as a failed job: `ids` is empty and `error` says why. */
-export function enqueueFromUrl(url: string, name: string): Promise<Schemas["Queued"]> {
-  return call("/api/v1/queue/from-url", form({ url, nzbname: name }));
+export function enqueueFromUrl(url: string, name: string, category?: string): Promise<Schemas["Queued"]> {
+  return call("/api/v1/queue/from-url", form({ url, nzbname: name, ...(category ? { category } : {}) }));
 }
 
 // --- Prowlarr (`/api/prowlarr-sync`) ---

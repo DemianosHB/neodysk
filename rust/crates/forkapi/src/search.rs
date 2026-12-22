@@ -39,8 +39,9 @@ use infinidysk_profiles::cache::Candidate;
 use infinidysk_profiles::filename;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred::{self, PreferredOrderStore};
-use infinidysk_profiles::{Resolved, SearchService};
+use infinidysk_profiles::{IndexerHit, Resolved, SearchService};
 use infinidysk_search::profile::Profile;
+use infinidysk_search::quality;
 
 use crate::{ForkContext, NzbFetchError, NzbFetchRequest, VerdictDto as Verdict, play};
 
@@ -158,6 +159,10 @@ async fn require_api_key(State(state): State<Arc<Search>>, req: Request, next: N
 struct SearchIndexersQuery {
     q: Option<String>,
     limit: Option<String>,
+    /// Ask only this profile's indexers and apply its exclusions and order.
+    profile: Option<String>,
+    /// `1` adds the parsed `resolution` to each result.
+    quality: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -182,6 +187,9 @@ struct ResultItem {
     info_hash: Option<String>,
     /// `available` when the preflight verifier recently confirmed the NZB (#314).
     availability: Option<String>,
+    /// Only with `quality=1`: the resolution the release name states.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolution: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -221,10 +229,25 @@ async fn search_indexers(
     let indexer_cfg = view.indexers;
     let global_proxy = indexer_cfg.proxy_url.clone();
     let search_ua_default = view.search_user_agent;
+    let profile = params.profile.filter(|p| !p.is_empty());
+    let chosen = match &profile {
+        Some(token) => match state.service.profile_indexers(token).await {
+            Some(names) => Some(names),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"status": false, "error": "Unknown search profile"})),
+                )
+                    .into_response();
+            }
+        },
+        None => None,
+    };
+    let quality = params.quality.as_deref() == Some("1");
     let indexers: Vec<_> = indexer_cfg
         .indexers
         .iter()
-        .filter(|x| x.enabled)
+        .filter(|x| x.enabled && chosen.as_ref().is_none_or(|c| c.contains(&x.name)))
         .cloned()
         .collect();
 
@@ -361,24 +384,14 @@ async fn search_indexers(
                 .hit_tracker()
                 .record(&x.name, HitType::Search, Timestamp::now())
                 .await;
-            let mapped: Vec<ResultItem> = items
+            let mapped: Vec<IndexerHit> = items
                 .into_iter()
                 .filter(|i| !x.enable_strict_matching || filename::matches(Some(&q), Some(&i.title)))
-                .map(|i| ResultItem {
-                    indexer: x.name.clone(),
-                    title: i.title,
-                    nzb_url: i.nzb_url.clone(),
-                    size: i.size,
-                    posted: i.posted,
-                    source_indexer: i.source_indexer_name,
-                    language: i.language,
-                    subs: i.subs,
-                    info_hash: i.info_hash,
-                    availability: state
-                        .ctx
-                        .preflight_cache_get(&i.nzb_url)
-                        .filter(|h| h.verdict == Verdict::Available)
-                        .map(|_| "available".to_owned()),
+                .map(|item| IndexerHit {
+                    indexer_name: x.name.clone(),
+                    indexer_user_agent: ua.clone(),
+                    indexer_proxy_url: proxy.clone(),
+                    item,
                 })
                 .collect();
             let count = mapped.len();
@@ -396,23 +409,49 @@ async fn search_indexers(
     }))
     .await;
 
-    let mut results: Vec<ResultItem> = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut statuses = Vec::with_capacity(per_indexer.len());
-    for (status, items) in per_indexer {
-        statuses.push(status);
-        for item in items {
-            if seen.insert(item.nzb_url.clone()) {
-                results.push(item);
+    let (statuses, hits): (Vec<IndexerStatus>, Vec<Vec<IndexerHit>>) =
+        per_indexer.into_iter().unzip();
+    let hits = if let Some(token) = &profile {
+        // The token was known above; settings that changed since leave nothing to show.
+        state
+            .service
+            .arrange_for_profile(token, &hits)
+            .await
+            .unwrap_or_default()
+    } else {
+        // v1: GroupBy(NzbUrl).First().OrderByDescending(Posted ?? MinValue).
+        let mut seen = std::collections::HashSet::new();
+        let mut all: Vec<IndexerHit> = hits
+            .into_iter()
+            .flatten()
+            .filter(|h| seen.insert(h.item.nzb_url.clone()))
+            .collect();
+        all.sort_by_key(|h| std::cmp::Reverse(h.item.posted.unwrap_or(Timestamp::MIN)));
+        all
+    };
+    let results: Vec<ResultItem> = hits
+        .into_iter()
+        .map(|h| {
+            let i = h.item;
+            ResultItem {
+                resolution: quality.then(|| resolution_name(&i.title)).flatten(),
+                availability: state
+                    .ctx
+                    .preflight_cache_get(&i.nzb_url)
+                    .filter(|h| h.verdict == Verdict::Available)
+                    .map(|_| "available".to_owned()),
+                indexer: h.indexer_name,
+                title: i.title,
+                nzb_url: i.nzb_url,
+                size: i.size,
+                posted: i.posted,
+                source_indexer: i.source_indexer_name,
+                language: i.language,
+                subs: i.subs,
+                info_hash: i.info_hash,
             }
-        }
-    }
-    // v1: GroupBy(NzbUrl).First().OrderByDescending(Posted ?? MinValue).
-    results.sort_by(|a, b| {
-        b.posted
-            .unwrap_or(Timestamp::MIN)
-            .cmp(&a.posted.unwrap_or(Timestamp::MIN))
-    });
+        })
+        .collect();
 
     Json(SearchIndexersResponse {
         status: true,
@@ -420,6 +459,17 @@ async fn search_indexers(
         indexers: statuses,
     })
     .into_response()
+}
+
+fn resolution_name(title: &str) -> Option<&'static str> {
+    match quality::parse(Some(title)).resolution {
+        quality::RESOLUTION_4320 => Some("4320p"),
+        quality::RESOLUTION_2160 => Some("2160p"),
+        quality::RESOLUTION_1080 => Some("1080p"),
+        quality::RESOLUTION_720 => Some("720p"),
+        quality::RESOLUTION_SD => Some("SD"),
+        _ => None,
+    }
 }
 
 // --- GET /adapters/newznab/{token}/api ---
