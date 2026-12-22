@@ -1834,7 +1834,8 @@
       "queue_maybe_too_long": "Die Warteschlange von {{name}} ist möglicherweise zu lang, um sie vollständig zu lesen",
       "queue_paused": "Die Warteschlange ist pausiert",
       "queue_too_long": "Die Warteschlange von {{name}} ist zu lang, um sie vollständig zu lesen",
-      "title": "Erfordert Aufmerksamkeit"
+      "title": "Erfordert Aufmerksamkeit",
+      "provider_unreachable": "{{name}} ist nicht erreichbar: <reason>{{reason}}</reason>"
     },
     "bucket": {
       "week_of": "Woche ab {{date}}"
@@ -1852,7 +1853,8 @@
         "month": "Aktivität, letzte 30 Tage. Anbieter, Workloads und Rettungen findest du unter <stats>Statistik</stats>.",
         "week": "Aktivität, letzte 7 Tage. Anbieter, Workloads und Rettungen findest du unter <stats>Statistik</stats>."
       },
-      "title": "Verlauf"
+      "title": "Verlauf",
+      "empty": "Diagramme erscheinen hier, sobald etwas importiert oder abgespielt wurde."
     },
     "import_report": {
       "copied": "Kopiert",
@@ -2041,7 +2043,24 @@
       "all": "Gesamt",
       "label": "Zeitraum"
     },
-    "writer_error": "<error>{{error}}</error> Live-Werte funktionieren weiter; der Verlauf wird fortgesetzt, sobald er wieder gespeichert werden kann."
+    "writer_error": "<error>{{error}}</error> Live-Werte funktionieren weiter; der Verlauf wird fortgesetzt, sobald er wieder gespeichert werden kann.",
+    "start": {
+      "title": "Erste Schritte",
+      "hide": "Ausblenden",
+      "done": "Erledigt",
+      "provider": "Usenet-Anbieter hinzufügen",
+      "reachable": "Verbindung zum Anbieter herstellen",
+      "cache": "Cache-Ordner beschreibbar machen",
+      "mount": "Bibliothek einbinden",
+      "choose": "Wähle dann, wie du es nutzt. Ein Weg genügt.",
+      "with_arr": "Mit Sonarr und Radarr",
+      "with_streaming": "Mit Streaming-Addon oder Suchclient",
+      "arr": "Sonarr oder Radarr verbinden",
+      "indexer": "Indexer hinzufügen",
+      "profile": "Suchprofil anlegen",
+      "addon_url": "Addon-URL festlegen",
+      "first": "Erste Datei importieren oder abspielen"
+    }
   },
   "par2": {
     "actions": {

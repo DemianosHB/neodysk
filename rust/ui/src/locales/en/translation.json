@@ -1949,6 +1949,7 @@
       "not_mounted": "Not mounted",
       "not_mounted_reason": "Not mounted: <reason>{{reason}}</reason>",
       "provider_paused": "{{name}} is paused for {{seconds}} s after errors",
+      "provider_unreachable": "{{name}} cannot be reached: <reason>{{reason}}</reason>",
       "queue_maybe_too_long": "The {{name}} queue may be too long to read in full",
       "queue_paused": "The queue is paused",
       "queue_too_long": "The {{name}} queue is too long to read in full",
@@ -1970,6 +1971,7 @@
         "month": "Activity, last 30 days. Providers, workloads and rescues are in <stats>Stats</stats>.",
         "week": "Activity, last 7 days. Providers, workloads and rescues are in <stats>Stats</stats>."
       },
+      "empty": "Charts appear here once something has been imported or played.",
       "title": "History"
     },
     "import_report": {
@@ -2103,6 +2105,23 @@
       "description": "GitHub stars help increase our CodeRabbit review rate limits and make the project easier to discover.",
       "dismiss": "Dismiss GitHub star notice",
       "title": "Enjoying neodysk?"
+    },
+    "start": {
+      "addon_url": "Set the addon URL",
+      "arr": "Connect Sonarr or Radarr",
+      "cache": "Make the cache folder writable",
+      "choose": "Then choose how you use it. One way is enough.",
+      "done": "Done",
+      "first": "Import or play your first file",
+      "hide": "Hide",
+      "indexer": "Add an indexer",
+      "mount": "Mount the library",
+      "profile": "Create a search profile",
+      "provider": "Add a Usenet provider",
+      "reachable": "Connect to the provider",
+      "title": "Get started",
+      "with_arr": "With Sonarr and Radarr",
+      "with_streaming": "With a streaming addon or search client"
     },
     "title": "Overview",
     "totals": {

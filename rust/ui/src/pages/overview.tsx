@@ -12,9 +12,10 @@ import { parseImportReport } from "../import-report";
 import { deliveryLabel } from "../lib/delivery";
 import { playbacks } from "../lib/playbacks";
 import { caller } from "../lib/sessions";
+import { GettingStarted, useChecklist } from "../components/getting-started";
 import { ProbeBadge } from "../components/probe";
 import { nextReset, usageBar } from "../lib/indexer";
-import { copyText, useSettings } from "../settings";
+import { copyText, useRecommendations, useSettings } from "../settings";
 import { isFirstRun, SKIPPED_KEY } from "../setup";
 import { cn } from "@/lib/utils";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -164,6 +165,9 @@ export function Overview() {
     staleTime: Infinity,
   });
   const history = useHistory(span);
+  // No star request before the first import, and no charts before anything was imported or played.
+  const checklist = useChecklist().data;
+  const used = checklist?.used;
   // A fresh install starts here after sign-in: the wizard (#582) takes over until it is
   // done, skipped, or the install already has a provider or a profile (a restored config).
   const settings = useSettings();
@@ -184,8 +188,9 @@ export function Overview() {
       <Imported />
       <Leftovers />
       <WriterError error={live.data?.writer_error ?? history.data?.writer_error} />
+      <GettingStarted />
       <Attention live={live.data} />
-      {!starNoticeDismissed && (
+      {checklist?.imported && !starNoticeDismissed && (
         <Alert className="mb-6">
           <Star className="text-primary" />
           <AlertTitle>{t("overview.star.title")}</AlertTitle>
@@ -239,7 +244,9 @@ export function Overview() {
             </div>
             <WindowPicker value={span} onChange={setSpan} />
           </div>
-          {history.isPending ? (
+          {used === false ? (
+            <p className="text-muted-foreground text-sm">{t("overview.history.empty")}</p>
+          ) : history.isPending ? (
             <>
               <Card sub title={t("overview.activity.title")}>
                 <Skeleton style={{ height: HEIGHT }} />
@@ -275,7 +282,10 @@ function Attention({ live }: { live?: Live }) {
   const arrIssues = arr?.instances.reduce((n, i) => n + i.queue_issues.filter((issue) => issue.kind === "download").length, 0) ?? 0;
   const partialQueues =
     arr?.instances.flatMap((i) => i.queue_issues.flatMap((issue) => (issue.kind === "partial_queue" ? [{ name: i.name, total: issue.total }] : []))) ?? [];
-  const down = live?.providers.filter((p) => p.open_for_ms != null) ?? [];
+  // The first-run check already knows which providers cannot be reached, so nothing is probed here.
+  const unreachable = useRecommendations(30_000).data?.filter((r) => r.id === "setup.provider_reachable" && !r.satisfied && !r.ignored) ?? [];
+  const named = new Set(unreachable.map((r) => r.key));
+  const down = live?.providers.filter((p) => p.open_for_ms != null && !named.has(`setup.provider_reachable:${p.key}`)) ?? [];
   const items: { id: string; to: string; tone: Tone; text: ReactNode }[] = [];
   if (actionNeeded > 0) items.push({ id: "action-needed", to: "/health#health-attention", tone: "warning", text: t("overview.attention.action_needed", { count: actionNeeded }) });
   if (arrIssues > 0) items.push({ id: "arr-issues", to: "/queue#arr-issues", tone: "warning", text: t("overview.attention.arr_issues", { count: arrIssues }) });
@@ -285,6 +295,15 @@ function Attention({ live }: { live?: Live }) {
       to: "/queue",
       tone: "warning",
       text: q.total != null ? t("overview.attention.queue_too_long", { name: q.name }) : t("overview.attention.queue_maybe_too_long", { name: q.name }),
+    });
+  }
+  for (const r of unreachable) {
+    items.push({
+      id: r.key,
+      to: "/settings/providers",
+      tone: "destructive",
+      // The server writes the reason.
+      text: <Trans i18nKey="overview.attention.provider_unreachable" values={{ name: String(r.params.name), reason: String(r.params.error) }} components={{ reason: <span lang="en" /> }} />,
     });
   }
   for (const p of down) {
