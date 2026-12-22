@@ -4001,6 +4001,8 @@ export interface components {
         /** @enum {string} */
         CheckResult: "healthy" | "missing" | "degraded" | "inconclusive" | "damaged";
         Checklist: {
+            /** @description Something was imported: playback alone does not count. */
+            imported: boolean;
             items: components["schemas"]["ChecklistStep"][];
             /** @description Something has been imported or played: the install is in use and needs no list. */
             used: boolean;
@@ -7179,7 +7181,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a29ddc-565b-76e3-8c11-20252b67232f
+             * @default 01a29e0a-6fc6-70ec-91c2-880f73bc8fc7
              */
             id: string;
             /**

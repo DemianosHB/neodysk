@@ -44,7 +44,7 @@ async function warn(page: import("@playwright/test").Page) {
 async function inUse(page: import("@playwright/test").Page) {
   await page.route(
     (url) => url.pathname === "/api/v1/settings/checklist",
-    (route) => route.fulfill({ json: { used: true, items: [] } }),
+    (route) => route.fulfill({ json: { used: true, imported: true, items: [] } }),
   );
 }
 
@@ -164,4 +164,26 @@ test("an unreachable provider is named once, with its reason and a link", async 
   await expect(attention.getByRole("link")).toHaveCount(1);
   await expect(attention.getByRole("link")).toHaveText(/Alpha cannot be reached: connection refused/);
   await expect(attention.getByRole("link")).toHaveAttribute("href", "/settings/providers");
+});
+
+test("a playback without an import shows no star request", async ({ page }) => {
+  await page.evaluate((k) => localStorage.removeItem(k), STAR_KEY);
+  await page.route(
+    (url) => url.pathname === "/api/v1/settings/checklist",
+    (route) => route.fulfill({ json: { used: true, imported: false, items: [] } }),
+  );
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "History" })).toBeVisible();
+  await expect(page.getByText("Enjoying neodysk?")).toHaveCount(0);
+});
+
+test("indexer use is shown before anything was imported or played", async ({ page }) => {
+  const history = (await api(page).get("/api/v1/overview?window=24h")).json();
+  await page.route(
+    (url) => url.pathname === "/api/v1/overview",
+    (route) => route.fulfill({ json: { ...history, indexers: [{ name: "Alpha", completed: 0, failed: 1, success_rate: 0, avg_seconds: 0, bytes_completed: 0 }] } }),
+  );
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Indexers" })).toBeVisible();
 });

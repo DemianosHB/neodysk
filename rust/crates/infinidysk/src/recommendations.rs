@@ -437,6 +437,8 @@ pub struct ChecklistStep {
 pub struct Checklist {
     /// Something has been imported or played: the install is in use and needs no list.
     pub used: bool,
+    /// Something was imported: playback alone does not count.
+    pub imported: bool,
     pub items: Vec<ChecklistStep>,
 }
 
@@ -482,10 +484,6 @@ pub fn checklist(
             Some("performance"),
         ));
     }
-    if let Some(mounted) = mounted {
-        items.push(step("setup.mount", mounted, None, None));
-    }
-
     let arr = arr_configured(settings);
     let streaming: Vec<ChecklistStep> = [
         ("setup.indexer_configured", "indexers"),
@@ -497,8 +495,15 @@ pub fn checklist(
     .map(|(id, section)| step(id, done(id), Some(UsePath::Streaming), Some(section)))
     .collect();
     // The addon URL is only checked once a profile exists.
-    let streaming_complete = done("setup.profile_chosen") && streaming.iter().all(|s| s.done);
+    // Every check by name: one that is left out for Arr users is still not done.
+    let streaming_complete = done("setup.indexer_configured")
+        && done("setup.profile_chosen")
+        && done("setup.addon_url_set");
     if arr || !streaming_complete {
+        // Only the Arrs read the library through the mount.
+        if let Some(mounted) = mounted {
+            items.push(step("setup.mount", mounted, Some(UsePath::Arr), None));
+        }
         items.push(step(
             "setup.arr_connected",
             arr,
@@ -510,7 +515,11 @@ pub fn checklist(
         items.extend(streaming);
     }
     items.push(step("setup.first_success", used, None, None));
-    Checklist { used, items }
+    Checklist {
+        used,
+        imported: false,
+        items,
+    }
 }
 
 /// Keys, logins and sign-in. An empty key is a warning because anything that can reach the
@@ -1287,7 +1296,7 @@ mod tests {
             [
                 ("setup.provider_configured", true, None),
                 ("setup.provider_reachable", true, None),
-                ("setup.mount", false, None),
+                ("setup.mount", false, Some(UsePath::Arr)),
                 ("setup.arr_connected", true, Some(UsePath::Arr)),
                 ("setup.first_success", true, None),
             ]
@@ -1295,6 +1304,32 @@ mod tests {
         let recs = analyze(&s, &probes);
         assert!(!has(&recs, "setup.indexer_configured"));
         assert!(!has(&recs, "setup.profile_chosen"));
+    }
+
+    #[test]
+    fn a_streaming_path_without_an_indexer_is_not_complete_beside_an_arr() {
+        let mut s = complete();
+        s.arr_instances = arr_only().arr_instances;
+        s.indexers.indexers.clear();
+        let list = checklist(&s, &Probes::default(), None, false);
+        assert!(
+            !list
+                .items
+                .iter()
+                .any(|i| i.path == Some(UsePath::Streaming)),
+            "{:?}",
+            steps(&list)
+        );
+    }
+
+    #[test]
+    fn a_complete_streaming_path_asks_for_no_mount() {
+        let list = checklist(&complete(), &Probes::default(), Some(false), false);
+        assert!(
+            !list.items.iter().any(|i| i.id == "setup.mount"),
+            "{:?}",
+            steps(&list)
+        );
     }
 
     #[test]
