@@ -59,6 +59,10 @@ pub(crate) const TABLES: &[(&str, Key)] = &[
     ("repair_bucket_sets", Key::One("id")),
     ("repair_bucket_recovery", Key::Two("set_ref", "exponent")),
     ("repair_bucket_inventory", Key::One("id")),
+    (
+        "repair_bucket_history",
+        Key::Two("destination", "object_key"),
+    ),
     ("items", Key::One("id")),
     ("queue", Key::One("id")),
     // #571 (migration 0037): jobs forwarded to an external SABnzbd, and deletes still owed to it.
