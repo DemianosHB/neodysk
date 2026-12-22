@@ -674,8 +674,8 @@ async fn addurl_failure(app: &Router, db: &Db, url: &str) -> String {
 async fn addurl_refuses_local_addresses_until_opted_in() {
     use axum::routing::get as route;
 
-    const PRIVATE_REFUSED: &str =
-        "The URL points to a local or private address; network.fetch_allow_private is off.";
+    const PRIVATE_REFUSED: &str = "The URL points to a local or private address; Fetch NZBs from local addresses \
+         (network.fetch_allow_private) is off.";
     let indexer = Router::new().route("/job.nzb", route(|| async { NZB }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

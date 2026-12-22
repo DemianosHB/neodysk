@@ -3,6 +3,7 @@
 // are not part of the generated OpenAPI document, so they are called with plain fetch.
 
 import { withBase } from "../base";
+import type { Schemas } from "./client";
 
 export class ForkError extends Error {
   constructor(
@@ -228,7 +229,8 @@ export function searchIndexers(q: string, limit = 100): Promise<SearchIndexersDa
   return call(`/api/search-indexers?q=${encodeURIComponent(q)}&limit=${limit}`);
 }
 
-export function enqueueFromUrl(url: string, name: string): Promise<{ id: string }> {
+/** A fetch that failed is recorded as a failed job: `ids` is empty and `error` says why. */
+export function enqueueFromUrl(url: string, name: string): Promise<Schemas["Queued"]> {
   return call("/api/v1/queue/from-url", form({ url, nzbname: name }));
 }
 

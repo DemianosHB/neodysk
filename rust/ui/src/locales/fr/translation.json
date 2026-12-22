@@ -3249,7 +3249,9 @@
     "submit": "Rechercher",
     "title": "Recherche",
     "toast": {
-      "queued": "Mis en file d'attente pour l'import"
+      "queued": "Mis en file d'attente pour l'import",
+      "rejected": "La publication n'a pas été mise en file d'attente",
+      "view_queue": "Ouvrir la file d'attente"
     }
   },
   "settings": {
@@ -3790,12 +3792,12 @@
       "fetch_allow_hosts_tip": "Hôtes depuis lesquels le serveur peut récupérer des fichiers NZB. L'hôte de chaque indexeur activé est toujours autorisé, une URL de NZB renvoyée par un grab n'a donc pas besoin d'entrée ici. Seul l'hôte compte : schéma, port et chemin n'ont pas d'importance. Peut aussi être épinglé avec INFINIDYSK__NETWORK__FETCH_ALLOW_HOSTS.",
       "fetch_allow_private": "Récupérer les NZB depuis des adresses locales",
       "fetch_allow_private_about": "À propos de récupérer les NZB depuis des adresses locales",
-      "fetch_allow_private_hint": "Activez quand l'hôte de l'URL du NZB est local, ex. http://prowlarr:9696 ou http://localhost:8080.",
-      "fetch_allow_private_tip": "Permet à addurl (compatible SABnzbd) et à la mise en file d'attente admin depuis une URL de télécharger des fichiers NZB depuis la boucle locale, le LAN et d'autres adresses privées, par exemple un proxy d'indexeur local. Désactivé par défaut, une clé API ne peut donc pas faire récupérer au serveur des services internes. Les adresses link-local et de métadonnées cloud comme 169.254.169.254 restent bloquées dans tous les cas. Peut aussi être épinglé avec INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE.",
+      "fetch_allow_private_hint_v2": "Activez quand des liens NZB pointent vers un hôte local qui n’est pas celui d’un indexeur activé, ou quand addurl doit télécharger depuis votre réseau.",
+      "fetch_allow_private_tip_v2": "Permet au serveur de télécharger des fichiers NZB depuis la boucle locale, le LAN et d’autres adresses privées. L’hôte d’un indexeur activé est déjà autorisé partout, sauf dans addurl (compatible SABnzbd). Désactivé par défaut, une clé API ne peut donc pas faire récupérer au serveur des services internes. Les adresses link-local et de métadonnées cloud comme 169.254.169.254 restent bloquées dans tous les cas. Peut aussi être épinglé avec INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE.",
       "fetch_allowlist": "Ne récupérer les NZB que depuis les hôtes autorisés",
       "fetch_allowlist_about": "À propos de ne récupérer les NZB que depuis les hôtes autorisés",
       "fetch_allowlist_hint": "Activez quand le serveur doit refuser toute URL de NZB dont l'hôte n'est pas listé ci-dessous et n'appartient pas à un indexeur activé.",
-      "fetch_allowlist_tip": "Restreint addurl (compatible SABnzbd) et la mise en file d'attente admin depuis une URL aux hôtes ci-dessous, en plus des règles d'adresses : les adresses link-local et de métadonnées cloud restent bloquées, et les adresses locales nécessitent quand même la bascule ci-dessus. Désactivé par défaut. Peut aussi être épinglé avec INFINIDYSK__NETWORK__FETCH_ALLOWLIST_ENABLED.",
+      "fetch_allowlist_tip_v2": "Restreint addurl (compatible SABnzbd) et la mise en file d’attente admin depuis une URL aux hôtes ci-dessous, en plus des règles d’adresses : les adresses link-local et de métadonnées cloud restent bloquées, et les adresses locales nécessitent quand même la bascule ci-dessus, sauf l’hôte d’un indexeur activé. Désactivé par défaut. Peut aussi être épinglé avec INFINIDYSK__NETWORK__FETCH_ALLOWLIST_ENABLED.",
       "proxies": "Proxys de confiance",
       "proxies_about": "À propos des proxys de confiance",
       "proxies_add": "Ajouter un proxy",

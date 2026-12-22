@@ -2,7 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Download, Eye, Search as SearchIcon } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { enqueueFromUrl, searchIndexers, type SearchResult } from "../api/fork";
 import { NzbPreviewDialog } from "../nzb-preview";
@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 
 export function Search() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [sp, setSp] = useSearchParams();
   const q = sp.get("q")?.trim() ?? "";
   const [input, setInput] = useState(q);
@@ -27,7 +28,15 @@ export function Search() {
 
   const queue = useMutation({
     mutationFn: (r: SearchResult) => enqueueFromUrl(r.nzbUrl, r.title),
-    onSuccess: () => toast.success(t("search.toast.queued")),
+    onSuccess: ({ ids, error }) => {
+      if (ids.length === 0) {
+        toast.error(t("search.toast.rejected"), { description: error ? <span lang="en">{error}</span> : undefined });
+        return;
+      }
+      toast.success(t("search.toast.queued"), {
+        action: { label: t("search.toast.view_queue"), onClick: () => navigate("/queue") },
+      });
+    },
     onError: (e) => toast.error((e as Error).message),
   });
 

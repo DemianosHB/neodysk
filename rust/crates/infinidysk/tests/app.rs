@@ -5131,3 +5131,105 @@ async fn a_seerr_webhook_below_the_url_base_wakes_its_watchlist_with_the_right_t
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
+
+/// A form-encoded admin `POST`; returns the status line and the JSON body.
+async fn admin_form(addr: SocketAddr, path: &str, form: &str) -> (String, Value) {
+    let (status, body) = send(
+        addr,
+        &format!(
+            "POST {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-Api-Key: adminkey\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\n\
+             Content-Length: {}\r\n\r\n{form}",
+            form.len()
+        ),
+    )
+    .await;
+    (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+}
+
+/// #1131: a LAN indexer's own host is trusted by queue-from-URL and the preview, and by
+/// nothing else. `127.0.0.1` is the indexer; `localhost` is another private host.
+#[tokio::test]
+async fn an_nzb_on_the_indexers_own_private_host_is_queued_and_previewed() {
+    use axum::routing::get as route;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let nzbs = listener.local_addr().unwrap();
+    let elsewhere = format!("http://localhost:{}/job.nzb", nzbs.port());
+    let target = elsewhere.clone();
+    let router = axum::Router::new()
+        .route("/job.nzb", route(|| async { NZB }))
+        .route(
+            "/away",
+            route(move || async move { axum::response::Redirect::temporary(&target) }),
+        )
+        .route(
+            "/metadata",
+            route(|| async { axum::response::Redirect::temporary("http://169.254.169.254/x") }),
+        );
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let indexers = |enabled: bool| {
+        format!(r#"[{{"name":"a","url":"http://{nzbs}","apiKey":"k","enabled":{enabled}}}]"#)
+    };
+    let (addr, cancel, server, database) =
+        start_with(None, [("INFINIDYSK__INDEXERS__INDEXERS", indexers(true))]).await;
+    let own = format!("http://{nzbs}/job.nzb");
+
+    let (status, body) = admin_form(addr, "/api/v1/queue/from-url", &format!("url={own}")).await;
+    assert_eq!(status, "HTTP/1.1 201 Created", "{body}");
+    assert_eq!(body["ids"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body["rejected"], json!([]));
+    assert_eq!(body["error"], Value::Null);
+    let request = preview_request(ADMIN_KEY, "", &[("url", None, &own)]);
+    let (status, body) = send(addr, &request).await;
+    assert_eq!(status, "HTTP/1.1 200 OK", "{body}");
+
+    let private = "The URL points to a local or private address; Fetch NZBs from local \
+                   addresses (network.fetch_allow_private) is off.";
+    let metadata = "The URL points to a link-local or cloud-metadata address.";
+    for (url, reason) in [
+        (elsewhere, private),
+        (format!("http://{nzbs}/away"), private),
+        (format!("http://{nzbs}/metadata"), metadata),
+    ] {
+        let (status, body) =
+            admin_form(addr, "/api/v1/queue/from-url", &format!("url={url}")).await;
+        assert_eq!(status, "HTTP/1.1 201 Created", "{url} {body}");
+        assert_eq!(body["ids"], json!([]), "{url}");
+        assert_eq!(body["rejected"].as_array().unwrap().len(), 1, "{url}");
+        assert_eq!(body["error"], json!(reason), "{url}");
+        let request = preview_request(ADMIN_KEY, "", &[("url", None, &url)]);
+        let (status, body) = send(addr, &request).await;
+        assert_eq!(status, "HTTP/1.1 400 Bad Request", "{url} {body}");
+    }
+
+    // `addurl` gets no exception: a leaked SAB key must not reach into the LAN.
+    let (_, body) = send(
+        addr,
+        &format!(
+            "GET /api?mode=addurl&name={own}&apikey=sabkey HTTP/1.1\r\nHost: x\r\n\
+             Connection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    let id = serde_json::from_str::<Value>(&body).unwrap()["nzo_ids"][0].clone();
+    let db = Db::connect(&database).await.unwrap();
+    let history = db.history().await.unwrap();
+    let (job, _) = history
+        .iter()
+        .find(|(h, _)| h.id.to_string() == id.as_str().unwrap())
+        .unwrap();
+    assert_eq!(job.fail_message.as_deref(), Some(private));
+    db.close().await;
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+
+    // A disabled indexer lends its host nothing.
+    let (addr, cancel, server, _) =
+        start_with(None, [("INFINIDYSK__INDEXERS__INDEXERS", indexers(false))]).await;
+    let (_, body) = admin_form(addr, "/api/v1/queue/from-url", &format!("url={own}")).await;
+    assert_eq!(body["error"], json!(private), "{body}");
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
