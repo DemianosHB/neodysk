@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// Every table, as the copy lists them.
-const ALL: [&str; 33] = [
+const ALL: [&str; 34] = [
     "blobs",
     "repair_patches",
     "repair_patch_copies",
@@ -25,6 +25,7 @@ const ALL: [&str; 33] = [
     "repair_bucket_sets",
     "repair_bucket_recovery",
     "repair_bucket_inventory",
+    "repair_bucket_history",
     "items",
     "queue",
     "repair_jobs",
