@@ -384,6 +384,7 @@ async fn measure(
         .map_err(|reason| budget_problem(reason, ledger))?;
     let mut limit_kind = LimitKind::None;
     let mut opened = 0;
+    let mut tested = 0;
     let outcome = async {
         let report = tokio::select! {
             biased;
@@ -398,7 +399,6 @@ async fn measure(
         edit(job, |run| {
             run.connections = opened;
             run.peak_open_connections = Some(opened);
-            run.tested_connections = Some(opened);
             run.received_bytes = ledger.spend().received;
             run.limit_evidence = Some(evidence);
         });
@@ -425,9 +425,22 @@ async fn measure(
                 "the provider sent more setup data than reserved",
             ));
         }
-        let depth = if opened == 1 { 1 } else { saved_depth };
-        check_pipeline_budget(opened, depth, ledger, min_body)?;
-        preflight(pool, ledger, cursor, shutdown, cancel, playback, hard).await?;
+        // The pool may have more connections open than the test may use. Its requests stay
+        // on this cohort, so the rest, and the slots not opened, remain for playback.
+        let mut ids = pool.diagnostic_connection_ids();
+        ids.truncate(wanted);
+        let cohort: Arc<[u32]> = ids.into();
+        tested = cohort.len();
+        if tested == 0 {
+            return Err(Problem::new(
+                Reason::ConnectionLost,
+                "every test connection closed before the test started",
+            ));
+        }
+        edit(job, |run| run.tested_connections = Some(tested));
+        let depth = if tested == 1 { 1 } else { saved_depth };
+        check_pipeline_budget(tested, depth, ledger, min_body)?;
+        preflight(pool, &cohort, ledger, cursor, shutdown, cancel, playback, hard).await?;
         let mut progress = |phase, sample| {
             edit(job, |run| {
                 run.stage = Some(phase);
@@ -437,7 +450,7 @@ async fn measure(
         };
         measure_window(
             pool,
-            opened.min(wanted),
+            &cohort,
             depth,
             ledger,
             cursor,
@@ -524,7 +537,7 @@ async fn measure(
         }
     })?;
     let mut warnings = Vec::new();
-    if report.sustained < opened || opened < wanted {
+    if report.sustained < tested || tested < wanted {
         warnings.push(Warning::ReducedCapacity);
     }
     if saved_depth != measurement.depth {
@@ -551,7 +564,7 @@ async fn measure(
             configured_connections: Some(configured),
             peak_open_connections: Some(opened),
             reserved_connections: Some(reserved),
-            tested_connections: Some(opened),
+            tested_connections: Some(tested),
             sustained_connections: Some(report.sustained),
             limit_evidence: Some(limit_kind),
             limit_mb_per_s,
@@ -670,8 +683,10 @@ fn fmt_bytes(bytes: u64) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // Three of them are the ways a test can stop.
 async fn preflight(
     pool: &Pool,
+    cohort: &Arc<[u32]>,
     ledger: &Arc<Ledger>,
     cursor: &Cursor,
     shutdown: &CancellationToken,
@@ -687,7 +702,7 @@ async fn preflight(
             .admit_now(Command::Stat(article))
             .map_err(|reason| budget_problem(reason, ledger))?;
         let request = pool
-            .stat_diagnostic(&article.id, playback.clone())
+            .stat_diagnostic(&article.id, playback.clone(), Some(cohort))
             .map_err(|error| Problem::new(Reason::Internal, error.to_string()))?;
         let reply = tokio::select! {
             biased;
@@ -705,7 +720,15 @@ async fn preflight(
                     "the provider does not have a test article",
                 ));
             }
-            _ if !reply.sent => return Err(stop_reason(shutdown, cancel, Some(playback))),
+            _ if !reply.sent && playback.is_cancelled() => {
+                return Err(stop_reason(shutdown, cancel, Some(playback)));
+            }
+            Err(NntpError::QuotaExhausted) => {
+                return Err(Problem::new(
+                    Reason::Quota,
+                    "the provider's quota is used up",
+                ));
+            }
             _ => {
                 return Err(Problem::new(
                     Reason::ConnectionLost,
@@ -755,7 +778,8 @@ struct Flight<'a> {
     pending: FuturesUnordered<Pending<'a>>,
     active: HashMap<u64, Active>,
     workers: HashMap<u32, usize>,
-    order: Vec<u32>,
+    /// The tested connections, in worker order; every request runs on one of them.
+    cohort: Arc<[u32]>,
     next: u64,
     limit: usize,
     warmup: Duration,
@@ -766,17 +790,18 @@ struct Flight<'a> {
 }
 
 impl<'a> Flight<'a> {
+    #[allow(clippy::too_many_arguments)] // One caller, which holds each of them separately.
     fn new(
         pool: &'a Pool,
-        limit: usize,
+        cohort: &Arc<[u32]>,
+        depth: usize,
         ledger: &'a Arc<Ledger>,
         cursor: &'a Cursor,
         preempt: &'a CancellationToken,
         warmup: Duration,
         measured: Duration,
     ) -> Self {
-        let order = pool.diagnostic_connection_ids();
-        let workers = order
+        let workers = cohort
             .iter()
             .enumerate()
             .map(|(index, id)| (*id, index))
@@ -789,9 +814,9 @@ impl<'a> Flight<'a> {
             pending: FuturesUnordered::new(),
             active: HashMap::new(),
             workers,
-            order,
+            cohort: Arc::clone(cohort),
             next: 1,
-            limit,
+            limit: cohort.len().saturating_mul(depth),
             warmup,
             measured,
             measuring: false,
@@ -844,10 +869,11 @@ impl<'a> Flight<'a> {
                     return Err(budget_problem(reason, self.ledger));
                 }
             };
-            let request = match self
-                .pool
-                .body_diagnostic(&draw.article.id, self.preempt.clone())
-            {
+            let request = match self.pool.body_diagnostic(
+                &draw.article.id,
+                self.preempt.clone(),
+                Some(&self.cohort),
+            ) {
                 Ok(request) => request,
                 Err(error) => {
                     let _ = ticket.finish(Outcome::Unsent);
@@ -926,7 +952,8 @@ impl<'a> Flight<'a> {
                 Reason::Internal,
                 "a BODY request returned a STAT reply",
             )),
-            Err(_) if !reply.sent => Ok(()),
+            // Playback took the pool back; the runner stops for that reason itself.
+            Err(_) if !reply.sent && self.preempt.is_cancelled() => Ok(()),
             Err(NntpError::NotFound) => Err(Problem::new(
                 Reason::ArticleMissing,
                 "the provider does not have a test article",
@@ -956,7 +983,7 @@ struct Measurement {
 #[allow(clippy::too_many_arguments)]
 async fn measure_window(
     pool: &Pool,
-    opened: usize,
+    cohort: &Arc<[u32]>,
     depth: usize,
     ledger: &Arc<Ledger>,
     cursor: &Cursor,
@@ -969,13 +996,7 @@ async fn measure_window(
     progress: &mut (dyn FnMut(Phase, Sample) + Send),
 ) -> Result<Measurement, Problem> {
     let mut flight = Flight::new(
-        pool,
-        opened.saturating_mul(depth),
-        ledger,
-        cursor,
-        playback,
-        warmup,
-        measured,
+        pool, cohort, depth, ledger, cursor, playback, warmup, measured,
     );
     let first = Instant::now();
     let base = ledger.spend().received;
@@ -1027,7 +1048,7 @@ async fn measure_window(
                 let now = Instant::now();
                 let wire = ledger.spend().received;
                 pool.watch_diagnostic_silence(STALL);
-                window = Some((Window::start_with(now, wire, opened, measured), now, wire));
+                window = Some((Window::start_with(now, wire, cohort.len(), measured), now, wire));
                 ticks = tokio::time::interval_at(
                     tokio::time::Instant::from_std(now) + tick_every,
                     tick_every,
@@ -1076,7 +1097,7 @@ async fn measure_window(
     if let Some((w, _, _)) = &mut window {
         let measured = pool.diagnostic_silence();
         let silence = flight
-            .order
+            .cohort
             .iter()
             .map(|id| {
                 measured

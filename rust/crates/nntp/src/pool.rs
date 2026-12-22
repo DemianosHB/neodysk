@@ -608,6 +608,9 @@ pub(crate) struct Tag {
     /// Preempts this diagnostic request: playback cancelled it, so no new command may
     /// go out and an in-flight reply drains only within the handover bound.
     pub(crate) preempt: Option<CancellationToken>,
+    /// Runs this diagnostic request on one of these open connections only: it never opens
+    /// another one, so a test cannot take the connections it leaves to playback.
+    pub(crate) cohort: Option<Arc<[u32]>>,
 }
 
 impl Tag {
@@ -629,6 +632,7 @@ impl Tag {
         run: None,
         diagnostic: None,
         preempt: None,
+        cohort: None,
     };
 
     fn step(&self, step: Step) {
@@ -974,21 +978,27 @@ impl Pool {
     /// A BODY whose exact wire progress can be reconciled while it is in flight.
     /// `preempt` is cancelled when playback takes the pool back: no new command goes
     /// out then, and an in-flight reply drains only within the handover bound.
+    /// With a `cohort` of [`diagnostic_connection_ids`](Self::diagnostic_connection_ids)
+    /// it runs on those connections only and never opens one; once all of them are gone
+    /// it fails unsent with [`Error::Closed`].
     pub fn body_diagnostic<'a>(
         &'a self,
         message_id: &'a str,
         preempt: CancellationToken,
+        cohort: Option<&Arc<[u32]>>,
     ) -> Result<TrackedRequest<'a>, Error> {
-        self.tracked(Command::Body, message_id, preempt)
+        self.tracked(Command::Body, message_id, preempt, cohort)
     }
 
-    /// A STAT whose exact wire progress can be reconciled while it is in flight.
+    /// A STAT whose exact wire progress can be reconciled while it is in flight; see
+    /// [`body_diagnostic`](Self::body_diagnostic).
     pub fn stat_diagnostic<'a>(
         &'a self,
         message_id: &'a str,
         preempt: CancellationToken,
+        cohort: Option<&Arc<[u32]>>,
     ) -> Result<TrackedRequest<'a>, Error> {
-        self.tracked(Command::Stat, message_id, preempt)
+        self.tracked(Command::Stat, message_id, preempt, cohort)
     }
 
     fn tracked<'a>(
@@ -996,6 +1006,7 @@ impl Pool {
         command: Command,
         message_id: &'a str,
         preempt: CancellationToken,
+        cohort: Option<&Arc<[u32]>>,
     ) -> Result<TrackedRequest<'a>, Error> {
         validate_message_id(message_id)?;
         let meter = Arc::new(ReplyMeter::default());
@@ -1003,6 +1014,7 @@ impl Pool {
             workload: Workload::Health,
             diagnostic: Some(Arc::clone(&meter)),
             preempt: Some(preempt),
+            cohort: cohort.cloned(),
             ..Tag::UNTRACKED
         };
         let message_id = Arc::<str>::from(message_id);
@@ -1523,7 +1535,12 @@ impl Pool {
             }
             let held = Held::count(tag.probe.as_ref(), &download);
             tag.step(Step::Permitted { provider });
-            let (tx, load, ahead, connection) = self.worker(stream, tag.fresh, deadline).await?;
+            let (tx, load, ahead, connection) = match &tag.cohort {
+                Some(cohort) => self
+                    .cohort_worker(cohort)
+                    .ok_or(Failure::Request(Error::Closed))?,
+                None => self.worker(stream, tag.fresh, deadline).await?,
+            };
             budget = budget.saturating_sub(admitted.elapsed());
             tag.step(Step::Connected {
                 provider,
@@ -1579,6 +1596,26 @@ impl Pool {
                 None => return Err(Failure::Request(Error::Closed)),
             }
         }
+    }
+
+    /// The least loaded open connection of a diagnostic `cohort`; `None` when all are gone.
+    /// It neither dials nor keeps headroom: the caller already left playback its share.
+    fn cohort_worker(&self, cohort: &[u32]) -> Option<(mpsc::Sender<Request>, Load, usize, u32)> {
+        let state = self.lock();
+        let worker = state
+            .workers
+            .iter()
+            .filter(|worker| !worker.tx.is_closed() && cohort.contains(&worker.link.id))
+            .min_by_key(|worker| worker.load.load(Ordering::Relaxed))?;
+        let ahead = worker.load.load(Ordering::Relaxed);
+        let taken = (
+            worker.tx.clone(),
+            Load::watched(&worker.load, &self.changed),
+            ahead,
+            worker.link.id,
+        );
+        drop(state);
+        Some(taken)
     }
 
     /// An idle connection, else a new one while the limit allows, else the least loaded;
@@ -3577,7 +3614,7 @@ mod tests {
         pool.prewarm(1).await;
         let (arrived, release) = server.hold_trailer(&article.message_id);
         let request = pool
-            .body_diagnostic(&article.message_id, CancellationToken::new())
+            .body_diagnostic(&article.message_id, CancellationToken::new(), None)
             .unwrap();
         let meter = request.meter();
         let mut task = Box::pin(request);
@@ -3635,17 +3672,67 @@ mod tests {
         .unwrap();
         pool.prewarm(1).await;
         let first = pool
-            .body_diagnostic(&article.message_id, CancellationToken::new())
+            .body_diagnostic(&article.message_id, CancellationToken::new(), None)
             .unwrap()
             .await;
         assert!(first.result.is_ok());
         let second = pool
-            .body_diagnostic(&article.message_id, CancellationToken::new())
+            .body_diagnostic(&article.message_id, CancellationToken::new(), None)
             .unwrap()
             .await;
         assert!(second.result.is_err(), "{second:?}");
         assert_eq!(server.body_commands(), 1);
         pool.abort();
+    }
+
+    #[tokio::test]
+    async fn a_diagnostic_cohort_never_opens_another_connection() {
+        let corpus = infinidysk_testkit::Corpus::generate(1025, 1, 100_000);
+        let id = &corpus.articles[0].message_id;
+        let server = infinidysk_testkit::LoopbackServer::start_impaired(
+            corpus.articles.clone(),
+            infinidysk_testkit::Impairment {
+                response_delay: Duration::from_millis(50),
+                ..infinidysk_testkit::Impairment::default()
+            },
+        )
+        .await
+        .unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            crate::TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let config = PoolConfig {
+            max_connections: 8,
+            pipeline_depth: 4,
+            idle_timeout: Duration::from_secs(60),
+            min_connections: 0,
+        };
+        let pool = Pool::new(endpoint, config, Downloads::new(32)).unwrap();
+        pool.prewarm(3).await;
+        let cohort: Arc<[u32]> = pool.diagnostic_connection_ids()[..2].into();
+        let request = || {
+            pool.body_diagnostic(id, CancellationToken::new(), Some(&cohort))
+                .unwrap()
+        };
+        // More requests than connections: they pipeline, though the pool has room to dial.
+        join_all((0..8).map(|_| async {
+            let reply = request().await;
+            assert!(reply.result.is_ok(), "{reply:?}");
+            assert!(cohort.contains(&reply.connection));
+        }))
+        .await;
+        assert_eq!(server.peak_connections(), 3);
+
+        pool.abort();
+        let reply = request().await;
+        assert!(matches!(reply.result, Err(Error::Closed)), "{reply:?}");
+        assert!(!reply.sent);
+        assert_eq!(server.peak_connections(), 3);
     }
 
     #[tokio::test]
@@ -3678,7 +3765,7 @@ mod tests {
         let preempt = CancellationToken::new();
         preempt.cancel();
         let reply = pool
-            .body_diagnostic(&article.message_id, preempt)
+            .body_diagnostic(&article.message_id, preempt, None)
             .unwrap()
             .await;
         assert!(!reply.sent, "a preempted command never goes out: {reply:?}");
@@ -3717,7 +3804,7 @@ mod tests {
         let (arrived, release) = server.hold_trailer(&article.message_id);
         let preempt = CancellationToken::new();
         let request = pool
-            .body_diagnostic(&article.message_id, preempt.clone())
+            .body_diagnostic(&article.message_id, preempt.clone(), None)
             .unwrap();
         let mut task = Box::pin(request);
         tokio::select! {
@@ -3767,7 +3854,7 @@ mod tests {
         let (arrived, release) = server.hold_trailer(&article.message_id);
         let preempt = CancellationToken::new();
         let request = pool
-            .body_diagnostic(&article.message_id, preempt.clone())
+            .body_diagnostic(&article.message_id, preempt.clone(), None)
             .unwrap();
         let mut task = Box::pin(request);
         tokio::select! {
@@ -3835,10 +3922,10 @@ mod tests {
         let (arrived_second, _release_second) = server.hold_trailer(&corpus.articles[1].message_id);
         let preempt = CancellationToken::new();
         let first = pool
-            .body_diagnostic(&corpus.articles[0].message_id, preempt.clone())
+            .body_diagnostic(&corpus.articles[0].message_id, preempt.clone(), None)
             .unwrap();
         let second = pool
-            .body_diagnostic(&corpus.articles[1].message_id, preempt.clone())
+            .body_diagnostic(&corpus.articles[1].message_id, preempt.clone(), None)
             .unwrap();
         let mut first = Box::pin(first);
         let mut second = Box::pin(second);
@@ -3890,7 +3977,7 @@ mod tests {
         let (arrived, release) = server.hold_trailer(&corpus.articles[0].message_id);
         let preempt = CancellationToken::new();
         let first = pool
-            .body_diagnostic(&corpus.articles[0].message_id, preempt.clone())
+            .body_diagnostic(&corpus.articles[0].message_id, preempt.clone(), None)
             .unwrap();
         let mut first = Box::pin(first);
         tokio::select! {
@@ -3900,7 +3987,7 @@ mod tests {
         preempt.cancel();
         // Queued while the worker is busy reading: it must never reach the wire.
         let second = pool
-            .body_diagnostic(&corpus.articles[1].message_id, preempt.clone())
+            .body_diagnostic(&corpus.articles[1].message_id, preempt.clone(), None)
             .unwrap();
         let second = Box::pin(second);
         release.send(()).unwrap();

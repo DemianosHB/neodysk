@@ -1356,6 +1356,9 @@ async fn sample(
         .await
     }
     .await;
+    // A fetch owns the reconnect it started, and nothing polls it from here on: kept past
+    // this point it would hold its slot until the shutdown gives up.
+    drop(fetches);
     let shutdown = pool.shutdown(SAMPLE_SHUTDOWN).await;
     tracing::info!(
         %sample_id,
@@ -1371,7 +1374,6 @@ async fn sample(
         clean = shutdown.clean,
         "provider test sample shutdown"
     );
-    drop(fetches);
     abort.disarm();
     if !shutdown.clean {
         let cleanup = format!(
@@ -2151,5 +2153,63 @@ mod tests {
             status_line(&a.message_id) + a.wire.len() as u64
         );
         assert!(sample.mb_per_s.abs() < f64::EPSILON, "{}", sample.mb_per_s);
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_in_flight_does_not_hold_up_the_sample_cleanup() {
+        // Reconnects take far longer than the window, so some are in flight at its end.
+        let corpus = Corpus::generate(1025, 8, 200_000);
+        let server = Arc::new(
+            LoopbackServer::start_impaired(
+                corpus.articles.clone(),
+                infinidysk_testkit::Impairment {
+                    handshake_delay: Duration::from_secs(1),
+                    bandwidth: Some(2_000_000),
+                    ..infinidysk_testkit::Impairment::default()
+                },
+            )
+            .await
+            .unwrap(),
+        );
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let ids: Vec<_> = corpus
+            .articles
+            .iter()
+            .map(|article| article.message_id.clone())
+            .collect();
+        let provider = Arc::clone(&server);
+        let hang_up = tokio::spawn(async move {
+            while provider.body_commands() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            provider.hang_up();
+        });
+
+        let started = Instant::now();
+        let result = sample(
+            endpoint,
+            &Arc::new(Usage::default()),
+            4,
+            2,
+            &ids,
+            (0, Duration::ZERO, Duration::from_millis(400)),
+            &|_| {},
+        )
+        .await;
+        hang_up.await.unwrap();
+        // How many articles beat the hang-up is up to timing; the cleanup is clean always.
+        if let Err(error) = result {
+            let error = error.to_string();
+            assert!(!error.contains("cleanup failed"), "{error}");
+        }
+        assert!(started.elapsed() < SAMPLE_SHUTDOWN / 2);
+        wait_closed(&server).await;
     }
 }

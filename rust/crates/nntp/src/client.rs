@@ -2004,7 +2004,7 @@ mod tests {
         let id = corpus.articles[0].message_id.clone();
         let reply = diagnostic
             .pool()
-            .body_diagnostic(&id, diagnostic.token().clone())
+            .body_diagnostic(&id, diagnostic.token().clone(), None)
             .unwrap()
             .await;
         assert!(reply.result.unwrap().is_some());
@@ -2090,7 +2090,7 @@ mod tests {
             let (arrived, release) = server.hold_trailer(&article.message_id);
             let held = diagnostic
                 .pool()
-                .body_diagnostic(&article.message_id, diagnostic.token().clone())
+                .body_diagnostic(&article.message_id, diagnostic.token().clone(), None)
                 .unwrap();
             let mut held = Box::pin(held);
             tokio::select! {
@@ -2163,7 +2163,11 @@ mod tests {
         let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
         let reply = diagnostic
             .pool()
-            .body_diagnostic(&corpus.articles[3].message_id, diagnostic.token().clone())
+            .body_diagnostic(
+                &corpus.articles[3].message_id,
+                diagnostic.token().clone(),
+                None,
+            )
             .unwrap()
             .await;
         assert!(reply.result.is_ok(), "{reply:?}");
