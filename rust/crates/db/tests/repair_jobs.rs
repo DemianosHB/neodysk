@@ -653,6 +653,13 @@ async fn durable_requests(db: &mut Db, url: &str) {
         (resumed.completed_requests, resumed.missing_requests),
         (12, 10)
     );
+    let kept = saved(db, false).await;
+    assert_eq!(
+        (kept.state, kept.claim_generation, kept.transferred_bytes),
+        (1, resumed.claim_generation, resumed.transferred_bytes),
+        "the late completion left the new claim alone"
+    );
+    assert_ne!(kept.reason, "late completion");
     db.cancel_unpublished_par2(first, 14, Some(resumed.claim()))
         .await
         .unwrap();
