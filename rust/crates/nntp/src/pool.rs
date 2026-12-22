@@ -650,8 +650,9 @@ pub(crate) struct Tag {
     /// another request: a hedge queued behind a slow article is as slow as it.
     pub(crate) fresh: bool,
     pub(crate) cache: CachePolicy,
-    /// A one-time import must be able to retry after a quota reset.
-    pub(crate) migration: bool,
+    /// A provider skipped for its quota leaves a miss inconclusive, unless a backbone
+    /// sibling answered for it.
+    pub(crate) strict_quota: bool,
     /// The provider that stalled the fetch this request duplicates, asked last within its
     /// priority level: a hedge repeats a provider's answer instead of racing it when it
     /// lands on the same one.
@@ -682,7 +683,7 @@ impl Tag {
         sink: None,
         fresh: false,
         cache: CachePolicy::Normal,
-        migration: false,
+        strict_quota: false,
         avoid: None,
         run: None,
         diagnostic: None,
