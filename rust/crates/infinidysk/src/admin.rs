@@ -1008,10 +1008,11 @@ async fn get_checklist(
         .live
         .fuse_enabled()
         .then(|| admin.mount.borrow().is_ok());
-    let used = admin.queue.db().catalogue(0).await?.files > 0 || admin.metrics.has_served().await?;
-    Ok(Json(recommendations::checklist(
-        &settings, &probes, mounted, used,
-    )))
+    let imported = admin.queue.db().catalogue(0).await?.files > 0;
+    let used = imported || admin.metrics.has_served().await?;
+    let mut list = recommendations::checklist(&settings, &probes, mounted, used);
+    list.imported = imported;
+    Ok(Json(list))
 }
 
 /// The recommendations for the settings saved now.

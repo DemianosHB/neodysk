@@ -165,8 +165,9 @@ export function Overview() {
     staleTime: Infinity,
   });
   const history = useHistory(span);
-  // Nothing was imported or played yet: no star request, and no charts over no data.
-  const used = useChecklist().data?.used;
+  // No star request before the first import, and no charts before anything was imported or played.
+  const checklist = useChecklist().data;
+  const used = checklist?.used;
   // A fresh install starts here after sign-in: the wizard (#582) takes over until it is
   // done, skipped, or the install already has a provider or a profile (a restored config).
   const settings = useSettings();
@@ -189,7 +190,7 @@ export function Overview() {
       <WriterError error={live.data?.writer_error ?? history.data?.writer_error} />
       <GettingStarted />
       <Attention live={live.data} />
-      {used && !starNoticeDismissed && (
+      {checklist?.imported && !starNoticeDismissed && (
         <Alert className="mb-6">
           <Star className="text-primary" />
           <AlertTitle>{t("overview.star.title")}</AlertTitle>
@@ -258,7 +259,7 @@ export function Overview() {
             <Windowed history={history.data} span={span} />
           )}
         </section>
-        {used !== false && history.data && <IndexerStats overview={history.data} />}
+        {history.data && <IndexerStats overview={history.data} />}
         {history.data && <Reads reads={history.data.reads} />}
       </div>
     </>
