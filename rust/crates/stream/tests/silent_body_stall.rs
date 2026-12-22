@@ -127,6 +127,34 @@ async fn stalled(silence: Silence) -> Stalled {
     }
 }
 
+/// Starts the window's fetches and waits until the silent provider answers for the
+/// target. A cold window's head is raced after 250 ms without a byte, so on a slow
+/// machine the reader could otherwise hedge before the target's reply had arrived,
+/// which is another case than the quiet transfer under test.
+async fn until_receiving(stalled: &mut Stalled) {
+    let mut byte = [0];
+    // One poll spawns the fetches; the reader hedges only while it is polled.
+    let early = tokio::time::timeout(Duration::ZERO, stalled.reader.read_exact(&mut byte)).await;
+    assert!(early.is_err(), "the target is held by the silent provider");
+    let target = u32::try_from(TARGET).unwrap();
+    tokio::time::timeout(TIMEOUT / 2, async {
+        while !stalled.trace.records().0.iter().any(|r| {
+            matches!(
+                r.event,
+                Event::Segment {
+                    segment,
+                    hedge: false,
+                    step: Step::Receiving { provider: 0 },
+                } if segment == target
+            )
+        }) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the silent provider answers for the target");
+}
+
 /// Seeks to `offset` in the target segment and reads one byte; how long that took.
 async fn first_byte(stalled: &mut Stalled, offset: usize) -> Duration {
     let position = TARGET * SIZE + offset;
@@ -135,6 +163,7 @@ async fn first_byte(stalled: &mut Stalled, offset: usize) -> Duration {
         .seek(SeekFrom::Start(position as u64))
         .await
         .unwrap();
+    until_receiving(stalled).await;
     let started = Instant::now();
     let mut byte = [0];
     stalled.reader.read_exact(&mut byte).await.unwrap();
