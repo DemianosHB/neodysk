@@ -36,7 +36,8 @@ const cases: { slug: string; id: string; typed: string; section: string; key: st
   { slug: "grab", id: "grab-window", typed: "15", section: "grab", key: "stallFailoverWindowSeconds", stored: 15 },
   { slug: "repair", id: "repair-readahead-window", typed: "120", section: "repair", key: "readahead_window_seconds", stored: 120 },
   { slug: "search", id: "search-user-agent", typed: "Mozilla/5.0 test agent", section: "search", key: "user_agent", stored: "Mozilla/5.0 test agent" },
-  { slug: "watchtower", id: "wt-floor", typed: "2000000000", section: "watchtower", key: "sizeFloorBytes", stored: 2_000_000_000 },
+  // Typed in MB, stored in bytes.
+  { slug: "watchtower", id: "wt-floor", typed: "2000", section: "watchtower", key: "sizeFloorBytes", stored: 2_000_000_000 },
   { slug: "prowlarr", id: "prowlarr-url", typed: "http://prowlarr.local:9696", section: "prowlarr", key: "url", stored: "http://prowlarr.local:9696" },
   { slug: "warden", id: "warden-quorum", typed: "12", section: "warden", key: "quorum", stored: 12 },
   { slug: "nntp", id: "nntp-idle", typed: "300", section: "nntp_listener", key: "idle_timeout_seconds", stored: 300 },
@@ -116,7 +117,8 @@ test("a cleared number stays empty and is not saved as 0", async ({ page }) => {
     await field.pressSequentially("30");
     await expect(field).toHaveValue("30");
     await save(page);
-    expect((await serverSettings(page))[section][key]).toBe(30);
+    // The size is typed in MB and stored in bytes.
+    expect((await serverSettings(page))[section][key]).toBe(key === "sizeFloorBytes" ? 30_000_000 : 30);
   }
 });
 

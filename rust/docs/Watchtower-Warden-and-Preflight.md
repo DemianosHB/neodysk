@@ -8,9 +8,9 @@ Watchtower keeps a **wanted list** and grabs releases for it automatically:
 
 - **List sources** feed the wanted list: Stremio catalogs and URL lists, plus items you add yourself. A background loop syncs the sources, expands a bare series into its episode rows, and resolves due items — search, verify, shortlist — into the states *ready*, *unavailable* and *parked*, and keeps ready items fresh with backoff.
 - A **resolve** searches the profile's indexers, verifies the candidates and grabs the best release — capped per resolve and per day, so a long list cannot flood your providers.
-- Watchtower is **off by default**. Enable it and pick its search profile under **Settings → Extras → Watchtower**.
+- Watchtower is **off by default**. Enable it and pick its search profile (by name; unset means the first one) under **Settings → Extras → Watchtower**, or turn it on from the notice on the Watchtower page.
 
-Key settings (all under **Settings → Extras → Watchtower**):
+Key settings (all under **Settings → Extras → Watchtower**). The page takes sizes in MB or GB and times in minutes; the settings store bytes and seconds, and budgets and timings sit under **Advanced settings**.
 
 | Setting | Default | Meaning |
 |---|---|---|

@@ -13,7 +13,8 @@ import { type Settings as Doc, useSaveSettings, useSettings } from "../../settin
 import { PreviewDialog, previewKind, type PreviewRequest } from "../../library";
 import { DatabasePanel } from "../../database";
 import { AddonAccess } from "../addon-access";
-import { ProfilesPanel, ProwlarrPanel, WatchtowerSettings } from "../fork-settings";
+import { ProfilesPanel, ProwlarrPanel } from "../fork-settings";
+import { WatchtowerSettings } from "../watchtower-settings";
 import { IndexersPanel } from "../indexers";
 import { GrabSettings, PlaySettings, PreflightSettings, RepairSettings, SearchSettings } from "../v1-behavior-settings";
 import { WardenPanel } from "../warden";

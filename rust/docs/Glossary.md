@@ -21,6 +21,7 @@ Plain-language definitions of the terms used across this wiki and the neodysk UI
 | **yEnc** | The encoding used for most Usenet articles; neodysk decodes it on the fly. |
 | **Health check** | A periodic verification that a library file's articles are still available and intact; broken files get repaired or replaced. It covers library files only: a direct-play stream is never imported, so the Health page reports its reads separately ([Direct play and failover](Direct-play-and-failover) → Health and visibility). |
 | **Watchtower** | The fork's automatic grabber: a wanted list of movies and series, fed by list sources, that searches, verifies and grabs the best release for each item. |
+| **Watchtower words** | The pages use plain words for the stored terms: *Not ready yet* is `scouting`, *Using episodes* is `parked` (no season release worked), *Shows* are `expander` rows, *Releases kept per title* is the `shortlist`, a source's *Limit* is its `cap`, *Searches per day* is the resolve budget, and *recheck* is keep-fresh. |
 | **Watchdog** | The log of every play attempt and its outcome (Watchdog page); the server-side counterpart of a player's diagnostics. |
 | **Warden** | The fork's dead-release list: releases known to be incomplete are hidden from search results. Can be shared from remote sources. |
 | **Search profile** | Your personal rule set for search: preferred quality, languages, things to exclude. Each profile can also be exposed as a Stremio addon. |
