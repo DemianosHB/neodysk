@@ -88,6 +88,7 @@ test("back and forth: the steps can be skipped and the wizard still finishes", a
 });
 
 test("a catalog provider fills and locks its server fields; own server unlocks them", async ({ page }) => {
+  await providerCheck(page, null);
   await openWizard(page);
   await page.getByRole("combobox", { name: "Provider" }).click();
   await page.getByRole("option", { name: "Astraweb" }).click();
@@ -117,15 +118,123 @@ test("a catalog provider fills and locks its server fields; own server unlocks t
   expect(stored.profile).toBeTruthy();
 });
 
-test("required provider fields are flagged and block the save", async ({ page }) => {
+test("an untouched form shows no error; a submit marks and focuses the first missing field", async ({ page }) => {
   await openWizard(page);
-  await expect(next(page)).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Test connection" })).toBeDisabled();
+  await expect(page.getByText("Fill this in")).toHaveCount(0);
+  await next(page).click();
+  await expect(page.getByLabel("Name", { exact: true })).toBeFocused();
+  await expect(page.getByText("Fill this in")).toHaveCount(4);
+  await expect(page.getByText("Step 1 of 4")).toBeVisible();
+  await page.getByLabel("Name", { exact: true }).fill("Home news");
+  await next(page).click();
+  await expect(page.getByLabel("Server", { exact: true })).toBeFocused();
+});
+
+test("an error appears once a cleared field was left", async ({ page }) => {
+  await openWizard(page);
+  const name = page.getByLabel("Name", { exact: true });
+  await name.fill("x");
+  await name.fill("");
+  await expect(page.getByText("Fill this in")).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await expect(page.getByText("Fill this in")).toHaveCount(1);
+});
+
+test("the wizard can be completed with Enter", async ({ page }) => {
+  await providerCheck(page, null);
+  await openWizard(page);
   await ownProvider(page);
-  await expect(next(page)).toBeEnabled();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Step 2 of 4")).toBeVisible();
+  await expect(page.getByLabel("Name", { exact: true })).toBeFocused();
+  await page.keyboard.type("Main indexer");
+  await page.getByLabel("URL", { exact: true }).fill("https://indexer.invalid/api");
+  await page.getByLabel("API key", { exact: true }).fill("indexer-key");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Step 3 of 4")).toBeVisible();
+  await expect(page.getByRole("radio", { name: /Balanced/ })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Profile name", { exact: true })).toBeFocused();
+  await page.keyboard.type("Default");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Copy URL" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Finish" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/overview$/);
+});
+
+test("Back keeps the input and saving again adds no second provider or indexer", async ({ page }) => {
+  await providerCheck(page, null);
+  await openWizard(page);
+  await ownProvider(page);
+  await next(page).click();
+  await page.getByLabel("Name", { exact: true }).fill("Main indexer");
+  await page.getByLabel("URL", { exact: true }).fill("https://indexer.invalid/api");
+  await page.getByLabel("API key", { exact: true }).fill("indexer-key");
+  await page.getByRole("button", { name: "Add and continue" }).click();
+  await expect(page.getByText("Step 3 of 4")).toBeVisible();
+
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Main indexer");
+  await page.getByLabel("Name", { exact: true }).fill("Renamed indexer");
+  // The finished step in the list is a way back too.
+  await page.getByRole("button", { name: /Provider.*done/ }).click();
+  await expect(page.getByLabel("Server", { exact: true })).toHaveValue("news.invalid");
+  await page.getByLabel("Name", { exact: true }).fill("Renamed news");
+  await next(page).click();
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Renamed indexer");
+  await page.getByRole("button", { name: "Add and continue" }).click();
+  await expect(page.getByText("Step 3 of 4")).toBeVisible();
+
+  const settings = await serverSettings(page);
+  expect(settings.providers.map((p: { name: string }) => p.name)).toEqual(["Renamed news"]);
+  expect(settings.indexers.indexers.map((i: { name: string }) => i.name)).toEqual(["Renamed indexer"]);
+});
+
+test("a provider that failed its test needs Save anyway and is not shown as done", async ({ page }) => {
+  await page.route("**/api/v1/providers/check", (route) =>
+    route.fulfill({ json: { error: "Could not reach the server: it refused the connection.", detail: "os error 111" } }),
+  );
+  await openWizard(page);
+  await ownProvider(page);
+  await next(page).click();
+  await expect(page.getByText("it refused the connection")).toBeVisible();
+  await expect(page.getByText("os error 111")).toBeHidden();
+  await page.getByText("Details").click();
+  await expect(page.getByText("os error 111")).toBeVisible();
+  expect((await serverSettings(page)).providers).toHaveLength(0);
+
+  await page.getByRole("button", { name: "Save anyway" }).click();
+  await expect(page.getByText("Step 2 of 4")).toBeVisible();
+  expect((await serverSettings(page)).providers).toHaveLength(1);
+  await expect(page.getByRole("button", { name: /saved, but the connection test failed/ })).toBeVisible();
+});
+
+test("a skipped step says so and is not shown as done", async ({ page }) => {
+  await openWizard(page);
+  await later(page).click();
+  await expect(page.getByRole("button", { name: /Provider.*skipped/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /done/ })).toHaveCount(0);
+});
+
+test("the indexer step tests the connection", async ({ page }) => {
+  await page.route("**/api/v1/indexers/test", (route) =>
+    route.fulfill({ json: { outcome: "key_refused", reachable: true, keyAccepted: false, detail: "HTTP 401" } }),
+  );
+  await openWizard(page);
+  await later(page).click();
+  const test = page.getByRole("button", { name: "Test connection" });
+  await test.click();
+  await expect(page.getByLabel("Name", { exact: true })).toBeFocused();
+  await page.getByLabel("Name", { exact: true }).fill("Main indexer");
+  await page.getByLabel("URL", { exact: true }).fill("https://indexer.invalid/api");
+  await page.getByLabel("API key", { exact: true }).fill("wrong");
+  await test.click();
+  await expect(page.getByText("Details")).toBeVisible();
 });
 
 test("a failed save keeps the form and the retry stores one provider with the latest password", async ({ page }) => {
+  await providerCheck(page, null);
   await openWizard(page);
   await ownProvider(page);
   const sent: { providers: { id: string; password: string }[] }[] = [];
@@ -157,6 +266,7 @@ test("a failed save keeps the form and the retry stores one provider with the la
 });
 
 test("the inputs are locked while a save is in flight", async ({ page }) => {
+  await providerCheck(page, null);
   await openWizard(page);
   await ownProvider(page);
   let release: () => void = () => {};
@@ -203,11 +313,10 @@ test("a blank profile name cannot create a profile", async ({ page }) => {
   await openWizard(page);
   for (let step = 0; step < 3; step++) await later(page).click();
   const create = page.getByRole("button", { name: "Create profile and show the URL" });
-  await expect(create).toBeDisabled();
   await page.getByLabel("Profile name", { exact: true }).fill("   ");
-  await expect(create).toBeDisabled();
-  await page.getByLabel("Profile name", { exact: true }).fill("Default");
-  await expect(create).toBeEnabled();
+  await create.click();
+  await expect(page.getByText("Fill this in")).toBeVisible();
+  expect((await serverSettings(page)).profiles.profiles).toHaveLength(0);
 });
 
 test("every step links to its wiki page in a new tab", async ({ page }) => {

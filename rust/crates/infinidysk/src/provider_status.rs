@@ -24,6 +24,9 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct ProviderCheck {
     /// Why the server could not be reached or refused the login; absent when it worked.
     error: Option<String>,
+    /// The system's own words for `error`, where it leaves them out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
 }
 
 /// Opens one connection with a provider's settings, saved or not, and logs in. A masked
@@ -77,17 +80,23 @@ async fn connect_check(
                 "Every connection of this account is in use; try again when less is running."
                     .to_owned(),
             ),
+            detail: None,
         });
     };
     let result = tokio::time::timeout(CHECK_TIMEOUT, Connection::connect(&endpoint))
         .await
         .unwrap_or(Err(NntpError::Timeout));
     Ok(match result {
-        Ok(_) => ProviderCheck { error: None },
+        Ok(_) => ProviderCheck {
+            error: None,
+            detail: None,
+        },
         Err(error) => {
-            tracing::warn!(provider = %provider.name, reason = %error, "provider connection check failed");
+            let detail = error.connect_detail();
+            tracing::warn!(provider = %provider.name, reason = %error, detail = detail.as_deref(), "provider connection check failed");
             ProviderCheck {
                 error: Some(error.connect_problem()),
+                detail,
             }
         }
     })
@@ -198,6 +207,7 @@ pub async fn post_provider_retry(
     }
     Ok(Json(ProviderCheck {
         error: result.err().map(|reason| reason.to_string()),
+        detail: None,
     }))
 }
 
