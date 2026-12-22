@@ -2286,6 +2286,7 @@
       "source_set": "Jeu de sources / import {{id}}",
       "title": "Vérifications et réparations d'articles"
     },
+    "previous_attempt": "Tentative précédente · <reason>{{reason}}</reason>",
     "progress": {
       "articles_checked_one": "{{checked, number}} article vérifié sur {{count, number}}",
       "articles_checked_other": "{{checked, number}} articles vérifiés sur {{count, number}}",

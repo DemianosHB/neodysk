@@ -2145,6 +2145,7 @@
       "source_set": "Quellsatz / Import {{id}}",
       "title": "Artikelprüfungen und Reparaturen"
     },
+    "previous_attempt": "Vorheriger Versuch · <reason>{{reason}}</reason>",
     "progress": {
       "articles_checked_one": "{{checked, number}} von {{count, number}} Artikel geprüft",
       "articles_checked_other": "{{checked, number}} von {{count, number}} Artikeln geprüft",
