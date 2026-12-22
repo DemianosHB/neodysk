@@ -245,7 +245,7 @@ function Session({ target, onClose }: { target: TestTarget; onClose: () => void 
                 : t("providers.test.title_speed")}
           </DialogTitle>
           <DialogDescription>
-            {tune ? t("providers.test.description_tune_skipping") : t("providers.test.description_window")}
+            {tune ? t("providers.test.description_tune_limits") : t("providers.test.description_window")}
           </DialogDescription>
         </DialogHeader>
         {route === "socks5" && (
@@ -818,6 +818,16 @@ function TuneRunView({ run }: { run: Run }) {
       <p className="text-muted-foreground min-h-4 text-xs" aria-live="polite">
         {run.phase}
       </p>
+      {run.limit_evidence?.kind === "explicit" && run.tested_connections != null && (
+        <div className="space-y-0.5 text-xs">
+          <p className="text-warning-text">{t("providers.test.limit_lowered", { count: run.tested_connections })}</p>
+          {run.limit_evidence.reason && (
+            <p lang="en" className="text-muted-foreground font-mono break-words">
+              {run.limit_evidence.reason}
+            </p>
+          )}
+        </div>
+      )}
       <ComboChart run={run} />
       <DepthChart run={run} />
       <ApplyRecommendation run={run} />
@@ -831,6 +841,13 @@ function TuneRunView({ run }: { run: Run }) {
 }
 
 const DEPTHS = [1, 4, 8, 16];
+
+/** The second line of a measurement whose connections the provider dropped. */
+function LostConnections({ count }: { count: number }) {
+  const { t } = useTranslation();
+  if (!count) return null;
+  return <span className="text-warning-text col-span-2 col-start-2 -mt-1">{t("providers.test.lost_connections", { count })}</span>;
+}
 
 function DepthChart({ run }: { run: Run }) {
   const { t } = useTranslation();
@@ -851,6 +868,7 @@ function DepthChart({ run }: { run: Run }) {
               />
             </div>
             <span className={cn("text-right tabular-nums", best && "font-medium")}>{s ? mbps(s.mb_per_s) : "–"}</span>
+            <LostConnections count={s?.lost_connections ?? 0} />
           </div>
         );
       })}
@@ -903,6 +921,7 @@ function ComboChart({ run }: { run: Run }) {
               />
             </div>
             <span className={cn("text-right tabular-nums", best && "font-medium")}>{c.articles === 0 ? t("providers.test.combo.skipped") : mbps(c.mb_per_s)}</span>
+            <LostConnections count={c.lost_connections} />
           </div>
         );
       })}

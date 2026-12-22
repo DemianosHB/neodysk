@@ -166,6 +166,7 @@ pub(super) async fn import(
         &quotas,
         &Arc::new(Bandwidth::new(crate::app::download_limit(&effective))),
         &Connections::new(effective.network.max_connections.map(usize::from)),
+        &crate::accounts::Accounts::default(),
     )?);
     let imported = install.apply(db, &client, progress).await;
     drop(client);

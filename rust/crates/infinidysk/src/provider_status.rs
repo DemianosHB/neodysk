@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use infinidysk_nntp::{Connection, Error as NntpError, PauseKind, Paused};
+use infinidysk_nntp::{Account, Connection, Error as NntpError, PauseKind, Paused};
 use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -15,7 +15,9 @@ use crate::admin::{Admin, ApiError, Fail};
 use crate::app;
 use crate::config;
 
-/// A check gives up after this long in total, whatever each step's own timeout.
+/// How long a login check waits for a free connection of its account.
+const SLOT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The login of a check gives up after this long in total, whatever each step's timeout.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -42,7 +44,8 @@ pub async fn post_provider_check(
         .find(|p| p.id == provider.id)
         .map(|p| p.password.clone());
     restore_masked(&mut provider, saved.as_ref())?;
-    connect_check(provider).await.map(Json)
+    let account = admin.live.accounts.of(&provider);
+    connect_check(provider, &account).await.map(Json)
 }
 
 /// Replaces a masked password with the saved one; a mask without a saved provider is a bad request.
@@ -59,11 +62,23 @@ fn restore_masked(
 }
 
 /// Validates the settings and tries one login within [`CHECK_TIMEOUT`].
-async fn connect_check(mut provider: config::Provider) -> Result<ProviderCheck, Fail> {
+/// The login counts against the account's connection limit like every other connection.
+async fn connect_check(
+    mut provider: config::Provider,
+    account: &Account,
+) -> Result<ProviderCheck, Fail> {
     provider
         .resolve()
         .map_err(|error| Fail::Bad(error.to_string()))?;
     let endpoint = app::endpoint(&provider).map_err(|error| Fail::Bad(error.connect_problem()))?;
+    let Ok(_slot) = tokio::time::timeout(SLOT_TIMEOUT, account.acquire()).await else {
+        return Ok(ProviderCheck {
+            error: Some(
+                "Every connection of this account is in use; try again when less is running."
+                    .to_owned(),
+            ),
+        });
+    };
     let result = tokio::time::timeout(CHECK_TIMEOUT, Connection::connect(&endpoint))
         .await
         .unwrap_or(Err(NntpError::Timeout));
@@ -266,7 +281,18 @@ mod tests {
         let server = infinidysk_testkit::LoopbackServer::start([]).await.unwrap();
         let mut p = provider();
         p.port = server.addr().port();
-        assert!(matches!(connect_check(p).await, Ok(check) if check.error.is_none()));
+        assert!(
+            matches!(connect_check(p, &Account::default()).await, Ok(check) if check.error.is_none())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn check_stays_within_the_account_limit() {
+        let account = Account::new(1);
+        let _in_use = account.acquire().await;
+        let check = connect_check(provider(), &account).await;
+        assert!(matches!(check, Ok(check) if check.error.as_ref().unwrap().contains("in use")));
+        assert_eq!(account.used(), 1);
     }
 
     #[tokio::test]
@@ -276,7 +302,9 @@ mod tests {
         drop(listener);
         let mut p = provider();
         p.port = port;
-        assert!(matches!(connect_check(p).await, Ok(check) if check.error.is_some()));
+        assert!(
+            matches!(connect_check(p, &Account::default()).await, Ok(check) if check.error.is_some())
+        );
     }
 
     #[tokio::test]
@@ -284,7 +312,10 @@ mod tests {
         let mut p = provider();
         p.port = 1;
         p.pipeline_depth = 0;
-        assert!(matches!(connect_check(p).await, Err(Fail::Bad(_))));
+        assert!(matches!(
+            connect_check(p, &Account::default()).await,
+            Err(Fail::Bad(_))
+        ));
     }
 
     /// A server that accepts the TCP connection but never sends the NNTP greeting must hit
@@ -303,6 +334,8 @@ mod tests {
         });
         let mut p = provider();
         p.port = port;
-        assert!(matches!(connect_check(p).await, Ok(check) if check.error.is_some()));
+        assert!(
+            matches!(connect_check(p, &Account::default()).await, Ok(check) if check.error.is_some())
+        );
     }
 }

@@ -83,6 +83,8 @@ The allowlist only narrows the address rules from [Security and responsible use]
 
 ## Network limits
 
+A provider's **Connections** is the limit of your plan with it. Entries with the same username and the same catalog profile or hostname log in to one account, so they share one limit: the highest one stated among them, disabled entries included. State the plan's full limit in each of them; an entry with a lower number still keeps to its own. When the account is full, an entry without a connection gets one that another entry gives up, an idle one if there is any; when none can be spared, its requests go to the next provider. **Test connection** counts too.
+
 Two global caps sit on top of the per-provider limits, in **Settings → Platform → Performance**:
 
 - **Download speed limit** (`network.download_limit_mb_per_s`, in MB/s decimal): caps the combined download speed from all providers together, shared by the FUSE mount and WebDAV. While the limit is active, prefetch and background work (imports, health checks, repair) are throttled before active playback reads. Serving files to players is not limited. env: `INFINIDYSK__NETWORK__DOWNLOAD_LIMIT_MB_PER_S`

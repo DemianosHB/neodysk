@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use infinidysk_nntp::{
-    Connections, Credentials, Downloads, Endpoint, Pool, PoolConfig, PoolConnectErrorKind, TlsMode,
-    Usage,
+    Account, Connections, Credentials, Downloads, Endpoint, Pool, PoolConfig, PoolConnectErrorKind,
+    TlsMode, Usage,
 };
 use infinidysk_testkit::{Corpus, Impairment, LoopbackServer};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -727,4 +727,160 @@ async fn shutdown_cancels_an_external_connect_that_never_gets_a_greeting() {
         .unwrap();
     assert_eq!((prewarm.requested, prewarm.opened), (1, 0));
     wait_open(&server, 0).await;
+}
+
+/// A pool of up to four connections on `account`.
+fn account_pool(
+    server: &LoopbackServer,
+    account: &Arc<Account>,
+    downloads: &Arc<Downloads>,
+) -> Pool {
+    let config = PoolConfig {
+        max_connections: 4,
+        pipeline_depth: 2,
+        idle_timeout: Duration::from_secs(30),
+        min_connections: 0,
+    };
+    let endpoint = Endpoint::new(
+        "127.0.0.1",
+        server.addr().port(),
+        TlsMode::Plain,
+        None,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    Pool::new(endpoint, config, Arc::clone(downloads))
+        .unwrap()
+        .with_account(Arc::clone(account))
+}
+
+#[tokio::test]
+async fn pools_of_one_account_share_its_limit() {
+    let corpus = Arc::new(Corpus::generate(1025, 40, ARTICLE_SIZE));
+    // The provider refuses a fifth connection, so going over would show.
+    let server = LoopbackServer::start_limited(corpus.articles.clone(), 4)
+        .await
+        .unwrap();
+    let downloads = Downloads::new(DOWNLOADS);
+    let account = Account::new(4);
+    let first = Arc::new(account_pool(&server, &account, &downloads));
+    let second = Arc::new(account_pool(&server, &account, &downloads));
+    first.prewarm(2).await;
+    second.prewarm(4).await;
+    assert_eq!(server.open_connections(), 4);
+
+    tokio::join!(fetch_all(&first, &corpus), fetch_all(&second, &corpus));
+    assert!(server.peak_connections() <= 4);
+    assert!(first.connect_error().is_none() && second.connect_error().is_none());
+
+    first.shutdown(Duration::from_secs(5)).await;
+    second.shutdown(Duration::from_secs(5)).await;
+    assert_eq!(account.used(), 0, "every slot came back");
+}
+
+#[tokio::test]
+async fn an_idle_pool_makes_room_for_another_one_on_its_account() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let server = LoopbackServer::start_limited(corpus.articles.clone(), 4)
+        .await
+        .unwrap();
+    let downloads = Downloads::new(DOWNLOADS);
+    let account = Account::new(4);
+    let idle = account_pool(&server, &account, &downloads);
+    let wanted = account_pool(&server, &account, &downloads);
+    idle.prewarm(4).await;
+    assert_eq!(account.used(), 4);
+
+    wanted.body(&corpus.articles[0].message_id).await.unwrap();
+    // A login check outside the pools gets its slot the same way.
+    let slot = tokio::time::timeout(Duration::from_secs(5), account.acquire())
+        .await
+        .expect("an idle connection closes for it");
+    assert!(account.used() <= 4);
+    drop(slot);
+    idle.abort();
+    wanted.abort();
+}
+
+#[tokio::test]
+async fn a_busy_pool_gives_up_one_connection_for_another_one_on_its_account() {
+    let corpus = Arc::new(Corpus::generate(1025, 60, ARTICLE_SIZE));
+    let impairment = Impairment {
+        handshake_delay: Duration::ZERO,
+        response_delay: Duration::from_millis(20),
+        bandwidth: None,
+    };
+    let server = LoopbackServer::start_limited_impaired(corpus.articles.clone(), 4, impairment)
+        .await
+        .unwrap();
+    let downloads = Downloads::new(DOWNLOADS);
+    let account = Account::new(4);
+    let busy = Arc::new(account_pool(&server, &account, &downloads));
+    let wanted = account_pool(&server, &account, &downloads);
+    busy.prewarm(4).await;
+    let load = tokio::spawn({
+        let (busy, corpus) = (Arc::clone(&busy), Arc::clone(&corpus));
+        async move { fetch_all(&busy, &corpus).await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!load.is_finished());
+
+    // Several requests at once ask for one connection, not for one each.
+    let body = |index: usize| wanted.body(&corpus.articles[index].message_id);
+    let (a, b, c, d) = tokio::join!(body(0), body(1), body(2), body(3));
+    assert!(
+        a.is_ok() && b.is_ok() && c.is_ok() && d.is_ok(),
+        "the busy pool makes room"
+    );
+    assert_eq!(busy.lost_connections(), 0);
+    load.await.expect("the busy pool still answers everything");
+    assert!(server.peak_connections() <= 4);
+    busy.abort();
+    wanted.abort();
+}
+
+#[tokio::test]
+async fn a_pool_shut_out_by_its_account_answers_at_once() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let account = Account::new(1);
+    let _in_use = account.acquire().await;
+    let pool = account_pool(&server, &account, &Downloads::new(DOWNLOADS));
+    let body = pool.body(&corpus.articles[0].message_id);
+    let result = tokio::time::timeout(Duration::from_secs(1), body).await;
+    assert!(
+        matches!(result, Ok(Err(infinidysk_nntp::Error::Unavailable))),
+        "{result:?}"
+    );
+    assert_eq!(server.peak_connections(), 0);
+}
+
+#[tokio::test]
+async fn a_lost_connection_keeps_its_slot_for_the_redial_hold() {
+    const HOLD: Duration = Duration::from_millis(400);
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let pool =
+        account_pool(&server, &Account::new(4), &Downloads::new(DOWNLOADS)).with_redial_hold(HOLD);
+    pool.prewarm(4).await;
+    assert_eq!(pool.lost_connections(), 0);
+    let lost = std::time::Instant::now();
+    server.hang_up();
+    while pool.lost_connections() < 4 {
+        assert!(lost.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    pool.prewarm(4).await;
+    assert_eq!(server.open_connections(), 0, "no slot is free yet");
+
+    // A request waits the hold out and then dials.
+    pool.body(&corpus.articles[0].message_id).await.unwrap();
+    assert!(lost.elapsed() >= HOLD);
+    let report = pool.shutdown(Duration::from_secs(5)).await;
+    assert!(report.clean);
+    assert_eq!(pool.lost_connections(), 4, "a shutdown loses nothing");
 }

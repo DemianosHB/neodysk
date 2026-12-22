@@ -319,7 +319,7 @@ export function ProviderSheet({
           </FieldGroup>
 
           <FieldGroup title={t("providers.sheet.connections")}>
-            <Field id="connections" label={t("providers.sheet.connections")} layout="horizontal" hint={t("providers.sheet.connections_hint")}>
+            <Field id="connections" label={t("providers.sheet.connections")} layout="horizontal" hint={t("providers.sheet.connections_hint_shared")}>
               <Input
                 id="connections"
                 type="number"

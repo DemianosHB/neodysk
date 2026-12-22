@@ -1,5 +1,6 @@
 //! NNTP client for fetching yEnc article bodies from Usenet providers.
 
+mod account;
 mod article;
 mod bandwidth;
 mod breaker;
@@ -28,6 +29,7 @@ use std::pin::Pin;
 
 use bytes::Bytes;
 
+pub use account::Account;
 pub use article::{
     Body, Expect, MAX_DECODED_LEN, PLACEMENT_QUORUM, Placement, decoding_article_bytes,
     decoding_foreground_article_bytes,
@@ -41,7 +43,7 @@ pub use connection::{
     Connection, ConnectionStats, Endpoint, Phase, Progress, QUIT_MAX_BYTES,
     SETUP_ATTEMPT_MAX_BYTES, Silence, Timing, TlsMode,
 };
-pub use connections::Connections;
+pub use connections::{ConnectionSlot, Connections};
 pub use downloads::{Demand, Downloads, Lane};
 pub use io_runtime::{IoRuntime, IoRuntimeConfig, IoRuntimeStats, PrimaryHooks};
 pub use pool::{

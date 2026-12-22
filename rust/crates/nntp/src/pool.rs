@@ -10,6 +10,7 @@ use infinidysk_core::trace::{Outcome, Probe, Reason, Step, duration_ns};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use crate::account::Account;
 use crate::article::{Body, Expect};
 use crate::breaker::{Attempt, Outcome as BreakerOutcome};
 use crate::client::BodySink;
@@ -180,6 +181,9 @@ pub struct ShutdownReport {
     pub quit: QuitReport,
 }
 
+/// How long a request waits for a connection that another pool of its account gives up.
+const YIELD_WAIT: Duration = Duration::from_secs(2);
+
 /// Sockets of retired pools of one provider that are still open, shared by every
 /// generation of that provider. The current pool counts them against its connection
 /// limit, so saving settings never has the provider see more sockets than it allows.
@@ -213,6 +217,9 @@ pub struct Pool {
     /// Global connection cap shared with the other providers' pools; uncapped when
     /// the pool stands alone.
     connections: Arc<Connections>,
+    /// The provider account's limit, shared with the other pools that log in to it;
+    /// unlimited when the pool stands alone.
+    account: Arc<Account>,
     /// Requests holding a ticket.
     busy: Arc<AtomicUsize>,
     state: Arc<Mutex<State>>,
@@ -233,7 +240,7 @@ pub struct Pool {
 const LARGE_ARTICLE: u32 = 2_097_152;
 
 #[derive(Default)]
-struct State {
+pub(crate) struct State {
     workers: Vec<Worker>,
     /// Reserved from before the handshake until the socket closes, including QUIT.
     slots: usize,
@@ -265,9 +272,48 @@ struct State {
     quit_succeeded: usize,
     quit_failed: usize,
     quit_skipped: usize,
+    /// Open connections that ended without this pool closing them.
+    lost: usize,
+    /// How long a lost connection keeps its slot; see [`Pool::with_redial_hold`].
+    redial_hold: Option<Duration>,
+    /// When the slot of each lost connection may be dialed again.
+    cooling: Vec<Instant>,
+    /// When to stop waiting for the connection another pool of the account gives up.
+    yielding: Option<tokio::time::Instant>,
 }
 
 impl State {
+    /// Lets go of one connection nothing runs on; it says QUIT and closes.
+    pub(crate) fn release_idle(&mut self) -> bool {
+        let idle = self
+            .workers
+            .iter()
+            .position(|w| !w.tx.is_closed() && w.load.load(Ordering::Relaxed) == 0);
+        idle.map(|index| self.workers.remove(index)).is_some()
+    }
+
+    /// Lets go of the least busy connection, unless it is the only one. It answers what it
+    /// was asked for, then says QUIT and closes.
+    pub(crate) fn release_busy(&mut self) -> bool {
+        let open = self.workers.iter().filter(|w| !w.tx.is_closed()).count();
+        let least = (0..self.workers.len())
+            .filter(|&index| !self.workers[index].tx.is_closed())
+            .min_by_key(|&index| self.workers[index].load.load(Ordering::Relaxed));
+        match least {
+            Some(index) if open > 1 => {
+                self.workers.remove(index);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Slots still held for lost connections.
+    fn cooling(&mut self, now: Instant) -> usize {
+        self.cooling.retain(|until| *until > now);
+        self.cooling.len()
+    }
+
     fn quit_report(&self) -> QuitReport {
         QuitReport {
             succeeded: self.quit_succeeded,
@@ -860,6 +906,7 @@ impl Pool {
             config,
             downloads,
             connections: Connections::new(None),
+            account: Arc::default(),
             busy: Arc::default(),
             state: Arc::default(),
             changed: Arc::default(),
@@ -943,6 +990,41 @@ impl Pool {
     pub fn with_connections(mut self, connections: Arc<Connections>) -> Self {
         self.connections = connections;
         self
+    }
+
+    /// Shares the provider account's connection limit with the other pools on it.
+    #[must_use]
+    pub fn with_account(mut self, account: Arc<Account>) -> Self {
+        account.join(&self.state);
+        self.account = account;
+        self
+    }
+
+    /// Keeps the slot of a lost connection for `hold` before another one is dialed in its
+    /// place: a provider may count the old connection for a while and refuse the new one.
+    #[must_use]
+    pub fn with_redial_hold(self, hold: Duration) -> Self {
+        self.lock().redial_hold = Some(hold);
+        self
+    }
+
+    /// Open connections that ended without this pool closing them.
+    #[must_use]
+    pub fn lost_connections(&self) -> usize {
+        self.lock().lost
+    }
+
+    /// Connections the global cap and the account still allow.
+    fn free_slots(&self) -> usize {
+        self.connections.free().min(self.account.slots().free())
+    }
+
+    /// One slot under both caps; `None` when either is reached.
+    fn reserve_slot(&self) -> Option<Reserved> {
+        Some(Reserved {
+            _account: self.account.slots().try_acquire()?,
+            _global: Some(self.connections.try_acquire()?),
+        })
     }
 
     /// Fetches and decodes one body (message-id without angle brackets).
@@ -1075,13 +1157,15 @@ impl Pool {
                     .is_some_and(|at| at.elapsed() < CONNECT_BACKOFF);
             let mut probe = None;
             if !(backoff || state.held(open).is_some()) {
+                let cooling = state.cooling(Instant::now());
                 let want = want
                     .min(self.limit(&state))
-                    .saturating_sub(open + self.retired.open());
-                // The global cap bounds the total across every provider's pool.
-                let want = want.min(self.connections.free());
+                    .saturating_sub(open + cooling + self.retired.open());
+                // The global cap bounds the total across every provider's pool, the
+                // account's limit that of the pools that log in to it.
+                let want = want.min(self.free_slots());
                 while globals.len() < want {
-                    let Some(slot) = self.connections.try_acquire() else {
+                    let Some(slot) = self.reserve_slot() else {
                         break;
                     };
                     globals.push(slot);
@@ -1290,7 +1374,16 @@ impl Pool {
                 continue;
             };
             let _retrying = Retrying(self);
-            return match self.open(self.slot(None, probe), None).await {
+            let mut slot = self.slot(None, probe);
+            let Some(account) = self.account.slots().try_acquire() else {
+                self.account.release(Some(&self.state));
+                return Err("Every connection of this account is in use; try again.".into());
+            };
+            slot.reserved = Some(Reserved {
+                _account: account,
+                _global: None,
+            });
+            return match self.open(slot, None).await {
                 Ok(Some(_)) => Ok(()),
                 Ok(None) => Err(self
                     .connect_error()
@@ -1400,7 +1493,8 @@ impl Pool {
         let spare = open + self.retired.open() < self.limit(&state)
             && !backed_off
             && state.held(open).is_none()
-            && state.may_dial(Instant::now());
+            && state.may_dial(Instant::now())
+            && self.account.slots().free() > 0;
         drop(state);
         idle || spare
     }
@@ -1644,7 +1738,9 @@ impl Pool {
             changed.as_mut().enable();
             let mut global_changed = pin!(self.connections.notified());
             global_changed.as_mut().enable();
-            let (reserved, live, held) = {
+            let mut account_changed = pin!(self.account.slots().notified());
+            account_changed.as_mut().enable();
+            let (reserved, live, held, crowded) = {
                 let mut state = self.lock();
                 if state.closing {
                     return Err(Failure::Request(Error::Closed));
@@ -1652,7 +1748,9 @@ impl Pool {
                 state.workers.retain(|w| !w.tx.is_closed());
                 let open = state.slots;
                 // Sockets of the pool this one replaced count until they have closed.
-                let taken = open + self.retired.open();
+                let retired = self.retired.open();
+                let cooling = state.cooling(Instant::now());
+                let taken = open + cooling + retired;
                 let limit = self.limit(&state);
                 let held = state.held(open);
                 let dial = state.may_dial(Instant::now());
@@ -1664,18 +1762,23 @@ impl Pool {
                         .count();
                     idle + limit.saturating_sub(taken) <= 1
                 };
-                // The global cap's own headroom: with a cap of four or more, background
-                // work leaves one slot across all providers for playback, as it does
-                // within one pool.
-                let global_hold = !stream
-                    && self
-                        .connections
-                        .cap()
-                        .is_some_and(|cap| cap >= STREAM_HEADROOM_MIN_CONNECTIONS)
-                    && self.connections.free() <= 1;
+                // The shared caps' own headroom: with a cap of four or more, background
+                // work leaves one slot across its pools for playback, as it does within
+                // one pool.
+                let holds = |caps: &Connections| {
+                    !stream
+                        && caps
+                            .cap()
+                            .is_some_and(|cap| cap >= STREAM_HEADROOM_MIN_CONNECTIONS)
+                        && caps.free() <= 1
+                };
+                let account = self.account.slots();
+                let global_hold = holds(&self.connections);
+                let account_full = account.free() == 0 || holds(account);
                 let spare = taken < limit
                     && !hold_headroom
                     && !global_hold
+                    && !account_full
                     && self.connections.free() > 0
                     && held.is_none()
                     && dial;
@@ -1716,9 +1819,10 @@ impl Pool {
                     }
                     _ if spare => {
                         let (reserved, probe) = state.take_dials(1, Instant::now());
-                        match self.connections.try_acquire() {
+                        match self.reserve_slot() {
                             Some(slot) if reserved == 1 => {
                                 state.reserve(1);
+                                state.yielding = None;
                                 Some((slot, probe))
                             }
                             _ => None,
@@ -1727,8 +1831,14 @@ impl Pool {
                     // Every slot is still connecting.
                     _ => None,
                 };
+                // Other pools hold the account's connections and this one has none of its own.
+                let crowded = account_full && open + cooling + retired == 0;
+                let held = [held, state.cooling.iter().min().copied()]
+                    .into_iter()
+                    .flatten()
+                    .min();
                 drop(state);
-                (reserved, live, held)
+                (reserved, live, held, crowded)
             };
             if let Some((global, probe)) = reserved {
                 let now = tokio::time::Instant::now();
@@ -1767,26 +1877,62 @@ impl Pool {
                 }
                 continue;
             }
-            let wake = match (held.map(crate::sim::deadline), deadline) {
-                (Some(held), Some(deadline)) => Some(held.min(deadline)),
-                (held, deadline) => held.or(deadline),
+            // Another pool gives up a connection for this one. When none can, or it takes
+            // too long, the next provider answers sooner than a wait here.
+            let yielding = if crowded {
+                Some(
+                    self.ask_for_room()
+                        .ok_or(Failure::Paused(Error::Unavailable))?,
+                )
+            } else {
+                None
             };
+            let wake = [held.map(crate::sim::deadline), deadline, yielding]
+                .into_iter()
+                .flatten()
+                .min();
             match wake {
                 Some(until) => {
                     tokio::select! {
                         _ = tokio::time::timeout_at(until, &mut changed) => {}
-                        // Another provider's pool freed a global slot.
+                        // Another provider's pool freed a shared slot.
                         () = &mut global_changed => {}
+                        () = &mut account_changed => {}
                     }
                 }
                 None => {
                     tokio::select! {
                         () = &mut changed => {}
                         () = &mut global_changed => {}
+                        () = &mut account_changed => {}
                     }
                 }
             }
         }
+    }
+
+    /// Has another pool of the account give up one connection, and says until when to wait
+    /// for it. Requests that wait together ask for one, not for one each. `None` when no
+    /// pool can spare one or it did not come in time.
+    fn ask_for_room(&self) -> Option<tokio::time::Instant> {
+        let now = tokio::time::Instant::now();
+        let mut state = self.lock();
+        if let Some(until) = state.yielding {
+            if until > now {
+                return Some(until);
+            }
+            state.yielding = None;
+            return None;
+        }
+        let until = now + YIELD_WAIT;
+        state.yielding = Some(until);
+        // The other pool's lock is only taken without this one.
+        drop(state);
+        if self.account.release(Some(&self.state)) {
+            return Some(until);
+        }
+        self.lock().yielding = None;
+        None
     }
 
     fn limit(&self, state: &State) -> usize {
@@ -2063,15 +2209,15 @@ impl Pool {
     }
 
     /// Reserves nothing itself: the caller already counted the slot in `connecting`.
-    /// `global` is the shared cap's slot this connection holds until it closes; `probe`
+    /// `reserved` are the shared caps' slots this connection holds until it closes; `probe`
     /// was taken by [`State::take_dials`] after a pause.
-    fn slot(&self, global: Option<ConnectionSlot>, probe: Option<u64>) -> Slot {
+    fn slot(&self, reserved: Option<Reserved>, probe: Option<u64>) -> Slot {
         Slot {
             state: Arc::clone(&self.state),
             changed: Arc::clone(&self.changed),
             connecting: true,
             quit_recorded: false,
-            _global: global,
+            reserved,
             probe,
             released: false,
             retired: Arc::clone(&self.retired),
@@ -2113,6 +2259,13 @@ async fn dispatch(tx: mpsc::Sender<Request>, mut request: Request) -> Option<Rep
     response.await.ok()
 }
 
+/// What one connection holds of the caps its pool shares with others.
+struct Reserved {
+    _account: ConnectionSlot,
+    /// `None` for a [`Pool::retry`] login, which the global cap does not hold back.
+    _global: Option<ConnectionSlot>,
+}
+
 /// One provider slot, owned first by the handshake and then by the worker. Dropping it
 /// frees the pool's slot and its global-cap slot.
 struct Slot {
@@ -2120,7 +2273,7 @@ struct Slot {
     changed: Arc<Notify>,
     connecting: bool,
     quit_recorded: bool,
-    _global: Option<ConnectionSlot>,
+    reserved: Option<Reserved>,
     /// The one connect after a pause, by id; ending it in any way lets the next one go.
     probe: Option<u64>,
     /// Its bookkeeping is already undone ([`Slot::release`]), so dropping it does nothing.
@@ -2189,6 +2342,9 @@ impl Slot {
 impl Slot {
     /// Undoes the slot's bookkeeping on a state the caller already holds.
     fn release_in(&mut self, state: &mut State) {
+        // Together with the pool's slot: a request that sees that one free must not find
+        // the account still full.
+        self.reserved = None;
         self.released = true;
         state.slots -= 1;
         if state.retiring {
@@ -2196,8 +2352,15 @@ impl Slot {
         }
         if self.connecting {
             state.connecting -= 1;
-        } else if state.closing && !self.quit_recorded {
-            state.quit_skipped += 1;
+        } else if !self.quit_recorded {
+            if state.closing {
+                state.quit_skipped += 1;
+            } else {
+                state.lost += 1;
+                if let Some(hold) = state.redial_hold {
+                    state.cooling.push(Instant::now() + hold);
+                }
+            }
         }
         if let Some(id) = self.probe {
             state.end_probe(id);
@@ -3223,7 +3386,7 @@ mod tests {
     /// One dial of the pool, as `worker` takes one: a reserved global slot and the pool's
     /// own reservation.
     fn dial_one(pool: &Pool) -> Slot {
-        let global = pool.connections.try_acquire().expect("a free global slot");
+        let global = pool.reserve_slot().expect("a free slot");
         let mut state = pool.lock();
         let (reserved, probe) = state.take_dials(1, Instant::now());
         state.reserve(reserved);
