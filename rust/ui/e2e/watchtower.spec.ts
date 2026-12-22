@@ -48,6 +48,19 @@ test("the disabled notice leads to a running Watchtower", async ({ page }) => {
   expect((await serverSettings(page)).watchtower.enabled).toBe(true);
 });
 
+// A user cannot open the settings; a read-only account can, but cannot change them.
+for (const [role, link] of [["read_only", 1], ["user", 0]] as const) {
+  test(`the disabled notice offers a ${role} account only what it can use`, async ({ page }) => {
+    const auth = (await api(page).get("/api/v1/auth")).json<Record<string, unknown>>();
+    await page.route("**/api/v1/auth", (route) => route.fulfill({ json: { ...auth, role } }));
+    await page.goto("/watchtower");
+    await expect(page.getByText(msg("watchtower.off.body"))).toBeVisible();
+    await expect(page.getByRole("link", { name: msg("watchtower.off.settings") })).toHaveCount(link);
+    await expect(page.getByRole("link", { name: msg("watchtower.off.add_profile") })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: msg("watchtower.off.enable") })).toHaveCount(0);
+  });
+}
+
 test("the settings pick a profile by name and leave untouched values alone", async ({ page }) => {
   const view = (await api(page).get("/api/v1/settings")).json<{ revision: string }>();
   const patched = await api(page).patch("/api/v1/settings", {

@@ -186,14 +186,22 @@ export function Watchtower() {
 
 /** Says why nothing happens and, for an admin, leads to a working state: profile and indexer first. */
 function DisabledNotice() {
-  const admin = useAuth().data?.role !== "user";
+  const role = useAuth().data?.role;
   const { t } = useTranslation();
   return (
     <Alert>
       <TriangleAlert className="text-warning-text" />
       <AlertDescription>
         <p>{t("watchtower.off.body")}</p>
-        {admin && <EnableWatchtower />}
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {role === "admin" && <EnableWatchtower />}
+          {/* The settings routes send a user back, so only the other roles get the link. */}
+          {(role === "admin" || role === "read_only") && (
+            <Button size="sm" variant="outline" asChild>
+              <Link to="/settings/watchtower">{t("watchtower.off.settings")}</Link>
+            </Button>
+          )}
+        </div>
       </AlertDescription>
     </Alert>
   );
@@ -208,7 +216,7 @@ function EnableWatchtower() {
   const { profiles, indexers } = settings.data.settings;
   const missing = profiles.profiles.length === 0 ? "profile" : indexers.indexers.some((i) => i.enabled) ? null : "indexer";
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-2">
+    <>
       {missing === "profile" && <p className="w-full">{t("watchtower.off.no_profile")}</p>}
       {missing === "indexer" && <p className="w-full">{t("watchtower.off.no_indexer")}</p>}
       {missing ? (
@@ -237,10 +245,7 @@ function EnableWatchtower() {
           {t("watchtower.off.enable")}
         </Button>
       )}
-      <Button size="sm" variant="outline" asChild>
-        <Link to="/settings/watchtower">{t("watchtower.off.settings")}</Link>
-      </Button>
-    </div>
+    </>
   );
 }
 
