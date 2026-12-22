@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Trans, useTranslation } from "react-i18next";
-import { CircleAlert, Info, Loader2, Pencil, PlugZap, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
+import { CircleAlert, Info, Loader2, Pencil, Plug, PlugZap, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
 import { api, body, type Schemas } from "../api/client";
 import { ago } from "../format";
 import { MASK, notAPassword, useSaveSettings, useSettings, uuid } from "../settings";
+import { AddDownloadClient } from "../components/arr-download-client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -293,7 +294,7 @@ function ArrSheet({
           <ArrTest key={`${draft.profile}|${draft.url}|${draft.api_key}`} arr={draft} />
           {existing && draft.enabled !== false && status && (
             <FieldGroup title={t("arr.sheet.discovered")}>
-              <Discovered status={status} />
+              <Discovered status={status} arr={draft} />
             </FieldGroup>
           )}
         </>
@@ -337,8 +338,9 @@ function ArrTest({ arr }: { arr: Arr }) {
 }
 
 // What discovery last found for one saved Arr: its SABnzbd clients and which point here.
-function Discovered({ status }: { status: ArrStatus }) {
+function Discovered({ status, arr }: { status: ArrStatus; arr: Arr }) {
   const { t } = useTranslation();
+  const [adding, setAdding] = useState(false);
   // Spelled out, so the extractor sees every ID.
   const bindings: Record<Schemas["ArrBinding"], { label: string; about: string; variant: "secondary" | "outline"; hint: string }> = {
     verified: { label: t("arr.binding.verified"), about: t("arr.binding_about.verified"), variant: "secondary", hint: t("arr.binding_hint.verified") },
@@ -389,6 +391,15 @@ function Discovered({ status }: { status: ArrStatus }) {
           ))}
         </ul>
       )}
+      {/* Sportarr offers no schema to build a client from. */}
+      {!status.error && arr.profile !== "sportarr" && !status.clients.some((c) => c.binding === "verified") &&
+        (adding ? (
+          <AddDownloadClient id={status.id} profile={arr.profile} />
+        ) : (
+          <Button type="button" variant="outline" size="sm" className="h-auto min-h-7 whitespace-normal" onClick={() => setAdding(true)}>
+            <Plug /> {t("arr.client.add")}
+          </Button>
+        ))}
       {status.warnings.map((w) => (
         <p key={w} className="flex items-start gap-2 text-warning-text">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" />

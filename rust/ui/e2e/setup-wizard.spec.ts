@@ -8,9 +8,16 @@ import { createAdmin, serverSettings } from "./helpers";
 
 const WIKI = "https://github.com/DemianosHB/neodysk/wiki/";
 
-async function openWizard(page: Page) {
+async function openWizard(page: Page, use = "Streaming only") {
   await createAdmin(page);
   await expect(page.getByRole("heading", { name: "Set up neodysk" })).toBeVisible();
+  await choose(page, use);
+}
+
+/** The question before the first step; asked again after a reload. */
+async function choose(page: Page, use = "Streaming only") {
+  await page.getByRole("radio", { name: new RegExp(`^${use}`) }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
 }
 
 /** Answers the provider test without reaching a real Usenet server. */
@@ -298,6 +305,7 @@ test("a performance preset clears the overrides it owns", async ({ page }) => {
 
   // The wizard loaded its settings before the override; reload so it builds on the current ones.
   await page.reload();
+  await choose(page);
   await later(page).click();
   await later(page).click();
   await expect(page.getByText("Step 3 of 4")).toBeVisible();
@@ -376,6 +384,7 @@ test("the wizard can run a second time without duplicating the first run", async
 
   await page.goto("/setup");
   await expect(page.getByRole("heading", { name: "Set up neodysk" })).toBeVisible();
+  await choose(page);
   await expect(page.getByText("Step 1 of 4")).toBeVisible();
   await ownProvider(page, "Second");
   await next(page).click();
@@ -394,4 +403,74 @@ test("skipping is remembered per browser and the wizard is not shown again", asy
   await page.getByRole("button", { name: "Skip setup" }).click();
   await expect(page).toHaveURL(/\/overview$/);
   expect(await page.evaluate(() => Object.keys(localStorage).some((k) => k.toLowerCase().includes("setup")))).toBe(true);
+});
+
+/** Stubs the Arr: its test answers, and adding the download client fails once. */
+async function arrCalls(page: Page) {
+  const sent: Record<string, unknown>[] = [];
+  await page.route("**/api/v1/arr/test", (route) => route.fulfill({ json: { version: "4.0.0", error: null } }));
+  await page.route("**/api/v1/arr/*/download-client", (route) => {
+    sent.push(route.request().postDataJSON() as Record<string, unknown>);
+    return sent.length === 1
+      ? route.fulfill({ status: 400, json: { error: "Unable to connect to SABnzbd" } })
+      : route.fulfill({ json: { created: true, name: "neodysk" } });
+  });
+  return sent;
+}
+
+test("the Sonarr and Radarr path ends with a download client and no key copied by hand", async ({ page }) => {
+  const sent = await arrCalls(page);
+  await openWizard(page, "Sonarr and Radarr");
+  await expect(page.getByText("Step 1 of 5")).toBeVisible();
+  await later(page).click();
+
+  await page.getByLabel("URL", { exact: true }).fill("http://sonarr.invalid:8989");
+  await page.getByLabel("API key", { exact: true }).fill("arr-key");
+  await next(page).click();
+
+  await page.getByLabel("Address of neodysk", { exact: true }).fill("wrong-host");
+  await page.getByRole("button", { name: "Add neodysk as download client" }).click();
+  await expect(page.getByText("Unable to connect to SABnzbd")).toBeVisible();
+  await page.getByLabel("Address of neodysk", { exact: true }).fill("neodysk");
+  await page.getByRole("button", { name: "Add neodysk as download client" }).click();
+  await expect(page.getByText("Added to the Arr as “neodysk”.")).toBeVisible();
+  expect(sent[1]).toMatchObject({ host: "neodysk", category: "tv" });
+  await next(page).click();
+
+  await expect(page.getByText("Step 4 of 5")).toBeVisible();
+  await next(page).click();
+  await next(page).click();
+  await expect(page).toHaveURL(/\/overview$/);
+  const settings = await serverSettings(page);
+  expect(settings.arr_instances).toHaveLength(1);
+  expect(settings.arr_instances[0]).toMatchObject({ profile: "sonarr", url: "http://sonarr.invalid:8989" });
+});
+
+test("both ways of using it walks the Arr steps and the streaming steps", async ({ page }) => {
+  await openWizard(page, "Both");
+  await expect(page.getByText("Step 1 of 7")).toBeVisible();
+});
+
+test("a saved Arr without this install as a client offers to add it", async ({ page }) => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const sent = await arrCalls(page);
+  await openWizard(page);
+  await page.getByRole("button", { name: "Skip setup" }).click();
+  await page.waitForURL(/overview/);
+  const view = (await api(page).get("/api/v1/settings")).json();
+  await api(page).patch("/api/v1/settings", {
+    data: { revision: view.revision, changes: { arr_instances: [{ id, name: "Home", profile: "radarr", url: "http://radarr.invalid:7878", api_key: "k", enabled: true }] } },
+  });
+  await page.route("**/api/v1/arr/status", (route) =>
+    route.fulfill({ json: { categories: [], instances: [{ id, name: "Home", checked_at_ms: Date.now(), version: "5.0.0", clients: [], warnings: [], queue_issues: [] }] } }),
+  );
+  await page.goto("/settings/arr");
+  await page.getByRole("button", { name: "Edit Home" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Add neodysk as download client" }).click();
+  await dialog.getByRole("button", { name: "Add neodysk as download client" }).click();
+  await expect(dialog.getByText("Unable to connect to SABnzbd")).toBeVisible();
+  await dialog.getByRole("button", { name: "Add neodysk as download client" }).click();
+  await expect(dialog.getByText("Added to the Arr as “neodysk”.")).toBeVisible();
+  expect(sent[1]).toMatchObject({ category: "movies" });
 });

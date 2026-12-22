@@ -189,6 +189,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/arr/{id}/download-client": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adds this install to a saved Arr instance as a SABnzbd download client. The Arr tests
+         *     the connection first; its refusal is the error. Existing clients are left unchanged.
+         */
+        post: operations["post_arr_download_client"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth": {
         parameters: {
             query?: never;
@@ -3331,6 +3351,21 @@ export interface components {
         ArrCount: {
             /** Format: int64 */
             files: number;
+            name: string;
+        };
+        ArrDownloadClient: {
+            /** @description One of `sab.categories`. */
+            category: string;
+            /** @description Where the Arr reaches this server. */
+            host: string;
+            /** Format: int32 */
+            port: number;
+            url_base?: string;
+            use_ssl: boolean;
+        };
+        ArrDownloadClientAdded: {
+            /** @description `false` when the Arr already had a download client for this install. */
+            created: boolean;
             name: string;
         };
         ArrInstance: {
@@ -7146,7 +7181,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a29e03-9f71-751b-b5fb-3d29d7768e75
+             * @default 01a29e0a-6fc6-70ec-91c2-880f73bc8fc7
              */
             id: string;
             /**
@@ -10386,6 +10421,48 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_arr_download_client: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Arr instance */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArrDownloadClient"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArrDownloadClientAdded"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

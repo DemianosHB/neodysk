@@ -240,6 +240,8 @@ pub struct Discovery {
     link_lock: tokio::sync::Mutex<()>,
     /// Serializes updates of the held reconciliations.
     held_lock: tokio::sync::Mutex<()>,
+    /// So that two requests to add our download client cannot both create one.
+    adding: tokio::sync::Mutex<()>,
     /// Whether a discovery pass has finished since start.
     discovered: watch::Sender<bool>,
     /// Instances a webhook asked the cleanup task to reconcile.
@@ -295,6 +297,7 @@ impl Discovery {
             install: OnceCell::new(),
             link_lock: tokio::sync::Mutex::new(()),
             held_lock: tokio::sync::Mutex::default(),
+            adding: tokio::sync::Mutex::default(),
             discovered: watch::channel(false).0,
             reconcile_requests: Mutex::default(),
             reconcile_wake: Notify::new(),
@@ -336,6 +339,27 @@ impl Discovery {
     /// Asks for a discovery now, such as after an Arr came back online.
     pub fn rediscover(&self) {
         self.rediscover.notify_one();
+    }
+
+    /// Makes this install a download client of `arr`, unless one of its clients already
+    /// is. Returns the client's name and whether it was created now.
+    pub async fn add_client(
+        &self,
+        arr: &Arr,
+        client: &arr::NewSabClient,
+    ) -> Result<(String, bool), arr::Error> {
+        let _adding = self.adding.lock().await;
+        // Asked afresh, not from the last discovery, which may be an hour old.
+        let (_, clients) = self.check(arr, &client.api_key).await?;
+        let ours = clients
+            .into_iter()
+            .find(|(_, binding)| *binding == ArrBinding::Verified);
+        if let Some((existing, _)) = ours {
+            return Ok((existing.name, false));
+        }
+        let name = arr::add_sab_client(&self.http, arr, client).await?;
+        self.rediscover();
+        Ok((name, true))
     }
 
     /// One pass over `arrs`; `true` when every Arr answered and took our webhook.

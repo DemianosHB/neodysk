@@ -148,6 +148,19 @@
       "verified": "Confirmé : ce client envoie ses téléchargements ici.",
       "unverified": "Sa clé API est masquée et cet Arr ne peut pas la tester, il n’est donc pas utilisé pour acheminer les imports.",
       "other": "Sa clé API appartient à un autre SABnzbd."
+    },
+    "client": {
+      "add": "Ajouter neodysk comme client de téléchargement",
+      "added": "Ajouté à l’Arr sous le nom « {{name}} ».",
+      "exists": "L’Arr envoie déjà à cette installation via « {{name}} ». Rien n’a été modifié.",
+      "host": "Adresse de neodysk",
+      "host_hint": "Telle que l’Arr la joint. Avec Docker, c’est souvent le nom du conteneur.",
+      "port": "Port",
+      "category": "Catégorie",
+      "url_base": "Base d’URL",
+      "ssl": "Utiliser SSL",
+      "new_category": "La catégorie {{category}} n’existe pas encore et sera créée.",
+      "manual": "Configurer plutôt à la main"
     }
   },
   "auth": {
@@ -4652,7 +4665,10 @@
       "addon": "URL de l'addon",
       "indexer": "Indexeur",
       "performance": "Performance",
-      "provider": "Fournisseur"
+      "provider": "Fournisseur",
+      "arr": "Instance Arr",
+      "client": "Client de téléchargement",
+      "library": "Bibliothèque"
     },
     "tab": "Configurer",
     "title": "Configurer neodysk",
@@ -4662,6 +4678,30 @@
       "done": "terminé",
       "warning": "enregistré, mais le test de connexion a échoué",
       "skipped": "ignoré"
+    },
+    "use": {
+      "question": "Comment allez-vous utiliser neodysk ?",
+      "arr": "Sonarr et Radarr",
+      "arr_hint": "Vos applications Arr envoient leurs téléchargements ici.",
+      "streaming": "Streaming uniquement",
+      "streaming_hint": "Un addon Stremio ou un client de recherche lit depuis vos indexeurs.",
+      "both": "Les deux",
+      "both_hint": "Téléchargements Arr et streaming.",
+      "continue": "Continuer"
+    },
+    "arr": {
+      "intro": "Connectez Sonarr, Radarr ou un autre Arr qui enverra des téléchargements ici."
+    },
+    "client": {
+      "intro": "neodysk crée le client de téléchargement dans l’Arr, qui teste d’abord la connexion.",
+      "no_arr": "Aucun Arr n’est enregistré. Ajoutez-le plus tard dans les paramètres.",
+      "manual_only": "Sportarr doit être configuré à la main, comme l’explique la documentation."
+    },
+    "library": {
+      "intro": "Les téléchargements terminés apparaissent dans la bibliothèque montée, d’où votre Arr les importe.",
+      "mounted": "La bibliothèque est montée sur {{dir}}.",
+      "off": "Le montage intégré est désactivé. Voir la documentation pour WebDAV ou rclone.",
+      "failed": "La bibliothèque n’est pas montée : <reason>{{reason}}</reason>"
     }
   },
   "stats": {

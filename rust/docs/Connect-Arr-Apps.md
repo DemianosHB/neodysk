@@ -2,6 +2,10 @@
 
 neodysk speaks the SABnzbd API on port `3000` (`/api?mode=…`, and `/sabnzbd/api?mode=…` under SABnzbd's default URL base), so every Arr app adds it as a plain **SABnzbd download client** — no plugin needed. Supported Arrs: Sonarr, Radarr, Lidarr, Whisparr, Sportarr and Chaptarr. Readarr is no longer supported.
 
+## Let neodysk add itself
+
+Add the Arr in neodysk first ([step 2](#2-add-the-arr-in-neodysk)), open it, and choose **Add neodysk as download client** — the setup wizard's Sonarr/Radarr path does the same. neodysk creates the SABnzbd client from the form the Arr itself offers, with its SAB API key, and the Arr tests the connection before saving. The address is the one **the Arr** reaches neodysk at, which in Docker is often the container name. A category that does not exist yet is added. A client of the Arr that already points here is left as it is, and so is every other one. Sportarr offers no such form: set it up by hand.
+
 ## 1. Add neodysk as a download client in the Arr
 
 In each Arr, add a **SABnzbd** download client (Settings → Download Clients → Add → SABnzbd):

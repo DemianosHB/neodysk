@@ -98,6 +98,19 @@
     },
     "checked": "· checked {{when}}",
     "checking": "Checking…",
+    "client": {
+      "add": "Add neodysk as download client",
+      "added": "Added to the Arr as “{{name}}”.",
+      "category": "Category",
+      "exists": "The Arr already sends to this install through “{{name}}”. Nothing was changed.",
+      "host": "Address of neodysk",
+      "host_hint": "As the Arr reaches it. In Docker that is often the container name.",
+      "manual": "Set it up by hand instead",
+      "new_category": "The category {{category}} does not exist yet and will be added.",
+      "port": "Port",
+      "ssl": "Use SSL",
+      "url_base": "URL base"
+    },
     "clients": {
       "here_one": "sends to neodysk through {{count, number}} download client",
       "here_other": "sends to neodysk through {{count, number}} download clients",
@@ -4559,7 +4572,15 @@
       "profile_placeholder": "e.g. Default",
       "profiles": "Open search profiles"
     },
+    "arr": {
+      "intro": "Connect the Sonarr, Radarr or other Arr that sends downloads here."
+    },
     "back": "Back",
+    "client": {
+      "intro": "neodysk creates the download client in the Arr, which tests the connection first.",
+      "manual_only": "Sportarr has to be set up by hand, as the documentation describes.",
+      "no_arr": "No Arr is saved yet. Add it later under Settings."
+    },
     "docs": "Open the documentation for this step",
     "finish": "Finish",
     "indexer": {
@@ -4571,6 +4592,12 @@
       "url_hint": "The Newznab API address, e.g. https://indexer.example.com/api."
     },
     "later": "Do this later",
+    "library": {
+      "failed": "The library is not mounted: <reason>{{reason}}</reason>",
+      "intro": "Finished downloads appear in the mounted library, where your Arr imports them from.",
+      "mounted": "The library is mounted at {{dir}}.",
+      "off": "The built-in mount is off. See the documentation for WebDAV or rclone."
+    },
     "next": "Save and continue",
     "performance": {
       "balanced": "Balanced",
@@ -4613,12 +4640,25 @@
     "step": "Step {{current}} of {{total}}",
     "steps": {
       "addon": "Addon URL",
+      "arr": "Arr instance",
+      "client": "Download client",
       "indexer": "Indexer",
+      "library": "Library",
       "performance": "Performance",
       "provider": "Provider"
     },
     "tab": "Set up",
-    "title": "Set up neodysk"
+    "title": "Set up neodysk",
+    "use": {
+      "arr": "Sonarr and Radarr",
+      "arr_hint": "Your Arr apps send their downloads here.",
+      "both": "Both",
+      "both_hint": "Arr downloads and streaming.",
+      "continue": "Continue",
+      "question": "How will you use neodysk?",
+      "streaming": "Streaming only",
+      "streaming_hint": "A Stremio addon or a search client plays from your indexers."
+    }
   },
   "stats": {
     "apps": {

@@ -2346,6 +2346,13 @@ mod tests {
                 false,
             ),
             ("POST", "/api/v1/providers/check", true, false, false),
+            (
+                "POST",
+                "/api/v1/arr/0b0f2f0e-7c1e-4a35-9a7a-2f6f3a8a7c11/download-client",
+                true,
+                false,
+                false,
+            ),
             ("POST", "/api/v1/indexers/test", true, false, false),
             ("POST", "/api/v1/providers/x/speed-test", true, false, false),
             ("POST", "/api/v1/auth/users", true, false, false),

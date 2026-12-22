@@ -5,9 +5,10 @@
 import { copyWithToast } from "../copy";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { appOrigin } from "../base";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { ArrowLeft, Check, Copy, Loader2, Plug, SkipForward, TriangleAlert } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import type { Schemas } from "../api/client";
 import { api, body } from "../api/client";
 import type { MessageKey } from "../i18n";
@@ -17,7 +18,11 @@ import {
   indexerFormErrors,
   indexerFromForm,
   newProfileToken,
-  OPEN_STEPS,
+  openSteps,
+  stepsFor,
+  USES,
+  type StepSlug,
+  type Use,
   performanceWithPreset,
   PRESETS,
   profileFromName,
@@ -47,14 +52,28 @@ import {
 } from "@/components/ui/select";
 import { Field, Loading, OptionCards, Panel, Status, TechnicalDetail, Toggle, useTitle } from "../ui";
 import { INDEXER_OUTCOMES } from "./indexers";
+import { AddDownloadClient } from "../components/arr-download-client";
 import { cn } from "@/lib/utils";
 
-type Step = 0 | 1 | 2 | 3;
-const SLUGS = ["provider", "indexer", "performance", "addon"] as const;
+const ARR_PROFILES: Schemas["ArrProfile"][] = ["sonarr", "radarr", "lidarr", "chaptarr", "whisparr", "sportarr"];
+const arrName = (p: Schemas["ArrProfile"]) => p[0]!.toUpperCase() + p.slice(1);
+const USE_LABELS: Record<Use, MessageKey> = {
+  arr: "setup.use.arr",
+  streaming: "setup.use.streaming",
+  both: "setup.use.both",
+};
+const USE_HINTS: Record<Use, MessageKey> = {
+  arr: "setup.use.arr_hint",
+  streaming: "setup.use.streaming_hint",
+  both: "setup.use.both_hint",
+};
 /** Select values cannot be empty; this one stands in for "not a catalog profile". */
 const CUSTOM = "custom";
-const STEP_LABELS: Record<(typeof SLUGS)[number], MessageKey> = {
+const STEP_LABELS: Record<StepSlug, MessageKey> = {
   provider: "setup.steps.provider",
+  arr: "setup.steps.arr",
+  client: "setup.steps.client",
+  library: "setup.steps.library",
   indexer: "setup.steps.indexer",
   performance: "setup.steps.performance",
   addon: "setup.steps.addon",
@@ -70,8 +89,11 @@ const PRESET_HINTS: Record<Preset, MessageKey> = {
   low_resources: "setup.performance.low_resources_hint",
 };
 /** The wiki page that explains each step; the wizard doubles as onboarding. */
-const STEP_DOCS: Record<(typeof SLUGS)[number], string> = {
+const STEP_DOCS: Record<StepSlug, string> = {
   provider: "https://github.com/DemianosHB/neodysk/wiki/Configuration",
+  arr: "https://github.com/DemianosHB/neodysk/wiki/Connect-Arr-Apps",
+  client: "https://github.com/DemianosHB/neodysk/wiki/Connect-Arr-Apps",
+  library: "https://github.com/DemianosHB/neodysk/wiki/Connect-Arr-Apps",
   indexer: "https://github.com/DemianosHB/neodysk/wiki/Search-and-Profiles",
   performance: "https://github.com/DemianosHB/neodysk/wiki/Settings-Reference#performance",
   addon: "https://github.com/DemianosHB/neodysk/wiki/Streaming-Only",
@@ -98,8 +120,18 @@ export function Setup() {
   const settings = useSettings();
   const catalog = useCatalog();
   const save = usePatchSettings();
-  const [step, setStep] = useState<Step>(0);
-  const [steps, setSteps] = useState<StepState[]>(OPEN_STEPS);
+  // Asked before the first step; it decides which steps there are. Only this page needs it.
+  const [chosen, setChosen] = useState<Use>("arr");
+  const [use, setUse] = useState<Use | null>(null);
+  const [step, setStep] = useState(0);
+  const [steps, setSteps] = useState<StepState[]>([]);
+  const slugs = use ? stepsFor(use) : [];
+  const slug = slugs[step];
+  const [arrId] = useState(() => uuid());
+  const [arr, setArr] = useState<{ profile: Schemas["ArrProfile"]; url: string; apiKey: string }>({ profile: "sonarr", url: "", apiKey: "" });
+  const [arrError, setArrError] = useState<string>();
+  const [arrTesting, setArrTesting] = useState(false);
+  const status = useQuery({ queryKey: ["status"], queryFn: () => body(api.GET("/api/v1/status")), enabled: slug === "library" });
   // One id and one token per wizard visit: a retried save replaces instead of adding.
   const [providerId] = useState(() => uuid());
   const [profileToken] = useState(newProfileToken);
@@ -113,7 +145,7 @@ export function Setup() {
   // under the pointer and swallow the click.
   const [edited, setEdited] = useState<ReadonlySet<string>>(new Set());
   const [touched, setTouched] = useState<ReadonlySet<string>>(new Set());
-  const [tried, setTried] = useState<ReadonlySet<Step>>(new Set());
+  const [tried, setTried] = useState<ReadonlySet<number>>(new Set());
   // The test result belongs to the login it checked: editing a field drops it.
   const signature = [
     provider.name.trim(),
@@ -148,7 +180,7 @@ export function Setup() {
         'input:not([disabled]), [role="combobox"], [role="radio"][aria-checked="true"], button[type="submit"]',
       )
       ?.focus();
-  }, [step, save.isPending]);
+  }, [step, use, save.isPending]);
 
   if (settings.isPending) return <Loading />;
   if (settings.isError) return <Status tone="destructive">{settings.error.message}</Status>;
@@ -163,15 +195,21 @@ export function Setup() {
     void navigate(to);
   };
 
-  const goto = (next: Step) => {
+  const goto = (next: number) => {
+    // Past the last step there is nothing left to ask.
+    if (next >= slugs.length) return finish();
     generation.current += 1;
     wantsFocus.current = true;
     save.reset();
     setStep(next);
   };
-  const later = (next: Step) => {
+  const later = () => {
     setSteps((all) => skipStep(all, step));
-    goto(next);
+    goto(step + 1);
+  };
+  const advance = (state: StepState) => {
+    setSteps((all) => withStep(all, step, state));
+    goto(step + 1);
   };
   const editProvider = (next: ProviderForm) => {
     generation.current += 1;
@@ -251,8 +289,7 @@ export function Setup() {
       providerFromForm(provider, providerId),
     );
     if (!(await patch({ providers: next }))) return;
-    setSteps((all) => withStep(all, 0, state));
-    goto(1);
+    advance(state);
   };
 
   const submitProvider = async () => {
@@ -289,22 +326,46 @@ export function Setup() {
     if (!(await patch({ indexers: { ...view.settings.indexers, indexers } }))) return;
     setSavedIndexer(entry);
     const failed = indexerTest?.error || (indexerTest?.result && indexerTest.result.outcome !== "ok");
-    setSteps((all) => withStep(all, 1, failed ? "warning" : "done"));
-    goto(2);
+    advance(failed ? "warning" : "done");
   };
 
   const submitPreset = async () => {
     if (!(await patch({ performance: performanceWithPreset(view.settings.performance, preset) }))) return;
-    setSteps((all) => withStep(all, 2, "done"));
-    goto(3);
+    advance("done");
   };
 
   const submitProfile = async () => {
     const profile = profileFromName(profileName, profileToken);
     if (profileName.trim() === "") return void blocked("setup-profile-name");
     if (!(await patch({ profiles: { profiles: withProfile(view.settings.profiles.profiles, profile) } }))) return;
-    setSteps((all) => withStep(all, 3, "done"));
+    setSteps((all) => withStep(all, step, "done"));
     wantsFocus.current = true;
+  };
+
+  const submitArr = async () => {
+    const missing = arr.url.trim() === "" ? "setup-arr-url" : arr.apiKey.trim() === "" ? "setup-arr-key" : undefined;
+    if (blocked(missing) || arrTesting) return;
+    const instance = { id: arrId, name: arrName(arr.profile), profile: arr.profile, url: arr.url.trim(), api_key: arr.apiKey.trim(), enabled: true };
+    setArrError(undefined);
+    setArrTesting(true);
+    const before = generation.current;
+    try {
+      const result = (await body(api.POST("/api/v1/arr/test", { body: instance }))) as Schemas["ArrTest"];
+      if (generation.current !== before) return;
+      if (result.error) return setArrError(result.error);
+    } catch (error) {
+      return setArrError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setArrTesting(false);
+    }
+    const others = view.settings.arr_instances.filter((saved) => saved.id !== arrId);
+    if (await patch({ arr_instances: [...others, instance] })) advance("done");
+  };
+  const savedArr = view.settings.arr_instances.find((saved) => saved.id === arrId);
+  const editArr = (changes: Partial<typeof arr>) => {
+    generation.current += 1;
+    setArrError(undefined);
+    setArr({ ...arr, ...changes });
   };
 
   const onSubmit = (event: FormEvent, submit: () => unknown) => {
@@ -319,7 +380,7 @@ export function Setup() {
   };
 
   const back = step > 0 && (
-    <Button type="button" variant="ghost" onClick={() => goto((step - 1) as Step)}>
+    <Button type="button" variant="ghost" onClick={() => goto(step - 1)}>
       <ArrowLeft /> {t("setup.back")}
     </Button>
   );
@@ -331,17 +392,47 @@ export function Setup() {
       <header className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-xl font-medium tracking-tight">{t("setup.title")}</h1>
-          <p className="text-muted-foreground mt-1 text-sm">
-            {t("setup.step", { current: step + 1, total: 4 })}
-          </p>
+          {use && (
+            <p className="text-muted-foreground mt-1 text-sm">
+              {t("setup.step", { current: step + 1, total: slugs.length })}
+            </p>
+          )}
         </div>
         <Button variant="ghost" onClick={() => finish()}>
           <SkipForward /> {t("setup.skip")}
         </Button>
       </header>
 
+      {!use && (
+        <Panel className="p-4">
+          <form
+            className="flex flex-col gap-3"
+            onSubmit={(event) =>
+              onSubmit(event, () => {
+                setUse(chosen);
+                setSteps(openSteps(stepsFor(chosen).length));
+                wantsFocus.current = true;
+              })
+            }
+          >
+            <p className="text-sm">{t("setup.use.question")}</p>
+            <OptionCards
+              label={t("setup.use.question")}
+              value={chosen}
+              options={USES.map((option) => ({ value: option, title: t(USE_LABELS[option]), description: t(USE_HINTS[option]) }))}
+              onChange={setChosen}
+            />
+            <Button type="submit" className="self-start">
+              {t("setup.use.continue")}
+            </Button>
+          </form>
+        </Panel>
+      )}
+
+      {slug && (
+      <>
       <ol className="flex flex-wrap gap-2 text-xs">
-        {SLUGS.map((slug, index) => {
+        {slugs.map((slug, index) => {
           const state = steps[index] ?? "open";
           const current = index === step;
           const look = cn(
@@ -369,7 +460,7 @@ export function Setup() {
                 <button
                   type="button"
                   className={cn(look, "hover:bg-accent min-h-7 cursor-pointer")}
-                  onClick={() => goto(index as Step)}
+                  onClick={() => goto(index)}
                 >
                   {content}
                 </button>
@@ -383,7 +474,7 @@ export function Setup() {
         {/* A new tab keeps the typed values in this form. */}
         <a
           className="text-primary underline"
-          href={STEP_DOCS[SLUGS[step]]}
+          href={STEP_DOCS[slug]}
           target="_blank"
           rel="noreferrer"
         >
@@ -394,7 +485,7 @@ export function Setup() {
       {save.isError && <Status tone="destructive" wrap>{save.error.message}</Status>}
 
 
-      {step === 0 && (
+      {slug === "provider" && (
         <Panel className="p-4">
           <form ref={form} noValidate {...watch} className="flex flex-col gap-3" onSubmit={(event) => onSubmit(event, submitProvider)}>
             <p className="text-muted-foreground text-sm">{t("setup.provider.intro")}</p>
@@ -546,7 +637,7 @@ export function Setup() {
               <Button type="submit" disabled={save.isPending || tested === "running"}>
                 {tested === "failed" ? t("setup.save_anyway") : t("setup.next")}
               </Button>
-              <Button type="button" variant="ghost" onClick={() => later(1)}>
+              <Button type="button" variant="ghost" onClick={later}>
                 {t("setup.later")}
               </Button>
             </div>
@@ -554,7 +645,7 @@ export function Setup() {
         </Panel>
       )}
 
-      {step === 1 && (
+      {slug === "indexer" && (
         <Panel className="p-4">
           <form ref={form} noValidate {...watch} className="flex flex-col gap-3" onSubmit={(event) => onSubmit(event, submitIndexer)}>
             <p className="text-muted-foreground text-sm">{t("setup.indexer.intro")}</p>
@@ -612,7 +703,7 @@ export function Setup() {
               <Button type="submit" disabled={save.isPending}>
                 {t("setup.indexer.add")}
               </Button>
-              <Button type="button" variant="ghost" disabled={save.isPending} onClick={() => later(2)}>
+              <Button type="button" variant="ghost" disabled={save.isPending} onClick={later}>
                 {t("setup.later")}
               </Button>
             </div>
@@ -620,7 +711,7 @@ export function Setup() {
         </Panel>
       )}
 
-      {step === 2 && (
+      {slug === "performance" && (
         <Panel className="p-4">
           <form
             ref={form}
@@ -653,7 +744,7 @@ export function Setup() {
               <Button type="submit" disabled={save.isPending}>
                 {t("setup.next")}
               </Button>
-              <Button type="button" variant="ghost" onClick={() => later(3)}>
+              <Button type="button" variant="ghost" onClick={later}>
                 {t("setup.later")}
               </Button>
             </div>
@@ -661,7 +752,7 @@ export function Setup() {
         </Panel>
       )}
 
-      {step === 3 && (
+      {slug === "addon" && (
         <Panel className="p-4">
           <form
             ref={form}
@@ -731,6 +822,94 @@ export function Setup() {
             </div>
           </form>
         </Panel>
+      )}
+
+      {slug === "arr" && (
+        <Panel className="p-4">
+          <form ref={form} noValidate {...watch} className="flex flex-col gap-3" onSubmit={(event) => onSubmit(event, submitArr)}>
+            <p className="text-muted-foreground text-sm">{t("setup.arr.intro")}</p>
+            <Field id="setup-arr-type" label={t("arr.sheet.type")}>
+              <Select value={arr.profile} onValueChange={(profile) => editArr({ profile: profile as Schemas["ArrProfile"] })}>
+                <SelectTrigger id="setup-arr-type" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {ARR_PROFILES.map((p) => (
+                    <SelectItem key={p} value={p}>
+                      {arrName(p)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field id="setup-arr-url" label={t("arr.sheet.url")} error={fieldError("setup-arr-url", arr.url.trim() === "")}>
+              <Input id="setup-arr-url" disabled={save.isPending} value={arr.url} onChange={(e) => editArr({ url: e.target.value })} />
+            </Field>
+            <Field id="setup-arr-key" label={t("arr.sheet.api_key")} error={fieldError("setup-arr-key", arr.apiKey.trim() === "")}>
+              <Input id="setup-arr-key" type="password" autoComplete="off" disabled={save.isPending} value={arr.apiKey} onChange={(e) => editArr({ apiKey: e.target.value })} />
+            </Field>
+            {arrError && (
+              <Status tone="destructive" wrap>
+                <span lang="en">{arrError}</span>
+              </Status>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {back}
+              <Button type="submit" disabled={save.isPending || arrTesting}>
+                {arrTesting && <Loader2 className="animate-spin" />}
+                {t("setup.next")}
+              </Button>
+              <Button type="button" variant="ghost" onClick={later}>
+                {t("setup.later")}
+              </Button>
+            </div>
+          </form>
+        </Panel>
+      )}
+
+      {slug === "client" && (
+        <Panel className="flex flex-col gap-3 p-4">
+          {!savedArr ? (
+            <p className="text-muted-foreground text-sm">{t("setup.client.no_arr")}</p>
+          ) : savedArr.profile === "sportarr" ? (
+            <p className="text-muted-foreground text-sm">{t("setup.client.manual_only")}</p>
+          ) : (
+            <>
+              <p className="text-muted-foreground text-sm">{t("setup.client.intro")}</p>
+              <AddDownloadClient id={arrId} profile={savedArr.profile} onAdded={() => setSteps((all) => withStep(all, step, "done"))} />
+            </>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {back}
+            <Button type="button" variant={steps[step] === "done" ? "default" : "ghost"} onClick={() => (steps[step] === "done" ? goto(step + 1) : later())}>
+              {steps[step] === "done" ? t("setup.next") : t("setup.later")}
+            </Button>
+          </div>
+        </Panel>
+      )}
+
+      {slug === "library" && (
+        <Panel className="p-4">
+          <form ref={form} className="flex flex-col gap-3" onSubmit={(event) => onSubmit(event, () => advance("done"))}>
+            <p className="text-muted-foreground text-sm">{t("setup.library.intro")}</p>
+            {status.data &&
+              (!status.data.mount.enabled ? (
+                <Status tone="warning" wrap>{t("setup.library.off")}</Status>
+              ) : status.data.mount.mounted ? (
+                <Status tone="success" wrap>{t("setup.library.mounted", { dir: status.data.mount.dir })}</Status>
+              ) : (
+                <Status tone="destructive" wrap>
+                  <Trans i18nKey="setup.library.failed" values={{ reason: status.data.mount.reason ?? "" }} components={{ reason: <span lang="en" /> }} />
+                </Status>
+              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              {back}
+              <Button type="submit">{t("setup.next")}</Button>
+            </div>
+          </form>
+        </Panel>
+      )}
+      </>
       )}
     </div>
   );

@@ -163,7 +163,7 @@ test("the addon URL is the manifest of every profile", () => {
 });
 
 test("only a saved step turns done, and skipping never takes that back", () => {
-  let steps = s.OPEN_STEPS;
+  let steps = s.openSteps(4);
   steps = s.skipStep(steps, 0);
   assert.deepEqual(steps, ["skipped", "open", "open", "open"]);
   steps = s.withStep(steps, 0, "done");
@@ -189,4 +189,10 @@ test("saving a step again replaces what this wizard stored", () => {
   const profile = s.profileFromName("Default", "t1");
   assert.equal(s.withProfile([profile], s.profileFromName("Other", "t1")).length, 1);
   assert.equal(s.withProfile([profile], s.profileFromName("Other", "t2")).length, 2);
+});
+
+test("each use has its steps, and streaming only sees no Arr step", () => {
+  assert.deepEqual(s.stepsFor("streaming"), ["provider", "indexer", "performance", "addon"]);
+  assert.deepEqual(s.stepsFor("arr"), ["provider", "arr", "client", "library", "performance"]);
+  assert.equal(s.stepsFor("both").length, 7);
 });

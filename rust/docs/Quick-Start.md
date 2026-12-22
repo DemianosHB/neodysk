@@ -47,7 +47,7 @@ Hosting somewhere that cannot pass `/dev/fuse` or `SYS_ADMIN` into a container? 
 
 ## 2. First run
 
-Open `http://<host>:3000` and create the admin account. A fresh install then opens the **setup wizard**: provider login with a live connection test, an optional indexer, the performance preset, and the addon manifest URL with a copy button. Every step saves on its own, **Skip setup** leaves it for later (the pages under **Settings** do the same thing), and an install that already has a provider or a search profile never shows the wizard — a restore goes straight to the app.
+Open `http://<host>:3000` and create the admin account. A fresh install then opens the **setup wizard**, which first asks how you will use neodysk. With Sonarr/Radarr it connects the Arr, adds neodysk to it as its download client and shows where the library is mounted; for streaming it covers: provider login with a live connection test, an optional indexer, the performance preset, and the addon manifest URL with a copy button. Every step saves on its own, **Skip setup** leaves it for later (the pages under **Settings** do the same thing), and an install that already has a provider or a search profile never shows the wizard — a restore goes straight to the app.
 
 Enter goes on to the next step, and **Back** or a finished step in the list takes you to an earlier one; saving it again changes what you saved, nothing is added twice. Saving a provider checks its login first. If the check fails you see why (the system's own words are under **Details**) and can fix it or **Save anyway**; that step is then marked with a warning. A skipped step is marked as skipped. The indexer step has its own **Test connection**.
 
