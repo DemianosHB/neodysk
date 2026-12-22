@@ -3948,6 +3948,8 @@ export interface components {
             articles: number;
             connections: number;
             failed: number;
+            /** @description Connections that dropped during the measurement. */
+            lost_connections: number;
             /** Format: double */
             mb_per_s: number;
             /** Format: int32 */
@@ -9356,6 +9358,8 @@ export interface components {
             /** Format: int64 */
             elapsed_ms: number;
             failed: number;
+            /** @description Connections that dropped during the measurement. */
+            lost_connections: number;
             /** Format: double */
             mb_per_s: number;
             warming: boolean;

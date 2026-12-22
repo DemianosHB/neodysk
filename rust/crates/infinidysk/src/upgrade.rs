@@ -2417,6 +2417,7 @@ async fn import_with_progress(
             &upgrade.settings,
         ))),
         &Connections::new(upgrade.settings.network.max_connections.map(usize::from)),
+        &crate::accounts::Accounts::default(),
     )?);
     let imports = &upgrade.settings.imports;
     let storage_root = match imports.strategy {
@@ -2644,6 +2645,7 @@ async fn import_altmount_with_progress(
         &quotas,
         &Arc::new(Bandwidth::new(crate::app::download_limit(&checked))),
         &Connections::new(checked.network.max_connections.map(usize::from)),
+        &crate::accounts::Accounts::default(),
     )?);
     let queue_dir = env_var(vars, IMPORT_QUEUE_DIR_VAR).map(PathBuf::from);
     let imported = infinidysk_import::altmount::apply_with_queue_dir(

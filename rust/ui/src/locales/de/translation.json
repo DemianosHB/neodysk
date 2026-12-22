@@ -2629,7 +2629,7 @@
       "backbone_hint": "Anbieter auf demselben Backbone teilen sich die Artikel; was einem fehlt, wird beim anderen nicht erneut versucht.",
       "backbone_none": "Unbekannt (eigene Gruppe)",
       "connections": "Verbindungen",
-      "connections_hint": "Das Verbindungslimit deines Tarifs.",
+      "connections_hint_shared": "Das Verbindungslimit deines Tarifs. Einträge mit derselben Anmeldung teilen sich das höchste ihrer Limits.",
       "custom": "Eigener Server",
       "description_add": "Wähle deinen Anbieter oder gib einen eigenen Server ein.",
       "description_edit": "Änderungen gelten sofort für neue Verbindungen.",
@@ -2694,7 +2694,7 @@
       "connections_testing_one": "{{count, number}} Verbindung beim Testen",
       "connections_testing_other": "{{count, number}} Verbindungen beim Testen",
       "depth": "Tiefe {{depth, number}}",
-      "description_tune_skipping": "Probiert Port-/Sicherheits-Kombinationen (SSL 563/443/993, unverschlüsselt 119) mal Verbindungszahlen (4/8/16/32, begrenzt durch das Konto) und danach die Pipeline-Tiefen 1, 4, 8 und 16 mit der empfohlenen Kombination, je 13 Sekunden pro Messung. Für jede Messung müssen alle angefragten Verbindungen authentifiziert sein; ein nicht unterstützter Port oder einer, der die Verbindung zurücksetzt, wird übersprungen, Konto-, Login- und wiederholte Timeout-Fehler brechen die Abstimmung aber ab. Alle aktivierten Provider-Pools werden währenddessen geleert und danach wiederhergestellt. Speichert die schnellste Tiefe; die beste Kombination wird nur mit „Anwenden“ übernommen. Stoppt, wenn eine Wiedergabe startet. Die Daten werden auf das Kontingent des Anbieters angerechnet; eine schnelle Leitung kann mehrere GB verbrauchen.",
+      "description_tune_limits": "Probiert Port-/Sicherheits-Kombinationen (SSL 563/443/993, unverschlüsselt 119) mal Verbindungszahlen (4/8/16/32, begrenzt durch das Konto) und danach die Pipeline-Tiefen 1, 4, 8 und 16 mit der empfohlenen Kombination, je 13 Sekunden pro Messung. Für jede Messung müssen alle angefragten Verbindungen authentifiziert sein; lehnt der Anbieter welche wegen seines Limits ab, läuft die Abstimmung mit so vielen weiter, wie er zulässt. Ein nicht unterstützter Port oder einer, der die Verbindung zurücksetzt, wird übersprungen, Login- und wiederholte Timeout-Fehler brechen die Abstimmung aber ab. Alle aktivierten Provider-Pools werden währenddessen geleert und danach wiederhergestellt. Speichert die schnellste Tiefe; die beste Kombination wird nur mit „Anwenden“ übernommen. Stoppt, wenn eine Wiedergabe startet. Die Daten werden auf das Kontingent des Anbieters angerechnet; eine schnelle Leitung kann mehrere GB verbrauchen.",
       "direct": "Direkt",
       "not_saved": "Beste Tiefe {{depth, number}}; nicht gespeichert.",
       "plain_warning": "Unverschlüsselte Verbindung ohne TLS: Anmeldung und alle Artikeldaten werden unverschlüsselt gesendet.",
@@ -2828,7 +2828,11 @@
       "speed_saved": "Als neuester Speed dieses Anbieters gespeichert.",
       "speed_not_saved": "Nicht gespeichert. Der vorherige Speed bleibt erhalten.",
       "speed_not_saved_none": "Nicht gespeichert. Für diesen Anbieter gibt es noch keinen gespeicherten Speed.",
-      "speed_depth": "Tiefe {{depth, number}}"
+      "speed_depth": "Tiefe {{depth, number}}",
+      "limit_lowered_one": "Der Anbieter hat nur {{count, number}} Verbindung zugelassen; die Abstimmung lief damit weiter.",
+      "limit_lowered_other": "Der Anbieter hat nur {{count, number}} Verbindungen zugelassen; die Abstimmung lief damit weiter.",
+      "lost_connections_one": "{{count, number}} Verbindung abgebrochen",
+      "lost_connections_other": "{{count, number}} Verbindungen abgebrochen"
     },
     "test_running": "Test läuft",
     "usage": {

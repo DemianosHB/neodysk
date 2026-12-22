@@ -3,6 +3,7 @@
 //! `infinidysk_forkapi` and reach this crate's internals through `forkctx`; the settings
 //! store lives in `infinidysk_config` and is re-exported here as `config`.
 
+mod accounts;
 pub mod admin;
 pub mod app;
 pub mod arr;

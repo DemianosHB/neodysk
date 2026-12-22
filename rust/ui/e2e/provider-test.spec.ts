@@ -85,6 +85,59 @@ test("depth connection hint appears only with the reported depth count", async (
   await expect.poll(() => stopped).toEqual([JOB_ID]);
 });
 
+test("a tune shows the limit it lowered to and the connections it lost", async ({ page }) => {
+  const providerId = await addProvider(page);
+  await page.route("**/api/v1/provider-tests", (route) =>
+    route.fulfill({
+      json: {
+        job: {
+          id: JOB_ID,
+          kind: "tune",
+          state: "running",
+          providers: [
+            {
+              provider_id: providerId,
+              name: "Primary",
+              state: "running",
+              phase: "testing pipeline depth 4",
+              connections: 50,
+              tested_connections: 31,
+              limit_evidence: { kind: "explicit", stage: null, reason: "502 connection limit (31) reached" },
+              depth_connections: 31,
+              sample: null,
+              depths: [{ depth: 1, mb_per_s: 40, articles: 9, failed: 0, lost_connections: 1 }],
+              current_depth: 4,
+              recommended_depth: null,
+              combos: [
+                { tls: true, port: 563, connections: 31, mb_per_s: 90, articles: 30, failed: 0, lost_connections: 14 },
+                { tls: true, port: 443, connections: 8, mb_per_s: 50, articles: 20, failed: 0, lost_connections: 0 },
+              ],
+              recommended: null,
+              applied: false,
+              error: null,
+            },
+          ],
+        },
+        speeds: {},
+      },
+    }),
+  );
+  await page.route("**/api/v1/providers/*/tune-connections", (route) =>
+    route.fulfill({ status: 202, json: { id: JOB_ID } }),
+  );
+  await page.route("**/api/v1/provider-tests/*", (route) => route.fulfill({ status: 204 }));
+
+  await page.getByRole("button", { name: "Tune connections Primary" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Start tune", exact: true }).click();
+  await expect(dialog.getByText(/allowed only 31 connections/)).toBeVisible();
+  await expect(dialog.getByText("502 connection limit (31) reached")).toBeVisible();
+  await expect(dialog.getByText("14 connections dropped", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("1 connection dropped", { exact: true })).toBeVisible();
+  await expect(dialog.getByText(/connections? dropped/)).toHaveCount(2);
+  if (process.env.SHOT) await dialog.screenshot({ path: process.env.SHOT });
+});
+
 test("speed preview checks consent, sends its revision and resets choices on a new revision", async ({ page }) => {
   const providerId = await addProvider(page);
   const R1 = "00000000-0000-4000-8000-000000000001";

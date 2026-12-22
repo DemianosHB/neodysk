@@ -7,7 +7,7 @@ use tokio::sync::Notify;
 /// `PoolConfig::max_connections` still apply on top; this caps the total across
 /// all providers, so neither a provider's limit nor the sum is exceeded.
 /// `None` (or 0) means no global cap.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Connections {
     /// 0 for no cap.
     cap: AtomicUsize,
@@ -17,8 +17,9 @@ pub struct Connections {
 }
 
 /// One reserved connection slot; dropping it frees the slot.
+#[must_use = "dropping the slot frees it"]
 #[derive(Debug)]
-pub(crate) struct ConnectionSlot {
+pub struct ConnectionSlot {
     owner: Arc<Connections>,
 }
 

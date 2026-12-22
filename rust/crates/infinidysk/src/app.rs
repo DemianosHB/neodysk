@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 use tower::Layer as _;
 use tracing::{info, warn};
 
+use crate::accounts::Accounts;
 use crate::admin::{self, Admin};
 use crate::arr::{Discovery, Probe};
 use crate::auth::{self, Auth};
@@ -376,6 +377,7 @@ pub async fn serve_with_primary(
     };
     let bandwidth = Arc::new(Bandwidth::new(download_limit(&settings)));
     let connections = Connections::new(settings.network.max_connections.map(usize::from));
+    let accounts = Accounts::default();
     // NNTP I/O shards (#1042): connection dials and socket workers run on dedicated
     // `current_thread` runtimes, or — when the binary attached its single-threaded
     // primary runtime — on that primary as shard 0. Shards scale up lazily under
@@ -400,7 +402,13 @@ pub async fn serve_with_primary(
         "started NNTP I/O runtime"
     );
     let client = Arc::new(Client::with_io_runtime(
-        providers(&settings.providers, &quotas, &bandwidth, &connections)?,
+        providers(
+            &settings.providers,
+            &quotas,
+            &bandwidth,
+            &connections,
+            &accounts,
+        )?,
         Some(Arc::clone(&io_runtime)),
     ));
     let repairs = crate::repair::install(&client, db.clone(), boot.config_dir.join("repairs"));
@@ -768,6 +776,7 @@ pub async fn serve_with_primary(
         quotas,
         bandwidth,
         connections,
+        accounts,
         cleanup,
         mount_dir: settings.mount.dir.clone(),
         fuse: settings.mount.fuse,
@@ -1653,6 +1662,8 @@ pub struct Live {
     quotas: Arc<Quotas>,
     pub(crate) bandwidth: Arc<Bandwidth>,
     pub(crate) connections: Arc<Connections>,
+    /// The connection limit of each provider account.
+    pub(crate) accounts: Accounts,
     /// Wakes the cleanup after a retention change.
     cleanup: Arc<Notify>,
     /// What FUSE mounted; changing it needs a restart.
@@ -1705,6 +1716,7 @@ impl Live {
                     &self.quotas,
                     &self.bandwidth,
                     &self.connections,
+                    &self.accounts,
                 )?);
                 current.clone_from(&settings.providers);
                 drop(current);
@@ -1934,7 +1946,9 @@ pub(crate) fn providers(
     quotas: &Quotas,
     bandwidth: &Arc<Bandwidth>,
     connections: &Arc<Connections>,
+    accounts: &Accounts,
 ) -> anyhow::Result<Vec<Provider>> {
+    accounts.configure(providers);
     let enabled: Vec<_> = providers.iter().filter(|p| p.enabled).collect();
     let primary = enabled.iter().map(|p| p.priority).min();
     if enabled.is_empty() {
@@ -1972,7 +1986,8 @@ pub(crate) fn providers(
                     Arc::clone(&downloads),
                 )?
                 .with_weight_large(weight_large)
-                .with_connections(Arc::clone(connections)),
+                .with_connections(Arc::clone(connections))
+                .with_account(accounts.of(p)),
                 key: p.id.to_string(),
                 name: if p.name.is_empty() {
                     p.hostname.clone()

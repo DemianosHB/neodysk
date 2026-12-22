@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::window::{MEASURED, WARMUP};
 use super::{Route, Speed};
+use crate::accounts::AccountKey;
 use crate::admin::Fail;
 use crate::config::{self, QuotaPeriod, Settings};
 
@@ -129,43 +130,6 @@ pub(crate) fn plan_shape(provider: &config::Provider, reserve: Reserve) -> (usiz
         .saturating_mul(SETUP_ATTEMPT_MAX_BYTES)
         .saturating_add((configured as u64).saturating_mul(QUIT_MAX_BYTES));
     (tested, depth, pipeline.max(open_and_close))
-}
-
-/// Who a provider entry likely logs in as. Two entries likely share an account when the
-/// usernames match and either the catalog profiles or the hostnames match. A backbone
-/// alone never matches. An entry without a username matches nothing.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct AccountKey {
-    username: String,
-    profile: Option<String>,
-    host: String,
-}
-
-impl AccountKey {
-    pub(crate) fn of(provider: &config::Provider) -> Self {
-        Self {
-            username: provider.username.trim().to_owned(),
-            profile: provider
-                .profile
-                .as_deref()
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .map(str::to_owned),
-            host: normalize_host(&provider.hostname),
-        }
-    }
-
-    pub(crate) fn shares_account(&self, other: &Self) -> bool {
-        !self.username.is_empty()
-            && self.username == other.username
-            && ((self.profile.is_some() && self.profile == other.profile)
-                || (!self.host.is_empty() && self.host == other.host))
-    }
-}
-
-/// Lowercase, without surrounding space or a trailing root dot.
-fn normalize_host(hostname: &str) -> String {
-    hostname.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// One saved entry of an account, enabled or not.

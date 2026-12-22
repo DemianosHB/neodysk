@@ -2694,7 +2694,7 @@
       "backbone_hint": "Les fournisseurs sur le même backbone partagent leurs articles, un échec sur l'un n'est donc pas retenté sur l'autre.",
       "backbone_none": "Inconnu (son propre groupe)",
       "connections": "Connexions",
-      "connections_hint": "La limite de connexions de votre forfait.",
+      "connections_hint_shared": "La limite de connexions de votre forfait. Les entrées avec le même identifiant partagent la plus élevée de leurs limites.",
       "custom": "Serveur personnalisé",
       "description_add": "Choisissez votre fournisseur, ou saisissez un serveur personnalisé.",
       "description_edit": "Les modifications s'appliquent immédiatement aux nouvelles connexions.",
@@ -2753,7 +2753,7 @@
       "connections_testing_one": "{{count, number}} connexion pendant le test",
       "connections_testing_other": "{{count, number}} connexions pendant le test",
       "depth": "Profondeur {{depth, number}}",
-      "description_tune_skipping": "Balaye les combinaisons port/sécurité (SSL 563/443/993, clair 119) x nombres de connexions (4/8/16/32, plafonnés par le compte) puis les profondeurs de pipeline 1, 4, 8 et 16 avec la combinaison recommandée, 13 secondes par mesure. Chaque mesure exige toutes les connexions demandées ; un port non supporté ou qui réinitialise la connexion est ignoré, mais les erreurs de compte, d’authentification et les timeouts répétés arrêtent le réglage. Tous les pools de fournisseurs activés sont vidés pendant le réglage puis restaurés. Enregistre la profondeur la plus rapide ; la meilleure combinaison n'est appliquée que si vous choisissez Appliquer. S'arrête si une lecture démarre. Les données comptent dans le quota du fournisseur ; une ligne rapide peut utiliser plusieurs Go.",
+      "description_tune_limits": "Balaye les combinaisons port/sécurité (SSL 563/443/993, clair 119) x nombres de connexions (4/8/16/32, plafonnés par le compte) puis les profondeurs de pipeline 1, 4, 8 et 16 avec la combinaison recommandée, 13 secondes par mesure. Chaque mesure exige toutes les connexions demandées ; si le fournisseur en refuse au-delà de sa limite, le réglage continue avec autant qu'il en autorise. Un port non supporté ou qui réinitialise la connexion est ignoré, mais les erreurs d’authentification et les timeouts répétés arrêtent le réglage. Tous les pools de fournisseurs activés sont vidés pendant le réglage puis restaurés. Enregistre la profondeur la plus rapide ; la meilleure combinaison n'est appliquée que si vous choisissez Appliquer. S'arrête si une lecture démarre. Les données comptent dans le quota du fournisseur ; une ligne rapide peut utiliser plusieurs Go.",
       "not_saved": "Meilleure profondeur {{depth, number}} ; non enregistrée.",
       "plain_warning": "Connexion en clair sans TLS : l'identifiant et toutes les données d'articles sont envoyés non chiffrés.",
       "saved": "Profondeur {{depth, number}} enregistrée (était {{was, number}}).",
@@ -2887,7 +2887,11 @@
       "speed_saved": "Enregistrée comme dernière vitesse de ce fournisseur.",
       "speed_not_saved": "Non enregistrée. La vitesse précédente est conservée.",
       "speed_not_saved_none": "Non enregistrée. Ce fournisseur n’a pas encore de vitesse enregistrée.",
-      "speed_depth": "profondeur {{depth, number}}"
+      "speed_depth": "profondeur {{depth, number}}",
+      "limit_lowered_one": "Le fournisseur n'a autorisé que {{count, number}} connexion ; le réglage a continué ainsi.",
+      "limit_lowered_other": "Le fournisseur n'a autorisé que {{count, number}} connexions ; le réglage a continué ainsi.",
+      "lost_connections_one": "{{count, number}} connexion interrompue",
+      "lost_connections_other": "{{count, number}} connexions interrompues"
     },
     "test_running": "Test en cours",
     "usage": {

@@ -15,7 +15,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use infinidysk_db::Db;
 use infinidysk_nntp::{
-    ArticleFuture, Body as NntpBody, Downloads, Endpoint, Error as NntpError, Lease, Pool,
+    Account, ArticleFuture, Body as NntpBody, Downloads, Endpoint, Error as NntpError, Lease, Pool,
     PoolConfig, PoolConnectError, PoolConnectErrorKind, PrewarmReport, Usage,
 };
 use infinidysk_queue::nzb;
@@ -44,6 +44,11 @@ const DEPTHS: [usize; 4] = [1, 4, 8, 16];
 const PORTS: [(bool, u16); 4] = [(true, 563), (true, 443), (true, 993), (false, 119)];
 /// Candidate connection counts a tune sweeps, capped by the account's max connections.
 const CONNECTIONS: [u16; 4] = [4, 8, 16, 32];
+/// How long a tune waits after the provider refused a connection over its limit: it may
+/// still count the connections the last measurement closed.
+const LIMIT_SETTLE: Duration = Duration::from_secs(5);
+/// How often one measurement lowers its connection count before the tune gives up.
+const LIMIT_RETRIES: usize = 4;
 const TUNE_WARMUP: Duration = Duration::from_secs(3);
 const TUNE_WINDOW: Duration = Duration::from_secs(10);
 /// A deeper pipeline or a different combo must beat the saved settings by this much to
@@ -249,6 +254,8 @@ pub struct Combo {
     mb_per_s: f64,
     articles: usize,
     failed: usize,
+    /// Connections that dropped during the measurement.
+    lost_connections: usize,
 }
 
 impl Combo {
@@ -260,6 +267,7 @@ impl Combo {
             mb_per_s: sample.mb_per_s,
             articles: sample.articles,
             failed: sample.failed,
+            lost_connections: sample.lost_connections,
         }
     }
 }
@@ -283,6 +291,8 @@ pub struct TuneSample {
     articles: usize,
     failed: usize,
     mb_per_s: f64,
+    /// Connections that dropped during the measurement.
+    lost_connections: usize,
 }
 
 /// Progress and verified result of a speed measurement.
@@ -843,15 +853,36 @@ async fn run(
                             None => r.combos.push(combo),
                         });
                     };
+                    // A sweep that starts over replaces the depths measured before.
                     let on_depth = |connections: usize| {
-                        edit(index, &|r| r.depth_connections = Some(connections));
+                        edit(index, &|r| {
+                            r.depth_connections = Some(connections);
+                            r.depths.clear();
+                        });
                     };
-                    let quota = admin.live.quotas().usage(provider.id);
-                    measure_with_lease(
-                        kind, provider, &quota, &ids, &progress, &on_combo, &on_depth, &phase,
-                        &cancel, lease,
-                    )
-                    .await
+                    let on_limit = |connections: usize, reason: &str| {
+                        edit(index, &|r| {
+                            r.tested_connections = Some(connections);
+                            r.limit_evidence = Some(LimitEvidence {
+                                kind: LimitKind::Explicit,
+                                stage: None,
+                                reason: Some(reason.to_owned()),
+                            });
+                        });
+                    };
+                    let target = Target {
+                        quota: admin.live.quotas().usage(provider.id),
+                        account: admin.live.accounts.of(provider),
+                        ids: &ids,
+                    };
+                    let report = Report {
+                        progress: &progress,
+                        on_combo: &on_combo,
+                        on_depth: &on_depth,
+                        on_limit: &on_limit,
+                        phase: &phase,
+                    };
+                    measure_with_lease(kind, provider, &target, &report, &cancel, lease).await
                 }
                 None => Err(Stop::Failed(
                     "the providers are busy; try again when nothing is playing or importing"
@@ -942,6 +973,8 @@ enum SampleError {
     Quota,
     /// Account, authentication, capacity, article or cleanup failures are fatal.
     Fatal(String),
+    /// The provider allowed only `opened` connections and named its limit as the reason.
+    Limited { opened: usize, reason: String },
     /// One unsupported or broken endpoint (refused, reset, failed TLS handshake) may be
     /// skipped during the combo sweep.
     Unsupported(String),
@@ -953,9 +986,10 @@ impl fmt::Display for SampleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Quota => f.write_str("the provider's download quota is used up"),
-            Self::Fatal(reason) | Self::Unsupported(reason) | Self::Timeout(reason) => {
-                f.write_str(reason)
-            }
+            Self::Fatal(reason)
+            | Self::Limited { reason, .. }
+            | Self::Unsupported(reason)
+            | Self::Timeout(reason) => f.write_str(reason),
         }
     }
 }
@@ -981,6 +1015,12 @@ fn validate_prewarm(report: &PrewarmReport) -> Result<(), SampleError> {
         })
     });
     if let Some(error) = explicit {
+        if error.kind == PoolConnectErrorKind::ConnectionLimit {
+            return Err(SampleError::Limited {
+                opened: report.opened,
+                reason: capacity_reason(report, Some(error)),
+            });
+        }
         return Err(SampleError::Fatal(capacity_reason(report, Some(error))));
     }
     if report.opened == report.requested && report.requested > 0 {
@@ -1013,174 +1053,236 @@ async fn stopped(cancel: &CancellationToken, lease: &Lease) -> Stop {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What a tune measures against, besides the provider's own settings.
+struct Target<'a> {
+    quota: Arc<Usage>,
+    account: Arc<Account>,
+    ids: &'a [String],
+}
+
+/// Where a tune reports what it does and finds.
+struct Report<'a> {
+    progress: &'a (dyn Fn(TuneSample) + Sync),
+    on_combo: &'a (dyn Fn(Combo) + Sync),
+    /// The depth sweep starts, or starts over, with this many connections.
+    on_depth: &'a (dyn Fn(usize) + Sync),
+    /// The provider allows only this many connections, and what it said.
+    on_limit: &'a (dyn Fn(usize, &str) + Sync),
+    phase: &'a (dyn Fn(String) + Sync),
+}
+
 async fn measure_with_lease(
     kind: Kind,
     provider: &config::Provider,
-    quota: &Arc<Usage>,
-    ids: &[String],
-    progress: &(dyn Fn(TuneSample) + Sync),
-    on_combo: &(dyn Fn(Combo) + Sync),
-    on_depth: &(dyn Fn(usize) + Sync),
-    phase: &(dyn Fn(String) + Sync),
+    target: &Target<'_>,
+    report: &Report<'_>,
     cancel: &CancellationToken,
     lease: &Lease,
 ) -> Result<Measured, Stop> {
-    let measured = measure(
-        kind, provider, quota, ids, progress, on_combo, on_depth, phase,
-    );
+    let measured = async {
+        match kind {
+            Kind::Speed => Err("speed tests use the budgeted runner".to_owned()),
+            Kind::Tune => tune(provider, target, report).await,
+        }
+    };
     tokio::select! {
         result = measured => result.map_err(Stop::Failed),
         reason = stopped(cancel, lease) => Err(reason),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn measure(
-    kind: Kind,
-    provider: &config::Provider,
-    quota: &Arc<Usage>,
-    ids: &[String],
-    progress: &(dyn Fn(TuneSample) + Sync),
-    on_combo: &(dyn Fn(Combo) + Sync),
-    on_depth: &(dyn Fn(usize) + Sync),
-    phase: &(dyn Fn(String) + Sync),
-) -> Result<Measured, String> {
-    let endpoint = app::endpoint(provider).map_err(|e| e.to_string())?;
-    let connections = usize::from(provider.max_connections);
-    match kind {
-        Kind::Speed => Err("speed tests use the budgeted runner".to_owned()),
-        Kind::Tune => {
-            let depth = provider.pipeline_depth.into();
-            // Baseline and combo runs report through `on_combo`; their progress must
-            // not land in `depths`, which charts the pipeline-depth sweep only.
-            let none = |_: TuneSample| {};
-            // Baseline: the provider's saved port, security and connection count.
-            phase("measuring the saved settings".to_owned());
-            let baseline = sample(
+/// Takes the measurements of one tune within the connection limit found so far.
+struct Sampler<'a> {
+    target: &'a Target<'a>,
+    report: &'a Report<'a>,
+    /// Most connections the provider allowed; lowered when it refuses one over its limit.
+    limit: usize,
+    settle: Duration,
+}
+
+impl Sampler<'_> {
+    /// Measures with `connections`, or as many as the provider allows; returns how many
+    /// that were. A first refusal is only waited out: the provider may still count
+    /// connections that have just closed. A repeated one lowers the limit for the rest of
+    /// the tune.
+    async fn sample(
+        &mut self,
+        endpoint: &Endpoint,
+        connections: usize,
+        depth: usize,
+        timing: (usize, Duration, Duration),
+        progress: &(dyn Fn(TuneSample) + Sync),
+    ) -> Result<(usize, TuneSample), SampleError> {
+        let mut refusals = 0;
+        loop {
+            let count = connections.min(self.limit);
+            let result = sample(
                 endpoint.clone(),
-                quota,
-                connections,
+                self.target,
+                count,
                 depth,
-                ids,
-                (0, TUNE_WARMUP, TUNE_WINDOW),
-                &none,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-            let current = Recommended {
-                tls: provider.tls,
-                port: provider.port,
-                connections: provider.max_connections,
-            };
-            let mut combos = vec![Combo::new(
-                provider.tls,
-                provider.port,
-                connections,
-                &baseline,
-            )];
-            let total = PORTS.len() * CONNECTIONS.len() + 1;
-            let mut tried = 1usize;
-            let mut previous_timeout: Option<String> = None;
-            // Ports that could not be used at all: their other connection counts would
-            // fail the same way, so they are marked skipped without another connect.
-            let mut unusable: Vec<(bool, u16)> = Vec::new();
-            for &(tls, port) in &PORTS {
-                for &count in &CONNECTIONS {
-                    let count = usize::from(count).min(connections);
-                    if combos
-                        .iter()
-                        .any(|c| c.tls == tls && c.port == port && c.connections == count)
-                    {
-                        continue;
-                    }
-                    if unusable.contains(&(tls, port)) {
-                        record_failed_combo(
-                            tls,
-                            port,
-                            count,
-                            "this port was already skipped",
-                            on_combo,
-                            &mut combos,
-                        );
-                        continue;
-                    }
-                    phase(format!(
-                        "testing port {port} ({}) with {count} connections",
-                        if tls { "SSL" } else { "plain" }
-                    ));
-                    let combo_endpoint = app::endpoint(&config::Provider {
-                        port,
-                        tls,
-                        ..provider.clone()
-                    })
-                    .map_err(|e| e.to_string())?;
-                    // Each combo starts on other articles than the last.
-                    let timing = (tried * ids.len() / total, TUNE_WARMUP, TUNE_WINDOW);
-                    tried += 1;
-                    let measured =
-                        match sample(combo_endpoint, quota, count, depth, ids, timing, &none).await
-                        {
-                            Ok(measured) => measured,
-                            Err(error) => {
-                                if matches!(error, SampleError::Unsupported(_)) {
-                                    unusable.push((tls, port));
-                                }
-                                let reason = match combo_skip_reason(
-                                    error,
-                                    &mut previous_timeout,
-                                    tls,
-                                    port,
-                                ) {
-                                    Ok(reason) => reason,
-                                    Err(reason) => return Err(reason),
-                                };
-                                record_failed_combo(
-                                    tls,
-                                    port,
-                                    count,
-                                    &reason,
-                                    on_combo,
-                                    &mut combos,
-                                );
-                                continue;
-                            }
-                        };
-                    let combo = Combo::new(tls, port, count, &measured);
-                    on_combo(combo);
-                    combos.push(combo);
+                timing,
+                progress,
+            );
+            let (opened, reason) = match result.await {
+                Err(SampleError::Limited { opened, reason })
+                    if opened > 0 && refusals < LIMIT_RETRIES =>
+                {
+                    (opened, reason)
                 }
+                result => return result.map(|sample| (count, sample)),
+            };
+            if refusals > 0 {
+                self.limit = opened.min(count - 1).max(1);
+                tracing::info!(limit = self.limit, %reason, "tune goes on with fewer connections");
+                (self.report.on_limit)(self.limit, &reason);
             }
-            let recommended = best_combo(&combos, current, baseline.mb_per_s);
-            let depth_endpoint = app::endpoint(&recommended_provider(provider, recommended))
-                .map_err(|e| e.to_string())?;
-            let tune_connections = usize::from(recommended.connections);
-            on_depth(tune_connections);
-            let mut samples = Vec::with_capacity(DEPTHS.len());
-            for (i, depth) in DEPTHS.into_iter().enumerate() {
-                phase(format!("testing pipeline depth {depth}"));
-                // Each depth starts on other articles than the last.
-                let timing = (i * ids.len() / DEPTHS.len(), TUNE_WARMUP, TUNE_WINDOW);
-                let sample = sample(
-                    depth_endpoint.clone(),
-                    quota,
-                    tune_connections,
-                    depth,
-                    ids,
-                    timing,
-                    progress,
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-                samples.push(sample);
-            }
-            Ok(best_depth(&samples)
-                .and_then(|d| u8::try_from(d).ok())
-                .map_or(Measured::Inconclusive, |depth| {
-                    Measured::Tune(TuneResult { depth, recommended })
-                }))
+            refusals += 1;
+            tokio::time::sleep(self.settle).await;
         }
     }
+}
+
+async fn tune(
+    provider: &config::Provider,
+    target: &Target<'_>,
+    report: &Report<'_>,
+) -> Result<Measured, String> {
+    let endpoint = app::endpoint(provider).map_err(|e| e.to_string())?;
+    let ids = target.ids.len();
+    let saved = usize::from(provider.max_connections);
+    let depth = provider.pipeline_depth.into();
+    let mut sampler = Sampler {
+        target,
+        report,
+        limit: saved,
+        settle: LIMIT_SETTLE,
+    };
+    // Baseline and combo runs report through `on_combo`; their progress must
+    // not land in `depths`, which charts the pipeline-depth sweep only.
+    let none = |_: TuneSample| {};
+    // Baseline: the provider's saved port, security and connection count.
+    (report.phase)("measuring the saved settings".to_owned());
+    let (count, baseline) = sampler
+        .sample(
+            &endpoint,
+            saved,
+            depth,
+            (0, TUNE_WARMUP, TUNE_WINDOW),
+            &none,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut combos = vec![Combo::new(provider.tls, provider.port, count, &baseline)];
+    let total = PORTS.len() * CONNECTIONS.len() + 1;
+    let mut tried = 1usize;
+    let mut previous_timeout: Option<String> = None;
+    // Ports that could not be used at all: their other connection counts would
+    // fail the same way, so they are marked skipped without another connect.
+    let mut unusable: Vec<(bool, u16)> = Vec::new();
+    for &(tls, port) in &PORTS {
+        for &count in &CONNECTIONS {
+            let count = usize::from(count).min(sampler.limit);
+            if combos
+                .iter()
+                .any(|c| c.tls == tls && c.port == port && c.connections == count)
+            {
+                continue;
+            }
+            if unusable.contains(&(tls, port)) {
+                record_failed_combo(
+                    tls,
+                    port,
+                    count,
+                    "this port was already skipped",
+                    report.on_combo,
+                    &mut combos,
+                );
+                continue;
+            }
+            (report.phase)(format!(
+                "testing port {port} ({}) with {count} connections",
+                if tls { "SSL" } else { "plain" }
+            ));
+            let combo_endpoint = app::endpoint(&config::Provider {
+                port,
+                tls,
+                ..provider.clone()
+            })
+            .map_err(|e| e.to_string())?;
+            // Each combo starts on other articles than the last.
+            let timing = (tried * ids / total, TUNE_WARMUP, TUNE_WINDOW);
+            tried += 1;
+            let measured = sampler
+                .sample(&combo_endpoint, count, depth, timing, &none)
+                .await;
+            let (count, measured) = match measured {
+                Ok(measured) => measured,
+                Err(error) => {
+                    if matches!(error, SampleError::Unsupported(_)) {
+                        unusable.push((tls, port));
+                    }
+                    let reason = combo_skip_reason(error, &mut previous_timeout, tls, port)?;
+                    record_failed_combo(tls, port, count, &reason, report.on_combo, &mut combos);
+                    continue;
+                }
+            };
+            let combo = Combo::new(tls, port, count, &measured);
+            (report.on_combo)(combo);
+            combos.push(combo);
+        }
+    }
+    let mut recommended = recommend(&combos, provider, sampler.limit, baseline.mb_per_s);
+    let depth_endpoint =
+        app::endpoint(&recommended_provider(provider, recommended)).map_err(|e| e.to_string())?;
+    let samples = 'sweep: loop {
+        let connections = usize::from(recommended.connections);
+        (report.on_depth)(connections);
+        let mut samples = Vec::with_capacity(DEPTHS.len());
+        for (i, depth) in DEPTHS.into_iter().enumerate() {
+            (report.phase)(format!("testing pipeline depth {depth}"));
+            // Each depth starts on other articles than the last.
+            let timing = (i * ids / DEPTHS.len(), TUNE_WARMUP, TUNE_WINDOW);
+            let (count, sample) = sampler
+                .sample(&depth_endpoint, connections, depth, timing, report.progress)
+                .await
+                .map_err(|e| e.to_string())?;
+            if count < connections {
+                // Depths compare only at one connection count: start over with this one.
+                recommended.connections = u16::try_from(count).unwrap_or(u16::MAX);
+                continue 'sweep;
+            }
+            samples.push(sample);
+        }
+        break samples;
+    };
+    Ok(best_depth(&samples)
+        .and_then(|d| u8::try_from(d).ok())
+        .map_or(Measured::Inconclusive, |depth| {
+            Measured::Tune(TuneResult { depth, recommended })
+        }))
+}
+
+/// The best combo the provider's `limit` still allows, else the saved settings within it.
+fn recommend(
+    combos: &[Combo],
+    provider: &config::Provider,
+    limit: usize,
+    current_rate: f64,
+) -> Recommended {
+    let allowed: Vec<_> = combos
+        .iter()
+        .copied()
+        .filter(|combo| combo.connections <= limit)
+        .collect();
+    let current = Recommended {
+        tls: provider.tls,
+        port: provider.port,
+        connections: provider
+            .max_connections
+            .min(u16::try_from(limit).unwrap_or(u16::MAX)),
+    };
+    best_combo(&allowed, current, current_rate)
 }
 
 fn recommended_provider(provider: &config::Provider, recommended: Recommended) -> config::Provider {
@@ -1200,7 +1302,7 @@ fn combo_skip_reason(
 ) -> Result<String, String> {
     match error {
         SampleError::Quota => Err(SampleError::Quota.to_string()),
-        SampleError::Fatal(reason) => Err(reason),
+        SampleError::Fatal(reason) | SampleError::Limited { reason, .. } => Err(reason),
         SampleError::Unsupported(reason) => Ok(reason),
         SampleError::Timeout(reason) => {
             let current = format!(
@@ -1235,6 +1337,7 @@ fn record_failed_combo(
         mb_per_s: 0.0,
         articles: 0,
         failed: 1,
+        lost_connections: 0,
     };
     on_combo(combo);
     combos.push(combo);
@@ -1297,10 +1400,9 @@ fn fetch<'a>(pool: &'a Pool, id: &'a str) -> ArticleFuture<'a, NntpBody> {
 /// cancellation retains the abort guard.
 async fn sample(
     endpoint: Endpoint,
-    quota: &Arc<Usage>,
+    target: &Target<'_>,
     connections: usize,
     depth: usize,
-    ids: &[String],
     (offset, warmup, window): (usize, Duration, Duration),
     progress: &(dyn Fn(TuneSample) + Sync),
 ) -> Result<TuneSample, SampleError> {
@@ -1313,10 +1415,14 @@ async fn sample(
     };
     // Only this pool's connections add to `meter`; production traffic on the provider
     // adds to `quota` alone.
-    let meter = Arc::new(Usage::within(Arc::clone(quota)));
+    let meter = Arc::new(Usage::within(Arc::clone(&target.quota)));
     let endpoint = endpoint.with_usage(Arc::clone(&meter));
     let pool = Pool::new(endpoint, config, Downloads::new(connections * depth))
-        .map_err(|e| SampleError::Fatal(e.to_string()))?;
+        .map_err(|e| SampleError::Fatal(e.to_string()))?
+        .with_account(Arc::clone(&target.account))
+        // Five seconds of the production window: a provider that dropped a connection may
+        // still count it, and a new one right away would go over its limit.
+        .with_redial_hold(window / 2);
     let mut abort = Abort::new(&pool);
     let mut opened = 0;
     let mut fetches = Fetches::new();
@@ -1349,7 +1455,7 @@ async fn sample(
             &mut fetches,
             connections,
             depth,
-            ids,
+            target.ids,
             (offset, warmup, window),
             progress,
         )
@@ -1364,6 +1470,7 @@ async fn sample(
         %sample_id,
         requested = connections,
         opened,
+        lost = pool.lost_connections(),
         closing = shutdown.closing,
         closed = shutdown.closed,
         remaining = shutdown.remaining,
@@ -1469,11 +1576,13 @@ async fn measure_pool<'a>(
         sample.bytes = now.bytes - opened.bytes;
         sample.elapsed_ms = millis(now.at.duration_since(opened.at));
         sample.mb_per_s = warmed.unwrap_or(opened).rate_to(now);
+        sample.lost_connections = pool.lost_connections();
         progress(sample);
     };
     sample.bytes = end.bytes - opened.bytes;
     sample.elapsed_ms = millis(end.at.duration_since(opened.at));
     sample.mb_per_s = warmed.unwrap_or(opened).rate_to(end);
+    sample.lost_connections = pool.lost_connections();
     if sample.articles == 0 || sample.failed * 10 > sample.articles + sample.failed {
         let reason = last_error.map_or_else(|| "no article arrived".to_owned(), |e| e.to_string());
         return Err(SampleError::Fatal(format!(
@@ -1672,6 +1781,7 @@ mod tests {
             mb_per_s,
             articles: 1,
             failed: 0,
+            lost_connections: 0,
         };
         // No combo beats the saved settings by 10 %: keep them.
         assert_eq!(
@@ -1715,7 +1825,8 @@ mod tests {
                         connections: 32,
                         mb_per_s: 0.0,
                         articles: 0,
-                        failed: 1
+                        failed: 1,
+                        lost_connections: 0,
                     }
                 ],
                 current,
@@ -1753,16 +1864,16 @@ mod tests {
     #[test]
     fn prewarm_validation_separates_fatal_capacity_from_combo_skips() {
         assert!(validate_prewarm(&report(2, 2, None)).is_ok());
-        for kind in [
-            PoolConnectErrorKind::ConnectionLimit,
-            PoolConnectErrorKind::AuthRejected,
-        ] {
-            let error = validate_prewarm(&report(2, 1, Some(kind))).unwrap_err();
-            assert!(matches!(
-                error,
-                SampleError::Fatal(reason) if reason.contains("1/2")
-            ));
-        }
+        let rejected = report(2, 1, Some(PoolConnectErrorKind::AuthRejected));
+        assert!(matches!(
+            validate_prewarm(&rejected),
+            Err(SampleError::Fatal(reason)) if reason.contains("1/2")
+        ));
+        let limited = report(2, 1, Some(PoolConnectErrorKind::ConnectionLimit));
+        assert!(matches!(
+            validate_prewarm(&limited),
+            Err(SampleError::Limited { opened: 1, reason }) if reason.contains("1/2")
+        ));
         assert!(matches!(
             validate_prewarm(&report(1, 0, Some(PoolConnectErrorKind::Unsupported))),
             Err(SampleError::Unsupported(_))
@@ -1801,7 +1912,7 @@ mod tests {
         let error = validate_prewarm(&report).unwrap_err();
         assert!(matches!(
             error,
-            SampleError::Fatal(reason)
+            SampleError::Limited { opened: 2, reason }
                 if reason.contains("2/4") && reason.contains("502 connection limit")
         ));
     }
@@ -1909,6 +2020,125 @@ mod tests {
         )
     }
 
+    fn target<'a>(quota: &Arc<Usage>, ids: &'a [String]) -> Target<'a> {
+        Target {
+            quota: Arc::clone(quota),
+            account: Arc::default(),
+            ids,
+        }
+    }
+
+    /// Runs one measurement of two connections against `server`; returns the connections
+    /// used, the limits reported and the sampler's limit afterwards.
+    async fn sample_two(
+        server: &LoopbackServer,
+        ids: &[String],
+        settle: Duration,
+    ) -> (usize, Vec<usize>, usize) {
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let limits = Mutex::new(Vec::new());
+        let on_limit = |limit: usize, reason: &str| {
+            assert!(reason.contains("502"), "{reason}");
+            limits.lock().unwrap().push(limit);
+        };
+        let target = target(&Arc::default(), ids);
+        let report = Report {
+            progress: &|_| {},
+            on_combo: &|_| {},
+            on_depth: &|_| {},
+            on_limit: &on_limit,
+            phase: &|_| {},
+        };
+        let mut sampler = Sampler {
+            target: &target,
+            report: &report,
+            limit: 2,
+            settle,
+        };
+        let timing = (0, Duration::ZERO, Duration::from_millis(100));
+        let (count, sample) = sampler
+            .sample(&endpoint, 2, 1, timing, &|_| {})
+            .await
+            .expect("the tune goes on");
+        assert!(sample.articles > 0);
+        let limit = sampler.limit;
+        (count, limits.into_inner().unwrap(), limit)
+    }
+
+    #[tokio::test]
+    async fn a_tune_goes_on_with_the_connections_the_provider_allows() {
+        let corpus = Corpus::generate(1025, 2, 100_000);
+        let ids: Vec<_> = corpus
+            .articles
+            .iter()
+            .map(|a| a.message_id.clone())
+            .collect();
+        let server = LoopbackServer::start_limited(corpus.articles, 1)
+            .await
+            .unwrap();
+        let found = sample_two(&server, &ids, Duration::from_millis(10)).await;
+        assert_eq!(found, (1, vec![1], 1));
+    }
+
+    #[tokio::test]
+    async fn a_connection_the_provider_still_counts_does_not_lower_the_limit() {
+        let corpus = Corpus::generate(1025, 2, 100_000);
+        let ids: Vec<_> = corpus
+            .articles
+            .iter()
+            .map(|a| a.message_id.clone())
+            .collect();
+        let server = LoopbackServer::start_limited(corpus.articles, 2)
+            .await
+            .unwrap();
+        // One of the two is taken at first and closes while the tune waits.
+        let taken = tokio::net::TcpStream::connect(server.addr()).await.unwrap();
+        while server.open_connections() == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let close = async {
+            while server.peak_connections() < 2 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            drop(taken);
+        };
+        let (found, ()) =
+            tokio::join!(sample_two(&server, &ids, Duration::from_millis(500)), close);
+        assert_eq!(found, (2, vec![], 2));
+    }
+
+    #[test]
+    fn the_recommendation_stays_within_the_limit_the_tune_found() {
+        let provider = config::Provider {
+            tls: true,
+            port: 563,
+            max_connections: 50,
+            ..config::Provider::default()
+        };
+        let combo = |connections, mb_per_s| Combo {
+            tls: true,
+            port: 443,
+            connections,
+            mb_per_s,
+            articles: 10,
+            failed: 0,
+            lost_connections: 0,
+        };
+        let combos = [combo(32, 300.0), combo(16, 200.0)];
+        let pick = |limit| recommend(&combos, &provider, limit, 100.0);
+        assert_eq!((pick(50).port, pick(50).connections), (443, 32));
+        assert_eq!((pick(20).port, pick(20).connections), (443, 16));
+        // Nothing measured fits: the saved settings, but no more than the provider allows.
+        assert_eq!((pick(8).port, pick(8).connections), (563, 8));
+    }
+
     fn status_line(id: &str) -> u64 {
         format!("222 0 <{id}> body follows\r\n").len() as u64
     }
@@ -1948,10 +2178,9 @@ mod tests {
 
         let error = sample(
             endpoint,
-            &quota,
+            &target(&quota, &ids),
             2,
             1,
-            &ids,
             (0, Duration::ZERO, Duration::from_millis(10)),
             &|_| {},
         )
@@ -1959,7 +2188,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             error,
-            SampleError::Fatal(reason)
+            SampleError::Limited { opened: 1, reason }
                 if reason.contains("1/2") && reason.contains("502")
         ));
         assert_eq!(server.body_commands(), 0);
@@ -1986,10 +2215,9 @@ mod tests {
         .unwrap();
         let error = sample(
             endpoint,
-            &Arc::new(Usage::default()),
+            &target(&Arc::new(Usage::default()), &["id".to_owned()]),
             4,
             1,
-            &["id".to_owned()],
             (0, Duration::ZERO, Duration::from_millis(10)),
             &|_| {},
         )
@@ -2020,10 +2248,9 @@ mod tests {
 
         let error = sample(
             endpoint,
-            &quota,
+            &target(&quota, &ids),
             1,
             1,
-            &ids,
             (0, Duration::ZERO, Duration::from_millis(10)),
             &|_| {},
         )
@@ -2050,10 +2277,9 @@ mod tests {
 
         let error = sample(
             endpoint,
-            &quota,
+            &target(&quota, &ids),
             1,
             1,
-            &ids,
             (0, Duration::ZERO, Duration::from_millis(10)),
             &|_| {},
         )
@@ -2089,10 +2315,9 @@ mod tests {
         let window = Duration::from_secs(2);
         let sample = sample(
             endpoint,
-            &quota,
+            &target(&quota, &ids),
             1,
             1,
-            &ids,
             (0, WARM_UP, window),
             &production,
         )
@@ -2145,7 +2370,7 @@ mod tests {
         let (_arrived, _release) = server.hold_article(&b.message_id);
         let ids = [a.message_id.clone(), b.message_id.clone()];
         let timing = (0, Duration::from_secs(2), Duration::from_millis(300));
-        let sample = sample(endpoint, &quota, 1, 1, &ids, timing, &|_| {})
+        let sample = sample(endpoint, &target(&quota, &ids), 1, 1, timing, &|_| {})
             .await
             .expect("the sample succeeds");
         assert_eq!(
@@ -2195,10 +2420,9 @@ mod tests {
         let started = Instant::now();
         let result = sample(
             endpoint,
-            &Arc::new(Usage::default()),
+            &target(&Arc::new(Usage::default()), &ids),
             4,
             2,
-            &ids,
             (0, Duration::ZERO, Duration::from_millis(400)),
             &|_| {},
         )
