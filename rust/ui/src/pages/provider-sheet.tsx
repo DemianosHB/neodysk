@@ -8,7 +8,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { AdvancedSettings, EditorSheet, Field, FieldGroup, Status, Toggle } from "../ui";
+import { AdvancedSettings, EditorSheet, Field, FieldGroup, Status, Toggle, TechnicalDetail } from "../ui";
 
 type Provider = Schemas["Provider"];
 type Catalog = Schemas["Catalog"];
@@ -128,6 +128,7 @@ export function ProviderSheet({
                   components={{ server: <span lang="en" /> }}
                 />
               </p>
+              <TechnicalDetail text={current?.data?.detail} />
               <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => draft && onSave(draft)}>
                 {isNew ? t("providers.sheet.add_anyway") : t("providers.sheet.save_anyway")}
               </Button>

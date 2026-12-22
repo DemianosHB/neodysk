@@ -408,7 +408,8 @@
     "show_more": "Mehr anzeigen",
     "test_connection": "Verbindung testen",
     "type_to_confirm": "Zum Bestätigen <code>{{expected}}</code> eingeben",
-    "remove_named": "{{name}} entfernen"
+    "remove_named": "{{name}} entfernen",
+    "details": "Details"
   },
   "database": {
     "cancel": {
@@ -4259,7 +4260,6 @@
       "enabled": "Watchtower aktiviert",
       "max_per_series": "Maximale Episoden pro Serie (0 = alle)",
       "min_grabs": "Mindest-Grabs",
-      "profile": {},
       "ranking": {
         "label": "Sortierung",
         "largest": "Größte zuerst",
@@ -5433,7 +5433,6 @@
       "url": "URL",
       "url_hint": "Die Newznab-API-Adresse, z. B. https://indexer.example.com/api.",
       "api_key": "API-Schlüssel",
-      "partial": "Name, URL und API-Schlüssel ausfüllen oder alle drei leer lassen, um zu überspringen.",
       "add": "Hinzufügen und weiter"
     },
     "performance": {
@@ -5455,7 +5454,14 @@
       "profile_placeholder": "z. B. Standard",
       "profiles": "Suchprofile öffnen"
     },
-    "docs": "Dokumentation zu diesem Schritt öffnen"
+    "docs": "Dokumentation zu diesem Schritt öffnen",
+    "back": "Zurück",
+    "save_anyway": "Trotzdem speichern",
+    "state": {
+      "done": "erledigt",
+      "warning": "gespeichert, aber der Verbindungstest ist fehlgeschlagen",
+      "skipped": "übersprungen"
+    }
   },
   "media_servers": {
     "add": "Medienserver hinzufügen",

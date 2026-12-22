@@ -66,17 +66,41 @@ export function providerWithProfile(
   };
 }
 
+/** Every field the form still misses, in the order the form shows them. */
+export function providerFormErrors(form: ProviderForm): (keyof ProviderForm)[] {
+  const missing: (keyof ProviderForm)[] = [];
+  if (form.name.trim() === "") missing.push("name");
+  if (form.hostname.trim() === "") missing.push("hostname");
+  if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65_535) missing.push("port");
+  if (!Number.isInteger(form.maxConnections) || form.maxConnections < 1 || form.maxConnections > 1_000) {
+    missing.push("maxConnections");
+  }
+  if (form.username.trim() === "") missing.push("username");
+  if (form.password === "") missing.push("password");
+  return missing;
+}
+
 /** The first field the form still misses, or `null` when it can be saved. */
 export function providerFormError(form: ProviderForm): keyof ProviderForm | null {
-  if (form.name.trim() === "") return "name";
-  if (form.hostname.trim() === "") return "hostname";
-  if (form.username.trim() === "") return "username";
-  if (form.password === "") return "password";
-  if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65_535) return "port";
-  if (!Number.isInteger(form.maxConnections) || form.maxConnections < 1 || form.maxConnections > 1_000) {
-    return "maxConnections";
-  }
-  return null;
+  return providerFormErrors(form)[0] ?? null;
+}
+
+/** What became of a wizard step: only a saved one is `done`; `warning` was saved with a failed test. */
+export type StepState = "open" | "done" | "warning" | "skipped";
+export const OPEN_STEPS: StepState[] = ["open", "open", "open", "open"];
+
+export function withStep(steps: StepState[], index: number, state: StepState): StepState[] {
+  return steps.map((old, at) => (at === index ? state : old));
+}
+
+/** "Do this later" on a step saved earlier keeps what was saved. */
+export function skipStep(steps: StepState[], index: number): StepState[] {
+  return steps[index] === "open" ? withStep(steps, index, "skipped") : steps;
+}
+
+/** Replaces the profile with this token, so a repeated save cannot add a second one. */
+export function withProfile<P extends { token: string }>(profiles: P[], profile: P): P[] {
+  return [...profiles.filter((saved) => saved.token !== profile.token), profile];
 }
 
 /** The provider document the wizard adds; the defaults match the settings page. */
@@ -121,10 +145,15 @@ export function withProvider(
 export function withIndexer(
   indexers: ForkIndexer[],
   indexer: ForkIndexer,
+  /** The entry this wizard stored before; a renamed one replaces it. */
+  previous?: Pick<ForkIndexer, "name" | "url">,
 ): ForkIndexer[] {
-  const same = indexers.findIndex(
-    (saved) => saved.name.trim() === indexer.name.trim() && saved.url.trim() === indexer.url.trim(),
-  );
+  const find = (key: Pick<ForkIndexer, "name" | "url">) =>
+    indexers.findIndex(
+      (saved) => saved.name.trim() === key.name.trim() && saved.url.trim() === key.url.trim(),
+    );
+  let same = previous ? find(previous) : -1;
+  if (same === -1) same = find(indexer);
   if (same === -1) return [...indexers, indexer];
   return indexers.map((saved, index) =>
     index === same
@@ -143,10 +172,9 @@ export function indexerFromForm(form: IndexerForm): ForkIndexer {
   };
 }
 
-/** A new indexer may be left out, but not half-filled. */
-export function indexerFormError(form: IndexerForm): boolean {
-  const empty = form.name.trim() === "" && form.url === "" && form.apiKey === "";
-  return !empty && (form.name.trim() === "" || form.url.trim() === "" || form.apiKey.trim() === "");
+/** The fields a new indexer still misses; "Do this later" leaves the step out instead. */
+export function indexerFormErrors(form: IndexerForm): (keyof IndexerForm)[] {
+  return (["name", "url", "apiKey"] as const).filter((field) => form[field].trim() === "");
 }
 
 /** The addon manifest URLs a finished install can copy, one per profile. */

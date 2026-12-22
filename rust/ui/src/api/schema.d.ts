@@ -7187,6 +7187,8 @@ export interface components {
             username: string;
         };
         ProviderCheck: {
+            /** @description The system's own words for `error`, where it leaves them out. */
+            detail?: string | null;
             /** @description Why the server could not be reached or refused the login; absent when it worked. */
             error?: string | null;
         };
