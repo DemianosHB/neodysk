@@ -5233,3 +5233,107 @@ async fn an_nzb_on_the_indexers_own_private_host_is_queued_and_previewed() {
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
+
+/// #1133: the indexer test tells success, a refused key, a page that is no Newznab API, a
+/// silent host and a closed port apart, and echoes no key or URL.
+#[tokio::test]
+async fn an_indexer_is_tested_before_it_is_saved() {
+    use axum::extract::Query;
+    use axum::routing::get as route;
+    use std::collections::HashMap;
+
+    let newznab = |Query(q): Query<HashMap<String, String>>| async move {
+        if q["t"] == "caps" {
+            "<caps></caps>".to_owned()
+        } else if q["apikey"] == "good" {
+            "<rss version=\"2.0\"><channel></channel></rss>".to_owned()
+        } else {
+            format!(
+                "<error code=\"100\" description=\"Incorrect user credentials {}\"/>",
+                q["apikey"]
+            )
+        }
+    };
+    let router = axum::Router::new()
+        .route("/api", route(newznab))
+        .route("/page/api", route(|| async { "<html></html>" }))
+        .route(
+            "/slow/api",
+            route(|| async { tokio::time::sleep(Duration::from_secs(30)).await }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let closed = {
+        let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("http://{}", gone.local_addr().unwrap())
+    };
+    let saved = format!(r#"[{{"name":"a","url":"{url}","apiKey":"good","enabled":true}}]"#);
+    let (addr, cancel, server, _) =
+        start_with(None, [("INFINIDYSK__INDEXERS__INDEXERS", saved)]).await;
+    let test = |body: Value| async move {
+        let request = admin_request("POST", "/api/v1/indexers/test", &body.to_string());
+        let (status, body) = send(addr, &request).await;
+        (status, serde_json::from_str::<Value>(&body).unwrap(), body)
+    };
+
+    for (indexer, outcome, reachable, key_accepted) in [
+        (
+            json!({"name": "a", "url": url, "apiKey": "good"}),
+            "ok",
+            true,
+            json!(true),
+        ),
+        // A masked key is the saved key of the indexer with that name.
+        (
+            json!({"name": "a", "url": url, "apiKey": "********"}),
+            "ok",
+            true,
+            json!(true),
+        ),
+        (
+            json!({"name": "b", "url": url, "apiKey": "hunter2"}),
+            "key_refused",
+            true,
+            json!(false),
+        ),
+        (
+            json!({"name": "b", "url": format!("{url}/page"), "apiKey": "hunter2"}),
+            "not_newznab",
+            true,
+            Value::Null,
+        ),
+        (
+            json!({"name": "b", "url": format!("{url}/slow"), "apiKey": "hunter2", "timeoutSeconds": 1}),
+            "timed_out",
+            false,
+            Value::Null,
+        ),
+        (
+            json!({"name": "b", "url": closed, "apiKey": "hunter2"}),
+            "unreachable",
+            false,
+            Value::Null,
+        ),
+    ] {
+        let (status, body, raw) = test(indexer.clone()).await;
+        assert_eq!(status, "HTTP/1.1 200 OK", "{indexer} {raw}");
+        assert_eq!(body["outcome"], outcome, "{indexer} {raw}");
+        assert_eq!(body["reachable"], json!(reachable), "{indexer} {raw}");
+        assert_eq!(body["keyAccepted"], key_accepted, "{indexer} {raw}");
+        assert!(
+            !raw.contains("hunter2") && !raw.contains("127.0.0.1"),
+            "{raw}"
+        );
+    }
+    for refused in [
+        json!({"name": "a", "url": "not a url", "apiKey": "k"}),
+        json!({"name": "nobody", "url": url, "apiKey": "********"}),
+    ] {
+        let (status, _, _) = test(refused).await;
+        assert_eq!(status, "HTTP/1.1 400 Bad Request");
+    }
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}

@@ -379,10 +379,19 @@ export function SettingsPanel({ title, children }: { title?: string; children: R
 }
 
 /** Settings most people never change, behind a disclosure. */
-export function AdvancedSettings({ children }: { children: ReactNode }) {
+export function AdvancedSettings({
+  open,
+  onOpenChange,
+  children,
+}: {
+  /** Controlled, for a form that opens it to show a field it refuses. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  children: ReactNode;
+}) {
   const { t } = useTranslation();
   return (
-    <Collapsible className="group/advanced space-y-4">
+    <Collapsible open={open} onOpenChange={onOpenChange} className="group/advanced space-y-4">
       <CollapsibleTrigger className="text-muted-foreground hover:text-foreground relative flex items-center gap-1 rounded-sm text-xs font-medium tracking-wide uppercase after:absolute after:-inset-x-2 after:-inset-y-3">
         <ChevronRight className="size-3.5 transition-transform group-data-[state=open]/advanced:rotate-90" />
         {t("common.advanced_settings")}

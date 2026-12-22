@@ -802,6 +802,11 @@
     "title": "Flux",
     "toast": {
       "enqueued": "Release mise en file d'attente"
+    },
+    "all_categories": "Toutes les catégories",
+    "edit": "Modifier le flux {{host}}",
+    "edit_dialog": {
+      "title": "Modifier le flux"
     }
   },
   "health": {
@@ -3695,6 +3700,48 @@
         "confirm": "Supprimer l’indexeur",
         "message": "neodysk ne l’interroge plus. Les profils de recherche qui n’utilisent que cet indexeur ne trouvent rien tant que vous ne les modifiez pas.",
         "title": "Supprimer l’indexeur « {{name}} » ?"
+      },
+      "key_state": "Clé : {{key}}",
+      "view": "Voir {{name}}",
+      "edit": "Modifier {{name}}",
+      "editor": {
+        "title_add": "Ajouter un indexeur",
+        "title_edit": "Modifier {{name}}",
+        "title_view": "{{name}}",
+        "managed": "Prowlarr gère cet indexeur. Modifiez-le dans Prowlarr ; la prochaine synchronisation écrase les changements faits ici.",
+        "enabled": "Activé",
+        "show_key": "Afficher la clé",
+        "hide_key": "Masquer la clé",
+        "required": "À remplir",
+        "duplicate": "Un autre indexeur porte déjà ce nom",
+        "bad_url": "Saisissez une adresse commençant par http:// ou https://",
+        "out_of_range": "Saisissez un nombre de {{min}} à {{max}}, ou laissez vide",
+        "save_anyway": "Enregistrer quand même",
+        "max_requests": "Requêtes par minute (0 = sans limite)",
+        "timeout": "Délai d’attente (secondes)",
+        "result_limit": "Résultats par recherche",
+        "max_response": "Réponse maximale (Mo)",
+        "hit_limit": "Recherches par jour",
+        "download_limit": "Téléchargements par jour",
+        "reset_hour": "Remise à zéro des limites (heure UTC)",
+        "search_agent": "User-Agent de recherche",
+        "retrieve_agent": "User-Agent de téléchargement",
+        "user_agent": "User-Agent pour les deux",
+        "proxy": "URL du proxy",
+        "movie_categories": "Catégories de films supplémentaires",
+        "tv_categories": "Catégories de séries supplémentaires",
+        "skip_tls": "Accepter tout certificat TLS",
+        "strict": "Correspondance stricte des titres",
+        "ignore_categories": "Chercher sans filtre de catégorie"
+      },
+      "test": {
+        "action": "Tester la connexion",
+        "ok": "L’indexeur a répondu et accepté la clé.",
+        "unreachable": "L’indexeur est injoignable. Vérifiez l’adresse et qu’il est démarré.",
+        "timed_out": "L’indexeur n’a pas répondu à temps.",
+        "key_refused": "L’indexeur a refusé la clé API.",
+        "not_newznab": "L’adresse répond, mais pas comme une API Newznab. Vérifiez le chemin.",
+        "failed": "L’indexeur a répondu par une erreur."
       }
     },
     "library": {
@@ -5292,6 +5339,10 @@
       "none": "L'instance n'a aucun utilisateur.",
       "title": "Profils par utilisateur",
       "unknown": "Utilisateur n° {{id}}"
+    },
+    "edit": "Modifier {{name}}",
+    "edit_dialog": {
+      "title": "Modifier {{name}}"
     }
   },
   "watchtower": {

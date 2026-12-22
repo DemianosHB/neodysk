@@ -757,6 +757,11 @@
     "title": "Feeds",
     "toast": {
       "enqueued": "Release eingereiht"
+    },
+    "all_categories": "Alle Kategorien",
+    "edit": "Feed {{host}} bearbeiten",
+    "edit_dialog": {
+      "title": "Feed bearbeiten"
     }
   },
   "health": {
@@ -3648,6 +3653,48 @@
         "confirm": "Indexer entfernen",
         "message": "neodysk durchsucht ihn nicht mehr. Suchprofile, die nur diesen Indexer nutzen, finden nichts, bis Sie sie bearbeiten.",
         "title": "Indexer „{{name}}“ entfernen?"
+      },
+      "key_state": "Schlüssel: {{key}}",
+      "view": "{{name}} ansehen",
+      "edit": "{{name}} bearbeiten",
+      "editor": {
+        "title_add": "Indexer hinzufügen",
+        "title_edit": "{{name}} bearbeiten",
+        "title_view": "{{name}}",
+        "managed": "Prowlarr verwaltet diesen Indexer. Ändern Sie ihn in Prowlarr; die nächste Synchronisierung überschreibt Änderungen hier.",
+        "enabled": "Aktiviert",
+        "show_key": "Schlüssel anzeigen",
+        "hide_key": "Schlüssel verbergen",
+        "required": "Bitte ausfüllen",
+        "duplicate": "Ein anderer Indexer heißt bereits so",
+        "bad_url": "Geben Sie eine Adresse ein, die mit http:// oder https:// beginnt",
+        "out_of_range": "Geben Sie eine Zahl von {{min}} bis {{max}} ein oder lassen Sie das Feld leer",
+        "save_anyway": "Trotzdem speichern",
+        "max_requests": "Anfragen pro Minute (0 = ohne Limit)",
+        "timeout": "Zeitlimit (Sekunden)",
+        "result_limit": "Ergebnisse je Suche",
+        "max_response": "Größte Antwort (MB)",
+        "hit_limit": "Suchen pro Tag",
+        "download_limit": "Downloads pro Tag",
+        "reset_hour": "Tageslimits beginnen neu um (Stunde, UTC)",
+        "search_agent": "User-Agent für die Suche",
+        "retrieve_agent": "User-Agent für Downloads",
+        "user_agent": "User-Agent für beides",
+        "proxy": "Proxy-Adresse",
+        "movie_categories": "Zusätzliche Film-Kategorien",
+        "tv_categories": "Zusätzliche Serien-Kategorien",
+        "skip_tls": "Jedes TLS-Zertifikat akzeptieren",
+        "strict": "Strenger Titelabgleich",
+        "ignore_categories": "Ohne Kategorienfilter suchen"
+      },
+      "test": {
+        "action": "Verbindung testen",
+        "ok": "Der Indexer hat geantwortet und den Schlüssel akzeptiert.",
+        "unreachable": "Der Indexer ist nicht erreichbar. Prüfen Sie die Adresse und ob er läuft.",
+        "timed_out": "Der Indexer hat nicht rechtzeitig geantwortet.",
+        "key_refused": "Der Indexer hat den API-Schlüssel abgelehnt.",
+        "not_newznab": "Die Adresse antwortet, aber nicht wie eine Newznab-API. Prüfen Sie den Pfad.",
+        "failed": "Der Indexer hat mit einem Fehler geantwortet."
       }
     },
     "library": {
@@ -5584,6 +5631,10 @@
       "none": "Die Instanz hat keine Nutzer.",
       "title": "Profile pro Nutzer",
       "unknown": "Nutzer #{{id}}"
+    },
+    "edit": "{{name}} bearbeiten",
+    "edit_dialog": {
+      "title": "{{name}} bearbeiten"
     }
   }
 }

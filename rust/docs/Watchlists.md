@@ -74,7 +74,7 @@ What it does:
 
 ## Settings
 
-The `watchlists` list in the [settings document](Settings-Reference#watchlists) is edited on the **Watchlists** page.
+The `watchlists` list in the [settings document](Settings-Reference#watchlists) is edited on the **Watchlists** page. The pencil on a watchlist edits it: it keeps its titles, stored keys and sign-in. Only a changed Trakt client id or secret asks you to connect again.
 
 ## API
 

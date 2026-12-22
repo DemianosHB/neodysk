@@ -1,17 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { appOrigin } from "../base";
-import { Copy, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
+import { Copy, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Trans, useTranslation } from "react-i18next";
+import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import type { MessageKey } from "../i18n";
-import { getProwlarrSync, syncProwlarrNow, type ForkDoc, type ForkIndexer, type ForkSettings } from "../api/fork";
+import { getProwlarrSync, syncProwlarrNow, type ForkDoc, type ForkSettings } from "../api/fork";
 import { ago } from "../format";
 import { copyWithToast } from "../copy";
 import { useSaveSettings, useSettings } from "../settings";
-import { ConfirmButton, EditorSheet, Failure, Field, FieldGroup, Loading, SettingsSection } from "../ui";
+import { ConfirmButton, EditorSheet, Failure, Field, FieldGroup, IconButton, Loading, SettingsSection } from "../ui";
 import { useSettingsForm } from "./settings/form";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { NumberInput } from "@/components/number-input";
@@ -26,7 +25,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 type Wt = ForkSettings["watchtower"];
 
 /** A product name, the same in every language. */
-const PROWLARR_BADGE = "prowlarr";
 
 /** Watchtower behaviour settings (`watchtower.*`), part of the settings form. */
 export function WatchtowerSettings({ title, description }: { title: string; description: string }) {
@@ -130,160 +128,6 @@ function Num({ id, label, value, onChange }: { id: string; label: string; value:
   );
 }
 
-/** Indexer list (`indexers.*`), edited through the settings document. */
-export function IndexersPanel({ title, description }: { title: string; description: string }) {
-  const { t } = useTranslation();
-  const settings = useSettings();
-  const save = useSaveSettings();
-  const [name, setName] = useState("");
-  const [url, setUrl] = useState("");
-  const [apiKey, setApiKey] = useState("");
-
-  if (settings.isPending) return <SettingsSection title={title} description={description}><Loading /></SettingsSection>;
-  if (settings.isError) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
-  const view = settings.data;
-  const cfg = view.settings.indexers;
-  const indexers = cfg.indexers;
-  // An indexer that skips TLS verification and has an API key sends that key over a
-  // connection open to man-in-the-middle — a documented accepted risk (SECURITY.md).
-  const insecureWithKey = indexers.filter((ix) => ix.skipTlsVerification === true && ix.apiKey.trim() !== "");
-
-  const patchList = (next: ForkIndexer[]) =>
-    save.mutate({ ...view.settings, indexers: { ...cfg, indexers: next as typeof cfg.indexers } }, { onError: (e) => toast.error((e as Error).message) });
-
-  const add = () => {
-    if (!name.trim() || !url.trim()) return;
-    patchList([...indexers, { name: name.trim(), url: url.trim(), apiKey, enabled: true } as ForkIndexer]);
-    setName("");
-    setUrl("");
-    setApiKey("");
-  };
-
-  return (
-    <SettingsSection title={title} description={description}>
-      <div className="flex flex-col gap-3">
-        {insecureWithKey.length > 0 && (
-          <Alert>
-            <TriangleAlert className="text-warning-text" />
-            <AlertTitle>{t("settings.indexers.tls.title", { count: insecureWithKey.length })}</AlertTitle>
-            <AlertDescription>
-              <p>
-                <Trans
-                  i18nKey="settings.indexers.tls.body"
-                  count={insecureWithKey.length}
-                  values={{ names: insecureWithKey.map((ix) => ix.name).join(", ") }}
-                  components={{
-                    code: <code />,
-                    link: (
-                      <a
-                        href="https://github.com/DemianosHB/neodysk/blob/rust/SECURITY.md#accepted-risks"
-                        target="_blank"
-                        rel="noreferrer"
-                      />
-                    ),
-                  }}
-                />
-              </p>
-            </AlertDescription>
-          </Alert>
-        )}
-        <div className="rounded-lg border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-10">{t("settings.indexers.column.on")}</TableHead>
-                <TableHead>{t("settings.indexers.column.name")}</TableHead>
-                <TableHead className="hidden md:table-cell">{t("settings.indexers.column.url")}</TableHead>
-                <TableHead className="hidden sm:table-cell">{t("settings.indexers.column.api_key")}</TableHead>
-                <TableHead className="w-12"></TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {indexers.map((ix, i) => (
-                <TableRow key={`${ix.name}-${i}`}>
-                  <TableCell>
-                    <Switch
-                      checked={ix.enabled}
-                      aria-label={t("settings.indexers.enable", { name: ix.name })}
-                      onCheckedChange={(on) => patchList(indexers.map((x, j) => (j === i ? { ...x, enabled: on } : x)))}
-                    />
-                  </TableCell>
-                  <TableCell className="max-w-40 truncate font-medium" title={ix.name}>
-                    {ix.name}
-                    {ix.prowlarrIndexerId != null && <Badge variant="outline" className="ml-1.5">
-                        {PROWLARR_BADGE}
-                      </Badge>}
-                    {ix.skipTlsVerification === true && ix.apiKey.trim() !== "" && (
-                      <span title={t("settings.indexers.tls.flag")}>
-                        <TriangleAlert className="ml-1.5 inline size-4 text-warning-text" />
-                      </span>
-                    )}
-                  </TableCell>
-                  <TableCell className="hidden max-w-64 truncate md:table-cell" title={ix.url}>{ix.url}</TableCell>
-                  <TableCell className="hidden max-w-32 truncate sm:table-cell">{ix.apiKey ? "••••" : "—"}</TableCell>
-                  <TableCell>
-                    <ConfirmButton
-                      size="icon-sm"
-                      icon={<Trash2 />}
-                      label={
-                        ix.prowlarrIndexerId != null
-                          ? t("settings.indexers.managed")
-                          : t("settings.indexers.remove", { name: ix.name })
-                      }
-                      disabled={ix.prowlarrIndexerId != null}
-                      title={t("settings.indexers.delete.title", { name: ix.name })}
-                      message={t("settings.indexers.delete.message")}
-                      confirm={t("settings.indexers.delete.confirm")}
-                      onConfirm={() => patchList(indexers.filter((_, j) => j !== i))}
-                    />
-                  </TableCell>
-                </TableRow>
-              ))}
-              {indexers.length === 0 && (
-                <TableRow>
-                  <TableCell colSpan={5} className="text-muted-foreground py-6 text-center">
-                    {t("settings.indexers.empty")}
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-        </div>
-        <form
-          className="flex flex-wrap items-end gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            add();
-          }}
-        >
-          <div className="flex min-w-28 flex-col gap-1">
-            <Label htmlFor="ix-name">{t("settings.indexers.field.name")}</Label>
-            <Input
-              id="ix-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={t("settings.indexers.placeholder.name")}
-            />
-          </div>
-          <div className="flex min-w-40 flex-1 flex-col gap-1">
-            <Label htmlFor="ix-url">{t("settings.indexers.field.url")}</Label>
-            <Input id="ix-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://indexer/api" className="min-w-0" />
-          </div>
-          <div className="flex min-w-32 flex-1 flex-col gap-1">
-            <Label htmlFor="ix-key">{t("settings.indexers.field.api_key")}</Label>
-            <Input id="ix-key" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={t("settings.indexers.placeholder.key")}
-              className="min-w-0"
-            />
-          </div>
-          <Button type="submit" disabled={!name.trim() || !url.trim()}>
-            <Plus /> {t("settings.indexers.add")}
-          </Button>
-        </form>
-      </div>
-    </SettingsSection>
-  );
-}
-
 type Profile = ForkDoc["profiles"]["profiles"][number];
 
 /** Ported serde enum values from crates/search/src/sorter.rs and crates/search/src/profile.rs. */
@@ -353,7 +197,14 @@ function ProfileSheet({
         }
       >
         <div className="flex flex-wrap items-center gap-2">
-          <Select value={mode} onValueChange={(v) => set(kind === "movie" ? { movieFallback: v } : { tvFallback: v })}>
+          <Select
+            value={mode}
+            onValueChange={(v) => {
+              // A hidden threshold left empty goes back to the stored one.
+              const kept = Number.isNaN(threshold) ? (kind === "movie" ? profile.movieFallbackMinResults : profile.tvFallbackMinResults) : threshold;
+              set(kind === "movie" ? { movieFallback: v, movieFallbackMinResults: kept } : { tvFallback: v, tvFallbackMinResults: kept });
+            }}
+          >
             <SelectTrigger id={"prof-" + kind + "-fallback"} className="w-full sm:w-72">
               <SelectValue />
             </SelectTrigger>
@@ -366,18 +217,12 @@ function ProfileSheet({
             </SelectContent>
           </Select>
           {mode !== "Off" && (
-            <Input
-              inputMode="numeric"
+            <NumberInput
+              min={1}
               className="w-20"
-              value={String(threshold)}
+              value={threshold}
               aria-label={t(fallbackThreshold[kind])}
-              onChange={(e) =>
-                set(
-                  kind === "movie"
-                    ? { movieFallbackMinResults: Math.max(1, Number(e.target.value) || 1) }
-                    : { tvFallbackMinResults: Math.max(1, Number(e.target.value) || 1) },
-                )
-              }
+              onChange={(value) => set(kind === "movie" ? { movieFallbackMinResults: value } : { tvFallbackMinResults: value })}
             />
           )}
         </div>
@@ -472,6 +317,8 @@ function ProfileSheet({
   );
 }
 
+const manifestUrl = (token: string) => `${appOrigin()}/adapters/addon/${token}/manifest.json`;
+
 /** Search profiles (profiles.*) with their addon URLs. */
 export function ProfilesPanel({ title, description }: { title: string; description: string }) {
   const { t } = useTranslation();
@@ -547,7 +394,10 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
             <TableBody>
               {profiles.map((p, i) => (
                 <TableRow key={p.token || i}>
-                  <TableCell className="max-w-40 truncate font-medium" title={p.name}>{p.name}</TableCell>
+                  <TableCell className="max-w-0 font-medium whitespace-normal sm:max-w-40">
+                    <span className="break-words">{p.name}</span>
+                    <code className="text-muted-foreground block text-xs font-normal break-all sm:hidden">{p.token}</code>
+                  </TableCell>
                   <TableCell className="hidden sm:table-cell">
                     <code className="text-xs">{p.token}</code>
                   </TableCell>
@@ -559,13 +409,20 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
                       variant="ghost"
                       size="sm"
                       aria-label={t("settings.profiles.copy_manifest", { name: p.name })}
-                      onClick={() => void copyWithToast(appOrigin() + "/adapters/addon/" + p.token + "/manifest.json")}
+                      onClick={() => void copyWithToast(manifestUrl(p.token))}
                     >
                       <Copy /> {t("settings.profiles.manifest")}
                     </Button>
                   </TableCell>
                   <TableCell>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center justify-end gap-2">
+                      <IconButton
+                        className="md:hidden"
+                        label={t("settings.profiles.copy_manifest", { name: p.name })}
+                        onClick={() => void copyWithToast(manifestUrl(p.token))}
+                      >
+                        <Copy />
+                      </IconButton>
                       <Button
                         variant="ghost"
                         size="icon-sm"
@@ -709,6 +566,7 @@ export function ProwlarrPanel({ title, description }: { title: string; descripti
             <Label htmlFor="prowlarr-key">{t("settings.indexers.field.api_key")}</Label>
             <Input
               id="prowlarr-key"
+              type="password"
               value={p.api_key}
               onChange={(e) => patch({ api_key: e.target.value })}
               placeholder={t("settings.prowlarr.placeholder.api_key")}

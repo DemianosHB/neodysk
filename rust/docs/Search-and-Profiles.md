@@ -4,7 +4,7 @@ How the fork's search works: **indexers** find releases, **search profiles** dec
 
 ## Indexers
 
-An indexer is a search engine for Usenet (Newznab protocol). Manage them under **Settings → Extras → Indexers**: each entry has a name, a URL and an API key. The `skipTlsVerification` flag exists for self-signed indexers on a trusted LAN and is a documented accepted risk (see [Security and responsible use](Security-and-Responsible-Use)).
+An indexer is a search engine for Usenet (Newznab protocol). Manage them under **Settings → Extras → Indexers**: **Add indexer** and the pencil on a row open one editor with the name, URL, API key and, under **Advanced settings**, limits, timeouts, user agents and proxy. **Test connection** says whether the indexer is reachable and accepts the key; saving a new or changed connection runs the same test and offers **Save anyway** if it fails. Renaming an indexer also renames it in every profile. An indexer that Prowlarr manages opens read-only, because the next sync would overwrite changes. The `skipTlsVerification` flag exists for self-signed indexers on a trusted LAN and is a documented accepted risk (see [Security and responsible use](Security-and-Responsible-Use)).
 
 **Prowlarr** can manage them for you: under **Settings → Extras → Prowlarr**, neodysk pulls indexers and profiles from a Prowlarr instance (`/api/prowlarr-sync`, also triggered from the UI). The hosts of every enabled indexer are always allowed for NZB fetches (see [Configuration](Configuration) → NZB fetch allowlist).
 

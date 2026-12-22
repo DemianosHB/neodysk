@@ -55,6 +55,7 @@ use crate::upgrade;
 use infinidysk_forkapi::sab;
 
 mod docs;
+mod indexer_test;
 mod inspect;
 mod preview;
 mod support;
@@ -213,6 +214,7 @@ pub struct Admin {
         get_arr_status,
         post_arr_discover,
         post_arr_test,
+        indexer_test::post_indexer_test,
         post_remove_unimportable,
         get_reconcile,
         post_reconcile_confirm,
@@ -506,6 +508,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/arr/status", get(get_arr_status))
         .route("/api/v1/arr/discover", post(post_arr_discover))
         .route("/api/v1/arr/test", post(post_arr_test))
+        .route(
+            "/api/v1/indexers/test",
+            post(indexer_test::post_indexer_test),
+        )
         .route(
             "/api/v1/arr/queue/remove-unimportable",
             post(post_remove_unimportable),

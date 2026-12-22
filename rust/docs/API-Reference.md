@@ -63,6 +63,8 @@ See [Connect Arr apps](Connect-Arr-Apps).
 state, plus the direct-play reads, which are not library files and so have no health state of
 their own ([Direct play and failover](Direct-play-and-failover) → Health and visibility).
 
+`POST /indexers/test` takes an indexer entry as the settings document stores it and answers `{ "outcome", "reachable", "keyAccepted", "detail" }`, where `outcome` is `ok`, `unreachable`, `timed_out`, `key_refused`, `not_newznab` or `failed`. A masked `apiKey` is resolved from the saved indexer of the same name. It saves nothing, and `detail` never carries the key or the address.
+
 ## Fork routes (API-key gated)
 
 | Route | Purpose |

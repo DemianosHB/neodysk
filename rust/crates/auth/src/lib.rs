@@ -2346,6 +2346,7 @@ mod tests {
                 false,
             ),
             ("POST", "/api/v1/providers/check", true, false, false),
+            ("POST", "/api/v1/indexers/test", true, false, false),
             ("POST", "/api/v1/providers/x/speed-test", true, false, false),
             ("POST", "/api/v1/auth/users", true, false, false),
             ("PUT", "/api/v1/auth/users/someone", true, false, false),
