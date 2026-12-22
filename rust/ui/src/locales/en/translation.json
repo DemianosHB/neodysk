@@ -3001,6 +3001,39 @@
       "stopped": "The upload stopped early: {{reason}}"
     },
     "added_at": "Added {{time}}",
+    "bulk": {
+      "failed_one": "{{count}} entry could not be changed",
+      "failed_other": "{{count}} entries could not be changed",
+      "none_failed": "No failed import to retry.",
+      "pause_one": "Pause ({{count}})",
+      "pause_other": "Pause ({{count}})",
+      "paused_one": "{{count}} job paused",
+      "paused_other": "{{count}} jobs paused",
+      "remove_one": "Remove ({{count}})",
+      "remove_other": "Remove ({{count}})",
+      "remove_history_message_one": "{{count}} history entry goes; imported files stay in place.",
+      "remove_history_message_other": "{{count}} history entries go; imported files stay in place.",
+      "remove_queued_message_one": "{{count}} queued job is removed and its import stops.",
+      "remove_queued_message_other": "{{count}} queued jobs are removed and their imports stop.",
+      "remove_title_one": "Remove {{count}} entry?",
+      "remove_title_other": "Remove {{count}} entries?",
+      "removed_one": "{{count}} entry removed",
+      "removed_other": "{{count}} entries removed",
+      "resume_one": "Resume ({{count}})",
+      "resume_other": "Resume ({{count}})",
+      "resumed_one": "{{count}} job resumed",
+      "resumed_other": "{{count}} jobs resumed",
+      "retried_one": "{{count}} import queued again",
+      "retried_other": "{{count}} imports queued again",
+      "retry_one": "Retry ({{count}})",
+      "retry_other": "Retry ({{count}})",
+      "retry_all": "Retry all failed",
+      "retry_all_message": "Every failed import the current search and filter show is queued again, on all pages.",
+      "retry_all_title_one": "Retry {{count}} failed import?",
+      "retry_all_title_other": "Retry {{count}} failed imports?",
+      "select_page": "Select every entry on this page",
+      "select_row": "Select {{name}}"
+    },
     "column": {
       "category": "Category",
       "name": "Name",
@@ -3012,6 +3045,13 @@
       "took_hint": "How long the download took. A dash means under a second, or not recorded."
     },
     "description": "NZBs importing now, then finished imports, newest first. Failures older than a day show under the Failed filter.",
+    "drop": {
+      "busy": "An upload is running; wait until it is done.",
+      "here": "Drop to add to the category {{category}}",
+      "ignored_one": "Ignored, not an NZB or archive: {{names}}",
+      "ignored_other": "Ignored, not NZBs or archives: {{names}}",
+      "not_ready": "The settings are still loading; try again in a moment."
+    },
     "empty": {
       "description": "NZBs sent by Sonarr, Radarr and the other Arrs show up here while they import. Use Add NZBs to queue one yourself.",
       "title": "No imports yet"

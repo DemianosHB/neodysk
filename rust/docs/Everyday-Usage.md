@@ -14,7 +14,9 @@ In Sonarr/Radarr (or another Arr app), search and request as usual. neodysk pick
 
 Without an Arr app: open the **Search** page in the neodysk UI, pick a search profile, and search for a title. Send a result to the queue to import it into the library. This needs at least one indexer (see [Prerequisites](Prerequisites)).
 
-You can also add NZB files by hand: drop them on the **Queue** page. An upload can be one NZB, a gzip or bzip2 one, or a ZIP, RAR or 7z archive holding several — each NZB inside becomes its own queue entry, named after the file in the archive.
+You can also add NZB files by hand: use **Add NZB** on the **Queue** page or drop the files anywhere on that page; they go into the category shown next to the button. An upload can be one NZB, a gzip or bzip2 one, or a ZIP, RAR or 7z archive holding several — each NZB inside becomes its own queue entry, named after the file in the archive.
+
+On the Queue page, tick entries (or the box in the table head for the whole page) to **Retry** failed imports, **Pause** or **Resume** waiting ones, or **Remove** entries together; each button says how many of the selected entries it applies to, and removing asks first. **Retry all failed** queues every failed import of the current search and filter again, across all pages, after showing the count. A selection belongs to the page and filter you made it on. Removing history entries needs an admin account.
 
 ## Play directly in Stremio-based apps
 
@@ -50,7 +52,7 @@ A run that finds more than 5% of your links dead waits for you to review the lis
 
 ## Forward unstreamable NZBs to another SABnzbd
 
-A few releases cannot be streamed: full disc images (ISO, BDMV, VIDEO_TS) and releases with no importable file. By default those fail in the history. If you run a second SABnzbd, neodysk can hand them to it instead (**Settings → SABnzbd fallback**):
+A few releases cannot be streamed: full disc images (ISO, BDMV, VIDEO_TS) and releases with no importable file. By default those fail in the history. If you run a second SABnzbd, neodysk can hand them to it instead (**Settings → Automation → Download client**, section **SABnzbd fallback**):
 
 1. Enter the external SABnzbd's address and API key, pick the categories to forward (they must be categories neodysk offers), and set its completed folder twice: as the external SABnzbd reports it, and as this host sees it (a mount of the same folder).
 2. A job whose import ends as "cannot be streamed" in one of those categories is then uploaded to the external SABnzbd. Missing articles, a wrong password and corrupt archives still fail as before; they are not forwarded.

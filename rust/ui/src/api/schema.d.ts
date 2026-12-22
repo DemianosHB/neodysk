@@ -1431,12 +1431,29 @@ export interface paths {
         };
         /**
          * Finished direct-play reads of the last 7 days, newest first (up to 200): what each
-         *     streamed, how much it served, stalls and seeks. A direct play is no import, so it is
-         *     not in `/api/v1/history`.
+         *     streamed, how much it served, stalls and seeks. A direct play is no import, so it is not in
+         *     `/api/v1/history`.
          */
         get: operations["get_plays"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/history/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Removes several history entries, like the single route. Admins only. */
+        post: operations["post_history_remove"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2293,6 +2310,26 @@ export interface paths {
         put?: never;
         /** Queues an uploaded NZB, like a download client's `addfile`; an archive holding NZBs queues one job per NZB. */
         post: operations["post_queue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/queue/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * One action on several entries, each with the rules of its single route. Repeated ids
+         *     count once.
+         */
+        post: operations["post_queue_actions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4709,6 +4746,9 @@ export interface components {
             storage?: string | null;
             /** Format: int64 */
             total_bytes: number;
+        };
+        HistoryRemove: {
+            ids: string[];
         };
         /** @enum {string} */
         HistoryStatus: "completed" | "failed";
@@ -7181,7 +7221,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a29e0a-6fc6-70ec-91c2-880f73bc8fc7
+             * @default 01a29ed3-e23d-74ec-a4a2-9de0410a3d17
              */
             id: string;
             /**
@@ -7477,6 +7517,21 @@ export interface components {
              * @default false
              */
             verify_article_offsets: boolean;
+        };
+        /** @enum {string} */
+        QueueAction: "retry" | "pause" | "resume" | "remove_queued";
+        QueueActionFailure: {
+            error: string;
+            /** Format: uuid */
+            id: string;
+        };
+        QueueActionResult: {
+            applied: number;
+            failed: components["schemas"]["QueueActionFailure"][];
+        };
+        QueueActions: {
+            action: components["schemas"]["QueueAction"];
+            ids: string[];
         };
         QueueForward: {
             /**
@@ -13073,6 +13128,37 @@ export interface operations {
             };
         };
     };
+    post_history_remove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HistoryRemove"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueActionResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     delete_history_job: {
         parameters: {
             query?: never;
@@ -14532,6 +14618,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Queued"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_queue_actions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueueActions"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueActionResult"];
                 };
             };
             400: {
