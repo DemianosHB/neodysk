@@ -5403,6 +5403,13 @@ async fn queue_play_link_roundtrips_the_content_group_and_item_job() {
         .unwrap();
     assert_eq!(db.item_job(file.id).await.unwrap(), Some(job.id));
     assert_eq!(db.item_job(ItemId::new()).await.unwrap(), None);
+
+    // A second click can find a job the worker finishes just then: the group still lands.
+    db.set_queue_content_group(job.id, Some("movie:tt0000002"))
+        .await
+        .unwrap();
+    let link = db.queue_play_link(job.id).await.unwrap().unwrap();
+    assert_eq!(link.content_group_key, "movie:tt0000002");
 }
 /// The end of a repair commits with its history row: when the row cannot be written, the
 /// file stays repairing and its attempt open, so the retry continues it without a new
