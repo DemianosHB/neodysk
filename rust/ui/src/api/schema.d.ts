@@ -7179,7 +7179,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a29dd3-dab7-76e4-9b9f-199a0208249d
+             * @default 01a29ddc-565b-76e3-8c11-20252b67232f
              */
             id: string;
             /**

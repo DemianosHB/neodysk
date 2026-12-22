@@ -358,7 +358,8 @@ pub async fn add_sab_client(
         })
         .ok_or(Error::Unexpected("it offers no SABnzbd download client"))?;
     let existing: Vec<Value> = fetch(s.call(Method::GET, "downloadclient")).await?;
-    let name = (1..)
+    // One more candidate than there are clients, so one is free.
+    let name = (1..=existing.len() + 1)
         .map(|n| {
             if n == 1 {
                 "neodysk".to_owned()

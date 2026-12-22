@@ -111,7 +111,7 @@ async fn every_servarr_profile_gets_a_client_built_from_its_schema() {
             .unwrap();
         // The name the user's own client has is left to it.
         assert_eq!(name, "neodysk 2", "{profile:?}");
-        let created = created.lock().unwrap();
+        let created = created.lock().unwrap().clone();
         assert_eq!(created.len(), 1, "{profile:?}");
         let client = &created[0];
         assert_eq!(client["name"], "neodysk 2");
