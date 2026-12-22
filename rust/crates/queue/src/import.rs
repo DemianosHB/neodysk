@@ -22,6 +22,7 @@ use infinidysk_core::{
 };
 use infinidysk_db::FirstCheck;
 use infinidysk_nntp::{ArticleFuture, Articles, Body, Client, Expect, ImportChecks, Workload};
+use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -1429,17 +1430,32 @@ async fn fetch(job: &Job, id: &str, expect: Option<Expect>) -> Result<Option<Bod
     read(job, id, expect, false).await
 }
 
-/// Where an article decodes to: its offset and length. Only offset verification skips
+/// What placement keeps of a decoded article copy instead of its bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Placed {
+    offset: u64,
+    len: u64,
+    /// `None` when the bytes were not hashed, which proves nothing about another copy.
+    digest: Option<[u8; 32]>,
+}
+
+/// Tells copies of one decoded range apart. A valid yEnc CRC does not: each posting
+/// carries its own.
+fn digest(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
+}
+
+/// Where an article decodes to. Only offset verification skips
 /// caching these bodies, including alternate copies. The head, tail and metadata reads
 /// still warm the playback cache.
-async fn position(
-    job: &Job,
-    id: &str,
-    expect: Option<Expect>,
-) -> Result<Option<(u64, u64)>, Error> {
+async fn position(job: &Job, id: &str, expect: Option<Expect>) -> Result<Option<Placed>, Error> {
     Ok(read(job, id, expect, job.verify_article_offsets)
         .await?
-        .map(|b| (b.offset, b.data.len() as u64)))
+        .map(|b| Placed {
+            offset: b.offset,
+            len: b.data.len() as u64,
+            digest: Some(digest(&b.data)),
+        }))
 }
 
 /// `scan`: the body is only checked, so it stays out of the playback cache.
@@ -1934,12 +1950,20 @@ async fn layout(
     let unordered = repeated || gap || conflict;
     let count_short = first.total.is_some_and(|t| u64::from(t) > n);
     let mut short = (gap || count_short) && !(last.is_some() && (gap || conflict));
+    let verify = job.verify_article_offsets && n > 2;
+    // Only offset verification compares the digest.
+    let placed = |b: &Body| Placed {
+        offset: b.offset,
+        len: b.data.len() as u64,
+        digest: verify.then(|| digest(&b.data)),
+    };
     // A fitting tail proves the combined length of the preceding articles, but two
-    // interior lengths can change by opposite amounts.
-    let fit = async |ids: Vec<String>, last: u64, missing_tail: bool| {
+    // interior lengths can change by opposite amounts. `last_copy` is the decoded tail,
+    // or `None` when it is unavailable.
+    let fit = async |ids: Vec<String>, last: u64, last_copy: Option<Placed>| {
         let fallback = async || {
             let why = Measured::Geometry;
-            if !missing_tail {
+            if last_copy.is_some() {
                 return measure(job, &name, &ids, complete, false, why, &[]).await;
             }
             // Infer only the unavailable tail. Prove every preceding byte.
@@ -1948,8 +1972,7 @@ async fn layout(
             sizes.push((ids[tail].clone(), last));
             Ok(sizes)
         };
-        let verify = job.verify_article_offsets && n > 2;
-        if unordered || (verify && missing_tail) {
+        if unordered || (verify && last_copy.is_none()) {
             return fallback().await;
         }
         if verify {
@@ -1958,8 +1981,8 @@ async fn layout(
             // ponytail: each retry reads the file again (#353). Persist verified
             // ranges per NZB generation if retries prove too costly.
             let mut bodies = positions(job, &ids[1..tail]).await?;
-            bodies.insert(0, Some((0, part)));
-            bodies.push(Some((part * (n - 1), last)));
+            bodies.insert(0, Some(placed(&first)));
+            bodies.push(last_copy);
             // A complete permutation needs no more requests. Before trying
             // individual gaps, check the listed order in bounded batches.
             match place(job, &name, &ids, &bodies, complete, &[], false).await {
@@ -1968,7 +1991,7 @@ async fn layout(
             }
             let len = u32::try_from(part).expect("MAX_DECODED_LEN fits in u32");
             let disputed = (1..tail)
-                .filter(|&i| bodies[i] != Some((part * i as u64, part)))
+                .filter(|&i| bodies[i].is_none_or(|b| (b.offset, b.len) != (part * i as u64, part)))
                 .map(|i| {
                     let (job, id) = (Arc::clone(job), ids[i].clone());
                     async move {
@@ -1979,8 +2002,8 @@ async fn layout(
             let mut copies = HashMap::new();
             let mut fixed = Vec::new();
             for (i, copy) in join_all(disputed).await {
-                if let Some((at, _)) = copy? {
-                    copies.insert(at, i);
+                if let Some(copy) = copy? {
+                    copies.insert(copy.offset, (i, copy));
                 } else {
                     fixed.push(i);
                 }
@@ -1988,16 +2011,16 @@ async fn layout(
             // An ID with no listed copy must keep its decoded position. That
             // can force another ID to keep its position too, as in a swap.
             while let Some(i) = fixed.pop() {
-                if let Some((at, _)) = bodies[i]
-                    && let Some(j) = copies.remove(&at)
+                if let Some(body) = bodies[i]
+                    && let Some((j, _)) = copies.remove(&body.offset)
                 {
                     fixed.push(j);
                 }
             }
             if !copies.is_empty() {
                 let mut fitted = bodies.clone();
-                for (at, i) in copies {
-                    fitted[i] = Some((at, part));
+                for (i, copy) in copies.into_values() {
+                    fitted[i] = Some(copy);
                 }
                 match place(job, &name, &ids, &fitted, complete, &[], false).await {
                     Err(Error::Missing(_)) => {}
@@ -2042,9 +2065,10 @@ async fn layout(
                 (Some(last), Some(b))
                     if !unordered && b.offset == part * (n - 1) && b.data.len() as u64 == last =>
                 {
+                    let copy = placed(&b);
                     cached.push((ids[tail].clone(), b.offset, b.data));
                     trusted = true;
-                    fit(ids, last, false).await?
+                    fit(ids, last, Some(copy)).await?
                 }
                 // A tail can hold only closing headers. Keep the failed BODY probe
                 // until check_articles knows which segments the outputs use.
@@ -2052,7 +2076,7 @@ async fn layout(
                     if !job.inspected() && !ids[tail].is_empty() {
                         job.unavailable_tails().insert(ids[tail].clone());
                     }
-                    fit(ids, last, true).await?
+                    fit(ids, last, None).await?
                 }
                 (_, Some(b))
                     if !unordered
@@ -2062,10 +2086,10 @@ async fn layout(
                         && complete(b.offset + b.data.len() as u64) =>
                 {
                     tracing::debug!(file = name, claimed = total, "posted size disproved");
-                    let last = b.data.len() as u64;
+                    let copy = placed(&b);
                     cached.push((ids[tail].clone(), b.offset, b.data));
                     trusted = true;
-                    fit(ids, last, false).await?
+                    fit(ids, copy.len, Some(copy)).await?
                 }
                 (_, b) => {
                     if (archive || proven.is_some())
@@ -2263,9 +2287,14 @@ async fn recovered_first(
             checked.push((id.clone(), len));
             end += len;
         }
-        bodies.push(Some((body.offset, len)));
+        // The whole-source hash below decides, not a comparison of copies.
+        bodies.push(Some(Placed {
+            offset: body.offset,
+            len,
+            digest: None,
+        }));
     }
-    let mut sizes = place(job, name, ids, &bodies, |n| n == length, &repairs, true).await?;
+    let (mut sizes, _) = arrange(job, name, ids, &bodies, |n| n == length, &repairs, true).await?;
     if sizes.len() < checked.len() || sizes.iter().zip(&checked).any(|(s, c)| s.1 != c.1) {
         return Err(lacks(name));
     }
@@ -2338,8 +2367,8 @@ async fn measure(
     place(job, name, ids, &bodies, complete, repairs, true).await
 }
 
-/// Decoded offset and length per entry, or `None` when no provider has a usable copy.
-async fn positions(job: &Arc<Job>, ids: &[String]) -> Result<Vec<Option<(u64, u64)>>, Error> {
+/// The decoded copy per entry, or `None` when no provider has a usable one.
+async fn positions(job: &Arc<Job>, ids: &[String]) -> Result<Vec<Option<Placed>>, Error> {
     join_all(ids.iter().map(|id| {
         let (job, id) = (Arc::clone(job), id.clone());
         async move { position(&job, &id, None).await }
@@ -2349,46 +2378,70 @@ async fn positions(job: &Arc<Job>, ids: &[String]) -> Result<Vec<Option<(u64, u6
     .collect()
 }
 
-/// Orders the measured `bodies` (offset and length of each ID) by decoded offset; a gap is
-/// filled from a committed repair or, with `probe_copies`, from another provider's copy.
+/// [`arrange`], refusing a file whose surplus copies differ from the ones it uses:
+/// the listing order does not say which posting is right.
 async fn place(
     job: &Job,
     name: &str,
     ids: &[String],
-    bodies: &[Option<(u64, u64)>],
+    bodies: &[Option<Placed>],
     complete: impl Fn(u64) -> bool,
     repairs: &[Omitted],
     probe_copies: bool,
 ) -> Result<Vec<(String, u64)>, Error> {
+    let (sizes, agreed) = arrange(job, name, ids, bodies, complete, repairs, probe_copies).await?;
+    if !agreed {
+        return Err(Error::Missing(format!(
+            "{name}: the NZB lists copies of a segment that disagree"
+        )));
+    }
+    Ok(sizes)
+}
+
+/// Orders the measured `bodies` (offset and length of each ID) by decoded offset; a gap is
+/// filled from a committed repair or, with `probe_copies`, from another provider's copy.
+/// Also tells whether every surplus decoded copy repeats the exact range and bytes of
+/// one of the used entries.
+async fn arrange(
+    job: &Job,
+    name: &str,
+    ids: &[String],
+    bodies: &[Option<Placed>],
+    complete: impl Fn(u64) -> bool,
+    repairs: &[Omitted],
+    probe_copies: bool,
+) -> Result<(Vec<(String, u64)>, bool), Error> {
     // Only use neighboring offsets to resolve gaps or overlaps in a post whose decoded
     // order matches the listing and has no omitted repairs.
     let ordered = probe_copies
         && repairs.is_empty()
         && bodies
             .windows(2)
-            .all(|w| matches!(w, [Some((a, _)), Some((b, _))] if a < b));
+            .all(|w| matches!(w, [Some(a), Some(b)] if a.offset < b.offset));
     // The unused entries by decoded offset.
     let mut unused: HashMap<u64, BTreeSet<usize>> = HashMap::new();
     for (i, body) in bodies.iter().enumerate() {
-        if let Some((offset, _)) = *body {
-            unused.entry(offset).or_default().insert(i);
+        if let Some(body) = body {
+            unused.entry(body.offset).or_default().insert(i);
         }
     }
     // Whether an unused entry reaches past `end`: bytes before it are lacking.
     let beyond = |unused: &HashMap<u64, BTreeSet<usize>>, end: u64| {
         unused.iter().any(|(&offset, at)| {
             at.iter()
-                .any(|&i| bodies[i].is_some_and(|(_, len)| offset + len > end))
+                .any(|&i| bodies[i].is_some_and(|b| offset + b.len > end))
         })
     };
     let mut sizes = Vec::with_capacity(ids.len());
+    // The copies used at an offset that other entries still claimed.
+    let mut contested: HashSet<Placed> = HashSet::new();
     let (mut end, mut next) = (0, 0);
     loop {
         // Unused entries from the one listed after the last used, wrapping around.
         let listed = || {
             (next..ids.len()).chain(0..next).filter_map(|i| {
-                let (offset, len) = bodies[i]?;
-                unused[&offset].contains(&i).then_some((i, offset, len))
+                let offset = bodies[i]?.offset;
+                unused[&offset].contains(&i).then_some((i, offset))
             })
         };
         // The only entry claiming a later place: most likely right where it is.
@@ -2397,7 +2450,7 @@ async fn place(
         let mut found = unused
             .get(&end)
             .and_then(|at| at.range(next..).next().or_else(|| at.first()))
-            .and_then(|&i| bodies[i].map(|(_, len)| (i, len)));
+            .and_then(|&i| bodies[i].map(|body| (i, body)));
         // Else a provider served another part under some id; the others may hold the
         // right one. Asked in listed order: every entry whose place is in doubt, and of
         // those claiming a later place alone, only the first. A miss rules an entry out
@@ -2411,20 +2464,21 @@ async fn place(
             let mut spare = true;
             // An id listed twice names one article: asked once here.
             let mut asked = HashSet::new();
-            for (i, offset, _) in listed() {
+            for (i, offset) in listed() {
                 if alone(offset) && !std::mem::take(&mut spare) {
                     continue;
                 }
                 if !asked.insert(ids[i].as_str()) {
                     continue;
                 }
-                if let Some(len) = copy_at(job, &ids[i], end).await? {
-                    found = Some((i, len));
+                let copy = position(job, &ids[i], Some(Expect::at(end))).await?;
+                if let Some(copy) = copy.filter(|copy| copy.offset == end) {
+                    found = Some((i, copy));
                     break;
                 }
             }
         }
-        let Some((i, mut len)) = found else {
+        let Some((i, mut copy)) = found else {
             // A committed omission has no provider ID. Accept it only between
             // the same decoded boundaries the repair verified for this source.
             let Some(key) = repairs.iter().find(|key| key.range.start == end) else {
@@ -2445,46 +2499,43 @@ async fn place(
             continue;
         };
         if ordered
-            && !complete(end + len)
-            && !unused.contains_key(&(end + len))
-            && let Some(Some((boundary, _))) = bodies.get(i + 1)
-            && let Some(span) = boundary.checked_sub(end)
+            && !complete(end + copy.len)
+            && !unused.contains_key(&(end + copy.len))
+            && let Some(Some(after)) = bodies.get(i + 1)
+            && let Some(span) = after.offset.checked_sub(end)
             && (1..=infinidysk_nntp::MAX_DECODED_LEN as u64).contains(&span)
             && let Ok(size) = u32::try_from(span)
-            && position(job, &ids[i], Some(Expect::exact(end, size)))
-                .await?
-                .is_some()
+            && let Some(fitting) = position(job, &ids[i], Some(Expect::exact(end, size))).await?
         {
-            len = span;
+            copy = fitting;
         }
-        if let Some(at) = bodies[i].and_then(|(offset, _)| unused.get_mut(&offset)) {
+        if let Some(at) = bodies[i].and_then(|body| unused.get_mut(&body.offset)) {
             at.remove(&i);
         }
-        end += len;
+        if unused.get(&end).is_some_and(|at| !at.is_empty()) {
+            contested.insert(copy);
+        }
+        end += copy.len;
         next = i + 1;
-        sizes.push((ids[i].clone(), len));
+        sizes.push((ids[i].clone(), copy.len));
     }
     if beyond(&unused, end) || !complete(end) {
         let lost = bodies.iter().any(Option::is_none);
         return Err(if lost { missing(name) } else { lacks(name) });
     }
-    let repeats: usize = unused.values().map(BTreeSet::len).sum();
-    if repeats > 0 {
+    let surplus: usize = unused.values().map(BTreeSet::len).sum();
+    if surplus > 0 {
         tracing::debug!(
             file = name,
-            segments = repeats,
-            "dropped segments that repeat other bytes"
+            segments = surplus,
+            "the listing has more segments than the file needs"
         );
     }
-    Ok(sizes)
-}
-
-/// The length of a copy of article `id` posted at `offset`, from any provider.
-async fn copy_at(job: &Job, id: &str, offset: u64) -> Result<Option<u64>, Error> {
-    Ok(position(job, id, Some(Expect::at(offset)))
-        .await?
-        .filter(|&(at, _)| at == offset)
-        .map(|(_, len)| len))
+    let agreed = unused
+        .values()
+        .flatten()
+        .all(|&i| bodies[i].is_some_and(|copy| copy.digest.is_some() && contested.contains(&copy)));
+    Ok((sizes, agreed))
 }
 
 impl Volume {

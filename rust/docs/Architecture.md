@@ -41,6 +41,8 @@ When the first article is missing or damaged and a committed PAR2 repair holds i
 
 `queue.verify_article_offsets` (**Settings → Automation → Imports → Verify article offsets**, off by default) reads every article of a file during import and checks its decoded offset, which also finds reposts that leave no trace in the listing. It downloads whole files, so it costs import time and provider quota. The bodies read only for this check stay out of the playback cache, and NZB previews ignore the setting.
 
+When decoded offsets place a file and the NZB lists more segments than the file needs, every extra copy that was read must have the same range and bytes as one that is used. Otherwise the import fails with "the NZB lists copies of a segment that disagree", because the listing order does not say which posting is right.
+
 Two neighbouring articles of uneven length can cancel out, so both ends of the file still fit. The byte counts in the NZB show such pairs: the importer reads up to four pairs per file and checks their decoded ranges. If a pair moves its outer edges, the whole file is measured. A probe no provider has is recorded as unavailable and fails only the outputs that use that article.
 
 ## Runtime model
