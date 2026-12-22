@@ -50,6 +50,10 @@ pub enum TitleError {
     Key,
     /// The service answered something unusable.
     Answer,
+    /// The service's rate limit is reached.
+    Busy,
+    /// The service answered with an error.
+    Failed,
 }
 
 impl TitleError {
@@ -59,6 +63,8 @@ impl TitleError {
             Self::Unreachable => "TMDB could not be reached",
             Self::Key => "TMDB refused the key",
             Self::Answer => "TMDB sent an answer that could not be read",
+            Self::Busy => "TMDB is limiting requests; try again in a moment",
+            Self::Failed => "TMDB answered with an error",
         }
     }
 }
@@ -282,7 +288,8 @@ impl Titles {
                 .await
                 .map_err(|_| TitleError::Answer),
             401 | 403 => Err(TitleError::Key),
-            _ => Err(TitleError::Answer),
+            429 => Err(TitleError::Busy),
+            _ => Err(TitleError::Failed),
         }
     }
 }
@@ -369,6 +376,14 @@ mod tests {
                 .route(
                     "/3/movie/3/external_ids",
                     get(|| async { "x".repeat(2 * 1024 * 1024) }),
+                )
+                .route(
+                    "/3/movie/4/external_ids",
+                    get(|| async { (StatusCode::TOO_MANY_REQUESTS, "") }),
+                )
+                .route(
+                    "/3/movie/5/external_ids",
+                    get(|| async { (StatusCode::BAD_GATEWAY, "") }),
                 ),
         )
         .await;
@@ -378,6 +393,8 @@ mod tests {
         assert_eq!(imdb(1).await, Err(TitleError::Key));
         assert_eq!(imdb(2).await, Err(TitleError::Unreachable));
         assert_eq!(imdb(3).await, Err(TitleError::Answer));
+        assert_eq!(imdb(4).await, Err(TitleError::Busy));
+        assert_eq!(imdb(5).await, Err(TitleError::Failed));
     }
 
     #[test]
