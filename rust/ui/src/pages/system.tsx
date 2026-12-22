@@ -28,7 +28,7 @@ import { deliveryLabel } from "../lib/delivery";
 import { type Playback, playbacks } from "../lib/playbacks";
 import { useHashTarget } from "../lib/hash-target";
 import { playbackRows, playbackSummary } from "../lib/sessions";
-import { ProbeBadge } from "../components/probe";
+import { ProbeBadge, ProbeToggle } from "../components/probe";
 import { jobTitles } from "../maintenance";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -911,17 +911,6 @@ function SessionLine({
         {open && <SessionFacts s={s} detail={detail} />}
       </div>
     </li>
-  );
-}
-
-/** Shows and hides the probes of a playback that also has reads; its text is the probe count. */
-function ProbeToggle({ count, expanded, onClick }: { count: number; expanded: boolean; onClick: () => void }) {
-  const { t } = useTranslation();
-  return (
-    <button type="button" aria-expanded={expanded} onClick={onClick} className="hover:text-foreground inline-flex min-h-6 items-center gap-0.5">
-      <ChevronRight className={cn("size-3.5 transition-transform", expanded && "rotate-90")} aria-hidden />
-      {t("overview.reads.probes", { count })}
-    </button>
   );
 }
 
