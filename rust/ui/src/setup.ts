@@ -85,9 +85,22 @@ export function providerFormError(form: ProviderForm): keyof ProviderForm | null
   return providerFormErrors(form)[0] ?? null;
 }
 
+/** How the person will use the server, asked before the first step. */
+export const USES = ["arr", "streaming", "both"] as const;
+export type Use = (typeof USES)[number];
+export type StepSlug = "provider" | "arr" | "client" | "library" | "indexer" | "performance" | "addon";
+
+/** The wizard's steps for a use; a streaming-only install sees no Arr step. */
+export function stepsFor(use: Use): StepSlug[] {
+  const arr: StepSlug[] = use === "streaming" ? [] : ["arr", "client", "library"];
+  const streaming: StepSlug[] = use === "arr" ? [] : ["indexer"];
+  const addon: StepSlug[] = use === "arr" ? [] : ["addon"];
+  return ["provider", ...arr, ...streaming, "performance", ...addon];
+}
+
 /** What became of a wizard step: only a saved one is `done`; `warning` was saved with a failed test. */
 export type StepState = "open" | "done" | "warning" | "skipped";
-export const OPEN_STEPS: StepState[] = ["open", "open", "open", "open"];
+export const openSteps = (count: number): StepState[] => Array<StepState>(count).fill("open");
 
 export function withStep(steps: StepState[], index: number, state: StepState): StepState[] {
   return steps.map((old, at) => (at === index ? state : old));

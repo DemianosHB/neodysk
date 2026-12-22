@@ -215,6 +215,7 @@ pub struct Admin {
         get_arr_status,
         post_arr_discover,
         post_arr_test,
+        post_arr_download_client,
         indexer_test::post_indexer_test,
         post_remove_unimportable,
         get_reconcile,
@@ -510,6 +511,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/arr/status", get(get_arr_status))
         .route("/api/v1/arr/discover", post(post_arr_discover))
         .route("/api/v1/arr/test", post(post_arr_test))
+        .route(
+            "/api/v1/arr/{id}/download-client",
+            post(post_arr_download_client),
+        )
         .route(
             "/api/v1/indexers/test",
             post(indexer_test::post_indexer_test),
@@ -2746,6 +2751,74 @@ async fn post_arr_test(
             }
         },
     ))
+}
+
+#[derive(Deserialize, ToSchema)]
+struct ArrDownloadClient {
+    /// Where the Arr reaches this server.
+    host: String,
+    port: u16,
+    use_ssl: bool,
+    #[serde(default)]
+    url_base: String,
+    /// One of `sab.categories`.
+    category: String,
+}
+
+#[derive(Serialize, ToSchema)]
+struct ArrDownloadClientAdded {
+    /// `false` when the Arr already had a download client for this install.
+    created: bool,
+    name: String,
+}
+
+/// Adds this install to a saved Arr instance as a SABnzbd download client. The Arr tests
+/// the connection first; its refusal is the error. Existing clients are left unchanged.
+#[utoipa::path(post, path = "/api/v1/arr/{id}/download-client", tag = "arr",
+    params(("id" = Uuid, Path, description = "The Arr instance")),
+    request_body = ArrDownloadClient,
+    responses((status = 200, body = ArrDownloadClientAdded), (status = 400, body = ApiError),
+        (status = 404, body = ApiError)))]
+async fn post_arr_download_client(
+    State(admin): State<Arc<Admin>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ArrDownloadClient>,
+) -> Result<Json<ArrDownloadClientAdded>, Fail> {
+    let settings = admin.config.read().await.settings().clone();
+    let instance = settings
+        .arr_instances
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or(Fail::NotFound)?;
+    if settings.sab.api_key.0.is_empty() {
+        return Err(Fail::Bad("set a SABnzbd API key first".to_owned()));
+    }
+    let host = body.host.trim();
+    if host.is_empty() || host.contains(['/', ' ']) || body.port == 0 {
+        return Err(Fail::Bad(
+            "give a host name or address without http://, and a port".to_owned(),
+        ));
+    }
+    if !settings.sab.categories.contains(&body.category) {
+        return Err(Fail::Bad(format!(
+            "there is no download category {:?}",
+            body.category
+        )));
+    }
+    let client = infinidysk_arr::NewSabClient {
+        host: host.to_owned(),
+        port: body.port,
+        use_ssl: body.use_ssl,
+        url_base: body.url_base.trim().to_owned(),
+        api_key: settings.sab.api_key.0.clone(),
+        category: body.category,
+    };
+    let arr = crate::app::to_arr(instance);
+    let (name, created) = admin.arr.add_client(&arr, &client).await.map_err(|error| {
+        tracing::warn!(arr = %arr.name, reason = %error, "adding the download client failed");
+        Fail::Bad(error.to_string())
+    })?;
+    Ok(Json(ArrDownloadClientAdded { created, name }))
 }
 
 #[derive(Deserialize, ToSchema)]

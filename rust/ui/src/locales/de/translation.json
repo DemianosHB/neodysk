@@ -71,6 +71,19 @@
       "no_deliveries": "Keine Zustellungen seit dem Start",
       "not_registered": "Webhook nicht registriert: {{error}}",
       "url": "Webhook <code>{{url}}</code>"
+    },
+    "client": {
+      "add": "neodysk als Download-Client hinzufügen",
+      "added": "Als „{{name}}“ im Arr angelegt.",
+      "exists": "Das Arr sendet bereits über „{{name}}“ an diese Installation. Nichts wurde geändert.",
+      "host": "Adresse von neodysk",
+      "host_hint": "So, wie das Arr es erreicht. In Docker ist das oft der Containername.",
+      "port": "Port",
+      "category": "Kategorie",
+      "url_base": "URL-Basis",
+      "ssl": "SSL verwenden",
+      "new_category": "Die Kategorie {{category}} gibt es noch nicht und wird angelegt.",
+      "manual": "Stattdessen von Hand einrichten"
     }
   },
   "auth": {
@@ -5404,7 +5417,10 @@
       "provider": "Provider",
       "indexer": "Indexer",
       "performance": "Leistung",
-      "addon": "Addon-URL"
+      "addon": "Addon-URL",
+      "arr": "Arr-Instanz",
+      "client": "Download-Client",
+      "library": "Bibliothek"
     },
     "provider": {
       "intro": "Mit deinem Usenet-Provider-Zugang wird alles andere gestreamt; neodysk speichert ihn im Konfigurationsordner.",
@@ -5461,6 +5477,30 @@
       "done": "erledigt",
       "warning": "gespeichert, aber der Verbindungstest ist fehlgeschlagen",
       "skipped": "übersprungen"
+    },
+    "use": {
+      "question": "Wie wirst du neodysk nutzen?",
+      "arr": "Sonarr und Radarr",
+      "arr_hint": "Deine Arr-Apps schicken ihre Downloads hierher.",
+      "streaming": "Nur Streaming",
+      "streaming_hint": "Ein Stremio-Addon oder Suchclient spielt aus deinen Indexern ab.",
+      "both": "Beides",
+      "both_hint": "Arr-Downloads und Streaming.",
+      "continue": "Weiter"
+    },
+    "arr": {
+      "intro": "Verbinde Sonarr, Radarr oder ein anderes Arr, das Downloads hierher schickt."
+    },
+    "client": {
+      "intro": "neodysk legt den Download-Client im Arr an; das Arr testet vorher die Verbindung.",
+      "no_arr": "Noch kein Arr gespeichert. Du kannst es später in den Einstellungen hinzufügen.",
+      "manual_only": "Sportarr muss von Hand eingerichtet werden, wie in der Dokumentation beschrieben."
+    },
+    "library": {
+      "intro": "Fertige Downloads erscheinen in der eingebundenen Bibliothek, aus der dein Arr sie importiert.",
+      "mounted": "Die Bibliothek ist unter {{dir}} eingebunden.",
+      "off": "Der eingebaute Mount ist aus. Zu WebDAV oder rclone siehe Dokumentation.",
+      "failed": "Die Bibliothek ist nicht eingebunden: <reason>{{reason}}</reason>"
     }
   },
   "media_servers": {

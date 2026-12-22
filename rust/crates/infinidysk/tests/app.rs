@@ -5344,3 +5344,75 @@ async fn an_indexer_is_tested_before_it_is_saved() {
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
+
+/// #1136: a saved Arr gets neodysk as its download client once, and never a second one.
+#[tokio::test]
+async fn an_arr_gets_one_download_client() {
+    use axum::http::Method;
+
+    let clients: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let arr_url = format!("http://{}", listener.local_addr().unwrap());
+    let held = Arc::clone(&clients);
+    let arr = axum::Router::new().fallback(move |req: Request| {
+        let held = Arc::clone(&held);
+        async move {
+            let (method, path) = (req.method().clone(), req.uri().path().to_owned());
+            Json(match path.as_str() {
+                "/api/v3/system/status" => json!({ "appName": "Sonarr", "version": "4.0.0" }),
+                "/api/v3/downloadclient/schema" => json!([{
+                    "implementation": "Sabnzbd",
+                    "fields": [
+                        { "name": "host" }, { "name": "port" }, { "name": "useSsl" },
+                        { "name": "urlBase" }, { "name": "apiKey" }, { "name": "tvCategory" },
+                    ],
+                }]),
+                "/api/v3/downloadclient" if method == Method::POST => {
+                    let body = axum::body::to_bytes(req.into_body(), 1 << 20)
+                        .await
+                        .unwrap();
+                    let mut client: Value = serde_json::from_slice(&body).unwrap();
+                    client["id"] = json!(7);
+                    held.lock().unwrap().push(client.clone());
+                    client
+                }
+                "/api/v3/downloadclient" => Value::from(held.lock().unwrap().clone()),
+                _ => json!([]),
+            })
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, arr).await });
+
+    let (addr, cancel, server, _) = start().await;
+    let id = "00000000-0000-4000-8000-000000000001";
+    let (_, view) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    let view: Value = serde_json::from_str(&view).unwrap();
+    let changes = json!({ "arr_instances": [{ "id": id, "name": "s", "profile": "sonarr", "url": arr_url, "api_key": "k" }] });
+    let patch = json!({ "revision": view["revision"], "changes": changes }).to_string();
+    let saved = status(addr, &admin_request("PATCH", "/api/v1/settings", &patch)).await;
+    assert!(saved.contains("200"), "{saved}");
+
+    let path = format!("/api/v1/arr/{id}/download-client");
+    let add = |category: &str| {
+        let body = json!({ "host": "neodysk", "port": 3000, "use_ssl": false, "url_base": "", "category": category });
+        admin_request("POST", &path, &body.to_string())
+    };
+    let (line, body) = send(addr, &add("nope")).await;
+    assert!(line.contains("400"), "{line} {body}");
+    let (line, body) = send(addr, &add("tv")).await;
+    assert!(line.contains("200"), "{line} {body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({ "created": true, "name": "neodysk" })
+    );
+    assert!(!body.contains("sabkey"), "{body}");
+    let (_, body) = send(addr, &add("tv")).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({ "created": false, "name": "neodysk" })
+    );
+    assert_eq!(clients.lock().unwrap().len(), 1);
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}

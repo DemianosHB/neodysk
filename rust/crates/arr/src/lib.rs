@@ -324,6 +324,96 @@ pub fn sab_client(client: &Value, profile: Profile) -> Option<SabClient> {
     })
 }
 
+/// This install as a SABnzbd download client of an Arr.
+#[derive(Clone)]
+pub struct NewSabClient {
+    /// Where the **Arr** reaches us.
+    pub host: String,
+    pub port: u16,
+    pub use_ssl: bool,
+    pub url_base: String,
+    pub api_key: String,
+    pub category: String,
+}
+
+/// Creates a download client from the schema the Arr offers and returns its name. The
+/// Arr tests it before saving; that verdict is the error. Existing clients are left
+/// alone. Sportarr offers no schema.
+pub async fn add_sab_client(
+    http: &reqwest::Client,
+    arr: &Arr,
+    new: &NewSabClient,
+) -> Result<String, Error> {
+    if arr.profile == Profile::Sportarr {
+        return Err(Error::Unexpected("Sportarr cannot be set up from here"));
+    }
+    let s = Session::open(http, arr).await?;
+    let schema: Vec<Value> = fetch(s.call(Method::GET, "downloadclient/schema")).await?;
+    let mut client = schema
+        .into_iter()
+        .find(|c| {
+            c["implementation"]
+                .as_str()
+                .is_some_and(|i| i.eq_ignore_ascii_case("sabnzbd"))
+        })
+        .ok_or(Error::Unexpected("it offers no SABnzbd download client"))?;
+    let existing: Vec<Value> = fetch(s.call(Method::GET, "downloadclient")).await?;
+    let name = (1..)
+        .map(|n| {
+            if n == 1 {
+                "neodysk".to_owned()
+            } else {
+                format!("neodysk {n}")
+            }
+        })
+        .find(|name| {
+            !existing.iter().any(|c| {
+                c["name"]
+                    .as_str()
+                    .is_some_and(|other| other.eq_ignore_ascii_case(name))
+            })
+        })
+        .unwrap_or_default();
+    client["name"] = Value::from(name.clone());
+    client["enable"] = Value::Bool(true);
+    let fields = client["fields"]
+        .as_array_mut()
+        .ok_or(Error::Unexpected("download client schema without fields"))?;
+    for field in fields {
+        field["value"] = match field["name"].as_str() {
+            Some("host") => Value::from(new.host.clone()),
+            Some("port") => Value::from(new.port),
+            Some("useSsl") => Value::from(new.use_ssl),
+            Some("urlBase") => Value::from(new.url_base.clone()),
+            Some("apiKey") => Value::from(new.api_key.clone()),
+            // Chaptarr has one per media type.
+            Some(
+                "category" | "tvCategory" | "movieCategory" | "musicCategory" | "audiobookCategory"
+                | "ebookCategory",
+            ) => Value::from(new.category.clone()),
+            _ => continue,
+        };
+    }
+    match send(s.call(Method::POST, "downloadclient").json(&client)).await {
+        Ok(()) => Ok(name),
+        // The Arr words the refusal; it must not carry the key back.
+        Err(Error::Rejected {
+            status,
+            url,
+            reason,
+        }) => Err(Error::Rejected {
+            status,
+            url,
+            reason: if new.api_key.is_empty() {
+                reason
+            } else {
+                reason.replace(&new.api_key, "***")
+            },
+        }),
+        Err(error) => Err(error),
+    }
+}
+
 /// Whether Lidarr writes tags into the audio files it imports; files here cannot change.
 /// Always `false` for other profiles.
 pub async fn writes_audio_tags(http: &reqwest::Client, arr: &Arr) -> Result<bool, Error> {
