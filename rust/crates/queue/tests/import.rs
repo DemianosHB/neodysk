@@ -16,6 +16,9 @@ use infinidysk_stream::Fault;
 use infinidysk_testkit::{Article, LoopbackServer, placed, post};
 use simd_yenc::crc32;
 
+#[path = "import/downloads.rs"]
+mod downloads;
+
 fn fixture(path: &str) -> Vec<u8> {
     std::fs::read(format!("{}/../{path}", env!("CARGO_MANIFEST_DIR"))).expect("fixture exists")
 }
@@ -51,17 +54,28 @@ fn read_parts(meta: &FileMeta, volume: &[u8]) -> Vec<u8> {
 /// One NZB `<file>` per posted `(subject, articles, file length, article size)`, `bytes`
 /// padded like yEnc overhead.
 fn nzb(files: &[(&str, &[Article], usize, usize)]) -> Vec<u8> {
+    nzb_segments(files.iter().map(|&(subject, articles, len, size)| {
+        let segments = articles.iter().enumerate().map(move |(i, a)| {
+            let payload = size.min(len - i * size);
+            (a, payload + payload / 50 + 1)
+        });
+        (subject, segments)
+    }))
+}
+
+/// Explicit segment sizes for uneven posts and repeated NZB entries.
+fn nzb_segments<'a, S: IntoIterator<Item = (&'a Article, usize)>>(
+    files: impl IntoIterator<Item = (&'a str, S)>,
+) -> Vec<u8> {
     let mut xml = String::from("<?xml version=\"1.0\"?>\n<nzb>\n");
-    for (subject, articles, len, size) in files {
+    for (subject, segments) in files {
         write!(
             xml,
             "<file poster=\"p\" date=\"0\" subject=\"{subject}\"><groups><group>a.b</group></groups><segments>"
         )
         .unwrap();
-        for (i, a) in articles.iter().enumerate() {
+        for (i, (a, bytes)) in segments.into_iter().enumerate() {
             let id = &a.message_id;
-            let payload = (*size).min(len - i * size);
-            let bytes = payload + payload / 50 + 1;
             write!(
                 xml,
                 "<segment bytes=\"{bytes}\" number=\"{}\">{id}</segment>",
@@ -1930,8 +1944,14 @@ async fn import_with_an_early_repost(sizes: &[usize]) {
     assert_eq!(f.segments.size(), len as u64);
     // Each listed article once, the first article and the ready check. The walk finds
     // every part among the measured articles, so it asks for no other copy.
-    let bodies = server.body_commands();
-    assert!(bodies <= listed.len() + 2, "{bodies} BODY commands");
+    let mut budget = downloads::Budget::measured(&listed);
+    budget.allow(listed.last().unwrap());
+    budget.check(
+        "early repost",
+        &server,
+        listed.iter().map(|a| a.wire.len()).sum(),
+        5,
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2108,6 +2128,218 @@ async fn a_metadata_read_can_disprove_a_uniform_layout() {
     );
 }
 
+/// Repost one article with the original ID and part number, but a different span.
+fn repost_range(parts: &mut [Article], data: &[u8], i: usize, range: std::ops::Range<usize>) {
+    parts[i] = placed(
+        &parts[i].message_id,
+        i + 1,
+        parts.len(),
+        data.len(),
+        range.start,
+        &data[range],
+    );
+}
+
+#[tokio::test]
+async fn several_shifted_boundaries_preserve_every_decoded_range() {
+    let two = [1000, 1300, 700, 1000, 850, 1150, 1000, 900];
+    let apart = [1000, 700, 1000, 1000, 1300, 1000, 1000, 900];
+    let three = [1000, 1600, 600, 800, 1000];
+    for (sizes, claims) in [
+        (two.as_slice(), two.as_slice()),
+        (apart.as_slice(), apart.as_slice()),
+        (three.as_slice(), three.as_slice()),
+        (&[1000, 1000, 1000, 1000, 1000, 1000, 1000, 900], &two),
+        // The largest and smallest counts can be wrong and hide a real shift.
+        (&[1000, 1000, 1000, 1000, 850, 1150, 1000, 900], &two),
+    ] {
+        let parts = split(sizes);
+        let xml = nzb_segments([("a.mkv", parts.iter().zip(claims.iter().copied()))]);
+        // A uniform backup of the extremes cannot place the intervening parts.
+        let server = LoopbackServer::start(parts).await.unwrap();
+        let backup = LoopbackServer::start(split(&[1000; 8][..sizes.len()]))
+            .await
+            .unwrap();
+        let queue = queue_on(&[&server, &backup]).await;
+        let db = queue.db();
+        let history = run(&queue, db, &xml).await;
+        assert_eq!(history.status, JobStatus::Completed);
+        let Some(FileMeta::Nzb(file)) = meta(db, "/content/tv/job/job.mkv").await else {
+            panic!("missing file");
+        };
+        let segments = file.segments;
+        assert!(segments.sizes_trusted);
+        let got: Vec<_> = segments.items.iter().map(|s| s.size as usize).collect();
+        assert_eq!(got, sizes);
+        if claims == two {
+            assert!(server.body_commands() <= 6);
+        }
+        let (read, faults) = read_clip(&server, db).await;
+        assert!(faults.is_empty() && read == mkv(sizes.iter().sum(), 1));
+    }
+}
+
+#[tokio::test]
+async fn inaccurate_nzb_sizes_do_not_override_a_fitting_provider_copy() {
+    use tokio::io::AsyncReadExt as _;
+
+    for boundary in [3000, 3300] {
+        let (data, mut parts) = distinct_parts(1025, 8);
+        repost_range(&mut parts, &data, 2, 2000..boundary);
+        repost_range(&mut parts, &data, 3, boundary..4000);
+        let claims = [1000, 1000, 1300, 700, 1000, 1000, 1000, 1000];
+        let xml = nzb_segments([("a.mkv", parts.iter().zip(claims))]);
+        let mut primary = parts.clone();
+        repost_range(&mut primary, &data, 2, 2000..2800);
+        let first = LoopbackServer::start(primary).await.unwrap();
+        let second = LoopbackServer::start(parts).await.unwrap();
+        let servers = [&first, &second];
+        let path = std::env::temp_dir().join(format!("{}.sqlite", ItemId::new()));
+        let (queue, client) = queue_budgeted(&servers, &path, 5, 32).await;
+        // The repair filter can match an article with no stored repair.
+        client.set_repairs(Box::new(|_| Some(Box::pin(async { Ok(None) }))));
+        let history = run(&queue, queue.db(), &xml).await;
+        assert_eq!(history.status, JobStatus::Completed);
+        assert!(first.body_commands() <= 5);
+        assert_eq!(second.body_commands(), 1);
+        let vfs = vfs_over(&servers, queue.db());
+        let (_, mut reader) = open(&vfs, "/content/tv/job/job.mkv").await;
+        let mut read = Vec::new();
+        reader.read_to_end(&mut read).await.unwrap();
+        assert!(read == data);
+    }
+}
+
+#[tokio::test]
+async fn uneven_lengths_that_add_up_cannot_hide_a_gap() {
+    let (data, mut parts) = distinct_parts(1025, 8);
+    // The third part stops 200 bytes early. The fourth overlaps the fifth
+    // by 200 bytes, so the two lengths still add up.
+    repost_range(&mut parts, &data, 2, 2000..2800);
+    repost_range(&mut parts, &data, 3, 3000..4200);
+    let xml = nzb_segments([("a.mkv", parts.iter().map(|a| (a, a.wire.len())))]);
+    let (_server, queue) = setup(parts).await;
+    let history = run(&queue, queue.db(), &xml).await;
+    assert_eq!(history.status, JobStatus::Failed);
+    assert!(
+        history
+            .fail_message
+            .unwrap()
+            .contains("the NZB lacks segments")
+    );
+    assert_eq!(queue.db().children(ItemId::CONTENT).await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn uneven_nzb_counts_do_not_force_a_scan_when_a_probe_is_missing() {
+    for missing in [7, 2, 3] {
+        let (_, mut parts) = distinct_parts(1025, 8);
+        let claims = [1000, 1000, 1300, 700, 1000, 1000, 1000, 1000];
+        let xml = nzb_segments([("a.mkv", parts.iter().zip(claims))]);
+        parts.remove(missing);
+        let (server, queue) = setup(parts).await;
+        let history = run(&queue, queue.db(), &xml).await;
+        assert_eq!(history.status, JobStatus::Failed);
+        assert!(history.fail_message.unwrap().contains("Missing articles"));
+        assert!(server.body_commands() <= 4);
+        assert_eq!(server.stat_commands(), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_probe_that_only_a_blocked_member_uses_keeps_the_archive() {
+    let video = mkv(10_000, 1);
+    let notes = noisy_mkv(36, 5_000);
+    let chunks = [("Clip.mkv", &video), ("notes.txt", &notes)].map(|(name, data)| Chunk {
+        name,
+        total: data.len() as u64,
+        data,
+        split_before: false,
+        split_after: false,
+        service: 0,
+    });
+    let vol = rar5_volume(0, true, &chunks);
+    let mut parts = post("r", "x.rar", &vol, 1000);
+    // The notes member spans articles 11 to 14. Uneven counts select the pair
+    // 12 and 13 for a probe, and article 13 is gone from every provider.
+    let mut claims = vec![1000; parts.len()];
+    claims[12] = 1300;
+    claims[13] = 700;
+    let xml = nzb_segments([("x.rar", parts.iter().zip(claims))]);
+    parts.remove(13);
+    let (_server, queue) = setup(parts).await;
+    let db = queue.db().clone();
+    queue.update_rules(|r| r.blocklist = vec!["NOTES*".to_owned()]);
+    // An inspection keeps the archive too.
+    let report = inspect(&queue, &xml, None).await;
+    assert!(report.failure.is_none(), "{:?}", report.failure);
+    assert_eq!(report.files.len(), 1);
+    let history = run(&queue, &db, &xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    let job = db.item_by_path("/content/tv/job").await.unwrap().unwrap();
+    assert_eq!(db.children(job.id).await.unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_surviving_probe_that_does_not_fit_is_read_from_another_provider() {
+    let video = mkv(10_000, 1);
+    let notes = noisy_mkv(36, 5_000);
+    let chunks = [("Clip.mkv", &video), ("notes.txt", &notes)].map(|(name, data)| Chunk {
+        name,
+        total: data.len() as u64,
+        data,
+        split_before: false,
+        split_after: false,
+        service: 0,
+    });
+    let vol = rar5_volume(0, true, &chunks);
+    let mut parts = post("r", "x.rar", &vol, 1000);
+    let mut claims = vec![1000; parts.len()];
+    claims[12] = 1300;
+    claims[13] = 700;
+    let xml = nzb_segments([("x.rar", parts.iter().zip(claims))]);
+    // Article 13 is gone everywhere. The primary's copy of article 12 is short;
+    // the backup's copy fits the uniform layout.
+    let backup = vec![parts[12].clone()];
+    repost_range(&mut parts, &vol, 12, 12_000..12_800);
+    parts.remove(13);
+    let server = LoopbackServer::start(parts).await.unwrap();
+    let second = LoopbackServer::start(backup).await.unwrap();
+    let queue = queue_on(&[&server, &second]).await;
+    let db = queue.db().clone();
+    queue.update_rules(|r| r.blocklist = vec!["NOTES*".to_owned()]);
+    let history = run(&queue, &db, &xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    assert!(second.body_commands() >= 1);
+    let job = db.item_by_path("/content/tv/job").await.unwrap().unwrap();
+    assert_eq!(db.children(job.id).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_inner_nzb_read_exposes_a_shift_when_all_declared_sizes_match() {
+    let (data, parts) = distinct_parts(1025, 100);
+    let xml = nzb(&[("a.mkv", &parts, data.len(), 1000)]);
+    let mut inner = post("n", "a.nzb", &xml, 1000);
+    let outer = nzb(&[("a.nzb", &inner, xml.len(), 1000)]);
+    repost_range(&mut inner, &xml, 1, 1000..1900);
+    repost_range(&mut inner, &xml, 2, 1900..3000);
+    let (server, queue) = setup([parts, inner].concat()).await;
+    let history = run(&queue, queue.db(), &outer).await;
+    assert_eq!(history.status, JobStatus::Completed);
+    let (read, faults) = read_clip(&server, queue.db()).await;
+    assert!(faults.is_empty() && read == data);
+}
+
 #[tokio::test]
 async fn offset_verification_finds_reposts_hidden_by_an_identical_nzb() {
     let (data, parts) = distinct_parts(1025, 5);
@@ -2218,8 +2450,9 @@ async fn a_numbering_gap_prompts_measurement_without_rejecting_complete_data() {
 }
 
 /// Imports `order` of a post of `parts` parts: an article listed twice in place of a
-/// part the NZB lacks, under part numbers that run on without a gap.
-async fn import_with_a_repeated_article(order: &[usize], parts: usize) {
+/// part the NZB lacks, under part numbers that run on without a gap. `probes`
+/// lists the posted parts the importer may ask for again to fill that gap.
+async fn import_with_a_repeated_article(order: &[usize], parts: usize, probes: &[usize]) {
     let (_, c) = distinct_parts(52, parts);
     let listed = listing(&c, order);
     let (server, queue) = setup(c.clone()).await;
@@ -2232,25 +2465,30 @@ async fn import_with_a_repeated_article(order: &[usize], parts: usize) {
         reason.contains("the NZB lacks segments"),
         "{order:?}: {reason}"
     );
-    // Each entry once, and at most one more request per entry, as for any listing that
-    // needs its articles placed.
-    let bodies = server.body_commands();
-    assert!(
-        bodies <= 2 * listed.len() + 1,
-        "{order:?}: {bodies} BODY commands"
+    // The header, each listed entry, then at most one placement probe per
+    // repeated id and one for the first part beyond the gap.
+    let mut budget = downloads::Budget::measured(&listed);
+    for &i in probes {
+        budget.allow(&c[i]);
+    }
+    budget.check(
+        "missing part",
+        &server,
+        c.iter().map(|a| a.wire.len()).sum(),
+        0,
     );
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn an_article_listed_twice_before_a_lacking_part_fails_the_import() {
-    import_with_a_repeated_article(&[0, 4, 1, 3, 4], 5).await;
+    import_with_a_repeated_article(&[0, 4, 1, 3, 4], 5, &[3, 4]).await;
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn an_article_listed_twice_after_a_lacking_part_fails_the_import() {
-    import_with_a_repeated_article(&[0, 1, 3, 4, 4], 5).await;
+    import_with_a_repeated_article(&[0, 1, 3, 4, 4], 5, &[3, 4]).await;
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn several_articles_listed_twice_in_place_of_lacking_parts_fail_the_import() {
-    import_with_a_repeated_article(&[0, 1, 5, 3, 4, 5, 6, 8, 9, 9], 10).await;
+    import_with_a_repeated_article(&[0, 1, 5, 3, 4, 5, 6, 8, 9, 9], 10, &[3, 5, 9]).await;
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn an_article_listed_twice_with_no_part_lacking_imports_each_part_once() {
@@ -2285,10 +2523,21 @@ async fn a_part_found_under_an_article_listed_twice_on_another_provider_imports(
     let mut backup = c.clone();
     backup[4].wire.clone_from(&c[2].wire);
     let first = LoopbackServer::start(c.clone()).await.unwrap();
+    let mut fallback = downloads::Budget::default();
+    fallback.allow(&backup[3]);
+    fallback.allow(&backup[4]);
     let second = LoopbackServer::start(backup).await.unwrap();
     let queue = queue_on(&[&first, &second]).await;
     let db = queue.db().clone();
     let history = run(&queue, &db, &nzb(&[("Clip.mkv", &listed, 5000, 1000)])).await;
+    let posted = c.iter().map(|a| a.wire.len()).sum();
+    let mut primary = downloads::Budget::measured(&listed);
+    // Placement probes for the gap and another read of the shared id.
+    for i in [3, 4, 4] {
+        primary.allow(&c[i]);
+    }
+    primary.check("primary", &first, posted, 4);
+    fallback.check("fallback", &second, posted, 0);
     assert_eq!(
         history.status,
         JobStatus::Completed,

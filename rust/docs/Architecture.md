@@ -41,6 +41,8 @@ When the first article is missing or damaged and a committed PAR2 repair holds i
 
 `queue.verify_article_offsets` (**Settings → Automation → Imports → Verify article offsets**, off by default) reads every article of a file during import and checks its decoded offset, which also finds reposts that leave no trace in the listing. It downloads whole files, so it costs import time and provider quota. The bodies read only for this check stay out of the playback cache, and NZB previews ignore the setting.
 
+Two neighbouring articles of uneven length can cancel out, so both ends of the file still fit. The byte counts in the NZB show such pairs: the importer reads up to four pairs per file and checks their decoded ranges. If a pair moves its outer edges, the whole file is measured. A probe no provider has is recorded as unavailable and fails only the outputs that use that article.
+
 ## Runtime model
 
 The process primary Tokio runtime is single-threaded (`current_thread`) and acts as shard 0 of the NNTP I/O runtime (`crates/nntp/src/io_runtime.rs`, #1042): provider socket I/O, TLS decryption, yEnc decoding and the stream reader stay on one cache-hot thread under normal load, with no cross-runtime hops. When every shard sustains ≥90% busy for a full second, dedicated `nntp-io-1..K` overflow shards (each its own `current_thread` runtime on its own OS thread, capped at `(cpus / 2).clamp(1, 4)`) spawn lazily and live sockets migrate between replies without dropping TLS state, buffered bytes or request order; below 25% busy, new connections consolidate back to shard 0. Blocking work (SQLite, PAR2 verify/repair, disk cache, Argon2, NZB parsing, DNS) runs on `spawn_blocking` or dedicated OS threads across the remaining cores.
