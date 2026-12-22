@@ -359,7 +359,7 @@ impl NzbMiss {
                 "the indexer answered without an NZB: an error status, an empty or an oversized body"
             }
             Self::Refused => {
-                "the network safety policy refused the address or a redirect target; see network.fetch_allow_private"
+                "the network safety policy refused the address or a redirect target; see the setting Fetch NZBs from local addresses (network.fetch_allow_private)"
             }
             Self::TimedOut => "the fetch did not finish in time",
             Self::Transport => "the connection to the indexer failed",

@@ -105,9 +105,9 @@ A connection whose client stops reading is closed after `webdav.idle_timeout_sec
 
 A virtual subtitle file (`.de.srt` next to an MKV) is extracted from the video: subtitle packets are spread through the container, so a track is complete only after the parent has been read to the end, which takes minutes on a large episode. The extraction runs in the background with bulk priority (one article at a time, no read-ahead, and it yields to any player waiting for memory), so a cold first read answers `503` with `Retry-After: 5` when no cue arrived within 5 s, and the retry is served from the cache. The track is kept in your disk cache under `subtitles/`, so only the first read of a language is slow; the reads page shows the extraction as its own read of the subtitle path, and `subtitle extraction finished` logs its bytes, seconds and MB/s.
 
-### Play or preflight fails with "nzb fetch refused" in the log
+### Play, preflight or queueing fails with "nzb fetch refused" in the log
 
-NZB links an indexer returns in search results follow the same network safety rules as `mode=addurl` (see [Configuration](Configuration) → NZB fetch allowlist). The log names the host and the reason, never the URL. A link to the indexer's own host (the host of its configured URL) is always allowed. Common causes when it is refused:
+NZB links an indexer returns in search results follow the same network safety rules as `mode=addurl` (see [Configuration](Configuration) → NZB fetch allowlist). The log names the host and the reason, never the URL. A link to the own host of an **enabled** indexer (the host of its configured URL) is always allowed, also for **Queue** and **Preview** on the Search page and for feeds and watchlists. `mode=addurl` on the SAB API has no such exception, so a leaked SAB API key cannot reach into your network. Common causes when it is refused:
 
 - **The link points to another local address than the indexer URL.** For example the indexer is configured as `http://prowlarr:9696` but its links use `http://192.168.1.5:9696`, or an external host name resolves to a LAN address. Use the same host name in the indexer URL as in its download links, or turn on **Fetch NZBs from local addresses** (`network.fetch_allow_private`).
 - **The allowlist is on and the download host differs from the API host.** Some indexers serve NZBs from a separate host. Add that host to **Allowed NZB hosts** (`network.fetch_allow_hosts`).
@@ -133,7 +133,7 @@ Play, the watchtower and preflight log this warning when an indexer link did not
 | `reason` | What happened | What to check |
 | --- | --- | --- |
 | `indexer_answered_without_an_nzb` | The indexer (or the proxy in front of it, such as Prowlarr) answered, but with an error status, an empty body or one that is too large. The host was reachable. | The indexer's own status, its API limits and its error log. |
-| `fetch_refused_by_network_policy` | The network safety policy refused the address, or the target of a redirect. The indexer's own host is always allowed, even on a private address. | The steps in [nzb fetch refused](#play-or-preflight-fails-with-nzb-fetch-refused-in-the-log), the section before this one. |
+| `fetch_refused_by_network_policy` | The network safety policy refused the address, or the target of a redirect. The indexer's own host is always allowed, even on a private address. | The steps in [nzb fetch refused](#play-preflight-or-queueing-fails-with-nzb-fetch-refused-in-the-log), the section before this one. |
 | `fetch_timed_out` | The fetch did not finish in time. | `elapsed_ms` next to `budget_seconds` in the same line; raise the setting the line names when they are close. |
 | `connection_failed` | DNS, connect, TLS or the transfer failed. | The indexer URL, the proxy and the network between the server and the indexer. |
 | `bad_or_too_many_redirects` | The link redirected too many times or to an unusable location. | The indexer's download link settings. |

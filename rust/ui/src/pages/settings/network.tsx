@@ -125,9 +125,9 @@ export function NetworkSettings() {
           id="fetch-allow-private"
           label={label(t("settings.network.fetch_allow_private"), "network.fetch_allow_private", {
             about: t("settings.network.fetch_allow_private_about"),
-            text: t("settings.network.fetch_allow_private_tip"),
+            text: t("settings.network.fetch_allow_private_tip_v2"),
           })}
-          hint={t("settings.network.fetch_allow_private_hint")}
+          hint={t("settings.network.fetch_allow_private_hint_v2")}
           disabled={locked("network.fetch_allow_private")}
           checked={draft.network.fetch_allow_private}
           onChange={(on) => patch("network", { fetch_allow_private: on })}
@@ -165,7 +165,7 @@ export function NetworkSettings() {
           id="fetch-allowlist"
           label={label(t("settings.network.fetch_allowlist"), "network.fetch_allowlist_enabled", {
             about: t("settings.network.fetch_allowlist_about"),
-            text: t("settings.network.fetch_allowlist_tip"),
+            text: t("settings.network.fetch_allowlist_tip_v2"),
           })}
           hint={t("settings.network.fetch_allowlist_hint")}
           disabled={locked("network.fetch_allowlist_enabled")}

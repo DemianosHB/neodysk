@@ -76,14 +76,14 @@ If an external **rclone** mount serves the WebDAV root, neodysk can tell rclone'
 
 ## NZB fetch allowlist
 
-Two more settings narrow where the server itself may fetch NZBs from: `mode=addurl` on the SAB API, queue-from-URL, the NZB preview by URL **and the download links indexers return in search results** (Play, preflight, Watchtower and the search NZB proxy). A result link to the indexer's own host is allowed even when private addresses are off, so a LAN indexer keeps working; a link to any other host, and every redirect, follows the rules below. When an indexer or its download goes through a proxy (the per-indexer proxy or the SOCKS5 proxy), the proxy resolves host names, so only literal addresses are checked; host names are checked when neodysk resolves them itself.
+Two more settings narrow where the server itself may fetch NZBs from: `mode=addurl` on the SAB API, queue-from-URL, the NZB preview by URL **and the download links indexers return in search results** (Play, preflight, Watchtower and the search NZB proxy). A link to the own host of an enabled indexer is allowed even when private addresses are off (everywhere except `mode=addurl`, which gets no exception), so a LAN indexer keeps working; a link to any other host, and every redirect off that host, follows the rules below. When an indexer or its download goes through a proxy (the per-indexer proxy or the SOCKS5 proxy), the proxy resolves host names, so only literal addresses are checked; host names are checked when neodysk resolves them itself.
 
 - **Only fetch NZBs from allowed hosts** (`network.fetch_allowlist_enabled`, off by default): while on, a fetch whose host is not on the allowlist is refused, and the job lands in history as failed with that reason.
 - **Allowed NZB hosts** (`network.fetch_allow_hosts`): one bare host name per entry, such as `indexer.example.com`. A pasted `https://host:9696/api` is saved as `host`, because only the host counts — scheme, port and path do not matter.
 
 The hosts of every **enabled** indexer are always on the allowlist. They are computed live and shown read-only in the panel, so disabling or deleting an indexer takes its host off at once; nothing indexer-derived is stored. Redirects are checked on every hop, so a listed host cannot bounce a fetch to an unlisted one.
 
-The allowlist only narrows the address rules from [Security and responsible use](Security-and-Responsible-Use): link-local and cloud-metadata addresses stay blocked, and loopback/private hosts still need **Fetch NZBs from local addresses** (`network.fetch_allow_private`). Webhook URLs are not affected. env: `INFINIDYSK__NETWORK__FETCH_ALLOWLIST_ENABLED` / `INFINIDYSK__NETWORK__FETCH_ALLOW_HOSTS`.
+The allowlist only narrows the address rules from [Security and responsible use](Security-and-Responsible-Use): link-local and cloud-metadata addresses stay blocked, and loopback/private hosts still need **Fetch NZBs from local addresses** (`network.fetch_allow_private`), except the own host of an enabled indexer as described above. Webhook URLs are not affected. env: `INFINIDYSK__NETWORK__FETCH_ALLOWLIST_ENABLED` / `INFINIDYSK__NETWORK__FETCH_ALLOW_HOSTS`.
 
 ## Network limits
 

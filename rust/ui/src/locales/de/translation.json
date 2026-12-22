@@ -3193,7 +3193,9 @@
     "submit": "Suchen",
     "title": "Suche",
     "toast": {
-      "queued": "Zum Import eingereiht"
+      "queued": "Zum Import eingereiht",
+      "rejected": "Das Release wurde nicht eingereiht",
+      "view_queue": "Warteschlange öffnen"
     }
   },
   "settings": {
@@ -3743,12 +3745,12 @@
       "fetch_allow_hosts_tip": "Hosts, von denen der Server NZB-Dateien laden darf. Der Host jedes aktivierten Indexers ist immer erlaubt, eine per Indexer geholte NZB-Adresse braucht hier also keinen Eintrag. Es zählt nur der Host: Schema, Port und Pfad spielen keine Rolle. Lässt sich auch mit INFINIDYSK__NETWORK__FETCH_ALLOW_HOSTS festlegen.",
       "fetch_allow_private": "NZBs von lokalen Adressen laden",
       "fetch_allow_private_about": "Über NZBs von lokalen Adressen laden",
-      "fetch_allow_private_hint": "Einschalten, wenn der Host der NZB-Adresse lokal ist, z. B. http://prowlarr:9696 oder http://localhost:8080.",
-      "fetch_allow_private_tip": "Erlaubt dem SABnzbd-kompatiblen addurl und dem Admin-Abruf per URL, NZB-Dateien von Loopback-, LAN- und anderen privaten Adressen zu laden, etwa von einem lokalen Indexer-Proxy. Standardmäßig aus, damit ein API-Schlüssel den Server nicht interne Dienste abrufen lassen kann. Link-Local- und Cloud-Metadaten-Adressen wie 169.254.169.254 bleiben in jedem Fall gesperrt. Lässt sich auch mit INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE festlegen.",
+      "fetch_allow_private_hint_v2": "Einschalten, wenn NZB-Links auf einen lokalen Host zeigen, der zu keinem aktivierten Indexer gehört, oder wenn addurl aus Ihrem Netzwerk laden muss.",
+      "fetch_allow_private_tip_v2": "Erlaubt dem Server, NZB-Dateien von Loopback-, LAN- und anderen privaten Adressen zu laden. Der eigene Host eines aktivierten Indexers ist bereits überall erlaubt, außer im SABnzbd-kompatiblen addurl. Standardmäßig aus, damit ein API-Schlüssel den Server nicht interne Dienste abrufen lassen kann. Link-Local- und Cloud-Metadaten-Adressen wie 169.254.169.254 bleiben in jedem Fall gesperrt. Lässt sich auch mit INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE festlegen.",
       "fetch_allowlist": "NZBs nur von erlaubten Hosts laden",
       "fetch_allowlist_about": "Info zu NZBs nur von erlaubten Hosts laden",
       "fetch_allowlist_hint": "Einschalten, wenn der Server jede NZB-Adresse ablehnen soll, deren Host nicht unten steht und zu keinem aktivierten Indexer gehört.",
-      "fetch_allowlist_tip": "Schränkt das SABnzbd-kompatible addurl und den Admin-Abruf per URL zusätzlich zu den Adressregeln auf die unten genannten Hosts ein: Link-Local- und Cloud-Metadaten-Adressen bleiben gesperrt, lokale Adressen brauchen weiterhin den Schalter darüber. Standardmäßig aus. Lässt sich auch mit INFINIDYSK__NETWORK__FETCH_ALLOWLIST_ENABLED festlegen.",
+      "fetch_allowlist_tip_v2": "Schränkt das SABnzbd-kompatible addurl und den Admin-Abruf per URL zusätzlich zu den Adressregeln auf die unten genannten Hosts ein: Link-Local- und Cloud-Metadaten-Adressen bleiben gesperrt, lokale Adressen brauchen weiterhin den Schalter darüber, außer beim eigenen Host eines aktivierten Indexers. Standardmäßig aus. Lässt sich auch mit INFINIDYSK__NETWORK__FETCH_ALLOWLIST_ENABLED festlegen.",
       "proxies": "Vertrauenswürdige Proxys",
       "proxies_about": "Info zu vertrauenswürdigen Proxys",
       "proxies_add": "Proxy hinzufügen",

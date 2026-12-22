@@ -51,6 +51,21 @@ pub fn allowed(url: &Url, policy: &Policy) -> Result<(), String> {
     Ok(())
 }
 
+/// The rules for one hop of a download whose link came from the indexer on `trusted_host`:
+/// that host may be private and is not held to the allowlist, everything else follows
+/// `policy`. Link-local and cloud-metadata addresses stay refused either way.
+pub fn hop_policy(policy: &Policy, trusted_host: Option<&str>, host: &str) -> Policy {
+    if trusted_host.is_some_and(|trusted| trusted.eq_ignore_ascii_case(host)) {
+        Policy {
+            allow_private: true,
+            allowlist_enabled: false,
+            allow_hosts: Vec::new(),
+        }
+    } else {
+        policy.clone()
+    }
+}
+
 /// Whether `entry` and the bracketless `host` name the same host, ignoring case and IPv6
 /// brackets: the allowlist matches hosts, not spellings.
 fn same_host(entry: &str, host: &str) -> bool {
@@ -61,8 +76,8 @@ fn same_host(entry: &str, host: &str) -> bool {
 }
 
 pub const REFUSED: &str = "The URL points to a link-local or cloud-metadata address.";
-pub const PRIVATE_REFUSED: &str =
-    "The URL points to a local or private address; network.fetch_allow_private is off.";
+pub const PRIVATE_REFUSED: &str = "The URL points to a local or private address; Fetch NZBs from local addresses \
+     (network.fetch_allow_private) is off.";
 pub const ALLOWLIST_REFUSED: &str = "The host is not on the NZB-fetch allowlist.";
 
 /// The refusal for `ip` under `policy`, if any.

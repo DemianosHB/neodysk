@@ -115,17 +115,21 @@ fn is_on(value: &str) -> bool {
     )
 }
 
-/// Fetches the NZB at `url` the way `addurl` does: http(s) only, under the configured
-/// private-address policy. The error never contains the URL, which may carry an indexer key.
+/// Fetches the NZB at `url` the way queue-from-URL does: http(s) only, under the configured
+/// private-address policy, which an enabled indexer's own host is exempt from. The error never contains the URL, which may carry an indexer key.
 async fn fetched(admin: &Admin, url: &str) -> Result<crate::fetch::Fetched, Fail> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(Fail::Bad("A http(s) NZB URL is required".to_owned()));
     }
     let store = admin.config.read().await;
     let policy = crate::fetch::policy_from_settings(store.settings());
+    let trusted = super::indexer_host(&store.settings().indexers, url);
     drop(store);
     let fetcher = crate::fetch::Fetcher::new().map_err(|_| Fail::Internal)?;
-    fetcher.fetch(url, &policy).await.map_err(Fail::Bad)
+    fetcher
+        .fetch(url, &policy, trusted.as_deref())
+        .await
+        .map_err(Fail::Bad)
 }
 
 /// Samples article availability: the first, middle and last article of each of at most

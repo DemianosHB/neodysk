@@ -5,7 +5,7 @@ use reqwest::header::{LOCATION, USER_AGENT};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
-use crate::policy::{PRIVATE_REFUSED, Policy, REFUSED, allowed};
+use crate::policy::{PRIVATE_REFUSED, Policy, REFUSED, allowed, hop_policy};
 use crate::{Error, Options, client, read_bounded};
 
 const MAX_REDIRECTS: usize = 10;
@@ -61,7 +61,7 @@ pub async fn get_policed(
 async fn follow(request: &PolicedGet<'_>, mut url: Url) -> Result<Option<Vec<u8>>, Error> {
     for _ in 0..=MAX_REDIRECTS {
         let host = url.host_str().unwrap_or_default().to_owned();
-        let policy = hop_policy(request, &host);
+        let policy = hop_policy(request.policy, request.trusted_host, &host);
         if let Err(reason) = allowed(&url, &policy) {
             warn!(host = %host, reason = %reason, "nzb fetch refused");
             return Err(Error::Refused(reason));
@@ -94,23 +94,6 @@ async fn follow(request: &PolicedGet<'_>, mut url: Url) -> Result<Option<Vec<u8>
         return read_bounded(response, request.max_bytes).await.map(Some);
     }
     Err(Error::Redirect)
-}
-
-/// The rules for one hop: the indexer's own host may be private, everything else follows
-/// the configured policy.
-fn hop_policy(request: &PolicedGet<'_>, host: &str) -> Policy {
-    let own = request
-        .trusted_host
-        .is_some_and(|trusted| trusted.eq_ignore_ascii_case(host));
-    if own {
-        Policy {
-            allow_private: true,
-            allowlist_enabled: false,
-            allow_hosts: Vec::new(),
-        }
-    } else {
-        request.policy.clone()
-    }
 }
 
 /// A refusal from the DNS guard, carried inside a reqwest error, as a bare reason.

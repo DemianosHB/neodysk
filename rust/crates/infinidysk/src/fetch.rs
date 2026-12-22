@@ -16,7 +16,9 @@ use reqwest::{Client, Url, redirect};
 use tracing::{info, warn};
 
 use crate::config::Settings;
-pub(crate) use infinidysk_http::policy::{Guard, PRIVATE_REFUSED, Policy, REFUSED, allowed};
+pub(crate) use infinidysk_http::policy::{
+    Guard, PRIVATE_REFUSED, Policy, REFUSED, allowed, hop_policy,
+};
 
 /// Covers DNS, every redirect and the whole body.
 const TOTAL: Duration = Duration::from_mins(1);
@@ -119,23 +121,36 @@ impl Fetcher {
     }
 
     /// Downloads `url`. The error is a reason fit for history: it never contains the URL,
-    /// which may carry an indexer API key.
-    pub async fn fetch(&self, url: &str, policy: &Policy) -> Result<Fetched, String> {
+    /// which may carry an indexer API key. `trusted_host` is the host of the configured
+    /// indexer the link belongs to, under [`hop_policy`]; it comes from the settings, never
+    /// from a request. `mode=addurl` passes `None`.
+    pub async fn fetch(
+        &self,
+        url: &str,
+        policy: &Policy,
+        trusted_host: Option<&str>,
+    ) -> Result<Fetched, String> {
         let url = Url::parse(url).map_err(|_| "The URL is not valid.".to_owned())?;
-        tokio::time::timeout(TOTAL, self.follow(policy, url))
+        tokio::time::timeout(TOTAL, self.follow(policy, trusted_host, url))
             .await
             .unwrap_or_else(|_| Err("Fetching the NZB timed out after 60 seconds.".to_owned()))
     }
 
-    async fn follow(&self, policy: &Policy, mut url: Url) -> Result<Fetched, String> {
+    async fn follow(
+        &self,
+        policy: &Policy,
+        trusted_host: Option<&str>,
+        mut url: Url,
+    ) -> Result<Fetched, String> {
         for _ in 0..=MAX_REDIRECTS {
-            if let Err(reason) = allowed(&url, policy) {
+            let host = url.host_str().unwrap_or_default();
+            let policy = hop_policy(policy, trusted_host, host);
+            if let Err(reason) = allowed(&url, &policy) {
                 audit(&url, false, &reason);
                 return Err(reason);
             }
             audit(&url, true, "allowed");
-            let http = http_client(url.host_str().unwrap_or_default(), policy.allow_private)
-                .map_err(|e| e.to_string())?;
+            let http = http_client(host, policy.allow_private).map_err(|e| e.to_string())?;
             let mut response = http
                 .get(url.clone())
                 .header(reqwest::header::USER_AGENT, USER_AGENT)
@@ -558,7 +573,7 @@ mod tests {
         let fetcher = Fetcher::new().expect("fetcher");
         let url = format!("http://nzb.example:{}/release.nzb", http_addr.port());
         let fetched = fetcher
-            .fetch(&url, &Policy::default())
+            .fetch(&url, &Policy::default(), None)
             .await
             .expect("fetch ok");
         assert_eq!(fetched.body, BODY);
@@ -593,6 +608,7 @@ mod tests {
                     allow_private: true,
                     ..Policy::default()
                 },
+                None,
             )
             .await
             .expect("fetch ok");

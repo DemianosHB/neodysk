@@ -723,10 +723,13 @@ impl ForkContext for AppForkContext {
                 .match_enabled_by_host(url)
                 .map(|matched| matched.name.clone());
             let nzb = match self.fetcher() {
-                Ok(fetcher) => fetcher.fetch(url, &policy).await.map(|fetched| SabFetched {
-                    names: fetched.names,
-                    body: fetched.body,
-                }),
+                Ok(fetcher) => fetcher
+                    .fetch(url, &policy, None)
+                    .await
+                    .map(|fetched| SabFetched {
+                        names: fetched.names,
+                        body: fetched.body,
+                    }),
                 // A broken fetcher is a known failure: one reason, no backtrace.
                 Err(reason) => Err(reason),
             };

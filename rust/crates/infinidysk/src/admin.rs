@@ -1618,6 +1618,15 @@ async fn post_queue_from_url(
     Ok((StatusCode::CREATED, Json(queued)))
 }
 
+/// The host of the enabled indexer `url` belongs to, which its download may trust.
+fn indexer_host(indexers: &infinidysk_indexer::models::IndexerConfig, url: &str) -> Option<String> {
+    let indexer = indexers.match_enabled_by_host(url)?;
+    reqwest::Url::parse(&indexer.url)
+        .ok()?
+        .host_str()
+        .map(str::to_owned)
+}
+
 /// Fetches an NZB from `url` and queues it: the import path behind `POST /api/v1/queue/from-url`,
 /// shared with the feed list (#580), so an enqueue from a feed gets the same network safety
 /// rules, indexer attribution and queue checks as any other URL. When the NZB cannot be
@@ -1651,7 +1660,8 @@ pub(crate) async fn queue_from_url(
         Some(c) => return Err(Fail::Bad(format!("unknown category {c:?}"))),
     };
     let fetcher = crate::fetch::Fetcher::new().map_err(|_| Fail::Internal)?;
-    let fetched = fetcher.fetch(url, &fetch_policy).await;
+    let trusted = indexer_host(&indexers, url);
+    let fetched = fetcher.fetch(url, &fetch_policy, trusted.as_deref()).await;
     if !record_failure && fetched.is_err() {
         return Err(Fail::Failed(
             "The NZB could not be fetched from the indexer".to_owned(),
@@ -1691,12 +1701,22 @@ pub(crate) async fn queue_from_url(
         indexer_name: indexer_name.as_deref(),
     };
     let writing = admin.queue.db().write_permit().await;
+    let mut refused = None;
     let queued = match fetched {
         Ok(fetched) => admin.queue.enqueue_owned(&job, fetched.body).await,
-        Err(reason) => admin.queue.refuse(&job, 0, reason).await,
+        Err(reason) => {
+            refused = Some(reason.clone());
+            admin.queue.refuse(&job, 0, reason).await
+        }
     };
     drop(writing);
     match queued {
+        // Recorded as failed is not queued: the caller must be able to tell the two apart.
+        Ok(id) if refused.is_some() => Ok(Queued {
+            ids: Vec::new(),
+            rejected: vec![id.0],
+            error: refused,
+        }),
         Ok(id) => Ok(Queued {
             ids: vec![id.0],
             rejected: Vec::new(),
