@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import type { MessageKey } from "../i18n";
-import { getProwlarrSync, syncProwlarrNow, type ForkDoc, type ForkSettings } from "../api/fork";
+import { getProwlarrSync, syncProwlarrNow, type ForkDoc } from "../api/fork";
 import { ago } from "../format";
 import { copyWithToast } from "../copy";
 import { useSaveSettings, useSettings } from "../settings";
@@ -21,112 +21,6 @@ import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
 import { TagInput } from "@/components/ui/tag-input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-
-type Wt = ForkSettings["watchtower"];
-
-/** A product name, the same in every language. */
-
-/** Watchtower behaviour settings (`watchtower.*`), part of the settings form. */
-export function WatchtowerSettings({ title, description }: { title: string; description: string }) {
-  const { t } = useTranslation();
-  const { draft, patch: patchDraft } = useSettingsForm();
-  const w = draft.watchtower;
-  const patch = (next: Partial<Wt>) => patchDraft("watchtower", next);
-
-  const num = (key: keyof Wt) => (value: number) =>
-    patch({ [key]: value } as Partial<Wt>);
-
-  return (
-    <SettingsSection title={title} description={description}>
-      <div className="flex flex-col gap-4">
-        <label className="flex items-center gap-2 text-sm font-medium">
-          <Switch checked={w.enabled} onCheckedChange={(on) => patch({ enabled: on })} />
-          {t("settings.watchtower.enabled")}
-        </label>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="wt-profile">{t("settings.watchtower.profile.label")}</Label>
-            <Input id="wt-profile" value={w.profileToken} onChange={(e) => patch({ profileToken: e.target.value })} placeholder={t("settings.watchtower.profile.placeholder")} />
-          </div>
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="wt-ranking">{t("settings.watchtower.ranking.label")}</Label>
-            <Select value={w.ranking} onValueChange={(v) => patch({ ranking: v })}>
-              <SelectTrigger id="wt-ranking"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="watchdog">{t("settings.watchtower.ranking.watchdog")}</SelectItem>
-                <SelectItem value="largest">{t("settings.watchtower.ranking.largest")}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="wt-scope">{t("settings.watchtower.scope.label")}</Label>
-            <Select value={w.seriesScope} onValueChange={(v) => patch({ seriesScope: v })}>
-              <SelectTrigger id="wt-scope"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="latest-season">{t("watchtower.scope.latest_season")}</SelectItem>
-                <SelectItem value="first-season">{t("watchtower.scope.first_season")}</SelectItem>
-                <SelectItem value="all-aired">{t("settings.watchtower.scope.all_aired")}</SelectItem>
-                <SelectItem value="recent">{t("watchtower.scope.recent")}</SelectItem>
-                <SelectItem value="off">{t("watchtower.scope.off")}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <Num id="wt-floor" label={t("settings.watchtower.size_floor")} value={w.sizeFloorBytes} onChange={num("sizeFloorBytes")} />
-          <Num id="wt-ceiling" label={t("settings.watchtower.size_ceiling")} value={w.sizeCeilingBytes} onChange={num("sizeCeilingBytes")} />
-          <Num id="wt-grabs" label={t("settings.watchtower.min_grabs")} value={w.minGrabs} onChange={num("minGrabs")} />
-          <Num id="wt-depth" label={t("settings.watchtower.shortlist_depth")} value={w.shortlistDepth} onChange={num("shortlistDepth")} />
-          <Num id="wt-grabcap" label={t("settings.watchtower.grabs_per_resolve")} value={w.grabCapPerResolve} onChange={num("grabCapPerResolve")} />
-          <Num id="wt-sample" label={t("settings.watchtower.verify_samples")} value={w.verifySampleCount} onChange={num("verifySampleCount")} />
-          <Num id="wt-vtimeout" label={t("settings.watchtower.verify_timeout")} value={w.verifyTimeoutSeconds} onChange={num("verifyTimeoutSeconds")} />
-          <Num id="wt-budget" label={t("settings.watchtower.daily_budget")} value={w.dailyResolveBudget} onChange={num("dailyResolveBudget")} />
-          <Num id="wt-sync" label={t("settings.watchtower.sync_interval")} value={w.syncIntervalSeconds} onChange={num("syncIntervalSeconds")} />
-          <Num id="wt-keep-base" label={t("settings.watchtower.keepfresh_base")} value={w.keepfreshBaseSeconds} onChange={num("keepfreshBaseSeconds")} />
-          <Num id="wt-keep-max" label={t("settings.watchtower.keepfresh_max")} value={w.keepfreshMaxSeconds} onChange={num("keepfreshMaxSeconds")} />
-          <Num id="wt-recent" label={t("settings.watchtower.recent_per_series")} value={w.seriesRecentCount} onChange={num("seriesRecentCount")} />
-          <Num id="wt-maxep" label={t("settings.watchtower.max_per_series")} value={w.seriesMaxEpisodes} onChange={num("seriesMaxEpisodes")} />
-          <Num id="wt-retry" label={t("settings.watchtower.unavailable_retry")} value={w.unavailableRetrySeconds} onChange={num("unavailableRetrySeconds")} />
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="wt-capkeep">{t("settings.watchtower.cap_keep.label")}</Label>
-            <Select value={w.seriesCapKeep} onValueChange={(v) => patch({ seriesCapKeep: v })}>
-              <SelectTrigger id="wt-capkeep"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="newest">{t("settings.watchtower.cap_keep.newest")}</SelectItem>
-                <SelectItem value="oldest">{t("settings.watchtower.cap_keep.oldest")}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-4">
-          <label className="flex items-center gap-2 text-sm">
-            <Switch checked={w.seasonBundles} onCheckedChange={(on) => patch({ seasonBundles: on })} />
-            {t("settings.watchtower.season_bundles")}
-          </label>
-          <label className="flex items-center gap-2 text-sm">
-            <Switch checked={w.seasonBundleFallback} onCheckedChange={(on) => patch({ seasonBundleFallback: on })} />
-            {t("settings.watchtower.season_bundle_fallback")}
-          </label>
-          <label className="flex items-center gap-2 text-sm">
-            <Switch checked={w.autoThroughput} onCheckedChange={(on) => patch({ autoThroughput: on })} />
-            {t("settings.watchtower.auto_throughput")}
-          </label>
-          <label className="flex items-center gap-2 text-sm">
-            <Switch checked={w.verboseLogging} onCheckedChange={(on) => patch({ verboseLogging: on })} />
-            {t("settings.watchtower.verbose_logging")}
-          </label>
-        </div>
-      </div>
-    </SettingsSection>
-  );
-}
-
-function Num({ id, label, value, onChange }: { id: string; label: string; value: number; onChange: (value: number) => void }) {
-  return (
-    <div className="flex flex-col gap-1">
-      <Label htmlFor={id}>{label}</Label>
-      <NumberInput id={id} min={0} className="w-full" value={value} onChange={onChange} />
-    </div>
-  );
-}
 
 type Profile = ForkDoc["profiles"]["profiles"][number];
 

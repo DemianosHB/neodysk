@@ -1,8 +1,8 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ListPlus, Plus, RefreshCw, Search, Telescope, Trash2 } from "lucide-react";
+import { ArrowLeft, ListPlus, Plus, RefreshCw, Search, Telescope, TriangleAlert, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import {
   discoverCatalogs,
@@ -13,9 +13,12 @@ import {
   type WtItem,
   type WtSource,
 } from "../api/fork";
+import { useAuth } from "../auth";
 import { ago, bytes, num } from "../format";
 import type { MessageKey } from "../i18n";
-import { ConfirmButton, Failure, Loading, PAGE, PageHeader, Pager, Panel, Status, type Tone } from "../ui";
+import { usePatchSettings, useSettings } from "../settings";
+import { ConfirmButton, Failure, InfoTip, Loading, PAGE, PageHeader, Pager, Panel, Status, type Tone } from "../ui";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -28,8 +31,16 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 
 const POLL_MS = 5000;
 
+// A select shows nothing for an empty value, so "no parameter" has its own value on screen.
+const DEFAULT_SCOPE = "default";
+const ALL_STATES = "all";
+const BY_UPDATE = "updated";
+/** The API's scope for a select's value, and back. */
+const scopeOf = (choice: string) => (choice === DEFAULT_SCOPE ? "" : choice);
+const scopeChoice = (scope: string | null | undefined) => scope || DEFAULT_SCOPE;
+
 const SCOPE_OPTIONS: { value: string; label: MessageKey }[] = [
-  { value: "", label: "watchtower.scope.default" },
+  { value: DEFAULT_SCOPE, label: "watchtower.scope.default" },
   { value: "latest-season", label: "watchtower.scope.latest_season" },
   { value: "first-season", label: "watchtower.scope.first_season" },
   { value: "all-aired", label: "watchtower.scope.all_aired" },
@@ -38,16 +49,16 @@ const SCOPE_OPTIONS: { value: string; label: MessageKey }[] = [
 ];
 
 const STATE_FILTERS: { value: string; label: MessageKey }[] = [
-  { value: "", label: "watchtower.filter.all_states" },
+  { value: ALL_STATES, label: "watchtower.filter.all_states" },
   { value: "ready", label: "watchtower.state.ready" },
-  { value: "scouting", label: "watchtower.state.scouting" },
+  { value: "scouting", label: "watchtower.state.not_ready" },
   { value: "unavailable", label: "watchtower.state.unavailable" },
-  { value: "parked", label: "watchtower.state.parked" },
+  { value: "parked", label: "watchtower.state.episodes" },
   { value: "expander", label: "watchtower.state.expander" },
 ];
 
 const SORTS: { value: string; label: MessageKey }[] = [
-  { value: "", label: "watchtower.sort.last_updated" },
+  { value: BY_UPDATE, label: "watchtower.sort.last_updated" },
   { value: "title", label: "watchtower.sort.title" },
   { value: "recheck", label: "watchtower.sort.recheck" },
   { value: "status", label: "watchtower.sort.status" },
@@ -62,9 +73,9 @@ const kindLabels: Record<string, MessageKey> = {
 
 const stateLabels: Record<string, MessageKey> = {
   ready: "watchtower.state.ready",
-  scouting: "watchtower.state.scouting",
+  scouting: "watchtower.state.not_ready",
   unavailable: "watchtower.state.unavailable",
-  parked: "watchtower.state.parked",
+  parked: "watchtower.state.episodes",
   expander: "watchtower.state.expander",
 };
 
@@ -98,10 +109,15 @@ function useParams() {
     }
     setSp(next, { replace: false });
   };
+  // A value the page does not offer, such as a mistyped link, falls back to the default.
+  const known = (name: string, options: { value: string }[], none: string) => {
+    const value = sp.get(name);
+    return value && value !== none && options.some((o) => o.value === value) ? value : "";
+  };
   return {
-    state: sp.get("state") ?? "",
+    state: known("state", STATE_FILTERS, ALL_STATES),
     q: sp.get("q") ?? "",
-    sort: sp.get("sort") ?? "",
+    sort: known("sort", SORTS, BY_UPDATE),
     expander: sp.get("expander") ?? "",
     offset: Number(sp.get("offset")) || 0,
     set,
@@ -141,8 +157,9 @@ export function Watchtower() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title={t("watchtower.title")} description={t("watchtower.description")} />
-      <StatsRow stats={data.stats} enabled={data.enabled} total={data.total} />
+      <PageHeader title={t("watchtower.title")} description={t("watchtower.intro")} />
+      {!data.enabled && <DisabledNotice />}
+      <StatsRow stats={data.stats} total={data.total} />
       <SourcesPanel
         sources={data.sources}
         disabled={mutate.isPending}
@@ -167,14 +184,79 @@ export function Watchtower() {
   );
 }
 
-function StatsRow({ stats, enabled, total }: { stats: WatchtowerData["stats"]; enabled: boolean; total: number }) {
+/** Says why nothing happens and, for an admin, leads to a working state: profile and indexer first. */
+function DisabledNotice() {
+  const role = useAuth().data?.role;
+  const { t } = useTranslation();
+  return (
+    <Alert>
+      <TriangleAlert className="text-warning-text" />
+      <AlertDescription>
+        <p>{t("watchtower.off.body")}</p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {role === "admin" && <EnableWatchtower />}
+          {/* The settings routes send a user back, so only the other roles get the link. */}
+          {(role === "admin" || role === "read_only") && (
+            <Button size="sm" variant="outline" asChild>
+              <Link to="/settings/watchtower">{t("watchtower.off.settings")}</Link>
+            </Button>
+          )}
+        </div>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+function EnableWatchtower() {
+  const { t } = useTranslation();
+  const client = useQueryClient();
+  const settings = useSettings();
+  const patch = usePatchSettings();
+  if (!settings.data) return null;
+  const { profiles, indexers } = settings.data.settings;
+  const missing = profiles.profiles.length === 0 ? "profile" : indexers.indexers.some((i) => i.enabled) ? null : "indexer";
+  return (
+    <>
+      {missing === "profile" && <p className="w-full">{t("watchtower.off.no_profile")}</p>}
+      {missing === "indexer" && <p className="w-full">{t("watchtower.off.no_indexer")}</p>}
+      {missing ? (
+        <Button size="sm" asChild>
+          <Link to={missing === "profile" ? "/settings/profiles" : "/settings/indexers"}>
+            {missing === "profile" ? t("watchtower.off.add_profile") : t("watchtower.off.add_indexer")}
+          </Link>
+        </Button>
+      ) : (
+        <Button
+          size="sm"
+          disabled={patch.isPending}
+          onClick={() =>
+            patch.mutate(
+              { changes: { watchtower: { enabled: true } }, revision: settings.data.revision },
+              {
+                onSuccess: () => {
+                  toast.success(t("common.saved"));
+                  void client.invalidateQueries({ queryKey: ["watchtower"] });
+                },
+                onError: (e) => toast.error((e as Error).message),
+              },
+            )
+          }
+        >
+          {t("watchtower.off.enable")}
+        </Button>
+      )}
+    </>
+  );
+}
+
+function StatsRow({ stats, total }: { stats: WatchtowerData["stats"]; total: number }) {
   const { t } = useTranslation();
   const cards: { label: MessageKey; n: number; tone: Tone }[] = [
     { label: "watchtower.state.ready", n: stats.ready, tone: "success" },
-    { label: "watchtower.state.scouting", n: stats.scouting, tone: "primary" },
+    { label: "watchtower.state.not_ready", n: stats.scouting, tone: "primary" },
     { label: "watchtower.state.unavailable", n: stats.unavailable, tone: "destructive" },
-    { label: "watchtower.state.parked", n: stats.parked, tone: "warning" },
-    { label: "watchtower.stats.expanders", n: stats.expanders, tone: "muted" },
+    { label: "watchtower.state.episodes", n: stats.parked, tone: "warning" },
+    { label: "watchtower.state.expander", n: stats.expanders, tone: "muted" },
     { label: "watchtower.stats.total", n: stats.total || total, tone: "muted" },
   ];
   return (
@@ -187,11 +269,6 @@ function StatsRow({ stats, enabled, total }: { stats: WatchtowerData["stats"]; e
           <div className="mt-1 text-xl font-semibold tabular-nums">{num(card.n)}</div>
         </Panel>
       ))}
-      {!enabled && (
-        <Panel className="col-span-2 p-3 sm:col-span-3 lg:col-span-6">
-          <span className="text-warning-text text-sm">{t("watchtower.disabled")}</span>
-        </Panel>
-      )}
     </div>
   );
 }
@@ -210,11 +287,11 @@ function SourcesPanel({
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [cap, setCap] = useState("0");
-  const [scope, setScope] = useState("");
+  const [scope, setScope] = useState(DEFAULT_SCOPE);
   const { t } = useTranslation();
 
   const add = () => {
-    onMutate({ action: "add-source", kind, name, url, cap, seriesScope: scope }, true);
+    onMutate({ action: "add-source", kind, name, url, cap, seriesScope: scopeOf(scope) }, true);
     setName("");
     setUrl("");
     setCap("0");
@@ -239,7 +316,12 @@ function SourcesPanel({
               <TableHead>{t("watchtower.sources.column.kind")}</TableHead>
               <TableHead>{t("watchtower.sources.column.name")}</TableHead>
               <TableHead className="hidden md:table-cell">{t("watchtower.sources.column.url")}</TableHead>
-              <TableHead className="hidden sm:table-cell">{t("watchtower.sources.column.cap")}</TableHead>
+              <TableHead className="hidden sm:table-cell">
+                <span className="inline-flex items-center gap-1">
+                  {t("watchtower.sources.column.limit")}
+                  <InfoTip label={t("watchtower.sources.about_limit")}>{t("watchtower.sources.limit_help")}</InfoTip>
+                </span>
+              </TableHead>
               <TableHead className="hidden lg:table-cell">{t("watchtower.sources.column.scope")}</TableHead>
               <TableHead className="hidden lg:table-cell">{t("watchtower.sources.column.last_sync")}</TableHead>
               <TableHead className="w-24"></TableHead>
@@ -251,7 +333,7 @@ function SourcesPanel({
             ))}
             {sources.length === 0 && (
               <TableRow>
-                <TableCell colSpan={8} className="text-muted-foreground py-6 text-center">
+                <TableCell colSpan={8} className="text-muted-foreground py-6 text-center whitespace-normal">
                   {t("watchtower.sources.empty")}
                 </TableCell>
               </TableRow>
@@ -299,7 +381,7 @@ function SourcesPanel({
           />
         </div>
         <div className="flex flex-col gap-1">
-          <Label htmlFor="src-cap">{t("watchtower.sources.field.cap")}</Label>
+          <Label htmlFor="src-cap">{t("watchtower.sources.field.limit")}</Label>
           <Input id="src-cap" className="w-20" value={cap} onChange={(e) => setCap(e.target.value)} inputMode="numeric" />
         </div>
         <div className="flex flex-col gap-1">
@@ -360,8 +442,8 @@ function SourceRow({
       <TableCell className="hidden tabular-nums sm:table-cell">{source.cap > 0 ? num(source.cap) : "—"}</TableCell>
       <TableCell className="hidden lg:table-cell">
         <Select
-          value={source.seriesScope ?? ""}
-          onValueChange={(v) => onMutate({ action: "set-source-scope", id: source.id, seriesScope: v }, false)}
+          value={scopeChoice(source.seriesScope)}
+          onValueChange={(v) => onMutate({ action: "set-source-scope", id: source.id, seriesScope: scopeOf(v) }, false)}
         >
           <SelectTrigger
             className="h-8 w-44"
@@ -427,7 +509,7 @@ function DiscoverDialog({
   onMutate: (fields: Record<string, string>, ok: boolean) => void;
 }) {
   const [url, setUrl] = useState("");
-  const [bulkScope, setBulkScope] = useState("");
+  const [bulkScope, setBulkScope] = useState(DEFAULT_SCOPE);
   const [result, setResult] = useState<{ addonName: string | null; catalogs: DiscoveredCatalog[] } | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [caps, setCaps] = useState<Record<string, string>>({});
@@ -455,7 +537,7 @@ function DiscoverDialog({
       .filter((c) => picked.has(c.url))
       .map((c) => ({ url: c.url, name: c.name, cap: Number(caps[c.url] || 0) || 0 }));
     if (sources.length === 0) return;
-    onMutate({ action: "add-sources", sources: JSON.stringify(sources), seriesScope: bulkScope }, true);
+    onMutate({ action: "add-sources", sources: JSON.stringify(sources), seriesScope: scopeOf(bulkScope) }, true);
     onOpenChange(false);
     setResult(null);
     setUrl("");
@@ -520,10 +602,10 @@ function DiscoverDialog({
                   <Input
                     className="h-7 w-20"
                     inputMode="numeric"
-                    aria-label={t("watchtower.discover.cap", { name: c.name })}
+                    aria-label={t("watchtower.discover.limit", { name: c.name })}
                     value={caps[c.url] ?? ""}
                     onChange={(e) => setCaps((m) => ({ ...m, [c.url]: e.target.value }))}
-                    placeholder={t("watchtower.discover.cap_placeholder")}
+                    placeholder={t("watchtower.discover.limit_placeholder")}
                   />
                 </label>
               ))}
@@ -633,8 +715,8 @@ function ItemsPanel({
         <div className="flex flex-wrap items-end gap-2">
           <div className="flex flex-col gap-1">
             <Label htmlFor="wt-state">{t("watchtower.items.filter.state")}</Label>
-            <Select value={params.state} onValueChange={(v) => params.set({ state: v, offset: undefined })}>
-              <SelectTrigger id="wt-state" className="w-36">
+            <Select value={params.state || ALL_STATES} onValueChange={(v) => params.set({ state: v === ALL_STATES ? undefined : v, offset: undefined })}>
+              <SelectTrigger id="wt-state" className="w-44">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -648,7 +730,7 @@ function ItemsPanel({
           </div>
           <div className="flex flex-col gap-1">
             <Label htmlFor="wt-sort">{t("watchtower.items.filter.sort")}</Label>
-            <Select value={params.sort} onValueChange={(v) => params.set({ sort: v })}>
+            <Select value={params.sort || BY_UPDATE} onValueChange={(v) => params.set({ sort: v === BY_UPDATE ? undefined : v })}>
               <SelectTrigger id="wt-sort" className="w-40">
                 <SelectValue />
               </SelectTrigger>
@@ -702,8 +784,18 @@ function ItemsPanel({
               )}
               <TableHead>{t("watchtower.items.column.title")}</TableHead>
               <TableHead className="hidden sm:table-cell">{t("watchtower.items.column.type")}</TableHead>
-              <TableHead>{t("watchtower.items.column.state")}</TableHead>
-              <TableHead className="hidden md:table-cell">{t("watchtower.items.column.shortlist")}</TableHead>
+              <TableHead>
+                <span className="inline-flex items-center gap-1">
+                  {t("watchtower.items.column.state")}
+                  <InfoTip label={t("watchtower.items.about_state")}>{t("watchtower.items.state_help")}</InfoTip>
+                </span>
+              </TableHead>
+              <TableHead className="hidden md:table-cell">
+                <span className="inline-flex items-center gap-1">
+                  {t("watchtower.items.column.releases")}
+                  <InfoTip label={t("watchtower.items.about_releases")}>{t("watchtower.items.releases_help")}</InfoTip>
+                </span>
+              </TableHead>
               <TableHead className="hidden lg:table-cell">{t("watchtower.items.column.next_check")}</TableHead>
               <TableHead className="w-24"></TableHead>
             </TableRow>
@@ -729,7 +821,7 @@ function ItemsPanel({
             ))}
             {data.items.length === 0 && (
               <TableRow>
-                <TableCell colSpan={7} className="text-muted-foreground py-6 text-center">
+                <TableCell colSpan={7} className="text-muted-foreground py-6 text-center whitespace-normal">
                   {params.expander ? t("watchtower.items.empty_show") : t("watchtower.items.empty")}
                 </TableCell>
               </TableRow>
@@ -794,7 +886,7 @@ function ShowsList({ shows, onOpen }: { shows: WtItem[]; onOpen: (key: string) =
           <TableRow>
             <TableHead>{t("watchtower.shows.column.show")}</TableHead>
             <TableHead className="hidden sm:table-cell">{t("watchtower.items.column.type")}</TableHead>
-            <TableHead className="tabular-nums">{t("watchtower.shows.column.children")}</TableHead>
+            <TableHead className="tabular-nums">{t("watchtower.shows.column.episodes")}</TableHead>
             <TableHead className="hidden md:table-cell tabular-nums">{t("watchtower.state.ready")}</TableHead>
             <TableHead className="hidden md:table-cell tabular-nums">{t("watchtower.state.unavailable")}</TableHead>
             <TableHead className="w-16"></TableHead>

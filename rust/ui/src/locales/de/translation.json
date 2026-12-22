@@ -4228,39 +4228,90 @@
       "cap_keep": {
         "label": "Bei Obergrenze behalten",
         "newest": "Neueste",
-        "oldest": "Älteste"
+        "oldest": "Älteste",
+        "hint": "Welche Folgen bleiben, wenn eine Serie mehr hat."
       },
-      "daily_budget": "Tägliches Budget für Auflösungen",
       "enabled": "Watchtower aktiviert",
-      "grabs_per_resolve": "Grabs pro Auflösung",
-      "keepfresh_base": "Frischhalte-Basis (s)",
-      "keepfresh_max": "Frischhalte-Maximum (s)",
       "max_per_series": "Maximale Episoden pro Serie (0 = alle)",
       "min_grabs": "Mindest-Grabs",
-      "profile": {
-        "label": "Token des Suchprofils",
-        "placeholder": "leer = erstes Profil"
-      },
+      "profile": {},
       "ranking": {
         "label": "Sortierung",
         "largest": "Größte zuerst",
-        "watchdog": "Watchdog (Zustand zuerst)"
+        "watchdog": "Watchdog (Zustand zuerst)",
+        "hint": "Welche der passenden Veröffentlichungen zuerst probiert wird."
       },
       "recent_per_series": "Neueste Episoden pro Serie",
       "scope": {
         "all_aired": "Alle ausgestrahlten",
-        "label": "Umfang für Serien"
+        "label": "Umfang für Serien",
+        "hint": "Welche Folgen eine verfolgte Serie hinzufügt."
       },
-      "season_bundle_fallback": "Einzel-Episoden, wenn ein Staffelpaket geparkt ist",
       "season_bundles": "Staffelpakete für vollständige Staffeln",
-      "shortlist_depth": "Tiefe der Kandidatenliste",
-      "size_ceiling": "Höchstgröße (0 = keine)",
-      "size_floor": "Mindestgröße (Bytes)",
-      "sync_interval": "Synchronisationsintervall der Quellen (s)",
-      "unavailable_retry": "Wiederholung bei Nichtverfügbarkeit (s)",
       "verbose_logging": "Ausführliches Protokoll",
       "verify_samples": "Anzahl Prüfstichproben",
-      "verify_timeout": "Zeitlimit für die Prüfung (s)"
+      "verify_timeout": "Zeitlimit für die Prüfung (s)",
+      "enabled_hint": "Watchtower liest Ihre Listen, sucht jeden Titel und hält eine geprüfte Veröffentlichung abspielbereit.",
+      "group": {
+        "profile": "Suche",
+        "quality": "Qualität und Größe",
+        "series": "Serien"
+      },
+      "search_profile": {
+        "label": "Suchprofil",
+        "hint": "Seine Indexer und Filter entscheiden, was Watchtower findet.",
+        "first": "Erstes Profil der Liste",
+        "deleted": "Gelöschtes Profil",
+        "missing": "Dieses Profil gibt es nicht mehr, daher wird das erste Profil verwendet. Wählen Sie ein anderes."
+      },
+      "floor_mb": {
+        "label": "Kleinste Veröffentlichung (MB)",
+        "hint": "Kleinere Veröffentlichungen werden übersprungen. 0 = keine Untergrenze."
+      },
+      "ceiling_gb": {
+        "label": "Größte Veröffentlichung (GB)",
+        "hint": "Größere Veröffentlichungen werden übersprungen. 0 = keine Obergrenze."
+      },
+      "min_grabs_hint": "Veröffentlichungen überspringen, für die der Indexer weniger Downloads meldet. 0 = kein Minimum.",
+      "recent_hint": "Wie vielen Folgen „Neueste Folgen“ folgt.",
+      "max_hint": "Höchstzahl der Folgen je Serie. 0 = alle.",
+      "season_bundles_hint": "Für eine abgeschlossene Staffel eine Veröffentlichung mit der ganzen Staffel suchen.",
+      "episode_fallback": {
+        "label": "Folgen verwenden, wenn keine Staffel-Veröffentlichung funktioniert",
+        "hint": "Gilt für Staffeln, für die Watchtower kein intaktes Paket gefunden hat."
+      },
+      "backups": {
+        "label": "Vorgehaltene Veröffentlichungen je Titel",
+        "hint": "Die beste plus Ersatz, falls sie ausfällt."
+      },
+      "downloads_per_search": {
+        "label": "NZB-Downloads je Suche",
+        "hint": "Höchstzahl der je Titel geladenen und geprüften Ergebnisse. Zählt gegen die Indexer-Limits."
+      },
+      "verify_samples_hint": "Wie viele Artikel einer Veröffentlichung auf Verfügbarkeit geprüft werden.",
+      "verify_timeout_hint": "Eine längere Prüfung gilt als fehlgeschlagen.",
+      "daily_searches": {
+        "label": "Suchläufe pro Tag",
+        "hint": "Höchstzahl der pro Tag gesuchten Titel."
+      },
+      "sync_minutes": {
+        "label": "Listen lesen alle (Minuten)",
+        "hint": "Wie oft die Listenquellen neu gelesen werden."
+      },
+      "recheck_first": {
+        "label": "Erste Nachprüfung eines bereiten Titels (Minuten)",
+        "hint": "Der Abstand wächst, solange die Veröffentlichung intakt bleibt."
+      },
+      "recheck_longest": {
+        "label": "Längster Abstand zwischen Nachprüfungen (Minuten)",
+        "hint": "Ein bereiter Titel wird mindestens so oft geprüft."
+      },
+      "retry_minutes": {
+        "label": "Nicht verfügbare Titel erneut suchen nach (Minuten)",
+        "hint": "Wartezeit, nachdem nichts Brauchbares gefunden wurde."
+      },
+      "auto_throughput_hint": "Zusätzlich messen, wie schnell eine bereite Veröffentlichung gelesen werden kann.",
+      "verbose_logging_hint": "Jeden Schritt ins Protokoll schreiben, zur Fehlersuche."
     },
     "webdav": {
       "address": "Adresse",
@@ -5156,13 +5207,9 @@
     "winner": "Gewinner"
   },
   "watchtower": {
-    "description": "Listenquellen liefern gesuchte Einträge; die Hintergrundschleife löst sie auf und hält sie frisch",
-    "disabled": "Watchtower ist unter Einstellungen → Watchtower aus; Quellen werden erst synchronisiert, wenn er aktiviert ist.",
     "discover": {
       "add_one": "{{count, number}} ausgewählten hinzufügen",
       "add_other": "{{count, number}} ausgewählte hinzufügen",
-      "cap": "Obergrenze für {{name}}",
-      "cap_placeholder": "Grenze",
       "catalogs_one": "{{count, number}} Katalog",
       "catalogs_other": "{{count, number}} Kataloge",
       "catalogs_named_one": "{{addon}}: {{count, number}} Katalog",
@@ -5173,7 +5220,9 @@
       "required": "{{field}} erforderlich",
       "scope_all": "Umfang für alle",
       "submit": "Entdecken",
-      "title": "Stremio-Kataloge entdecken"
+      "title": "Stremio-Kataloge entdecken",
+      "limit": "Limit für {{name}}",
+      "limit_placeholder": "Limit"
     },
     "filter": {
       "all_states": "Alle Zustände"
@@ -5184,10 +5233,10 @@
       "back_shows": "Zurück zu den Serien",
       "column": {
         "next_check": "Nächste Prüfung",
-        "shortlist": "Kandidaten",
         "state": "Zustand",
         "title": "Titel",
-        "type": "Typ"
+        "type": "Typ",
+        "releases": "Veröffentlichungen"
       },
       "empty": "Keine Einträge passen.",
       "empty_show": "Noch keine Episoden für diese Serie.",
@@ -5222,7 +5271,11 @@
         "title": "„{{title}}“ entfernen?",
         "title_many_one": "{{count, number}} Eintrag entfernen?",
         "title_many_other": "{{count, number}} Einträge entfernen?"
-      }
+      },
+      "about_releases": "Über Veröffentlichungen",
+      "releases_help": "Die geprüfte Veröffentlichung plus Ersatz, falls sie ausfällt, und ihre Größe.",
+      "about_state": "Über die Zustände",
+      "state_help": "Bereit: eine geprüfte Veröffentlichung ist abspielbar. Noch nicht bereit: wird noch gesucht oder geprüft. Nicht verfügbar: nichts Brauchbares gefunden, spätere neue Suche. Nutzt Folgen: keine Staffel-Veröffentlichung funktionierte, daher einzelne Folgen. Serien: eine Serie, die ihre Folgen hinzufügt."
     },
     "kind": {
       "manual": "Manuell",
@@ -5239,8 +5292,8 @@
     },
     "shows": {
       "column": {
-        "children": "Untereinträge",
-        "show": "Serie"
+        "show": "Serie",
+        "episodes": "Folgen"
       },
       "open": "Öffnen"
     },
@@ -5253,23 +5306,23 @@
     "sources": {
       "add": "Quelle hinzufügen",
       "column": {
-        "cap": "Obergrenze",
         "kind": "Art",
         "last_sync": "Letzte Synchronisierung",
         "name": "Name",
         "on": "An",
         "scope": "Umfang",
-        "url": "URL"
+        "url": "URL",
+        "limit": "Limit"
       },
       "discover": "Kataloge entdecken",
       "empty": "Noch keine Listenquellen – füge unten eine hinzu oder entdecke Stremio-Kataloge.",
       "enable": "{{name}} aktivieren",
       "field": {
-        "cap": "Obergrenze",
         "kind": "Art",
         "name": "Name",
         "scope": "Umfang",
-        "url": "URL"
+        "url": "URL",
+        "limit": "Limit"
       },
       "never": "nie",
       "placeholder": {
@@ -5283,23 +5336,34 @@
         "confirm": "Quelle entfernen",
         "message": "Watchtower liest diese Liste nicht mehr.",
         "title": "Quelle „{{name}}“ entfernen?"
-      }
+      },
+      "about_limit": "Über das Limit",
+      "limit_help": "Höchstzahl der Titel aus dieser Liste. 0 = alle."
     },
     "state": {
       "expander": "Serien",
-      "parked": "Geparkt",
       "ready": "Bereit",
-      "scouting": "Wird gesucht",
-      "unavailable": "Nicht verfügbar"
+      "unavailable": "Nicht verfügbar",
+      "not_ready": "Noch nicht bereit",
+      "episodes": "Nutzt Folgen"
     },
     "stats": {
-      "expanders": "Serien",
       "total": "Gesamt"
     },
     "title": "Watchtower",
     "type": {
       "movie": "Film",
       "series": "Serie"
+    },
+    "intro": "Hält Titel aus Ihren Listen geprüft und abspielbereit",
+    "off": {
+      "body": "Watchtower ist ausgeschaltet: Listen werden nicht gelesen und nichts wird vorbereitet.",
+      "no_profile": "Zuerst braucht es ein Suchprofil.",
+      "no_indexer": "Zuerst braucht es einen aktivierten Indexer.",
+      "add_profile": "Suchprofil anlegen",
+      "add_indexer": "Indexer hinzufügen",
+      "enable": "Watchtower einschalten",
+      "settings": "Watchtower-Einstellungen"
     }
   },
   "setup": {

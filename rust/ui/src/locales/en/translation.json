@@ -4354,42 +4354,92 @@
     },
     "watchtower": {
       "auto_throughput": "Auto throughput staging",
+      "auto_throughput_hint": "Also measure how fast a ready release can be read.",
+      "backups": {
+        "hint": "The best one plus backups that take over if it fails.",
+        "label": "Releases kept per title"
+      },
       "cap_keep": {
+        "hint": "Which episodes stay when a series has more than that.",
         "label": "When capped, keep",
         "newest": "Newest",
         "oldest": "Oldest"
       },
-      "daily_budget": "Daily resolve budget",
+      "ceiling_gb": {
+        "hint": "Larger releases are skipped. 0 = no upper limit.",
+        "label": "Largest release (GB)"
+      },
+      "daily_searches": {
+        "hint": "The most titles searched in one day.",
+        "label": "Searches per day"
+      },
+      "downloads_per_search": {
+        "hint": "The most results downloaded and checked for one title. Counts against indexer limits.",
+        "label": "NZB downloads per search"
+      },
       "enabled": "Watchtower enabled",
-      "grabs_per_resolve": "Grabs per resolve",
-      "keepfresh_base": "Keep-fresh base (s)",
-      "keepfresh_max": "Keep-fresh max (s)",
+      "enabled_hint": "Watchtower reads your lists, searches for each title and keeps a checked release ready to play.",
+      "episode_fallback": {
+        "hint": "Applies to seasons Watchtower found no healthy bundle for.",
+        "label": "Use episodes when no season release works"
+      },
+      "floor_mb": {
+        "hint": "Smaller releases are skipped. 0 = no lower limit.",
+        "label": "Smallest release (MB)"
+      },
+      "group": {
+        "profile": "Search",
+        "quality": "Quality and size",
+        "series": "Series"
+      },
+      "max_hint": "The most episodes one series may add. 0 = all.",
       "max_per_series": "Max episodes per series (0 = all)",
       "min_grabs": "Min grabs",
-      "profile": {
-        "label": "Search profile token",
-        "placeholder": "empty = first profile"
-      },
+      "min_grabs_hint": "Skip releases the indexer reports fewer downloads for. 0 = no minimum.",
       "ranking": {
+        "hint": "Which of the matching releases is tried first.",
         "label": "Ranking",
         "largest": "Largest first",
         "watchdog": "Watchdog (health first)"
       },
+      "recent_hint": "How many episodes “Recent episodes” follows.",
       "recent_per_series": "Recent episodes per series",
+      "recheck_first": {
+        "hint": "The wait grows while the release stays healthy.",
+        "label": "First recheck of a ready title (minutes)"
+      },
+      "recheck_longest": {
+        "hint": "A ready title is checked at least this often.",
+        "label": "Longest wait between rechecks (minutes)"
+      },
+      "retry_minutes": {
+        "hint": "How long to wait after nothing usable was found.",
+        "label": "Search again for unavailable titles after (minutes)"
+      },
       "scope": {
         "all_aired": "All aired",
+        "hint": "Which episodes a followed series adds.",
         "label": "Series scope"
       },
-      "season_bundle_fallback": "Episode fallback for parked season bundles",
+      "search_profile": {
+        "deleted": "Deleted profile",
+        "first": "First profile in the list",
+        "hint": "Its indexers and filters decide what Watchtower finds.",
+        "label": "Search profile",
+        "missing": "This profile no longer exists, so the first profile is used. Choose another one."
+      },
       "season_bundles": "Season bundles for complete seasons",
-      "shortlist_depth": "Shortlist depth",
-      "size_ceiling": "Size ceiling (0 = none)",
-      "size_floor": "Size floor (bytes)",
-      "sync_interval": "Source sync interval (s)",
-      "unavailable_retry": "Unavailable retry (s)",
+      "season_bundles_hint": "For a finished season, look for one release with the whole season.",
+      "sync_minutes": {
+        "hint": "How often list sources are read again.",
+        "label": "Read lists every (minutes)"
+      },
       "verbose_logging": "Verbose logging",
+      "verbose_logging_hint": "Write every step to the log, for troubleshooting.",
       "verify_samples": "Verify sample count",
-      "verify_timeout": "Verify timeout (s)"
+      "verify_samples_hint": "How many articles of a release are checked for availability.",
+      "verify_timeout": "Verify timeout (s)",
+      "verify_timeout_hint": "A check that takes longer counts as failed."
     },
     "webdav": {
       "address": "Address",
@@ -5301,18 +5351,16 @@
     }
   },
   "watchtower": {
-    "description": "List sources feed wanted items; the background loop resolves and keeps them fresh",
-    "disabled": "Watchtower is disabled in Settings → Watchtower; sources are not synced until it is enabled.",
     "discover": {
       "add_one": "Add {{count, number}} selected",
       "add_other": "Add {{count, number}} selected",
-      "cap": "Cap for {{name}}",
-      "cap_placeholder": "cap",
       "catalogs_one": "{{count, number}} catalog",
       "catalogs_other": "{{count, number}} catalogs",
       "catalogs_named_one": "{{addon}}: {{count, number}} catalog",
       "catalogs_named_other": "{{addon}}: {{count, number}} catalogs",
       "description": "Paste an addon manifest URL; its catalogs can be added as sources.",
+      "limit": "Limit for {{name}}",
+      "limit_placeholder": "limit",
       "manifest_label": "Manifest URL",
       "manifest_placeholder": "https://addon.example.com or stremio://…",
       "required": "{{field}} required",
@@ -5323,13 +5371,16 @@
     "filter": {
       "all_states": "All states"
     },
+    "intro": "Keeps titles from your lists checked and ready to play",
     "items": {
+      "about_releases": "About releases",
+      "about_state": "About the states",
       "add": "Add item",
       "back_items": "Back to items",
       "back_shows": "Back to shows",
       "column": {
         "next_check": "Next check",
-        "shortlist": "Shortlist",
+        "releases": "Releases",
         "state": "State",
         "title": "Title",
         "type": "Type"
@@ -5360,10 +5411,12 @@
       "recheck_one": "Recheck {{count, number}}",
       "recheck_other": "Recheck {{count, number}}",
       "recheck_item": "Recheck {{title}}",
+      "releases_help": "The checked release plus backups that take over if it fails, and its size.",
       "remove_one": "Remove {{count, number}}",
       "remove_other": "Remove {{count, number}}",
       "remove_item": "Remove {{title}}",
       "select": "Select {{title}}",
+      "state_help": "Ready: a checked release can play. Not ready yet: still to be searched or checked. Unavailable: nothing usable was found; it is searched again later. Using episodes: no season release worked, so single episodes are followed. Shows: a series that adds its episodes.",
       "title_items": "Items",
       "title_shows": "Shows",
       "total_one": "{{count, number}} item total",
@@ -5373,6 +5426,15 @@
       "manual": "Manual",
       "stremio_catalog": "Stremio catalog",
       "url_list": "URL list"
+    },
+    "off": {
+      "add_indexer": "Add an indexer",
+      "add_profile": "Add a search profile",
+      "body": "Watchtower is off, so lists are not read and nothing is prepared.",
+      "enable": "Turn on Watchtower",
+      "no_indexer": "It needs an enabled indexer first.",
+      "no_profile": "It needs a search profile first.",
+      "settings": "Watchtower settings"
     },
     "scope": {
       "all_aired": "All aired seasons",
@@ -5384,7 +5446,7 @@
     },
     "shows": {
       "column": {
-        "children": "Children",
+        "episodes": "Episodes",
         "show": "Show"
       },
       "open": "Open"
@@ -5396,11 +5458,12 @@
       "title": "Title"
     },
     "sources": {
+      "about_limit": "About the limit",
       "add": "Add source",
       "column": {
-        "cap": "Cap",
         "kind": "Kind",
         "last_sync": "Last sync",
+        "limit": "Limit",
         "name": "Name",
         "on": "On",
         "scope": "Scope",
@@ -5415,12 +5478,13 @@
       "empty": "No list sources yet — add one below or discover Stremio catalogs.",
       "enable": "Enable {{name}}",
       "field": {
-        "cap": "Cap",
         "kind": "Kind",
+        "limit": "Limit",
         "name": "Name",
         "scope": "Scope",
         "url": "URL"
       },
+      "limit_help": "The most titles taken from this list. 0 = all.",
       "never": "never",
       "placeholder": {
         "url_manual": "Not needed"
@@ -5431,14 +5495,13 @@
       "title": "Sources"
     },
     "state": {
+      "episodes": "Using episodes",
       "expander": "Shows",
-      "parked": "Parked",
+      "not_ready": "Not ready yet",
       "ready": "Ready",
-      "scouting": "Scouting",
       "unavailable": "Unavailable"
     },
     "stats": {
-      "expanders": "Expanders",
       "total": "Total"
     },
     "title": "Watchtower",

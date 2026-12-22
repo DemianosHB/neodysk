@@ -4270,39 +4270,90 @@
       "cap_keep": {
         "label": "Quand plafonné, garder",
         "newest": "Les plus récents",
-        "oldest": "Les plus anciens"
+        "oldest": "Les plus anciens",
+        "hint": "Quels épisodes rester quand une série en a davantage."
       },
-      "daily_budget": "Budget de résolution quotidien",
       "enabled": "Watchtower activé",
-      "grabs_per_resolve": "Grabs par résolution",
-      "keepfresh_base": "Base keep-fresh (s)",
-      "keepfresh_max": "Max keep-fresh (s)",
       "max_per_series": "Épisodes max par série (0 = tous)",
       "min_grabs": "Grabs min",
-      "profile": {
-        "label": "Jeton du profil de recherche",
-        "placeholder": "vide = premier profil"
-      },
+      "profile": {},
       "ranking": {
         "label": "Classement",
         "largest": "Les plus gros d'abord",
-        "watchdog": "Watchdog (intégrité d'abord)"
+        "watchdog": "Watchdog (intégrité d'abord)",
+        "hint": "Quelle version correspondante est essayée en premier."
       },
       "recent_per_series": "Épisodes récents par série",
       "scope": {
         "all_aired": "Tous ceux diffusés",
-        "label": "Portée des séries"
+        "label": "Portée des séries",
+        "hint": "Quels épisodes une série suivie ajoute."
       },
-      "season_bundle_fallback": "Repli d'épisode pour les packs de saison en attente",
       "season_bundles": "Packs de saison pour les saisons complètes",
-      "shortlist_depth": "Profondeur de la sélection",
-      "size_ceiling": "Plafond de taille (0 = aucun)",
-      "size_floor": "Plancher de taille (octets)",
-      "sync_interval": "Intervalle de synchro des sources (s)",
-      "unavailable_retry": "Nouvel essai des indisponibles (s)",
       "verbose_logging": "Journalisation verbeuse",
       "verify_samples": "Nombre d'échantillons de vérification",
-      "verify_timeout": "Délai de vérification (s)"
+      "verify_timeout": "Délai de vérification (s)",
+      "enabled_hint": "Watchtower lit vos listes, cherche chaque titre et garde prête à lire une version vérifiée.",
+      "group": {
+        "profile": "Recherche",
+        "quality": "Qualité et taille",
+        "series": "Séries"
+      },
+      "search_profile": {
+        "label": "Profil de recherche",
+        "hint": "Ses indexeurs et filtres déterminent ce que Watchtower trouve.",
+        "first": "Premier profil de la liste",
+        "deleted": "Profil supprimé",
+        "missing": "Ce profil n’existe plus, le premier profil est donc utilisé. Choisissez-en un autre."
+      },
+      "floor_mb": {
+        "label": "Plus petite version (Mo)",
+        "hint": "Les versions plus petites sont ignorées. 0 = pas de minimum."
+      },
+      "ceiling_gb": {
+        "label": "Plus grande version (Go)",
+        "hint": "Les versions plus grandes sont ignorées. 0 = pas de maximum."
+      },
+      "min_grabs_hint": "Ignorer les versions avec moins de téléchargements selon l’indexeur. 0 = pas de minimum.",
+      "recent_hint": "Combien d’épisodes suit « Épisodes récents ».",
+      "max_hint": "Nombre maximal d’épisodes par série. 0 = tous.",
+      "season_bundles_hint": "Pour une saison terminée, chercher une seule version avec toute la saison.",
+      "episode_fallback": {
+        "label": "Utiliser les épisodes si aucune version de saison ne fonctionne",
+        "hint": "Pour les saisons sans pack utilisable."
+      },
+      "backups": {
+        "label": "Versions conservées par titre",
+        "hint": "La meilleure, plus des remplaçantes en cas d’échec."
+      },
+      "downloads_per_search": {
+        "label": "Téléchargements NZB par recherche",
+        "hint": "Nombre maximal de résultats téléchargés et vérifiés par titre. Compte dans les limites de l’indexeur."
+      },
+      "verify_samples_hint": "Combien d’articles d’une version sont vérifiés.",
+      "verify_timeout_hint": "Une vérification plus longue est considérée comme échouée.",
+      "daily_searches": {
+        "label": "Recherches par jour",
+        "hint": "Nombre maximal de titres recherchés par jour."
+      },
+      "sync_minutes": {
+        "label": "Lire les listes toutes les (minutes)",
+        "hint": "Fréquence de relecture des listes."
+      },
+      "recheck_first": {
+        "label": "Première revérification d’un titre prêt (minutes)",
+        "hint": "L’intervalle augmente tant que la version reste disponible."
+      },
+      "recheck_longest": {
+        "label": "Intervalle maximal entre revérifications (minutes)",
+        "hint": "Un titre prêt est vérifié au moins à cette fréquence."
+      },
+      "retry_minutes": {
+        "label": "Rechercher à nouveau les titres indisponibles après (minutes)",
+        "hint": "Attente après une recherche sans résultat utilisable."
+      },
+      "auto_throughput_hint": "Mesurer aussi la vitesse de lecture d’une version prête.",
+      "verbose_logging_hint": "Journaliser chaque étape, pour le dépannage."
     },
     "webdav": {
       "address": "Adresse",
@@ -5346,13 +5397,9 @@
     }
   },
   "watchtower": {
-    "description": "Les sources de listes alimentent les éléments voulus ; la boucle d'arrière-plan les résout et les maintient à jour",
-    "disabled": "Watchtower est désactivé dans Paramètres → Watchtower ; les sources ne sont pas synchronisées tant qu'il n'est pas activé.",
     "discover": {
       "add_one": "Ajouter {{count, number}} sélectionné",
       "add_other": "Ajouter {{count, number}} sélectionnés",
-      "cap": "Plafond pour {{name}}",
-      "cap_placeholder": "plafond",
       "catalogs_one": "{{count, number}} catalogue",
       "catalogs_other": "{{count, number}} catalogues",
       "catalogs_named_one": "{{addon}} : {{count, number}} catalogue",
@@ -5363,7 +5410,9 @@
       "required": "{{field}} requis",
       "scope_all": "Portée pour tous",
       "submit": "Découvrir",
-      "title": "Découvrir les catalogues Stremio"
+      "title": "Découvrir les catalogues Stremio",
+      "limit": "Limite pour {{name}}",
+      "limit_placeholder": "limite"
     },
     "filter": {
       "all_states": "Tous les états"
@@ -5374,10 +5423,10 @@
       "back_shows": "Retour aux séries",
       "column": {
         "next_check": "Prochaine vérification",
-        "shortlist": "Sélection",
         "state": "État",
         "title": "Titre",
-        "type": "Type"
+        "type": "Type",
+        "releases": "Versions"
       },
       "empty": "Aucun élément ne correspond.",
       "empty_show": "Aucun épisode pour cette série pour le moment.",
@@ -5412,7 +5461,11 @@
         "title": "Supprimer « {{title}} » ?",
         "title_many_one": "Supprimer {{count, number}} élément ?",
         "title_many_other": "Supprimer {{count, number}} éléments ?"
-      }
+      },
+      "about_releases": "À propos des versions",
+      "releases_help": "La version vérifiée, des remplaçantes en cas d’échec, et sa taille.",
+      "about_state": "À propos des états",
+      "state_help": "Prêt : une version vérifiée est lisible. Pas encore prêt : reste à chercher ou vérifier. Indisponible : rien d’utilisable, nouvelle recherche plus tard. Par épisodes : aucune version de saison n’a fonctionné. Séries : une série qui ajoute ses épisodes."
     },
     "kind": {
       "manual": "Manuel",
@@ -5429,8 +5482,8 @@
     },
     "shows": {
       "column": {
-        "children": "Enfants",
-        "show": "Série"
+        "show": "Série",
+        "episodes": "Épisodes"
       },
       "open": "Ouvrir"
     },
@@ -5443,23 +5496,23 @@
     "sources": {
       "add": "Ajouter une source",
       "column": {
-        "cap": "Plafond",
         "kind": "Type",
         "last_sync": "Dernière synchro",
         "name": "Nom",
         "on": "Activé",
         "scope": "Portée",
-        "url": "URL"
+        "url": "URL",
+        "limit": "Limite"
       },
       "discover": "Découvrir les catalogues",
       "empty": "Aucune source de liste pour le moment — ajoutez-en une ci-dessous ou découvrez des catalogues Stremio.",
       "enable": "Activer {{name}}",
       "field": {
-        "cap": "Plafond",
         "kind": "Type",
         "name": "Nom",
         "scope": "Portée",
-        "url": "URL"
+        "url": "URL",
+        "limit": "Limite"
       },
       "never": "jamais",
       "placeholder": {
@@ -5473,23 +5526,34 @@
         "confirm": "Supprimer la source",
         "message": "Watchtower ne lit plus cette liste.",
         "title": "Supprimer la source « {{name}} » ?"
-      }
+      },
+      "about_limit": "À propos de la limite",
+      "limit_help": "Nombre maximal de titres pris de cette liste. 0 = tous."
     },
     "state": {
       "expander": "Séries",
-      "parked": "En attente",
       "ready": "Prêt",
-      "scouting": "Recherche",
-      "unavailable": "Indisponible"
+      "unavailable": "Indisponible",
+      "not_ready": "Pas encore prêt",
+      "episodes": "Par épisodes"
     },
     "stats": {
-      "expanders": "Développeurs",
       "total": "Total"
     },
     "title": "Watchtower",
     "type": {
       "movie": "Film",
       "series": "Série"
+    },
+    "intro": "Garde les titres de vos listes vérifiés et prêts à lire",
+    "off": {
+      "body": "Watchtower est désactivé : les listes ne sont pas lues et rien n’est préparé.",
+      "no_profile": "Il lui faut d’abord un profil de recherche.",
+      "no_indexer": "Il lui faut d’abord un indexeur activé.",
+      "add_profile": "Créer un profil de recherche",
+      "add_indexer": "Ajouter un indexeur",
+      "enable": "Activer Watchtower",
+      "settings": "Réglages de Watchtower"
     }
   }
 }
