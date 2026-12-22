@@ -7,6 +7,9 @@ import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
 import { ago, bytes, duration, pct, stamp } from "../format";
 import { useHashTarget } from "../lib/hash-target";
+import { playbacks } from "../lib/playbacks";
+import { playbackRows } from "../lib/sessions";
+import { ProbeBadge, ProbeToggle } from "../components/probe";
 import { useSettings } from "../settings";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -17,7 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ConfirmDialog, Empty, Failure, IconButton, InfoTip, Loading, PAGE, PageHeader, Pager, Panel, ReleaseName, RowActions, Status } from "../ui";
+import { ConfirmDialog, Empty, Failure, IconButton, InfoTip, Loading, PAGE, PageHeader, Pager, pageWithin, Panel, ReleaseName, RowActions, Status } from "../ui";
 import { NzbPreviewDialog } from "../nzb-preview";
 
 const RING = 2 * Math.PI * 6;
@@ -572,7 +575,9 @@ function ArrIssues() {
 }
 
 /** Active jobs first, then finished ones, paged as one list. */
-/** Finished direct plays: streamed straight from an NZB, so they are no import and not in the history above (#633). */
+const PLAYS_PAGE = 10;
+
+/** Finished direct plays of the last 7 days: streamed straight from an NZB, so they are no import and not in the history above (#633). */
 function Plays() {
   const { t } = useTranslation();
   const plays = useQuery({
@@ -580,13 +585,32 @@ function Plays() {
     queryFn: () => body(api.GET("/api/v1/history/plays")),
     refetchInterval: 30_000,
   });
+  const [offset, setOffset] = useState(0);
+  // The playbacks whose probes show, by their key.
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const toggle = (key: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  // Paged by playback, so a play and its probes stay on one page.
+  const all = playbacks(plays.data ?? []);
+  // A list that shrank leaves the last page; keep that page when the list grows again.
+  const start = pageWithin(offset, all.length, PLAYS_PAGE);
+  if (start !== offset) setOffset(start);
   if (plays.error) return <Failure error={plays.error} className="mt-6" />;
-  const rows = plays.data ?? [];
-  if (rows.length === 0) return null;
+  if (all.length === 0) return null;
+  const rows = all.slice(start, start + PLAYS_PAGE).flatMap((p) => {
+    const shown = expanded.has(p.key);
+    const probes =
+      p.reads.length > 0 && p.probes.length > 0 ? <ProbeToggle count={p.probes.length} expanded={shown} onClick={() => toggle(p.key)} /> : null;
+    return playbackRows(p, shown).map((row, i) => ({ ...row, toggle: i === 0 ? probes : null }));
+  });
   return (
     <section className="mt-8">
       <h2 className="mb-1 font-medium">{t("queue.plays.title")}</h2>
-      <p className="text-muted-foreground mb-3 text-sm">{t("queue.plays.description")}</p>
+      <p className="text-muted-foreground mb-3 text-sm">{t("queue.plays.recent")}</p>
       <Panel>
         <Table>
           <TableHeader>
@@ -600,15 +624,24 @@ function Plays() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((r) => {
+            {rows.map(({ s: r, probe, nested, toggle: probes }) => {
               const name = r.label ?? r.path;
               return (
-                <TableRow key={`${r.opened_at}-${r.closed_at}-${r.path}`}>
-                  <TableCell className="w-full max-w-0">
+                <TableRow key={`${r.opened_at}-${r.closed_at}-${r.path}-${r.client}`} className={cn(nested && "bg-muted/30", probe && "text-muted-foreground")}>
+                  <TableCell className={cn("w-full max-w-0", nested && "pl-9")}>
                     <span className="block font-medium whitespace-normal wrap-anywhere" title={name}>
                       <ReleaseName name={name} />
                     </span>
-                    <span className="text-muted-foreground block text-xs whitespace-normal wrap-anywhere">{r.client}</span>
+                    <span className="text-muted-foreground block text-xs whitespace-normal wrap-anywhere">
+                      {r.client}
+                      {probe && (
+                        <>
+                          {" "}
+                          <ProbeBadge />
+                        </>
+                      )}
+                    </span>
+                    {probes && <div className="text-muted-foreground text-xs">{probes}</div>}
                   </TableCell>
                   <TableCell className="text-muted-foreground hidden sm:table-cell">{ago(r.closed_at)}</TableCell>
                   <TableCell className="text-right tabular-nums">{bytes(r.served)}</TableCell>
@@ -621,6 +654,7 @@ function Plays() {
           </TableBody>
         </Table>
       </Panel>
+      <Pager offset={start} more={start + PLAYS_PAGE < all.length} onChange={setOffset} size={PLAYS_PAGE} />
     </section>
   );
 }

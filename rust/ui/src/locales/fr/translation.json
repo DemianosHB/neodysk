@@ -3105,8 +3105,8 @@
     },
     "plays": {
       "closed": "Fermé",
-      "description": "Releases streamées directement depuis Usenet sans import. Elles ne figurent pas dans l'historique ci-dessus.",
       "duration": "Durée",
+      "recent": "Releases streamées directement depuis Usenet sans import au cours des 7 derniers jours. Elles ne figurent pas dans l'historique ci-dessus.",
       "release": "Release",
       "seeks": "Recherches de position",
       "served": "Servi",

@@ -30,7 +30,7 @@ test("several reads of one playback are one group; each read keeps its own row",
   const reads = [read({ id: 3, opened_at: 8_000, closed_at: 9_500 }), read({ id: 2, opened_at: 6_000, closed_at: 7_500 }), read({ id: 1, opened_at: 4_000, closed_at: 5_500 })];
   const groups = playbacks(reads, NOW);
   assert.equal(groups.length, 1);
-  const rows = playbackRows(groups[0]!);
+  const rows = playbackRows(groups[0]!, false);
   assert.deepEqual(ids(rows), [3, 2, 1]);
   assert.ok(rows.every((r) => !r.probe && !r.nested));
   const sum = playbackSummary(groups[0]!);
@@ -39,12 +39,13 @@ test("several reads of one playback are one group; each read keeps its own row",
   assert.equal(sum.served, 300 * MB);
 });
 
-test("a probe joins its playback: listed after the reads, marked and nested", () => {
+test("a probe joins its playback: hidden until expanded, then after the reads, marked and nested", () => {
   const play = read({ id: 1, opened_at: 5_000, closed_at: 9_000 });
   const probe = read({ id: 2, client: "okhttp/5.3.2", opened_at: 4_000, closed_at: 4_500, short: true, served: 500_000 });
   const [g, ...rest] = playbacks([play, probe], NOW);
   assert.equal(rest.length, 0);
-  const rows = playbackRows(g!);
+  assert.deepEqual(ids(playbackRows(g!, false)), [1]);
+  const rows = playbackRows(g!, true);
   assert.deepEqual(rows.map((r) => [r.s.id, r.probe, r.nested]), [[1, false, false], [2, true, true]]);
   const sum = playbackSummary(g!);
   assert.deepEqual([sum.opens, sum.probes, sum.probeOnly], [1, 1, false]);
@@ -52,7 +53,7 @@ test("a probe joins its playback: listed after the reads, marked and nested", ()
 
 test("a probe-only row is one probe that is not nested", () => {
   const [g] = playbacks([read({ id: 7, short: true, served: 400_000 })], NOW);
-  const rows = playbackRows(g!);
+  const rows = playbackRows(g!, false);
   assert.deepEqual(rows.map((r) => [r.s.id, r.probe, r.nested]), [[7, true, false]]);
   const sum = playbackSummary(g!);
   assert.deepEqual([sum.opens, sum.probes, sum.probeOnly, sum.open], [0, 1, true, false]);

@@ -60,7 +60,7 @@ test.beforeEach(async ({ page }) => {
 const sideways = (page: import("@playwright/test").Page) =>
   page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
 
-test("a playback is one card, its reads and probes each have a details button, and the whole client is in the details", async ({ page }) => {
+test("a playback is one card, its probes are folded away, every row has a details button, and the whole client is in the details", async ({ page }) => {
   await page.goto("/system#sessions");
   const sessions = page.locator("section#sessions");
   const cards = sessions.locator("ul.divide-y > li").filter({ visible: true });
@@ -68,6 +68,10 @@ test("a playback is one card, its reads and probes each have a details button, a
   const card = cards.first();
   await expect(card).toContainText("2 opens");
   await expect(card).toContainText(/1 probe/);
+  await expect(card.getByRole("button", { name: "Details" })).toHaveCount(2);
+  const probes = card.getByRole("button", { name: "1 probe" });
+  await expect(probes).toHaveAttribute("aria-expanded", "false");
+  await probes.tap();
   await expect(card.getByRole("button", { name: "Details" })).toHaveCount(3);
   // The raw user agent is not the card's main text: one clamped line, the whole string in the details.
   const details = card.getByRole("button", { name: "Details" }).first();

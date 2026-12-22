@@ -2078,12 +2078,11 @@ impl Metrics {
             .filter(|s| s.delivery == play && s.label.is_some())
             .cloned()
             .collect();
-        Ok(pending
-            .iter()
-            .chain(&stored)
-            .take(limit as usize)
-            .map(recent_read)
-            .collect())
+        Ok(recent_plays(
+            pending.iter().chain(&stored),
+            now_ms() - PLAYS_DAYS * DAY_MS,
+            limit,
+        ))
     }
 
     /// Prometheus text exposition, built from the counters since start; the hot-path
@@ -3506,9 +3505,24 @@ pub async fn get_file_reads(
 
 /// How many direct-play reads `/api/v1/history/plays` lists at most.
 const PLAYS: u32 = 200;
+/// How far back `/api/v1/history/plays` looks.
+const PLAYS_DAYS: i64 = 7;
 
-/// Finished direct-play reads, newest first (up to 200, kept 90 days): what each streamed,
-/// how much it served, stalls and seeks. A direct play is no import, so it is not in
+/// The reads of `reads` (newest first) closed at or after `since`, at most `limit`.
+fn recent_plays<'a>(
+    reads: impl Iterator<Item = &'a SessionRecord>,
+    since: i64,
+    limit: u32,
+) -> Vec<RecentRead> {
+    reads
+        .filter(|r| r.closed_at >= since)
+        .take(limit as usize)
+        .map(recent_read)
+        .collect()
+}
+
+/// Finished direct-play reads of the last 7 days, newest first (up to 200): what each
+/// streamed, how much it served, stalls and seeks. A direct play is no import, so it is not in
 /// `/api/v1/history`.
 #[utoipa::path(get, path = "/api/v1/history/plays", tag = "metrics",
     responses((status = 200, body = Vec<RecentRead>)))]
@@ -4171,6 +4185,35 @@ mod tests {
         for (size, served) in [(20 * MB, 200_000), (2_000 * MB, 10 * MB - 1), (0, 5)] {
             assert_eq!(short_read(size, served), !qualifies(size, served));
         }
+    }
+
+    #[test]
+    fn recent_plays_drop_reads_closed_before_the_window_and_stop_at_the_limit() {
+        let play = |closed_at| SessionRecord {
+            item: None,
+            opened_at: 0,
+            closed_at,
+            path: "/f".to_owned(),
+            delivery: "play".to_owned(),
+            client: "player".to_owned(),
+            size: 1,
+            served: 1,
+            first_byte_ms: None,
+            stalls: 0,
+            stall_ms: 0,
+            seeks: 0,
+            end_reason: "closed".to_owned(),
+            label: Some("<release-name>".to_owned()),
+        };
+        let reads = [play(30), play(20), play(10), play(9)];
+        let closed = |limit| {
+            recent_plays(reads.iter(), 10, limit)
+                .iter()
+                .map(|r| r.closed_at)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(closed(10), [30, 20, 10]);
+        assert_eq!(closed(2), [30, 20]);
     }
 
     #[test]
