@@ -27,10 +27,11 @@ async function setUp(page: Page) {
 async function cancelThenConfirm(page: Page, button: string, confirm: string, left: () => Promise<number>) {
   await page.getByRole("button", { name: button }).press("Enter");
   await expect(page.getByRole("alertdialog")).toBeVisible();
-  // The trigger's tooltip is still fading out for a moment and would take the Escape.
-  await expect(page.getByRole("tooltip")).toHaveCount(0);
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  // The trigger's tooltip can appear or still be fading and takes the first Escape.
+  await expect(async () => {
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("alertdialog")).toHaveCount(0, { timeout: 1000 });
+  }).toPass();
   expect(await left()).toBe(1);
   await page.getByRole("button", { name: button }).press("Enter");
   await page.getByRole("alertdialog").getByRole("button", { name: confirm }).click();
