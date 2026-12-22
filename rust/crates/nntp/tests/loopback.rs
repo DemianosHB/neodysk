@@ -372,3 +372,29 @@ async fn a_handshake_ends_by_the_connect_deadline() {
         .expect("the partial connection is closed")
         .unwrap();
 }
+
+/// What a person reads is a sentence with a next step; what the system said stays apart.
+#[test]
+fn a_failed_connect_is_a_sentence_with_the_raw_text_apart() {
+    let io = |kind: std::io::ErrorKind| Error::Io(std::io::Error::from(kind));
+    for (error, expected) in [
+        (
+            Error::Io(std::io::Error::from_raw_os_error(111)),
+            "Could not reach the server: it refused the connection. Check the server address and port.",
+        ),
+        (
+            Error::Io(std::io::Error::other(
+                "failed to lookup address information: Name or service not known",
+            )),
+            "Could not reach the server: its name was not found. Check the spelling of the server address.",
+        ),
+        (
+            io(std::io::ErrorKind::HostUnreachable),
+            "Could not reach the server. Check the address, the port and the network connection.",
+        ),
+    ] {
+        assert_eq!(error.connect_problem(), expected);
+        assert!(error.connect_detail().is_some(), "{expected}");
+    }
+    assert_eq!(Error::Timeout.connect_detail(), None);
+}

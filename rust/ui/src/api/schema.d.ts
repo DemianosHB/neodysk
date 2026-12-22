@@ -7111,7 +7111,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a29d32-a675-706c-a752-0d9e4ddae4b9
+             * @default 01a29d5a-1cec-724e-ba7d-a526755d79ca
              */
             id: string;
             /**
@@ -7154,6 +7154,8 @@ export interface components {
             username: string;
         };
         ProviderCheck: {
+            /** @description The system's own words for `error`, where it leaves them out. */
+            detail?: string | null;
             /** @description Why the server could not be reached or refused the login; absent when it worked. */
             error?: string | null;
         };

@@ -452,7 +452,8 @@
     "show_fewer": "Afficher moins",
     "show_more": "Afficher plus",
     "test_connection": "Tester la connexion",
-    "type_to_confirm": "Saisissez <code>{{expected}}</code> pour confirmer"
+    "type_to_confirm": "Saisissez <code>{{expected}}</code> pour confirmer",
+    "details": "Détails"
   },
   "database": {
     "cancel": {
@@ -4534,7 +4535,6 @@
       "api_key": "Clé API",
       "intro": "Facultatif : un indexeur permet de rechercher depuis le lecteur. Prowlarr ou un serveur Newznab font l'affaire.",
       "name": "Nom",
-      "partial": "Renseignez le nom, l'URL et la clé API, ou laissez les trois vides pour passer.",
       "url": "URL",
       "url_hint": "L'adresse de l'API Newznab, ex. https://indexer.example.com/api."
     },
@@ -4580,7 +4580,14 @@
       "provider": "Fournisseur"
     },
     "tab": "Configurer",
-    "title": "Configurer neodysk"
+    "title": "Configurer neodysk",
+    "back": "Retour",
+    "save_anyway": "Enregistrer quand même",
+    "state": {
+      "done": "terminé",
+      "warning": "enregistré, mais le test de connexion a échoué",
+      "skipped": "ignoré"
+    }
   },
   "stats": {
     "apps": {

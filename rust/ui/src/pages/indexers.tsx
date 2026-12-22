@@ -54,7 +54,7 @@ const TEXTS: { key: TextKey; label: MessageKey }[] = [
   { key: "extraTvCategories", label: "settings.indexers.editor.tv_categories" },
 ];
 
-const OUTCOMES: Record<Outcome, MessageKey> = {
+export const INDEXER_OUTCOMES: Record<Outcome, MessageKey> = {
   ok: "settings.indexers.test.ok",
   unreachable: "settings.indexers.test.unreachable",
   timed_out: "settings.indexers.test.timed_out",
@@ -318,7 +318,7 @@ function IndexerSheet({
 
   const result = current?.data && (
     <p role="status" className={current.data.outcome === "ok" ? "text-sm" : "text-destructive text-sm"}>
-      {t(OUTCOMES[current.data.outcome])}
+      {t(INDEXER_OUTCOMES[current.data.outcome])}
       {current.data.detail && <span lang="en" className="block break-words">{current.data.detail}</span>}
     </p>
   );
