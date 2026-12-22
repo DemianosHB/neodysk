@@ -45,7 +45,7 @@ const keys: Key[] = [
 const cleared = Object.fromEntries(keys.map((k) => [k, null])) as Omit<Perf, "preset">;
 
 /** Seconds of video `mb` holds at a typical 4K bitrate of 5 MB/s. */
-const seconds = (mb: number) => Math.max(1, Math.round(mb / 5));
+const videoTime = (mb: number) => `${fixed(Math.max(1, Math.round(mb / 5)))} s`;
 
 export function PerformanceSettings({
   value,
@@ -88,7 +88,7 @@ export function PerformanceSettings({
   const custom = keys.some((k) => value[k] != null);
   const free = view.data.free_bytes;
   const cache = view.data.cache;
-  const used = (n: number, of: number) => t("performance.cache.used", { used: bytes(n, true), total: bytes(of, true) });
+  const inUse = (n: number, of: number) => ({ used: bytes(n, true), capacity: bytes(of, true) });
 
   return (
     <>
@@ -127,7 +127,7 @@ export function PerformanceSettings({
               </>
             ),
             description: t(presetBlurbs[preset]),
-            meta: `${setting(tuning.read_ahead_mb, "MB")} ahead · ${setting(tuning.memory_cache_mb, "MB")} cache`,
+            meta: t("performance.preset.meta", { ahead: setting(tuning.read_ahead_mb, "MB"), cache: setting(tuning.memory_cache_mb, "MB") }),
           }))}
         />
       </div>
@@ -141,8 +141,9 @@ export function PerformanceSettings({
           max={16000}
           unit="MB"
           disabled={off("read_ahead_mb")}
-          hint={`About ${fixed(seconds(get("read_ahead_mb")))} s of 4K video.`}
-          tip="Higher keeps playback smooth through slow providers; lower makes seeking respond faster."
+          hint={t("performance.video_time", { time: videoTime(get("read_ahead_mb")) })}
+          tip={t("performance.read_ahead.tip")}
+          tipLabel={t("performance.read_ahead.tip_label")}
           onChange={(v) => set("read_ahead_mb", v)}
         />
         <Toggle
@@ -167,7 +168,11 @@ export function PerformanceSettings({
             max={65536}
             unit="MB"
             disabled={off("memory_cache_mb")}
-            hint={`About ${fixed(seconds(get("memory_cache_mb")))} s of 4K video.${cache.memory_enabled ? used(cache.memory_bytes, cache.memory_capacity) : ""}`}
+            hint={
+              cache.memory_enabled
+                ? t("performance.video_time_in_use", { time: videoTime(get("memory_cache_mb")), ...inUse(cache.memory_bytes, cache.memory_capacity) })
+                : t("performance.video_time", { time: videoTime(get("memory_cache_mb")) })
+            }
             onChange={(v) => set("memory_cache_mb", v)}
           />
         )}
@@ -194,7 +199,7 @@ export function PerformanceSettings({
                   <Locked locked={off("disk_cache_dir")} />
                 </>
               }
-              hint={free != null ? `${bytes(free)} free on this volume.` : "An absolute path."}
+              hint={free != null ? t("performance.disk_cache.dir_free", { size: bytes(free) }) : t("performance.disk_cache.dir_hint")}
               error={invalid("performance.disk_cache_dir")}
             >
               <Input
@@ -215,19 +220,19 @@ export function PerformanceSettings({
               min={1}
               max={100000}
               disabled={off("disk_cache_gb")}
-              hint={`Shrinks to leave 1 GB free.${cache.disk_enabled ? used(cache.disk_bytes, cache.disk_capacity) : ""}`}
+              hint={cache.disk_enabled ? t("performance.disk_cache.size_hint_in_use", inUse(cache.disk_bytes, cache.disk_capacity)) : t("performance.disk_cache.size_hint")}
               error={invalid("performance.disk_cache_gb")}
               onChange={(v) => set("disk_cache_gb", v)}
             />
             <NumberField
               id="disk-cache-age"
               label={t("performance.disk_cache.age")}
-              unit="hours"
+              unit={t("performance.disk_cache.age_unit")}
               value={get("disk_cache_max_age_hours")}
               min={1}
               max={8760}
               disabled={off("disk_cache_max_age_hours")}
-              hint={`${fixed(get("disk_cache_max_age_hours") / 24, 1, true)} days since last read.`}
+              hint={t("performance.disk_cache.age_hint", { count: get("disk_cache_max_age_hours") / 24, days: fixed(get("disk_cache_max_age_hours") / 24, 1, true) })}
               error={invalid("performance.disk_cache_max_age_hours")}
               onChange={(v) => set("disk_cache_max_age_hours", v)}
             />
@@ -284,7 +289,7 @@ export function PerformanceSettings({
           <NumberField
             id="connection-cap-count"
             label={t("performance.connections.total")}
-            unit="connections"
+            unit={t("performance.unit.connections")}
             value={connections}
             min={1}
             max={65535}
@@ -317,7 +322,7 @@ export function PerformanceSettings({
             max={65536}
             unit="MB"
             disabled={off("meta_cache_mb")}
-            hint={`About ${num(Math.round((get("meta_cache_mb") * 1_000_000) / 112))} segment records, so reopening a file skips fetching and decoding its metadata. Takes effect after a restart.`}
+            hint={t("performance.metadata.hint", { records: num(Math.round((get("meta_cache_mb") * 1_000_000) / 112)) })}
             onChange={(v) => set("meta_cache_mb", v)}
           />
           <Field
@@ -382,7 +387,7 @@ function DownloadLimit({ value, disabled, onChange }: { value: number; disabled:
           <span className="font-mono tabular-nums">{mbps(value, 3, true)}</span>
         </span>
       }
-      hint={`${pct(Math.round(value * 0.8))} of a gigabit connection. Protocol overhead adds a few percent on the wire.`}
+      hint={t("performance.download.speed_hint", { share: pct(Math.round(value * 0.8)) })}
     >
       <Slider
         id="download-limit-speed"
@@ -421,6 +426,7 @@ function PowerSlider({
   unit,
   hint,
   tip,
+  tipLabel,
   disabled,
   onChange,
 }: {
@@ -432,6 +438,8 @@ function PowerSlider({
   unit?: "KB" | "MB";
   hint: string;
   tip?: string;
+  /** The name of the button that opens `tip`. */
+  tipLabel?: string;
   disabled: boolean;
   onChange: (value: number) => void;
 }) {
@@ -445,7 +453,7 @@ function PowerSlider({
         <span className="flex w-full justify-between">
           <span className="flex items-center gap-1.5">
             {label}
-            {tip && <InfoTip label={`About ${label.toLowerCase()}`}>{tip}</InfoTip>}
+            {tip && tipLabel && <InfoTip label={tipLabel}>{tip}</InfoTip>}
             <Locked locked={disabled} />
           </span>
           <span className="font-mono tabular-nums">{setting(value, unit)}</span>

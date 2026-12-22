@@ -1,5 +1,6 @@
 import * as React from "react"
 import { X } from "lucide-react"
+import { useTranslation } from "react-i18next"
 import { cn } from "@/lib/utils"
 
 /** Chips with a trailing input; Enter, comma or space adds, Backspace on empty removes the last. */
@@ -14,6 +15,7 @@ function TagInput({
   disabled: boolean
   onChange: (value: string[]) => void
 }) {
+  const { t } = useTranslation()
   const [text, setText] = React.useState("")
   const add = () => {
     if (text && !value.includes(text)) onChange([...value, text])
@@ -32,9 +34,9 @@ function TagInput({
           {tag}
           <button
             type="button"
-            aria-label={`Remove ${tag}`}
+            aria-label={t("common.remove_named", { name: tag })}
             className="-my-1 grid size-6 place-items-center rounded-full text-muted-foreground hover:text-foreground"
-            onClick={() => onChange(value.filter((t) => t !== tag))}
+            onClick={() => onChange(value.filter((other) => other !== tag))}
           >
             <X className="size-3.5" />
           </button>

@@ -81,37 +81,72 @@
   },
   "arr": {
     "add": "Add Arr instance",
+    "binding": {
+      "other": "Another server",
+      "unverified": "Unconfirmed",
+      "verified": "This install"
+    },
+    "binding_about": {
+      "other": "About Another server",
+      "unverified": "About Unconfirmed",
+      "verified": "About This install"
+    },
+    "binding_hint": {
+      "other": "Its API key belongs to a different SABnzbd.",
+      "unverified": "Its API key is hidden and this Arr cannot test it, so it is not used to route imports.",
+      "verified": "Confirmed: this client sends its downloads here."
+    },
     "checked": "· checked {{when}}",
     "checking": "Checking…",
+    "clients": {
+      "here_one": "sends to neodysk through {{count, number}} download client",
+      "here_other": "sends to neodysk through {{count, number}} download clients",
+      "none_here": "add neodysk as a SABnzbd download client in this Arr"
+    },
     "connected": "Connected",
     "discovered": {
       "clients": "SABnzbd download clients",
       "looking": "Looking for download clients…",
+      "no_category": "no category",
       "none": "None. Add this install to the Arr as a SABnzbd download client."
     },
+    "edit": "Edit {{name}}",
     "empty": {
       "description": "Add Sonarr, Radarr or another Arr so broken files can be replaced.",
       "title": "No Arr instances"
     },
+    "issue": {
+      "delivery_failed": "last webhook delivery failed",
+      "setting": "a setting needs changing",
+      "webhook_missing": "webhook not registered"
+    },
     "locked": "Arr instances are set by environment variables and cannot be changed here.",
     "not_connected": "Not connected",
     "remove": {
-      "message": "It is no longer asked to replace broken files."
+      "label": "Remove {{name}}",
+      "message": "It is no longer asked to replace broken files.",
+      "title": "Remove {{name}}?"
     },
     "retry": "Retry",
     "sheet": {
       "api_key": "API key",
+      "description": "Asked for a replacement when one of its files breaks.",
+      "description_locked": "Set by environment variables.",
       "discovered": "Discovered",
       "name": "Name",
+      "submit_add": "Add Arr instance",
+      "title_add": "Add Arr instance",
+      "title_edit": "Edit {{name}}",
       "type": "Type",
       "url": "URL"
     },
+    "view": "View {{name}}",
     "webhook": {
       "delivery_failed": "Last delivery failed: <server>{{error}}</server>",
       "label": "Webhook",
       "last_delivery": "Last delivery {{when}}",
-      "no_deliveries": "No deliveries since start",
-      "not_registered": "Webhook not registered: {{error}}"
+      "missing": "Webhook not registered: <server>{{error}}</server>",
+      "no_deliveries": "No deliveries since start"
     }
   },
   "auth": {
@@ -433,6 +468,7 @@
       "previous": "Previous"
     },
     "remove": "Remove",
+    "remove_named": "Remove {{name}}",
     "save": "Save",
     "save_changes": "Save changes",
     "saved": "Saved",
@@ -2372,8 +2408,7 @@
       "read_ahead_memory_hint": "Upper bound on data fetched ahead across every open file. Takes effect after a restart."
     },
     "cache": {
-      "title": "Read-ahead and cache",
-      "used": "{{used}} of {{total}} in use."
+      "title": "Read-ahead and cache"
     },
     "connections": {
       "enable": "Cap total provider connections",
@@ -2384,15 +2419,23 @@
     },
     "disk_cache": {
       "age": "Keep for",
+      "age_hint_one": "{{days}} day since last read.",
+      "age_hint_other": "{{days}} days since last read.",
+      "age_unit": "hours",
       "dir": "Directory",
+      "dir_free": "{{size}} free on this volume.",
+      "dir_hint": "An absolute path.",
       "hint": "Keeps segments on disk across restarts. Use a fast local disk, not the mount.",
       "label": "Disk cache",
-      "size": "Size limit"
+      "size": "Size limit",
+      "size_hint": "Shrinks to leave 1 GB free.",
+      "size_hint_in_use": "Shrinks to leave 1 GB free. {{used}} of {{capacity}} in use."
     },
     "download": {
       "limit": "Limit download speed",
       "slider": "Download speed limit",
       "speed": "Speed",
+      "speed_hint": "{{share}} of a gigabit connection. Protocol overhead adds a few percent on the wire.",
       "title": "Download speed"
     },
     "download_limit": {
@@ -2404,6 +2447,7 @@
       "size": "Memory cache size"
     },
     "metadata": {
+      "hint": "About {{records}} segment records, so reopening a file skips fetching and decoding its metadata. Takes effect after a restart.",
       "label": "Metadata cache size"
     },
     "pinned": {
@@ -2416,6 +2460,7 @@
       "label": "Preset",
       "low_resources": "Low resources",
       "max_playback": "Max playback",
+      "meta": "{{ahead}} ahead · {{cache}} cache",
       "reset": "Reset to {{name}}"
     },
     "preset_blurb": {
@@ -2424,7 +2469,9 @@
       "max_playback": "Deeper read-ahead and cache for fast links and many viewers."
     },
     "read_ahead": {
-      "label": "Read-ahead per file"
+      "label": "Read-ahead per file",
+      "tip": "Higher keeps playback smooth through slow providers; lower makes seeking respond faster.",
+      "tip_label": "About read-ahead per file"
     },
     "since_start": {
       "breakdown": "{{memory}} memory hits, {{disk}} disk hits, {{shared}} shared fetches and {{missing}} known-missing skips out of {{total}} segments.",
@@ -2432,7 +2479,12 @@
       "no_reads": "Since start: no reads yet",
       "rate": "Since start: {{rate}} hit rate",
       "served": "{{size}} served without a download"
-    }
+    },
+    "unit": {
+      "connections": "connections"
+    },
+    "video_time": "About {{time}} of 4K video.",
+    "video_time_in_use": "About {{time}} of 4K video. {{used}} of {{capacity}} in use."
   },
   "player": {
     "copy_failed": "Could not copy the link",
@@ -2656,6 +2708,7 @@
     },
     "row": {
       "drag": "Drag to another level",
+      "edit": "Edit {{name}}",
       "last_speed_test": "Last speed test {{when}}",
       "move": "Move {{name}}",
       "move_down": "Move to level below",
@@ -2676,6 +2729,8 @@
       "speed_reserved_one": "{{count, number}} connection reserved for playback",
       "speed_reserved_other": "{{count, number}} connections reserved for playback",
       "speed_socks5": "<rate>{{rate}}</rate> via SOCKS5 {{when}}",
+      "speed_test": "Speed test {{name}}",
+      "tune": "Tune connections {{name}}",
       "twin": "Same backbone as {{name}}: covers its outages, not its missing articles"
     },
     "sheet": {

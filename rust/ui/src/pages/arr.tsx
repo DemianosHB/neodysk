@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { CircleAlert, Info, Loader2, Pencil, PlugZap, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
 import { api, body, type Schemas } from "../api/client";
-import { ago, num } from "../format";
+import { ago } from "../format";
 import { MASK, notAPassword, useSaveSettings, useSettings, uuid } from "../settings";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -103,7 +103,7 @@ export function ArrInstances({ title, description }: { title: string; descriptio
               </div>
               <div className="flex shrink-0 gap-0.5 max-sm:[&_button]:size-9">
                 <IconButton
-                  label={locked ? `View ${a.name}` : `Edit ${a.name}`}
+                  label={t(locked ? "arr.view" : "arr.edit", { name: a.name })}
                   onClick={() => {
                     save.reset();
                     setEditing(a);
@@ -114,8 +114,8 @@ export function ArrInstances({ title, description }: { title: string; descriptio
                 {!locked && (
                   <ConfirmButton
                     icon={<Trash2 />}
-                    label={`Remove ${a.name}`}
-                    title={`Remove ${a.name}?`}
+                    label={t("arr.remove.label", { name: a.name })}
+                    title={t("arr.remove.title", { name: a.name })}
                     message={t("arr.remove.message")}
                     confirm={t("common.remove")}
                     onConfirm={() => store(arr.filter((x) => x.id !== a.id))}
@@ -154,18 +154,22 @@ function Summary({ status }: { status?: ArrStatus }) {
     return (
       <div className="flex min-w-0 items-center gap-2 text-xs">
         <Status tone="destructive">{t("arr.not_connected")}</Status>
-        <span className="text-muted-foreground truncate">{status.error}</span>
+        <span lang="en" className="text-muted-foreground truncate">{status.error}</span>
         <Retry size="xs" />
       </div>
     );
   const here = status.clients.filter((c) => c.binding === "verified").length;
-  const webhook = status.webhook_error ? "webhook not registered" : status.delivery_error ? "last webhook delivery failed" : null;
-  const issue = webhook ?? (status.warnings.length > 0 ? "a setting needs changing" : null);
+  const webhook = status.webhook_error
+    ? t("arr.issue.webhook_missing")
+    : status.delivery_error
+      ? t("arr.issue.delivery_failed")
+      : null;
+  const issue = webhook ?? (status.warnings.length > 0 ? t("arr.issue.setting") : null);
   return (
     <div className="flex min-w-0 items-start gap-2 text-xs">
       <Status tone={issue || here === 0 ? "warning" : "success"}>{t("arr.connected")}</Status>
       <span className="text-muted-foreground min-w-0 text-pretty">
-        {here === 0 ? "add neodysk as a SABnzbd download client in this Arr" : `sends to neodysk through ${num(here)} download client${here === 1 ? "" : "s"}`}
+        {here === 0 ? t("arr.clients.none_here") : t("arr.clients.here", { count: here })}
         {issue && ` · ${issue}`}
       </span>
     </div>
@@ -188,7 +192,7 @@ function Retry({ size }: { size: "xs" | "sm" }) {
         {t("arr.retry")}
       </Button>
       {retry.isError && (
-        <span role="alert" className="text-destructive text-xs">
+        <span role="alert" lang="en" className="text-destructive text-xs">
           {retry.error.message}
         </span>
       )}
@@ -225,12 +229,12 @@ function ArrSheet({
   return (
     <EditorSheet
       open={arr !== null}
-      title={isNew ? "Add Arr instance" : `${locked ? "" : "Edit "}${arr?.name}`}
-      description={locked ? "Set by environment variables." : "Asked for a replacement when one of its files breaks."}
+      title={isNew ? t("arr.sheet.title_add") : locked ? (arr?.name ?? "") : t("arr.sheet.title_edit", { name: arr?.name })}
+      description={t(locked ? "arr.sheet.description_locked" : "arr.sheet.description")}
       dirty={JSON.stringify(draft) !== JSON.stringify(arr)}
       saving={saving}
       error={error}
-      submit={isNew ? "Add Arr instance" : "Save changes"}
+      submit={t(isNew ? "arr.sheet.submit_add" : "common.save_changes")}
       readOnly={locked}
       onSubmit={() => draft && !locked && onSave(draft)}
       onClose={onClose}
@@ -318,7 +322,7 @@ function ArrTest({ arr }: { arr: Arr }) {
       {failed ? (
         <p className="text-destructive flex items-start gap-2">
           <CircleAlert className="mt-0.5 size-4 shrink-0" />
-          {failed}
+          <span lang="en">{failed}</span>
         </p>
       ) : (
         result && (
@@ -332,19 +336,15 @@ function ArrTest({ arr }: { arr: Arr }) {
   );
 }
 
-const bindings: Record<Schemas["ArrBinding"], { label: string; variant: "secondary" | "outline"; hint: string }> = {
-  verified: { label: "This install", variant: "secondary", hint: "Confirmed: this client sends its downloads here." },
-  unverified: {
-    label: "Unconfirmed",
-    variant: "outline",
-    hint: "Its API key is hidden and this Arr cannot test it, so it is not used to route imports.",
-  },
-  other: { label: "Another server", variant: "outline", hint: "Its API key belongs to a different SABnzbd." },
-};
-
 // What discovery last found for one saved Arr: its SABnzbd clients and which point here.
 function Discovered({ status }: { status: ArrStatus }) {
   const { t } = useTranslation();
+  // Spelled out, so the extractor sees every ID.
+  const bindings: Record<Schemas["ArrBinding"], { label: string; about: string; variant: "secondary" | "outline"; hint: string }> = {
+    verified: { label: t("arr.binding.verified"), about: t("arr.binding_about.verified"), variant: "secondary", hint: t("arr.binding_hint.verified") },
+    unverified: { label: t("arr.binding.unverified"), about: t("arr.binding_about.unverified"), variant: "outline", hint: t("arr.binding_hint.unverified") },
+    other: { label: t("arr.binding.other"), about: t("arr.binding_about.other"), variant: "outline", hint: t("arr.binding_hint.other") },
+  };
   if (status.checked_at_ms == null) {
     return (
       <p className="text-muted-foreground flex items-center gap-2">
@@ -366,7 +366,7 @@ function Discovered({ status }: { status: ArrStatus }) {
         <div className="flex flex-wrap items-start justify-between gap-2">
           <p className="text-destructive flex items-start gap-2">
             <CircleAlert className="mt-0.5 size-4 shrink-0" />
-            {status.error}
+            <span lang="en">{status.error}</span>
           </p>
           <Retry size="sm" />
         </div>
@@ -379,11 +379,11 @@ function Discovered({ status }: { status: ArrStatus }) {
             <li key={c.name} className="flex items-center justify-between gap-2 px-3 py-2">
               <span className="min-w-0 break-words">
                 {c.name}
-                <span className="text-muted-foreground ml-2 font-mono break-all">{c.categories.join(", ") || "no category"}</span>
+                <span className="text-muted-foreground ml-2 font-mono break-all">{c.categories.join(", ") || t("arr.discovered.no_category")}</span>
               </span>
               <span className="flex shrink-0 items-center gap-1.5">
                 <Badge variant={bindings[c.binding].variant}>{bindings[c.binding].label}</Badge>
-                <InfoTip label={`About ${bindings[c.binding].label}`}>{bindings[c.binding].hint}</InfoTip>
+                <InfoTip label={bindings[c.binding].about}>{bindings[c.binding].hint}</InfoTip>
               </span>
             </li>
           ))}
@@ -392,7 +392,7 @@ function Discovered({ status }: { status: ArrStatus }) {
       {status.warnings.map((w) => (
         <p key={w} className="flex items-start gap-2 text-warning-text">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-          {w}
+          <span lang="en">{w}</span>
         </p>
       ))}
       <Webhook status={status} />
@@ -407,7 +407,9 @@ function Webhook({ status }: { status: ArrStatus }) {
     return (
       <p className="flex items-start gap-2 text-warning-text">
         <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-        {t("arr.webhook.not_registered", { error: status.webhook_error })}
+        <span>
+          <Trans i18nKey="arr.webhook.missing" values={{ error: status.webhook_error }} components={{ server: <span lang="en" /> }} />
+        </span>
       </p>
     );
   }
@@ -420,7 +422,9 @@ function Webhook({ status }: { status: ArrStatus }) {
       {status.delivery_error ? (
         <p className="flex items-start gap-2 text-warning-text">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-          {t("arr.webhook.delivery_failed", { error: status.delivery_error })}
+          <span>
+            <Trans i18nKey="arr.webhook.delivery_failed" values={{ error: status.delivery_error }} components={{ server: <span lang="en" /> }} />
+          </span>
         </p>
       ) : (
         <p>

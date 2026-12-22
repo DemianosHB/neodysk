@@ -13,7 +13,7 @@ export default defineConfig({
   lint: {
     // Our own components count too, with the props that carry their text.
     acceptedTags: "all",
-    acceptedAttributes: [...recommendedAcceptedAttributes, "hint", "message", "confirm", "submit", "empty", "add", "expected"],
+    acceptedAttributes: [...recommendedAcceptedAttributes, "hint", "tip", "message", "confirm", "submit", "empty", "add", "expected"],
     // Files that never carry page text: generated API code and vendored UI primitives. A page or
     // feature file is converted to message IDs and never listed here.
     ignore: [

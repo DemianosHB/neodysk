@@ -387,21 +387,21 @@ export function Providers({ title, description }: { title: string; description: 
                         saving={save.isPending}
                       >
                         <IconButton
-                          label={`Speed test ${p.name}`}
+                          label={t("providers.row.speed_test", { name: p.name })}
                           disabled={busy}
                           onClick={() => setTesting({ id: p.id, name: p.name, kind: "speed", enabled: p.enabled })}
                         >
                           <Gauge />
                         </IconButton>
                         <IconButton
-                          label={`Tune connections ${p.name}`}
+                          label={t("providers.row.tune", { name: p.name })}
                           disabled={busy}
                           onClick={() => setTesting({ id: p.id, name: p.name, kind: "tune" })}
                         >
                           <SlidersHorizontal />
                         </IconButton>
                         <IconButton
-                          label={`Edit ${p.name}`}
+                          label={t("providers.row.edit", { name: p.name })}
                           disabled={locked}
                           onClick={() => {
                             save.reset();
@@ -413,7 +413,7 @@ export function Providers({ title, description }: { title: string; description: 
                         {(p.quota || !locked) && (
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                              <IconButton data-row-menu label={`More actions for ${p.name}`}>
+                              <IconButton data-row-menu label={t("common.more_actions", { name: p.name })}>
                                 <Ellipsis />
                               </IconButton>
                             </DropdownMenuTrigger>

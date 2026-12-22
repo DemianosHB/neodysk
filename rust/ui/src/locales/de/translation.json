@@ -407,7 +407,8 @@
     "show_fewer": "Weniger anzeigen",
     "show_more": "Mehr anzeigen",
     "test_connection": "Verbindung testen",
-    "type_to_confirm": "Zum Bestätigen <code>{{expected}}</code> eingeben"
+    "type_to_confirm": "Zum Bestätigen <code>{{expected}}</code> eingeben",
+    "remove_named": "{{name}} entfernen"
   },
   "database": {
     "cancel": {
@@ -2328,7 +2329,8 @@
       "size": "Größe des Arbeitsspeicher-Caches"
     },
     "metadata": {
-      "label": "Größe des Metadaten-Caches"
+      "label": "Größe des Metadaten-Caches",
+      "hint": "Etwa {{records}} Segmenteinträge, damit beim erneuten Öffnen einer Datei die Metadaten nicht neu geladen und dekodiert werden. Wirkt nach einem Neustart."
     },
     "pinned": {
       "hint": "0 teilt sich das gesamte Limit des Festplatten-Caches. Angeheftete Dateien werden vorausgelesen und auf der Platte behalten.",
@@ -2369,7 +2371,10 @@
       "tip_other": "Von {{count, number}} Segmenten: {{memory, number}} Treffer im Arbeitsspeicher, {{disk, number}} Treffer auf der Festplatte, {{joined, number}} geteilte Abrufe, {{missing, number}} als fehlend bekannt und übersprungen."
     },
     "video_time": "Etwa {{time}} 4K-Video.",
-    "video_time_in_use": "Etwa {{time}} 4K-Video. {{used}} von {{capacity}} belegt."
+    "video_time_in_use": "Etwa {{time}} 4K-Video. {{used}} von {{capacity}} belegt.",
+    "unit": {
+      "connections": "Verbindungen"
+    }
   },
   "player": {
     "copy_failed": "Der Link konnte nicht kopiert werden",
@@ -2628,7 +2633,8 @@
       "speed_limit": "Limit {{rate}}",
       "speed_limit_ignored": "Downloadlimit ignoriert",
       "speed_repeats_one": "{{count, number}} wiederholter Artikel",
-      "speed_repeats_other": "{{count, number}} wiederholte Artikel"
+      "speed_repeats_other": "{{count, number}} wiederholte Artikel",
+      "tune": "Verbindungen für {{name}} optimieren"
     },
     "sheet": {
       "add_anyway": "Trotzdem hinzufügen",

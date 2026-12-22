@@ -87,7 +87,8 @@
     "discovered": {
       "clients": "Clients de téléchargement SABnzbd",
       "looking": "Recherche de clients de téléchargement…",
-      "none": "Aucun. Ajoutez cette installation à l'Arr comme client de téléchargement SABnzbd."
+      "none": "Aucun. Ajoutez cette installation à l'Arr comme client de téléchargement SABnzbd.",
+      "no_category": "aucune catégorie"
     },
     "empty": {
       "description": "Ajoutez Sonarr, Radarr ou un autre Arr pour pouvoir remplacer les fichiers défectueux.",
@@ -96,7 +97,9 @@
     "locked": "Les instances Arr sont définies par des variables d'environnement et ne peuvent pas être modifiées ici.",
     "not_connected": "Non connecté",
     "remove": {
-      "message": "Il ne sera plus sollicité pour remplacer les fichiers défectueux."
+      "message": "Il ne sera plus sollicité pour remplacer les fichiers défectueux.",
+      "label": "Supprimer {{name}}",
+      "title": "Supprimer {{name}} ?"
     },
     "retry": "Réessayer",
     "sheet": {
@@ -104,14 +107,47 @@
       "discovered": "Découvert",
       "name": "Nom",
       "type": "Type",
-      "url": "URL"
+      "url": "URL",
+      "title_add": "Ajouter une instance Arr",
+      "title_edit": "Modifier {{name}}",
+      "submit_add": "Ajouter une instance Arr",
+      "description": "Sollicitée pour un remplacement quand l’un de ses fichiers est défectueux.",
+      "description_locked": "Défini par des variables d’environnement."
     },
     "webhook": {
       "delivery_failed": "Dernière livraison échouée : <server>{{error}}</server>",
       "label": "Webhook",
       "last_delivery": "Dernière livraison {{when}}",
       "no_deliveries": "Aucune livraison depuis le démarrage",
-      "not_registered": "Webhook non enregistré : {{error}}"
+      "not_registered": "Webhook non enregistré : {{error}}",
+      "missing": "Webhook non enregistré : <server>{{error}}</server>"
+    },
+    "view": "Afficher {{name}}",
+    "edit": "Modifier {{name}}",
+    "issue": {
+      "webhook_missing": "webhook non enregistré",
+      "delivery_failed": "échec du dernier envoi du webhook",
+      "setting": "un réglage doit être modifié"
+    },
+    "clients": {
+      "none_here": "ajoutez neodysk comme client de téléchargement SABnzbd dans cet Arr",
+      "here_one": "envoie à neodysk via {{count, number}} client de téléchargement",
+      "here_other": "envoie à neodysk via {{count, number}} clients de téléchargement"
+    },
+    "binding": {
+      "verified": "Cette installation",
+      "unverified": "Non confirmé",
+      "other": "Autre serveur"
+    },
+    "binding_about": {
+      "verified": "À propos de « Cette installation »",
+      "unverified": "À propos de « Non confirmé »",
+      "other": "À propos de « Autre serveur »"
+    },
+    "binding_hint": {
+      "verified": "Confirmé : ce client envoie ses téléchargements ici.",
+      "unverified": "Sa clé API est masquée et cet Arr ne peut pas la tester, il n’est donc pas utilisé pour acheminer les imports.",
+      "other": "Sa clé API appartient à un autre SABnzbd."
     }
   },
   "auth": {
@@ -452,7 +488,8 @@
     "show_fewer": "Afficher moins",
     "show_more": "Afficher plus",
     "test_connection": "Tester la connexion",
-    "type_to_confirm": "Saisissez <code>{{expected}}</code> pour confirmer"
+    "type_to_confirm": "Saisissez <code>{{expected}}</code> pour confirmer",
+    "remove_named": "Supprimer {{name}}"
   },
   "database": {
     "cancel": {
@@ -2421,13 +2458,21 @@
       "dir": "Répertoire",
       "hint": "Conserve les segments sur disque d'un redémarrage à l'autre. Utilisez un disque local rapide, pas le montage.",
       "label": "Cache disque",
-      "size": "Limite de taille"
+      "size": "Limite de taille",
+      "dir_free": "{{size}} libres sur ce volume.",
+      "dir_hint": "Un chemin absolu.",
+      "size_hint": "Se réduit pour laisser 1 Go libre.",
+      "size_hint_in_use": "Se réduit pour laisser 1 Go libre. {{used}} sur {{capacity}} utilisés.",
+      "age_unit": "heures",
+      "age_hint_one": "{{days}} jour depuis la dernière lecture.",
+      "age_hint_other": "{{days}} jours depuis la dernière lecture."
     },
     "download": {
       "limit": "Limiter la vitesse de téléchargement",
       "slider": "Limite de vitesse de téléchargement",
       "speed": "Vitesse",
-      "title": "Vitesse de téléchargement"
+      "title": "Vitesse de téléchargement",
+      "speed_hint": "{{share}} d’une connexion gigabit. Le protocole ajoute quelques pour cent sur le réseau."
     },
     "download_limit": {
       "hint": "Limite la vitesse de téléchargement combinée de tous vos fournisseurs Usenet, pour que neodysk laisse de la marge sur une connexion partagée. La lecture et les imports partagent ce plafond ; servir les fichiers aux lecteurs n'est pas limité."
@@ -2438,7 +2483,8 @@
       "size": "Taille du cache mémoire"
     },
     "metadata": {
-      "label": "Taille du cache de métadonnées"
+      "label": "Taille du cache de métadonnées",
+      "hint": "Environ {{records}} enregistrements de segments, pour ne pas récupérer ni décoder de nouveau les métadonnées à la réouverture d’un fichier. Prend effet après un redémarrage."
     },
     "pinned": {
       "hint": "0 partage la limite totale du cache disque. Les fichiers épinglés sont pré-récupérés et conservés sur disque.",
@@ -2450,7 +2496,8 @@
       "label": "Préréglage",
       "low_resources": "Ressources faibles",
       "max_playback": "Lecture maximale",
-      "reset": "Réinitialiser à {{name}}"
+      "reset": "Réinitialiser à {{name}}",
+      "meta": "{{ahead}} d’avance · {{cache}} de cache"
     },
     "preset_blurb": {
       "balanced": "Lecture 4K fluide sur la plupart des machines.",
@@ -2458,7 +2505,9 @@
       "max_playback": "Lecture anticipée et cache plus profonds pour les liens rapides et de nombreux spectateurs."
     },
     "read_ahead": {
-      "label": "Lecture anticipée par fichier"
+      "label": "Lecture anticipée par fichier",
+      "tip": "Une valeur élevée garde la lecture fluide avec des fournisseurs lents ; une valeur basse rend la navigation plus réactive.",
+      "tip_label": "À propos de la lecture anticipée par fichier"
     },
     "since_start": {
       "breakdown": "{{memory}} succès mémoire, {{disk}} succès disque, {{shared}} récupérations partagées et {{missing}} sauts de segments connus absents sur {{total}} segments.",
@@ -2466,6 +2515,11 @@
       "no_reads": "Depuis le démarrage : aucune lecture pour le moment",
       "rate": "Depuis le démarrage : taux de succès de {{rate}}",
       "served": "{{size}} servis sans téléchargement"
+    },
+    "video_time": "Environ {{time}} de vidéo 4K.",
+    "video_time_in_use": "Environ {{time}} de vidéo 4K. {{used}} sur {{capacity}} utilisés.",
+    "unit": {
+      "connections": "connexions"
     }
   },
   "player": {
@@ -2693,7 +2747,10 @@
       "speed_limit": "limite {{rate}}",
       "speed_limit_ignored": "limite de téléchargement ignorée",
       "speed_repeats_one": "{{count, number}} article répété",
-      "speed_repeats_other": "{{count, number}} articles répétés"
+      "speed_repeats_other": "{{count, number}} articles répétés",
+      "speed_test": "Test de débit de {{name}}",
+      "tune": "Ajuster les connexions de {{name}}",
+      "edit": "Modifier {{name}}"
     },
     "sheet": {
       "add_anyway": "Ajouter quand même",
