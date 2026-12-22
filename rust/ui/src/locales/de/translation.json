@@ -2145,6 +2145,18 @@
       "source_set": "Quellsatz / Import {{id}}",
       "title": "Artikelprüfungen und Reparaturen"
     },
+    "phase_count": {
+      "input_slices_one": "{{completed, number}} von {{count, number}} intaktem Block verwendet",
+      "input_slices_other": "{{completed, number}} von {{count, number}} intakten Blöcken verwendet",
+      "posted_files_one": "{{completed, number}} von {{count, number}} geposteter Datei untersucht",
+      "posted_files_other": "{{completed, number}} von {{count, number}} geposteten Dateien untersucht",
+      "recovery_rows_one": "{{completed, number}} von {{count, number}} unabhängiger Wiederherstellungszeile ausgewählt",
+      "recovery_rows_other": "{{completed, number}} von {{count, number}} unabhängigen Wiederherstellungszeilen ausgewählt",
+      "slices_one": "{{completed, number}} von {{count, number}} Block geprüft",
+      "slices_other": "{{completed, number}} von {{count, number}} Blöcken geprüft",
+      "verified_files_one": "{{completed, number}} von {{count, number}} Datei verifiziert",
+      "verified_files_other": "{{completed, number}} von {{count, number}} Dateien verifiziert"
+    },
     "previous_attempt": "Vorheriger Versuch · <reason>{{reason}}</reason>",
     "progress": {
       "articles_checked_one": "{{checked, number}} von {{count, number}} Artikel geprüft",

@@ -2286,6 +2286,23 @@
       "source_set": "Jeu de sources / import {{id}}",
       "title": "Vérifications et réparations d'articles"
     },
+    "phase_count": {
+      "input_slices_many": "{{completed, number}} blocs intacts utilisés sur {{count, number}}",
+      "input_slices_one": "{{completed, number}} bloc intact utilisé sur {{count, number}}",
+      "input_slices_other": "{{completed, number}} blocs intacts utilisés sur {{count, number}}",
+      "posted_files_many": "{{completed, number}} fichiers publiés examinés sur {{count, number}}",
+      "posted_files_one": "{{completed, number}} fichier publié examiné sur {{count, number}}",
+      "posted_files_other": "{{completed, number}} fichiers publiés examinés sur {{count, number}}",
+      "recovery_rows_many": "{{completed, number}} lignes de récupération indépendantes sélectionnées sur {{count, number}}",
+      "recovery_rows_one": "{{completed, number}} ligne de récupération indépendante sélectionnée sur {{count, number}}",
+      "recovery_rows_other": "{{completed, number}} lignes de récupération indépendantes sélectionnées sur {{count, number}}",
+      "slices_many": "{{completed, number}} blocs vérifiés sur {{count, number}}",
+      "slices_one": "{{completed, number}} bloc vérifié sur {{count, number}}",
+      "slices_other": "{{completed, number}} blocs vérifiés sur {{count, number}}",
+      "verified_files_many": "{{completed, number}} fichiers vérifiés sur {{count, number}}",
+      "verified_files_one": "{{completed, number}} fichier vérifié sur {{count, number}}",
+      "verified_files_other": "{{completed, number}} fichiers vérifiés sur {{count, number}}"
+    },
     "previous_attempt": "Tentative précédente · <reason>{{reason}}</reason>",
     "progress": {
       "articles_checked_one": "{{checked, number}} article vérifié sur {{count, number}}",
