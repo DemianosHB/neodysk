@@ -64,6 +64,8 @@ const DEFAULT_PAGE: usize = 500;
 const MAX_PAGE: usize = 10_000;
 
 pub struct Admin {
+    /// TMDB, for the title search.
+    pub titles: Arc<crate::titles::Titles>,
     pub config: Arc<RwLock<ConfigStore>>,
     pub queue: Arc<Queue>,
     pub client: Arc<Client>,
@@ -188,6 +190,9 @@ pub struct Admin {
         crate::feeds::get_feeds,
         crate::feeds::get_matches,
         crate::feeds::post_enqueue,
+        crate::titles::api::get_titles,
+        crate::titles::api::get_releases,
+        crate::titles::api::get_poster,
         crate::watchlists::get_watchlists,
         crate::watchlists::post_watchlist_test,
         crate::watchlists::post_watchlist_seerr_users,
@@ -617,6 +622,15 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route(
             "/api/v1/maintenance/{job}/report/search",
             post(maintenance::post_search),
+        )
+        .route("/api/v1/titles", get(crate::titles::api::get_titles))
+        .route(
+            "/api/v1/titles/releases",
+            get(crate::titles::api::get_releases),
+        )
+        .route(
+            "/api/v1/titles/poster/{file}",
+            get(crate::titles::api::get_poster),
         )
         .route("/api/v1/database", get(database::get_database))
         .route(

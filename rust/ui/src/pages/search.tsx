@@ -1,56 +1,53 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Download, Eye, Search as SearchIcon } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Search as SearchIcon } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useNavigate, useSearchParams } from "react-router";
-import { toast } from "sonner";
-import { api, body } from "../api/client";
-import { enqueueFromUrl, searchIndexers, type SearchResult } from "../api/fork";
-import { NzbPreviewDialog } from "../nzb-preview";
-import { bytes, date, millis } from "../format";
+import { useSearchParams } from "react-router";
+import { searchIndexers } from "../api/fork";
+import { millis } from "../format";
 import { useSettings } from "../settings";
-import { ConfirmDialog, Empty, Failure, Loading, Panel, PageHeader } from "../ui";
+import { Empty, Failure, Loading, PageHeader } from "../ui";
+import { type Option, Pick, ResultRows, useCategory } from "./search-results";
+import { TitleSearch } from "./titles";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 /** How many results a search asks each indexer for, and the most the route gives. */
 const FIRST = 100;
 const MOST = 500;
-/** How far back the history is read to tell that a release was queued before. */
-const HISTORY = 500;
 /** The select value for "no filter"; the URL leaves the parameter out. */
 const ANY = "*";
 
 const GIB = 1024 ** 3;
 const SIZES = { small: [0, 5], medium: [5, 20], large: [20, Infinity] } as const;
 
-type Option = { value: string; label: string };
-
-function Pick({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: Option[] }) {
+export function Search() {
+  const { t } = useTranslation();
+  const [sp, setSp] = useSearchParams();
+  const titles = sp.get("mode") === "titles";
   return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger size="sm" className="max-w-full min-w-0" aria-label={label}>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {options.map((o) => (
-          <SelectItem key={o.value} value={o.value}>
-            {o.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <div className="flex flex-col gap-6">
+      <PageHeader title={t("search.title")} description={t("search.description")} tab={[t("search.title")]} />
+      <ToggleGroup
+        type="single"
+        variant="outline"
+        aria-label={t("titles.mode.label")}
+        value={titles ? "titles" : "releases"}
+        // A second press on the chosen mode gives "": it stays.
+        onValueChange={(v) => v && setSp(v === "titles" ? { mode: v } : {})}
+      >
+        <ToggleGroupItem value="releases">{t("titles.mode.releases")}</ToggleGroupItem>
+        <ToggleGroupItem value="titles">{t("titles.mode.titles")}</ToggleGroupItem>
+      </ToggleGroup>
+      {titles ? <TitleSearch /> : <ReleaseSearch />}
+    </div>
   );
 }
 
-const jobName = (name: string) => name.replace(/\.nzb$/i, "").toLowerCase();
-
-export function Search() {
+function ReleaseSearch() {
   const { t } = useTranslation();
-  const navigate = useNavigate();
-  const client = useQueryClient();
   const [sp, setSp] = useSearchParams();
   const q = sp.get("q")?.trim() ?? "";
   const profile = sp.get("profile") ?? "";
@@ -61,20 +58,10 @@ export function Search() {
   const size = sp.get("size") ?? ANY;
   const text = sp.get("f") ?? "";
   const [input, setInput] = useState(q);
-  const [previewed, setPreviewed] = useState<SearchResult | null>(null);
-  const [again, setAgain] = useState<SearchResult | null>(null);
-  const [category, setCategory] = useState<string>();
-  const [running, setRunning] = useState<ReadonlySet<string>>(new Set());
-  const [queued, setQueued] = useState<ReadonlySet<string>>(new Set());
+  const { categories, chosen, setCategory } = useCategory();
 
   const settings = useSettings().data?.settings;
   const profiles = settings?.profiles.profiles ?? [];
-  // Radix Select throws on an empty item value, so blanks never reach it.
-  const categories = settings
-    ? [...new Set([settings.sab.manual_category, ...settings.sab.categories].map((c) => c.trim()).filter(Boolean))]
-    : [];
-  const chosen = category ?? categories[0];
-
   /** Keeps what the page shows in the URL, so Back and a reload bring it again. */
   const set = (key: string, value: string, replace = false) => {
     const next = new URLSearchParams(sp);
@@ -88,41 +75,6 @@ export function Search() {
     queryFn: () => searchIndexers(q, limit, profile || undefined),
     enabled: q !== "",
   });
-  const queue = useQuery({ queryKey: ["queue"], queryFn: () => body(api.GET("/api/v1/queue")), enabled: q !== "" });
-  const history = useQuery({
-    queryKey: ["history", { limit: HISTORY }],
-    queryFn: () => body(api.GET("/api/v1/history", { params: { query: { limit: HISTORY } } })),
-    enabled: q !== "",
-  });
-  const known = new Set([...(queue.data ?? []), ...(history.data ?? [])].map((job) => jobName(job.name)));
-
-  const mark = (set: typeof setRunning, url: string, on: boolean) =>
-    set((current) => {
-      const next = new Set(current);
-      if (on) next.add(url);
-      else next.delete(url);
-      return next;
-    });
-  const enqueue = useMutation({
-    mutationFn: (r: SearchResult) => enqueueFromUrl(r.nzbUrl, r.title, chosen),
-    onMutate: (r) => mark(setRunning, r.nzbUrl, true),
-    onSuccess: ({ ids, error }, r) => {
-      if (ids.length === 0) {
-        toast.error(t("search.toast.rejected"), { description: error ? <span lang="en">{error}</span> : undefined });
-        return;
-      }
-      mark(setQueued, r.nzbUrl, true);
-      toast.success(t("search.toast.queued"), {
-        action: { label: t("search.toast.view_queue"), onClick: () => navigate("/queue") },
-      });
-    },
-    onError: (e) => toast.error((e as Error).message),
-    onSettled: (_data, _error, r) => {
-      mark(setRunning, r.nzbUrl, false);
-      return client.invalidateQueries({ queryKey: ["queue"] });
-    },
-  });
-
   const all = query.data?.results ?? [];
   const wanted = text.trim().toLowerCase();
   const range = SIZES[size as keyof typeof SIZES];
@@ -144,7 +96,6 @@ export function Search() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title={t("search.title")} description={t("search.description")} tab={[t("search.title")]} />
       <form
         className="flex flex-wrap gap-2"
         onSubmit={(e) => {
@@ -254,71 +205,11 @@ export function Search() {
                   </>
                 )}
               </p>
-              {shown.length === 0 ? (
-                <Empty title={t("search.no_match")} />
-              ) : (
-                <Panel>
-                  <ul className="divide-y">
-                    {shown.map((r) => (
-                      <li key={r.nzbUrl} className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:gap-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="text-sm font-medium break-all">{r.title}</div>
-                          <div className="text-muted-foreground text-xs">
-                            {r.indexer} · {bytes(r.size)}
-                            {r.posted && ` · ${date(Date.parse(r.posted))}`}
-                          </div>
-                          <div className="mt-1 flex flex-wrap gap-1 empty:hidden">
-                            {r.availability === "available" && <Badge variant="outline">{t("search.badge.available")}</Badge>}
-                            {r.language && <Badge variant="outline">{t("search.badge.language", { language: r.language })}</Badge>}
-                            {r.subs && <Badge variant="outline">{t("search.badge.subs", { subs: r.subs })}</Badge>}
-                            {known.has(jobName(r.title)) && !queued.has(r.nzbUrl) && (
-                              <Badge variant="secondary">{t("search.badge.known")}</Badge>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap gap-2 sm:shrink-0">
-                          <Button size="sm" variant="outline" onClick={() => setPreviewed(r)}>
-                            <Eye /> {t("preview.action")}
-                          </Button>
-                          {queued.has(r.nzbUrl) ? (
-                            <Button asChild size="sm" variant="outline">
-                              <Link to="/queue">
-                                <Check /> {t("search.queued")}
-                              </Link>
-                            </Button>
-                          ) : (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={running.has(r.nzbUrl)}
-                              onClick={() => (known.has(jobName(r.title)) ? setAgain(r) : enqueue.mutate(r))}
-                            >
-                              <Download /> {t("search.queue")}
-                            </Button>
-                          )}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </Panel>
-              )}
+              <ResultRows results={shown} category={chosen} empty={<Empty title={t("search.no_match")} />} />
             </>
           )}
         </>
       )}
-      <ConfirmDialog
-        open={again !== null}
-        onOpenChange={(open) => !open && setAgain(null)}
-        title={t("search.again.title")}
-        message={t("search.again.message")}
-        confirm={t("search.again.confirm")}
-        variant="default"
-        onConfirm={() => again && enqueue.mutate(again)}
-      />
-      <NzbPreviewDialog
-        source={previewed && { url: previewed.nzbUrl, name: previewed.title }}
-        onClose={() => setPreviewed(null)}
-      />
     </div>
   );
 }

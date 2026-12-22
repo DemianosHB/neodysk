@@ -4498,6 +4498,11 @@
       "search_agent": {
         "hint": "Sent on indexer search requests.",
         "label": "Indexer search User-Agent"
+      },
+      "tmdb_key": {
+        "copy": "Copy TMDB key",
+        "hint": "API key or read access token from your TMDB account. Turns on the title search on the Search page; names you type there are sent to TMDB. Empty turns it off.",
+        "label": "TMDB key"
       }
     },
     "secret": {
@@ -5116,6 +5121,32 @@
       "release_notes": "View release notes",
       "update_available": "{{version}} available"
     }
+  },
+  "titles": {
+    "aria": "Movie or series name",
+    "episode": "Episode",
+    "kind": {
+      "movie": "Movie",
+      "series": "Series"
+    },
+    "mode": {
+      "label": "Search mode",
+      "releases": "Releases",
+      "titles": "Titles"
+    },
+    "none": "No movie or series has this name",
+    "off": {
+      "action": "Open search settings",
+      "body": "Add your TMDB key under Settings, Search. Release search works without it.",
+      "title": "The title search is off"
+    },
+    "pick_profile": "Add a search profile to list releases",
+    "placeholder": "Name of a movie or series",
+    "privacy": "The name you type goes to TMDB (themoviedb.org) through this server. Your browser contacts only this server.",
+    "season": "Season",
+    "show_releases": "Show releases",
+    "submit": "Find titles",
+    "whole_season": "Leave the episode empty for the whole season."
   },
   "traces": {
     "attribution": {

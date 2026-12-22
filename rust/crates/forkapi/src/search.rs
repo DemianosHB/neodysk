@@ -461,7 +461,8 @@ async fn search_indexers(
     .into_response()
 }
 
-fn resolution_name(title: &str) -> Option<&'static str> {
+/// The resolution a release name states.
+pub fn resolution_name(title: &str) -> Option<&'static str> {
     match quality::parse(Some(title)).resolution {
         quality::RESOLUTION_4320 => Some("4320p"),
         quality::RESOLUTION_2160 => Some("2160p"),

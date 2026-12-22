@@ -868,6 +868,7 @@ mod tests {
         s.maintenance.backup.remote.s3.secret_key = seed();
         s.maintenance.backup.remote.webdav.password = seed();
         s.prowlarr.api_key = seed();
+        s.search.tmdb_api_key = seed();
         s.providers.push(Provider {
             password: seed(),
             ..Provider::default()

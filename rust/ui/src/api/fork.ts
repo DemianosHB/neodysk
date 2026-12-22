@@ -240,6 +240,16 @@ export function enqueueFromUrl(url: string, name: string, category?: string): Pr
   return call("/api/v1/queue/from-url", form({ url, nzbname: name, ...(category ? { category } : {}) }));
 }
 
+// --- Title search (`/api/v1/titles`) ---
+
+export function findTitles(q: string, language: string): Promise<Schemas["TitlesAnswer"]> {
+  return call(`/api/v1/titles?${new URLSearchParams({ q, language })}`);
+}
+
+export function titleReleases(query: Record<string, string>): Promise<{ results: SearchResult[] }> {
+  return call(`/api/v1/titles/releases?${new URLSearchParams(query)}`);
+}
+
 // --- Prowlarr (`/api/prowlarr-sync`) ---
 
 export type ProwlarrSyncStatus = {
