@@ -113,7 +113,7 @@ async fn measure_window_for_test(
     let playback = CancellationToken::new();
     measure_window(
         pool,
-        1,
+        &pool.diagnostic_connection_ids().into(),
         depth,
         ledger,
         cursor,
@@ -377,7 +377,7 @@ async fn playback_preempts_the_window_and_the_cut_reconciles_every_ticket() {
     let started = Instant::now();
     let measurement = measure_window(
         &pool,
-        1,
+        &pool.diagnostic_connection_ids().into(),
         1,
         &ledger,
         &cursor,
@@ -562,8 +562,10 @@ fn completion_time_keeps_a_late_reply_out_of_the_measured_window() {
     let corpus = corpus(&articles);
     let cursor = cursor(corpus);
     let preempt = CancellationToken::new();
+    let connection = 77;
     let mut flight = Flight::new(
         &pool,
+        &Arc::from([connection]),
         1,
         &ledger,
         &cursor,
@@ -571,8 +573,6 @@ fn completion_time_keeps_a_late_reply_out_of_the_measured_window() {
         Duration::ZERO,
         Duration::ZERO,
     );
-    let connection = 77;
-    flight.workers.insert(connection, 0);
     let draw = cursor.next_body();
     let ticket = ledger
         .admit(Command::Body(draw.article))
@@ -611,5 +611,126 @@ fn completion_time_keeps_a_late_reply_out_of_the_measured_window() {
     window.hear(vec![Silence::default()]);
     let report = window.finish();
     assert_eq!(report.completions, 0);
+    pool.abort();
+}
+
+/// Runs a full test like production does: on a pool that may open every configured
+/// connection, of which `open_before` are open already, with a playback reserve.
+async fn run_on_production_pool(
+    configured: u16,
+    open_before: usize,
+) -> (Result<Verified, Problem>, usize, serde_json::Value) {
+    let articles = Generated::generate(1025, 64, 200_000).articles;
+    // Paced, so every tested connection stays busy and the pool wants to spread.
+    let server = LoopbackServer::start_impaired(
+        articles.clone(),
+        Impairment {
+            bandwidth: Some(5_000_000),
+            ..Impairment::default()
+        },
+    )
+    .await
+    .expect("the loopback server starts");
+    let corpus = corpus(&articles);
+    let min_body = minimum_body(&corpus);
+    let provider = provider(&server, configured, 4);
+    let job = job(&provider);
+    let ledger = ledger(2_000_000_000);
+    let cursor = cursor(corpus);
+    let configured = usize::from(configured);
+    let pool = Pool::new(
+        crate::app::endpoint(&provider).expect("a loopback provider endpoint"),
+        PoolConfig {
+            max_connections: configured,
+            pipeline_depth: 4,
+            idle_timeout: Duration::from_secs(60),
+            min_connections: 0,
+        },
+        Downloads::new(configured * 4),
+    )
+    .expect("a production-sized pool");
+    pool.prewarm(open_before).await;
+    let result = measure(
+        &job,
+        &provider,
+        Route::Direct,
+        None,
+        false,
+        Reserve::Primary,
+        &ledger,
+        &cursor,
+        min_body,
+        7,
+        &pool,
+        &CancellationToken::new(),
+        &CancellationToken::new(),
+        &CancellationToken::new(),
+        Duration::from_millis(300),
+        Duration::from_secs(1),
+        Duration::from_secs(10),
+    )
+    .await;
+    pool.shutdown(Duration::from_secs(10)).await;
+    let run = serde_json::to_value(&lock(&job).providers[0]).expect("a run serializes");
+    (result, server.peak_connections(), run)
+}
+
+#[tokio::test]
+async fn a_test_never_opens_the_connections_reserved_for_playback() {
+    // Three and eight leave the pool room to dial past the tested connections.
+    for (configured, tested) in [(3, 2), (7, 6), (8, 6), (20, 18)] {
+        let (result, peak, run) = run_on_production_pool(configured, 0).await;
+        let verified = result.unwrap_or_else(|problem| panic!("{configured}: {problem:?}"));
+        assert_eq!(peak, tested, "{configured} configured");
+        assert_eq!(verified.speed.tested_connections, Some(tested));
+        assert_eq!(run["sustained_connections"], tested);
+    }
+}
+
+#[tokio::test]
+async fn a_test_uses_only_its_share_of_connections_that_were_already_open() {
+    let (result, peak, run) = run_on_production_pool(8, 8).await;
+    let verified = result.expect("open production connections do not fail the test");
+    assert_eq!(peak, 8);
+    assert_eq!(verified.speed.tested_connections, Some(6));
+    assert_eq!(verified.speed.sustained_connections, Some(6));
+    let warnings = run["warnings"].as_array().expect("a list of warnings");
+    assert!(!warnings.contains(&"reduced_capacity".into()), "{run}");
+}
+
+#[tokio::test]
+async fn losing_every_tested_connection_ends_the_window_at_once() {
+    let articles = posted(8);
+    let server = LoopbackServer::start(articles.clone())
+        .await
+        .expect("the loopback server starts");
+    let ledger = ledger(100_000_000);
+    let pool = pool(&server, &ledger, 1);
+    open(&pool, &ledger, setup_bytes(&server).await).await;
+    let cursor = cursor(corpus(&articles));
+    let cancel = CancellationToken::new();
+    let started = Instant::now();
+    // The tested connection is gone, though the pool could still open another one.
+    let measurement = measure_window(
+        &pool,
+        &Arc::from([u32::MAX]),
+        1,
+        &ledger,
+        &cursor,
+        &cancel,
+        &cancel,
+        &cancel,
+        Duration::from_millis(50),
+        Duration::from_millis(250),
+        tokio::time::Instant::now() + Duration::from_secs(5),
+        &mut |_, _| {},
+    )
+    .await
+    .expect("the measurement runner itself does not fail");
+    let problem = measurement.halt.expect("a lost connection stops the test");
+    assert_eq!(problem.reason, Reason::ConnectionLost, "{problem:?}");
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(server.body_commands(), 0);
+    assert_eq!(ledger.spend().open, 0);
     pool.abort();
 }
