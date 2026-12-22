@@ -656,6 +656,28 @@ impl Queue {
         raw: Vec<u8>,
         consent: bool,
     ) -> Result<JobId, Error> {
+        self.submit_nzb(job, raw, consent, None).await
+    }
+
+    /// Like [`enqueue_owned`](Self::enqueue_owned) for a play commit: `content_group` is
+    /// stored with the job (#61), so a job the worker finishes at once still has it. An
+    /// identical queued job gets the group too.
+    pub async fn enqueue_for_play(
+        &self,
+        job: &Submission<'_>,
+        raw: Vec<u8>,
+        content_group: Option<&str>,
+    ) -> Result<JobId, Error> {
+        self.submit_nzb(job, raw, false, content_group).await
+    }
+
+    async fn submit_nzb(
+        &self,
+        job: &Submission<'_>,
+        raw: Vec<u8>,
+        consent: bool,
+        content_group: Option<&str>,
+    ) -> Result<JobId, Error> {
         let decompressed = blocking(move || -> Result<Vec<u8>, nzb::Error> {
             // A plain NZB is not compressed, so it is used as it came instead of copied.
             let owned = match nzb::decompress(&raw)? {
@@ -672,9 +694,14 @@ impl Queue {
                 return Err(Error::Invalid { job, error });
             }
         };
-        Ok(match self.enqueue_parsed(job, xml, consent).await? {
-            Placement::Queued(id) | Placement::Rejected(id) => id,
-        })
+        Ok(
+            match self
+                .enqueue_parsed(job, xml, consent, content_group)
+                .await?
+            {
+                Placement::Queued(id) | Placement::Rejected(id) => id,
+            },
+        )
     }
 
     /// Like [`enqueue_with_unread_consent`](Self::enqueue_with_unread_consent), but for NZB
@@ -686,6 +713,7 @@ impl Queue {
         job: &Submission<'_>,
         xml: Vec<u8>,
         consent: bool,
+        content_group: Option<&str>,
     ) -> Result<Placement, Error> {
         let checked = blocking(move || -> Result<_, nzb::Error> {
             let parsed = nzb::parse(&xml)?;
@@ -708,6 +736,11 @@ impl Queue {
         let _submit = self.submit.lock().await;
         if let Some(id) = self.db.duplicate_submission(&content_hash, consent).await? {
             tracing::info!(job = %id, "same NZB already queued; returning that job");
+            if content_group.is_some()
+                && let Err(error) = self.db.set_queue_content_group(id, content_group).await
+            {
+                tracing::debug!(job = %id, %error, "could not record the content group");
+            }
             return Ok(Placement::Queued(id));
         }
         // A name match alone queues; the import checks every article.
@@ -745,8 +778,7 @@ impl Queue {
             last_error: None,
             content_hash: Some(content_hash),
             indexer_name: job.indexer_name.map(str::to_owned),
-            // Set by the play commit after enqueue (#61 failover linkage).
-            content_group_key: None,
+            content_group_key: content_group.map(str::to_owned),
         };
         let encoded = blocking({
             let xml = Arc::clone(&xml);
@@ -799,7 +831,7 @@ impl Queue {
             let Some(name) = part.name else {
                 // The upload is one NZB; `expand` already decompressed it within the cap.
                 out.single = true;
-                return match self.enqueue_parsed(job, part.data, false).await {
+                return match self.enqueue_parsed(job, part.data, false, None).await {
                     Ok(Placement::Queued(id)) => {
                         out.queued.push(id);
                         Ok(out)
@@ -820,7 +852,10 @@ impl Queue {
                 file_name: &file_name,
                 ..job.clone()
             };
-            match self.enqueue_parsed(&submission, part.data, false).await {
+            match self
+                .enqueue_parsed(&submission, part.data, false, None)
+                .await
+            {
                 Ok(Placement::Queued(id)) => out.queued.push(id),
                 Ok(Placement::Rejected(id)) => out.rejected.push(id),
                 Err(Error::Invalid { job, .. }) => out.rejected.push(job),

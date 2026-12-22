@@ -3382,23 +3382,18 @@ async fn commit(
                     // v1 `ProfilePlayController` records the candidate's indexer on the history item.
                     indexer_name: Some(c.indexer_name.as_str()),
                 };
+                // Links the job to its play content group, so a running stream can fail
+                // over to another candidate mid-stream (#61).
+                let cgk = content_group_key(&entry.r#type, &entry.id);
                 let _permit = state.queue.db().write_permit().await;
                 match state
                     .queue
-                    .enqueue_owned(&job, nzb_bytes.as_ref().clone())
+                    .enqueue_for_play(&job, nzb_bytes.as_ref().clone(), cgk.as_deref())
                     .await
                 {
                     Ok(id) => {
                         nzo = id;
                         newly = Some(id);
-                        // Link the job to its play content group so a running stream can
-                        // fail over to another candidate mid-stream (#61).
-                        let cgk = content_group_key(&entry.r#type, &entry.id);
-                        if let Err(error) =
-                            state.db.set_queue_content_group(nzo, cgk.as_deref()).await
-                        {
-                            debug!(job = %nzo, error = %error, "could not record the content group");
-                        }
                         state.touch(id);
                     }
                     Err(e) => {

@@ -261,20 +261,24 @@ impl Db {
         }))
     }
 
-    /// Records the play content group a newly enqueued job was committed for (#61).
+    /// Records the play content group of a job that already exists (#61). The worker may
+    /// finish it at any time, so the history row is written too: queue first, so a job
+    /// that finishes in between carries the group over itself.
     pub async fn set_queue_content_group(
         &self,
         job: JobId,
         content_group_key: Option<&str>,
     ) -> Result<(), Error> {
-        on!(self, pool => sqlx::query(
-            "UPDATE queue SET content_group_key = $2 WHERE id = $1"
-        )
-        .bind(job.0)
-        .bind(content_group_key)
-        .execute(pool)
-        .await?
-        .rows_affected());
+        on!(self, pool => for update in [
+            "UPDATE queue SET content_group_key = $2 WHERE id = $1",
+            "UPDATE history SET content_group_key = $2 WHERE id = $1",
+        ] {
+            sqlx::query(update)
+                .bind(job.0)
+                .bind(content_group_key)
+                .execute(pool)
+                .await?;
+        });
         Ok(())
     }
 
