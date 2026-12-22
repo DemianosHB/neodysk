@@ -184,8 +184,9 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// A fixture that waits long on a folder: a slow machine must not read as a hung one.
     async fn new() -> Self {
-        Self::with_stall(STALL).await
+        Self::with_stall(LIMIT * 3).await
     }
 
     /// A fixture whose library waits `stall` on a folder that does not move on.
@@ -467,7 +468,7 @@ async fn a_run_started_while_a_pass_finishes_stays_saved() {
 /// waits instead of finishing, and finishes once the folder answers again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hung_library_folder_does_not_hold_up_the_others() {
-    let f = Fixture::new().await;
+    let f = Fixture::with_stall(STALL).await;
     f.link(&f.movies.join("gone.mkv"));
     let hung = Hung::new(&f.tv);
     f.library
@@ -499,7 +500,7 @@ async fn a_hung_library_folder_does_not_hold_up_the_others() {
 /// again. Only the imports of the hung folder wait, and convert once it answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_imports_of_a_hung_library_folder_are_retried() {
-    let f = Fixture::new().await;
+    let f = Fixture::with_stall(STALL).await;
     let (answers, hangs) = (f.movies.join("a.mkv"), f.tv.join("b.mkv"));
     f.link(&answers);
     f.link(&hangs);
@@ -535,7 +536,7 @@ async fn only_the_imports_of_a_hung_library_folder_are_retried() {
 /// keeps the move, and the next run finds the written target and finishes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_write_that_lands_late_is_finished_from_the_journal() {
-    let f = Fixture::new().await;
+    let f = Fixture::with_stall(STALL).await;
     let source = f.movies.join("a.mkv");
     let target = f.movies.join("a.strm");
     let item = f.link(&source);
@@ -596,7 +597,7 @@ async fn a_write_that_lands_late_is_finished_from_the_journal() {
 /// never an empty folder, and a second look is turned away without another worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hung_library_folder_never_reads_as_empty() {
-    let f = Fixture::new().await;
+    let f = Fixture::with_stall(STALL).await;
     f.link(&f.movies.join("gone.mkv"));
     let settings = f.library.settings().await;
     let hung = Hung::new(&f.movies);
@@ -617,7 +618,7 @@ async fn a_hung_library_folder_never_reads_as_empty() {
 /// gives up on the folder: the pass does not publish a wait over the cancellation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_cancelled_during_a_hung_walk_stays_cancelled() {
-    let f = Fixture::new().await;
+    let f = Fixture::with_stall(STALL).await;
     let hung = Hung::new(&f.tv);
     f.library
         .start(Run {
@@ -674,7 +675,7 @@ async fn a_run_cancelled_as_its_pass_starts_stays_cancelled() {
 /// of an earlier pass, so the earlier key form is not retired on its old deadline.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sweep_that_cannot_look_at_a_folder_is_not_clean() {
-    let f = Fixture::new().await;
+    let f = Fixture::with_stall(STALL).await;
     f.library.parts.dav.access.write().unwrap().legacy_strm = Some(Arc::default());
     let earlier = Sweep {
         clean_ms: Some(1),
@@ -729,7 +730,7 @@ async fn a_run_cancelled_late_in_its_pass_stays_cancelled() {
 /// Even without a restart, the published target may now be the only pointer left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_write_for_a_changed_source_is_kept_and_reported() {
-    let f = Fixture::new().await;
+    let f = Fixture::with_stall(STALL).await;
     let source = f.movies.join("a.mkv");
     let target = f.movies.join("a.strm");
     let item = f.link(&source);
@@ -1843,7 +1844,7 @@ async fn key_retirement_waits_for_an_excluded_folder() {
 /// starts the retirement of only the keys it read STRMs with when it started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_replaced_during_a_run_is_not_retired_by_it() {
-    let f = Fixture::new().await;
+    let f = Fixture::with_stall(STALL).await;
     seed_old_strm(&f).await;
     let hung = Hung::new(&f.tv);
     f.library.start(Run::default()).await;
