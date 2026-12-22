@@ -147,6 +147,10 @@ Damage that playback reports stays on record even when a health check is running
 
 A replacement an Arr has already accepted keeps its place when playback reports damage afterwards. The file stays visible for the confirming check, and the download the Arr queued carries on in the same history entry and on the same share of the replacement limit, also when that limit is already used up. Only that queued download can use the charge, and a check that finds the file whole ends the wait.
 
+### "wrong archive password, or the encrypted header is damaged"
+
+RAR4 and 7z have no password check, so damaged encrypted headers look exactly like a wrong password. With the PAR2 repair experiment on and recovery files in the post, neodysk lets PAR2 check the posted bytes before it gives up; a repaired release is imported as usual. If PAR2 finds nothing wrong, or cannot be used, check the password in the NZB name (`{{password}}`) or in the NZB's metadata. An NZB that was packed inside another download is not repaired this way.
+
 ## Provider speed tests and tuning
 
 - **A speed test refuses a budget or quota before requesting articles.** Raise the budget, lower the connection count or pipeline depth, or wait for quota to reset. The error names the actual opened cohort, depth, required and received bytes, the in-flight and cleanup reserve, and the room left. Fewer successfully opened connections can make the same budget valid; the runner checks that cohort before any STAT or BODY.

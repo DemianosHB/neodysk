@@ -134,7 +134,7 @@ impl Reader {
     /// one output reserved at the declared size, so the decoder memory is known exactly
     /// before decoding starts: output, dictionary (never larger than the output) and model.
     /// A parsed index over `limit` of a header without a folder CRC is reported as
-    /// [`Error::WrongPassword`], because without a CRC a wrong key looks the same.
+    /// [`Error::EncryptedHeader`], because without a CRC a wrong key looks the same.
     pub fn with_limit(limit: usize) -> Self {
         Self {
             state: State::default(),
@@ -204,9 +204,9 @@ impl Reader {
                         }
                     };
                     let decoded = match plan.run(&folder, bytes, offset, key.as_ref()) {
-                        // A wrong key decrypts to garbage.
+                        // A wrong key or damaged ciphertext decrypts to garbage.
                         Err(Error::Corrupt { .. }) if key.is_some() => {
-                            return Err(Error::WrongPassword);
+                            return Err(Error::EncryptedHeader);
                         }
                         decoded => decoded?,
                     };
@@ -411,13 +411,13 @@ impl Plan {
 /// The error for a header that did not parse. Without a folder CRC, a wrong key on a stored
 /// header only shows while parsing, and the format gives no way to tell it from a right key
 /// and a bad header: every parse failure of a keyed header without a CRC, including an index
-/// over the reader's limit (`"header too large to index"`), is [`Error::WrongPassword`], so
+/// over the reader's limit (`"header too large to index"`), is [`Error::EncryptedHeader`], so
 /// the caller still tries its other passwords. A folder CRC that matched proved the key, so
 /// the parse error then stands on its own.
 fn keyed_parse_error(error: Error, keyed: bool, folder: &Folder) -> Error {
     match error {
         Error::Corrupt { .. } | Error::HeaderCrc(_) if keyed && folder.crc.is_none() => {
-            Error::WrongPassword
+            Error::EncryptedHeader
         }
         other => other,
     }
@@ -1083,12 +1083,12 @@ mod tests {
     }
 
     #[test]
-    fn an_index_over_the_limit_without_a_folder_crc_is_a_wrong_password() {
+    fn an_index_over_the_limit_without_a_folder_crc_is_an_encrypted_header() {
         // Without a CRC a wrong key cannot be told from a right key and an oversized index,
         // so the caller keeps trying its other passwords.
         assert_eq!(
             keyed_parse_error(over_the_limit(), true, &folder(None)),
-            Error::WrongPassword
+            Error::EncryptedHeader
         );
         // A matching CRC proved the key: the limit is the answer.
         assert_eq!(

@@ -2,6 +2,7 @@
 //! (`-v40000`, and `-mhe=on -p…`) from the `SharpCompress` MIT test files; the
 //! other 7z fixtures are `SharpCompress` test archives.
 
+use infinidysk_archive::crypt::{Cipher, Kdf};
 use infinidysk_archive::sevenzip::{Entry, Reader, Solid, Step};
 use infinidysk_archive::{Error, lzma};
 use simd_yenc::crc32;
@@ -443,33 +444,54 @@ fn encrypted_header_limits_are_not_reported_as_a_wrong_password() {
         &peak
     )));
 
-    // Garbage from a wrong key is still a wrong password, with or without a folder CRC.
+    // Garbage cannot tell a wrong key from damage, with or without a folder CRC.
     for crc in [None, Some(0)] {
         let garbage =
             encoded_header_archive(&[(LZMA, &[93, 0, 0, 16, 0]), AES], &[16, 16], crc, &[0; 16]);
         assert_eq!(
             read_encrypted(&garbage, 4096, "test"),
-            Err(Error::WrongPassword),
+            Err(Error::EncryptedHeader),
             "{crc:?}"
         );
     }
     let aes_7he = fixture("aes-7he.7z");
     assert_eq!(
         read_encrypted(&aes_7he, 256 << 20, "nope"),
-        Err(Error::WrongPassword)
+        Err(Error::EncryptedHeader)
     );
 }
 
 #[test]
 fn a_verified_encrypted_header_reports_its_own_index_limit() {
-    // At 512 bytes the outer header still parses (it needs 448). A wrong key fails as a wrong
-    // password; the right key's CRC-verified inner header is too large to index, which is not
+    // At 512 bytes the outer header still parses (it needs 448). A wrong key fails as an encrypted
+    // header; the right key's CRC-verified inner header is too large to index, which is not
     // a password problem.
     let aes_7he = fixture("aes-7he.7z");
     assert_eq!(
         read_encrypted(&aes_7he, 512, "nope"),
-        Err(Error::WrongPassword)
+        Err(Error::EncryptedHeader)
     );
     let result = read_encrypted(&aes_7he, 512, "test");
     assert!(corrupt("header too large to index")(&result), "{result:?}");
+}
+
+#[test]
+fn a_header_without_a_checksum_is_ambiguous_until_it_parses() {
+    const PASSWORD: &str = "placeholder-header";
+    let packed = [0; 16];
+    let mut garbage = packed;
+    let kdf = Kdf::SevenZip {
+        salt: Vec::new(),
+        cycles: 0,
+    };
+    Cipher::new(&kdf.derive(PASSWORD).unwrap().key).decrypt(&mut [0; 16], &mut garbage);
+    // One stored header block that decrypts to `garbage`, with and without its CRC. AES is
+    // the folder's only coder.
+    let parse = |crc| {
+        let archive = encoded_header_archive(&[AES], &[16], crc, &packed);
+        read_encrypted(&archive, 4096, PASSWORD)
+    };
+    assert_eq!(parse(None), Err(Error::EncryptedHeader));
+    // A matching CRC proves the key, so the parse error stands.
+    assert!(corrupt("not a header")(&parse(Some(crc32(0, &garbage)))));
 }
