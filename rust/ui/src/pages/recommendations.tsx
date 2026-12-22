@@ -173,9 +173,9 @@ export function Recommendations() {
         {checkAgain}
       </PageHeader>
       {safe.length > 1 && (
-        <div className="mb-4 flex max-w-3xl items-center justify-between gap-3 rounded-lg border px-4 py-3">
+        <div className="mb-4 flex max-w-3xl flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3">
           <p className="text-sm">{t("recommendations.safe.hint", { count: safe.length })}</p>
-          <Button type="button" size="sm" disabled={patch.isPending || !settings.data} onClick={applySafe}>
+          <Button type="button" size="sm" className="h-auto min-h-7 max-w-full whitespace-normal" disabled={patch.isPending || !settings.data} onClick={applySafe}>
             {applying === "safe" && <Loader2 className="animate-spin" />}
             {t("recommendations.safe.apply", { count: safe.length })}
           </Button>
@@ -229,7 +229,7 @@ export function Recommendations() {
                           </ul>
                         )}
                       </div>
-                      <div className="flex shrink-0 flex-wrap gap-2">
+                      <div className="flex flex-wrap gap-2 sm:shrink-0">
                         {rec.section && (
                           <Button variant="ghost" size="sm" asChild>
                             <Link to={`/settings/${rec.section}`} aria-label={t("recommendations.open_aria", { finding })}>
