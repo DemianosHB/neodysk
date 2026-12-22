@@ -368,12 +368,15 @@ fn first_run(settings: &Settings, probes: &Probes, out: &mut Vec<Recommendation>
         .indexers
         .iter()
         .any(|i| i.enabled && !i.url.trim().is_empty());
-    out.push(rule(
-        "setup.indexer_configured",
-        Severity::Warning,
-        has_indexer,
-        "indexers",
-    ));
+    // Someone who only uses Arrs needs neither an indexer nor a profile here.
+    if has_indexer || !arr_configured(settings) {
+        out.push(rule(
+            "setup.indexer_configured",
+            Severity::Warning,
+            has_indexer,
+            "indexers",
+        ));
+    }
 
     if let Some(cache) = &probes.cache {
         out.push(
@@ -399,12 +402,115 @@ fn first_run(settings: &Settings, probes: &Probes, out: &mut Vec<Recommendation>
             "network",
         ));
     }
-    out.push(rule(
-        "setup.profile_chosen",
-        Severity::Warning,
-        has_profile,
-        "profiles",
-    ));
+    if has_profile || !arr_configured(settings) {
+        out.push(rule(
+            "setup.profile_chosen",
+            Severity::Warning,
+            has_profile,
+            "profiles",
+        ));
+    }
+}
+
+/// Which way of using the server a checklist step belongs to. One finished way is enough.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UsePath {
+    /// Sonarr, Radarr and friends send their downloads here.
+    Arr,
+    /// The addon and search clients find releases through indexers and a profile.
+    Streaming,
+}
+
+/// One step of the getting-started list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ChecklistStep {
+    pub id: &'static str,
+    pub done: bool,
+    /// `None` for a step both ways need.
+    pub path: Option<UsePath>,
+    /// The settings category (`/settings/<section>`) that completes the step, if one does.
+    pub section: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Checklist {
+    /// Something has been imported or played: the install is in use and needs no list.
+    pub used: bool,
+    pub items: Vec<ChecklistStep>,
+}
+
+fn arr_configured(settings: &Settings) -> bool {
+    settings.arr_instances.iter().any(|a| a.enabled)
+}
+
+/// The getting-started list, built from the first-run checks. `mounted` is `None` when
+/// this process serves no built-in mount. Once one way of using the server is complete,
+/// the other one's steps are left out.
+#[must_use]
+pub fn checklist(
+    settings: &Settings,
+    probes: &Probes,
+    mounted: Option<bool>,
+    used: bool,
+) -> Checklist {
+    let mut checks = Vec::new();
+    first_run(settings, probes, &mut checks);
+    let find = |id: &str| checks.iter().find(|r| r.id == id);
+    let done = |id: &str| find(id).is_some_and(|r| r.satisfied);
+    let step = |id, done, path, section| ChecklistStep {
+        id,
+        done,
+        path,
+        section,
+    };
+    let common = |id, done| step(id, done, None, Some("providers"));
+
+    let provider = done("setup.provider_configured");
+    let failing = checks
+        .iter()
+        .any(|r| r.id == "setup.provider_reachable" && !r.satisfied);
+    let mut items = vec![
+        common("setup.provider_configured", provider),
+        common("setup.provider_reachable", provider && !failing),
+    ];
+    if find("setup.cache_writable").is_some_and(|r| !r.satisfied) {
+        items.push(step(
+            "setup.cache_writable",
+            false,
+            None,
+            Some("performance"),
+        ));
+    }
+    if let Some(mounted) = mounted {
+        items.push(step("setup.mount", mounted, None, None));
+    }
+
+    let arr = arr_configured(settings);
+    let streaming: Vec<ChecklistStep> = [
+        ("setup.indexer_configured", "indexers"),
+        ("setup.profile_chosen", "profiles"),
+        ("setup.addon_url_set", "network"),
+    ]
+    .into_iter()
+    .filter(|(id, _)| find(id).is_some())
+    .map(|(id, section)| step(id, done(id), Some(UsePath::Streaming), Some(section)))
+    .collect();
+    // The addon URL is only checked once a profile exists.
+    let streaming_complete = done("setup.profile_chosen") && streaming.iter().all(|s| s.done);
+    if arr || !streaming_complete {
+        items.push(step(
+            "setup.arr_connected",
+            arr,
+            Some(UsePath::Arr),
+            Some("arr"),
+        ));
+    }
+    if !arr || streaming_complete {
+        items.extend(streaming);
+    }
+    items.push(step("setup.first_success", used, None, None));
+    Checklist { used, items }
 }
 
 /// Keys, logins and sign-in. An empty key is a warning because anything that can reach the
@@ -1126,6 +1232,101 @@ mod tests {
         s.webdav.password.0 = "p".to_owned();
         s.arr.remove_unimportable = true;
         s
+    }
+
+    fn arr_only() -> Settings {
+        let mut s = Settings::default();
+        s.providers.push(provider("a", 10));
+        s.arr_instances = vec![crate::config::ArrInstance {
+            id: Uuid::now_v7(),
+            name: "arr".to_owned(),
+            profile: crate::config::ArrProfile::Sonarr,
+            url: "http://arr.example.com".to_owned(),
+            api_key: crate::config::Secret("k".to_owned()),
+            enabled: true,
+        }];
+        s
+    }
+
+    fn steps(list: &Checklist) -> Vec<(&str, bool, Option<UsePath>)> {
+        list.items.iter().map(|i| (i.id, i.done, i.path)).collect()
+    }
+
+    #[test]
+    fn an_empty_install_lists_both_ways_of_using_it() {
+        let list = checklist(&Settings::default(), &Probes::default(), None, false);
+        assert!(!list.used);
+        assert_eq!(
+            steps(&list),
+            [
+                ("setup.provider_configured", false, None),
+                ("setup.provider_reachable", false, None),
+                ("setup.arr_connected", false, Some(UsePath::Arr)),
+                ("setup.indexer_configured", false, Some(UsePath::Streaming)),
+                ("setup.profile_chosen", false, Some(UsePath::Streaming)),
+                ("setup.first_success", false, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_arr_only_install_completes_the_list_without_indexer_or_profile() {
+        let s = arr_only();
+        let probes = Probes {
+            providers: s
+                .providers
+                .iter()
+                .map(|p| (p.id, Reach::Connected))
+                .collect(),
+            ..Probes::default()
+        };
+        let list = checklist(&s, &probes, Some(false), true);
+        assert!(list.used);
+        assert_eq!(
+            steps(&list),
+            [
+                ("setup.provider_configured", true, None),
+                ("setup.provider_reachable", true, None),
+                ("setup.mount", false, None),
+                ("setup.arr_connected", true, Some(UsePath::Arr)),
+                ("setup.first_success", true, None),
+            ]
+        );
+        let recs = analyze(&s, &probes);
+        assert!(!has(&recs, "setup.indexer_configured"));
+        assert!(!has(&recs, "setup.profile_chosen"));
+    }
+
+    #[test]
+    fn a_streaming_only_install_completes_the_list_without_an_arr() {
+        let s = complete();
+        let list = checklist(&s, &Probes::default(), None, false);
+        assert_eq!(
+            steps(&list),
+            [
+                ("setup.provider_configured", true, None),
+                ("setup.provider_reachable", true, None),
+                ("setup.indexer_configured", true, Some(UsePath::Streaming)),
+                ("setup.profile_chosen", true, Some(UsePath::Streaming)),
+                ("setup.addon_url_set", true, Some(UsePath::Streaming)),
+                ("setup.first_success", false, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unreachable_provider_leaves_the_reachable_step_open() {
+        let s = arr_only();
+        let probes = Probes {
+            providers: s
+                .providers
+                .iter()
+                .map(|p| (p.id, Reach::Failing("refused".to_owned())))
+                .collect(),
+            ..Probes::default()
+        };
+        let list = checklist(&s, &probes, None, false);
+        assert_eq!(steps(&list)[1], ("setup.provider_reachable", false, None));
     }
 
     #[test]

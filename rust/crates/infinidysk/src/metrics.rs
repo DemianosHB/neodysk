@@ -1867,6 +1867,15 @@ impl Metrics {
         }
     }
 
+    /// Whether any bytes were ever returned to a reader, as far as they are written.
+    pub async fn has_served(&self) -> Result<bool, infinidysk_db::Error> {
+        let Some(store) = self.store.get() else {
+            return Ok(false);
+        };
+        let lifetime: HashMap<String, u64> = store.lifetime().await?.into_iter().collect();
+        Ok(totals(&lifetime).served > 0)
+    }
+
     pub async fn overview(&self, window: Window) -> Result<Overview, infinidysk_db::Error> {
         let now = now_ms();
         let records = match self.store.get() {

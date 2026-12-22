@@ -2525,6 +2525,26 @@ export interface paths {
         patch: operations["patch_settings"];
         trace?: never;
     };
+    "/api/v1/settings/checklist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The getting-started list: the first-run checks, an Arr or addon setup, the mount and
+         *     whether anything has been imported or played.
+         */
+        get: operations["get_checklist"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/keys/{name}": {
         parameters: {
             query?: never;
@@ -3945,6 +3965,19 @@ export interface components {
         CheckRepair: "none" | "replacement_requested" | "replaced" | "action_needed" | "deleted";
         /** @enum {string} */
         CheckResult: "healthy" | "missing" | "degraded" | "inconclusive" | "damaged";
+        Checklist: {
+            items: components["schemas"]["ChecklistStep"][];
+            /** @description Something has been imported or played: the install is in use and needs no list. */
+            used: boolean;
+        };
+        /** @description One step of the getting-started list. */
+        ChecklistStep: {
+            done: boolean;
+            id: string;
+            path?: components["schemas"]["UsePath"] | null;
+            /** @description The settings category (`/settings/<section>`) that completes the step, if one does. */
+            section?: string | null;
+        };
         /** @enum {string} */
         CleanupResolution: "database_settings" | "backup_settings" | "manual" | "directory_sync";
         ColdStartView: {
@@ -7111,7 +7144,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a29d32-a675-706c-a752-0d9e4ddae4b9
+             * @default 01a29dc3-e3ca-72ff-a28e-4ff1d87097cc
              */
             id: string;
             /**
@@ -9536,6 +9569,11 @@ export interface components {
                 [key: string]: components["schemas"]["ProviderUsage"];
             };
         };
+        /**
+         * @description Which way of using the server a checklist step belongs to. One finished way is enough.
+         * @enum {string}
+         */
+        UsePath: "arr" | "streaming";
         /** @description An account as the user list reports it; never the hash. */
         UserInfo: {
             /**
@@ -14851,6 +14889,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_checklist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Checklist"];
                 };
             };
         };

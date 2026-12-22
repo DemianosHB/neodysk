@@ -1,4 +1,5 @@
 import { expect, test } from "./fixtures";
+import { api } from "./guard";
 import { createAdmin } from "./helpers";
 
 // Only the two endpoints that make the warnings appear are answered here; the server, the UI build and the
@@ -39,12 +40,21 @@ async function warn(page: import("@playwright/test").Page) {
   );
 }
 
+/** The install has imported or played something, so it is in use. */
+async function inUse(page: import("@playwright/test").Page) {
+  await page.route(
+    (url) => url.pathname === "/api/v1/settings/checklist",
+    (route) => route.fulfill({ json: { used: true, items: [] } }),
+  );
+}
+
 const sideways = (page: import("@playwright/test").Page) =>
   page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
 
 test("warnings come before the star notice, and dismissing the notice persists and leaves them", async ({ page }) => {
   await page.evaluate((k) => localStorage.removeItem(k), STAR_KEY);
   await warn(page);
+  await inUse(page);
   await page.reload();
   const warnings = page.locator("section[aria-labelledby=attention]");
   const star = page.getByText("Enjoying neodysk?");
@@ -63,6 +73,7 @@ test("warnings come before the star notice, and dismissing the notice persists a
 
 test("without warnings the star notice is still shown", async ({ page }) => {
   await page.evaluate((k) => localStorage.removeItem(k), STAR_KEY);
+  await inUse(page);
   await page.reload();
   await expect(page.getByText("Enjoying neodysk?")).toBeVisible();
   await expect(page.locator("section[aria-labelledby=attention]")).toHaveCount(0);
@@ -94,4 +105,63 @@ test("links go to Watchdog, Sessions and the Health attention section", async ({
   await nav.getByRole("link", { name: "Sessions" }).click();
   await page.waitForURL(/\/system#sessions$/);
   await expect(page.locator("section#sessions")).toBeFocused();
+});
+
+test("a fresh install shows the next steps and asks for no star", async ({ page }) => {
+  await page.evaluate((k) => localStorage.removeItem(k), STAR_KEY);
+  await page.reload();
+  const card = page.getByRole("region", { name: "Get started" });
+  await expect(card.getByRole("link", { name: "Add a Usenet provider" })).toHaveAttribute("href", "/settings/providers");
+  await expect(card.getByRole("link", { name: "Connect Sonarr or Radarr" })).toHaveAttribute("href", "/settings/arr");
+  await expect(card.getByRole("link", { name: "Add an indexer" })).toHaveAttribute("href", "/settings/indexers");
+  await expect(page.getByText("Charts appear here once something has been imported or played.")).toBeVisible();
+  await expect(page.getByText("Enjoying neodysk?")).toHaveCount(0);
+  expect(await sideways(page)).toBe(true);
+});
+
+test("a hidden getting-started card stays hidden", async ({ page }) => {
+  const card = page.getByRole("region", { name: "Get started" });
+  await card.getByRole("button", { name: "Hide" }).click();
+  await expect(card).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+  await expect(card).toHaveCount(0);
+});
+
+test("an install that is in use never sees the getting-started card", async ({ page }) => {
+  await inUse(page);
+  await page.reload();
+  await expect(page.getByText("Enjoying neodysk?")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Get started" })).toHaveCount(0);
+});
+
+test("an unreachable provider is named once, with its reason and a link", async ({ page }) => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  await page.route(
+    (url) => url.pathname === "/api/v1/settings/recommendations",
+    (route) =>
+      route.fulfill({
+        json: [
+          {
+            id: "setup.provider_reachable",
+            key: `setup.provider_reachable:${id}`,
+            satisfied: false,
+            ignored: false,
+            params: { name: "Alpha", error: "connection refused" },
+          },
+        ],
+      }),
+  );
+  // The same provider's circuit breaker is open too.
+  const live = (await api(page).get("/api/v1/live")).json();
+  await page.route(
+    (url) => url.pathname === "/api/v1/live",
+    (route) => route.fulfill({ json: { ...live, providers: [{ key: id, name: "Alpha", priority: 0, live: 0, busy: 0, active: 0, max_connections: 1, open_for_ms: 5000, bps: 0, requests: 0, failures: 0 }] } }),
+  );
+  await page.route((url) => url.pathname === "/api/v1/events", (route) => route.abort());
+  await page.reload();
+  const attention = page.locator("section[aria-labelledby=attention]");
+  await expect(attention.getByRole("link")).toHaveCount(1);
+  await expect(attention.getByRole("link")).toHaveText(/Alpha cannot be reached: connection refused/);
+  await expect(attention.getByRole("link")).toHaveAttribute("href", "/settings/providers");
 });

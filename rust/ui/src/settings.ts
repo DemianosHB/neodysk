@@ -26,8 +26,9 @@ export function useCatalog() {
 }
 
 /** The server-computed best-practice recommendations for the current settings. */
-export function useRecommendations() {
+export function useRecommendations(refetchInterval?: number) {
   return useQuery({
+    refetchInterval,
     queryKey: ["settings", "recommendations"],
     queryFn: async () => (await body(api.GET("/api/v1/settings/recommendations"))) as Schemas["Recommendation"][],
   });

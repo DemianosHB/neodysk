@@ -1974,7 +1974,8 @@
       "queue_maybe_too_long": "La file d'attente de {{name}} est peut-être trop longue pour être lue en entier",
       "queue_paused": "La file d'attente est en pause",
       "queue_too_long": "La file d'attente de {{name}} est trop longue pour être lue en entier",
-      "title": "Nécessite votre attention"
+      "title": "Nécessite votre attention",
+      "provider_unreachable": "{{name}} est injoignable : <reason>{{reason}}</reason>"
     },
     "bucket": {
       "week_of": "Semaine du {{date}}"
@@ -1992,7 +1993,8 @@
         "month": "Activité, 30 derniers jours. Fournisseurs, charges et secours sont dans <stats>Statistiques</stats>.",
         "week": "Activité, 7 derniers jours. Fournisseurs, charges et secours sont dans <stats>Statistiques</stats>."
       },
-      "title": "Historique"
+      "title": "Historique",
+      "empty": "Les graphiques apparaissent ici dès qu’un élément a été importé ou lu."
     },
     "import_report": {
       "copied": "Copié",
@@ -2181,7 +2183,24 @@
       "all": "Tout",
       "label": "Fenêtre"
     },
-    "writer_error": "<error>{{error}}</error> Les chiffres en direct fonctionnent toujours ; l'historique reprendra quand il pourra être enregistré."
+    "writer_error": "<error>{{error}}</error> Les chiffres en direct fonctionnent toujours ; l'historique reprendra quand il pourra être enregistré.",
+    "start": {
+      "title": "Premiers pas",
+      "hide": "Masquer",
+      "done": "Terminé",
+      "provider": "Ajouter un fournisseur Usenet",
+      "reachable": "Se connecter au fournisseur",
+      "cache": "Rendre le dossier de cache accessible en écriture",
+      "mount": "Monter la bibliothèque",
+      "choose": "Choisissez ensuite votre usage. Une seule voie suffit.",
+      "with_arr": "Avec Sonarr et Radarr",
+      "with_streaming": "Avec un addon de streaming ou un client de recherche",
+      "arr": "Connecter Sonarr ou Radarr",
+      "indexer": "Ajouter un indexeur",
+      "profile": "Créer un profil de recherche",
+      "addon_url": "Définir l’URL de l’addon",
+      "first": "Importer ou lire un premier fichier"
+    }
   },
   "par2": {
     "actions": {

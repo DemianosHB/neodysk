@@ -113,6 +113,7 @@ pub struct Admin {
         put_settings,
         patch_settings,
         get_recommendations,
+        get_checklist,
         post_ignore_recommendation,
         post_unignore_recommendation,
         get_key,
@@ -342,6 +343,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             get(get_settings).put(put_settings).patch(patch_settings),
         )
         .route("/api/v1/settings/recommendations", get(get_recommendations))
+        .route("/api/v1/settings/checklist", get(get_checklist))
         .route(
             "/api/v1/settings/recommendations/ignore",
             post(post_ignore_recommendation),
@@ -990,6 +992,26 @@ async fn get_recommendations(
         recs.retain(|r| r.severity == severity);
     }
     Json(recs)
+}
+
+/// The getting-started list: the first-run checks, an Arr or addon setup, the mount and
+/// whether anything has been imported or played.
+#[utoipa::path(get, path = "/api/v1/settings/checklist", tag = "settings",
+    responses((status = 200, body = recommendations::Checklist)))]
+async fn get_checklist(
+    State(admin): State<Arc<Admin>>,
+) -> Result<Json<recommendations::Checklist>, Fail> {
+    let settings = admin.config.read().await.settings().masked();
+    let default_cache_dir = admin.live.default_cache_dir().to_owned();
+    let probes = recommendations_probes(&admin, &settings, &default_cache_dir).await;
+    let mounted = admin
+        .live
+        .fuse_enabled()
+        .then(|| admin.mount.borrow().is_ok());
+    let used = admin.queue.db().catalogue(0).await?.files > 0 || admin.metrics.has_served().await?;
+    Ok(Json(recommendations::checklist(
+        &settings, &probes, mounted, used,
+    )))
 }
 
 /// The recommendations for the settings saved now.
