@@ -10,6 +10,7 @@ import { ConfirmDialog, Empty, Failure, Field, Loading, SettingsSection, Status 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { NumberInput } from "@/components/number-input";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -207,7 +208,15 @@ function AddDialog({
           <DialogTitle>{t("nntp.tokens.add")}</DialogTitle>
           <DialogDescription>{t("nntp.tokens.add_dialog.description")}</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-3">
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onCreate({ name: name.trim(), max_connections: limit });
+            setName("");
+            setLimit(0);
+          }}
+        >
           <Field id="nntp-token-name" label={t("nntp.tokens.field.name")}>
             <Input
               id="nntp-token-name"
@@ -218,32 +227,15 @@ function AddDialog({
             />
           </Field>
           <Field id="nntp-token-limit" label={t("nntp.tokens.field.limit")} hint={t("nntp.tokens.hint.limit")}>
-            <Input
-              id="nntp-token-limit"
-              type="number"
-              min={0}
-              max={LIMIT_MAX}
-              className="font-mono"
-              value={limit}
-              onChange={(e) => setLimit(Math.min(LIMIT_MAX, Math.max(0, Math.trunc(Number(e.target.value)) || 0)))}
-            />
+            <NumberInput id="nntp-token-limit" min={0} max={LIMIT_MAX} className="font-mono" value={limit} onChange={setLimit} />
           </Field>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
-            {t("common.cancel")}
-          </Button>
-          <Button
-            disabled={pending || name.trim() === ""}
-            onClick={() => {
-              onCreate({ name: name.trim(), max_connections: limit });
-              setName("");
-              setLimit(0);
-            }}
-          >
-            {t("nntp.tokens.create")}
-          </Button>
-        </DialogFooter>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              {t("common.cancel")}
+            </Button>
+            <Button disabled={pending || name.trim() === ""}>{t("nntp.tokens.create")}</Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

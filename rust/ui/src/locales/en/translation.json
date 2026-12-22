@@ -734,9 +734,9 @@
   "feeds": {
     "add": "Add feed",
     "add_dialog": {
-      "description": "The feed is polled on its interval. Releases whose title passes the filters are listed here; nothing is downloaded until you enqueue it.",
-      "title": "Add a feed for {{category}}"
+      "description": "The feed is polled on its interval. Releases whose title passes the filters are listed here; nothing is downloaded until you enqueue it."
     },
+    "all_categories": "All categories",
     "any": "any",
     "category": "Category",
     "column": {
@@ -749,6 +749,10 @@
       "size": "Size"
     },
     "description": "Releases from your indexers' RSS feeds. Nothing downloads by itself: enqueue the ones you want.",
+    "edit": "Edit feed {{host}}",
+    "edit_dialog": {
+      "title": "Edit feed"
+    },
     "enqueue": "Enqueue",
     "every_one": "Every {{count}} minute",
     "every_other": "Every {{count}} minutes",
@@ -3643,6 +3647,37 @@
         "message": "neodysk stops searching it. Search profiles that use only this indexer find nothing until you edit them.",
         "title": "Remove indexer “{{name}}”?"
       },
+      "edit": "Edit {{name}}",
+      "editor": {
+        "bad_url": "Enter an address that starts with http:// or https://",
+        "download_limit": "Downloads per day",
+        "duplicate": "Another indexer already has this name",
+        "enabled": "Enabled",
+        "hide_key": "Hide key",
+        "hit_limit": "Searches per day",
+        "ignore_categories": "Search without category filter",
+        "managed": "Prowlarr manages this indexer. Change it in Prowlarr; the next sync overwrites changes made here.",
+        "max_requests": "Requests per minute (0 = no limit)",
+        "max_response": "Largest answer (MB)",
+        "movie_categories": "Extra movie categories",
+        "out_of_range": "Enter a number from {{min}} to {{max}}, or leave it empty",
+        "proxy": "Proxy URL",
+        "required": "Fill this in",
+        "reset_hour": "Daily limits reset at (hour, UTC)",
+        "result_limit": "Results per search",
+        "retrieve_agent": "Download user agent",
+        "save_anyway": "Save anyway",
+        "search_agent": "Search user agent",
+        "show_key": "Show key",
+        "skip_tls": "Accept any TLS certificate",
+        "strict": "Strict title matching",
+        "timeout": "Timeout (seconds)",
+        "title_add": "Add indexer",
+        "title_edit": "Edit {{name}}",
+        "title_view": "{{name}}",
+        "tv_categories": "Extra TV categories",
+        "user_agent": "User agent for both"
+      },
       "empty": "No indexers — add one below or sync from Prowlarr.",
       "enable": "Enable {{name}}",
       "field": {
@@ -3650,19 +3685,26 @@
         "name": "Name",
         "url": "URL"
       },
+      "key_state": "Key: {{key}}",
       "managed": "Managed by Prowlarr sync",
-      "placeholder": {
-        "key": "optional",
-        "name": "My indexer"
-      },
       "remove": "Remove {{name}}",
+      "test": {
+        "action": "Test connection",
+        "failed": "The indexer answered with an error.",
+        "key_refused": "The indexer refused the API key.",
+        "not_newznab": "The address answers, but not like a Newznab API. Check the path.",
+        "ok": "The indexer answered and accepted the key.",
+        "timed_out": "The indexer did not answer in time.",
+        "unreachable": "The indexer cannot be reached. Check the address and that it is running."
+      },
       "tls": {
         "body_one": "{{names}} has <code>skipTlsVerification</code> enabled, so the API key is sent without certificate validation and can be intercepted by a network man-in-the-middle. Only keep this for self-signed indexers on a trusted LAN — see <link>accepted risks</link>.",
         "body_other": "{{names}} have <code>skipTlsVerification</code> enabled, so the API key is sent without certificate validation and can be intercepted by a network man-in-the-middle. Only keep this for self-signed indexers on a trusted LAN — see <link>accepted risks</link>.",
         "flag": "skipTlsVerification is on: the API key is sent without certificate validation and can be intercepted",
         "title_one": "TLS verification is off for an indexer with an API key",
         "title_other": "TLS verification is off for {{count, number}} indexers with an API key"
-      }
+      },
+      "view": "View {{name}}"
     },
     "library": {
       "dirs": {
@@ -5128,6 +5170,10 @@
       "title": "Decline this request?"
     },
     "disconnect": "Disconnect",
+    "edit": "Edit {{name}}",
+    "edit_dialog": {
+      "title": "Edit {{name}}"
+    },
     "empty": {
       "hint": "Add a Trakt, Plex or MDBList list, or Overseerr or Jellyseerr, and new titles and requests are found for you.",
       "title": "No watchlists"

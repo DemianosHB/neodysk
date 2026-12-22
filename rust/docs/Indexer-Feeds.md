@@ -4,7 +4,7 @@ An indexer publishes its newest releases as an RSS or Atom feed. neodysk can wat
 
 ## Add a feed
 
-Open **Feeds** in the sidebar, pick a category and choose **Add feed**.
+Open **Feeds** in the sidebar, choose **Add feed** and pick its category. The pencil on a feed edits it in place (a URL left masked stays as stored). The list shows every feed with its category; the category box at the top filters it.
 
 | Field | What it does |
 |---|---|

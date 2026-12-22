@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, KeyRound, Link2, Loader2, Play, Plug, Plus, RotateCcw, Trash2, Unlink, Users } from "lucide-react";
+import { Ban, KeyRound, Link2, Loader2, Pencil, Play, Plug, Plus, RotateCcw, Trash2, Unlink, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
@@ -9,7 +9,8 @@ import { CopyField, SecretField } from "../components/secret-field";
 import { ago, stamp } from "../format";
 import type { MessageKey } from "../i18n";
 import { notAPassword, usePatchSettings, useSettings } from "../settings";
-import { ConfirmDialog, Empty, Failure, Field, Loading, PageHeader, Panel, Status, type Tone } from "../ui";
+import { ConfirmDialog, Empty, Failure, Field, IconButton, Loading, PageHeader, Panel, Status, type Tone, useDiscardGuard } from "../ui";
+import { NumberInput } from "@/components/number-input";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -52,7 +53,8 @@ export function Watchlists() {
   const client = useQueryClient();
   const settings = useSettings();
   const patch = usePatchSettings();
-  const [adding, setAdding] = useState(false);
+  // The id of the watchlist being edited, `""` for the add dialog, null when closed.
+  const [editing, setEditing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [connecting, setConnecting] = useState<string | null>(null);
   const [opened, setOpened] = useState<string | null>(null);
@@ -77,7 +79,11 @@ export function Watchlists() {
 
   const current = settings.data.settings;
   const configured = current.watchlists ?? [];
-  const save = (next: Source[], done: () => void) =>
+  const close = () => {
+    setEditing(null);
+    patch.reset();
+  };
+  const save = (next: Source[], done: () => void, onError: ((e: Error) => void) | undefined = (e) => toast.error(e.message)) =>
     patch.mutate(
       { changes: { watchlists: next }, revision: settings.data.revision },
       {
@@ -85,15 +91,32 @@ export function Watchlists() {
           done();
           void client.invalidateQueries({ queryKey: ["watchlists"] });
         },
-        onError: (e) => toast.error((e as Error).message),
+        onError,
       },
     );
   const sourceOf = (id: string) => configured.find((s) => s.id === id);
 
+  const store = (next: Source) => {
+    const previous = configured.find((s) => s.id === next.id && next.id !== "");
+    // The stored sign-in belongs to the Trakt app it was made with; another app needs a new one.
+    const reconnect =
+      previous?.kind === "trakt" &&
+      (previous.trakt_client_id !== next.trakt_client_id || previous.trakt_client_secret !== next.trakt_client_secret);
+    save(
+      previous ? configured.map((s) => (s.id === next.id ? next : s)) : [...configured, next],
+      () => {
+        close();
+        if (reconnect) disconnect.mutate(next.id, { onSuccess: () => setConnecting(next.id) });
+      },
+      // The dialog shows the error itself.
+      () => undefined,
+    );
+  };
+
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title={t("watchlists.title")} description={t("watchlists.intro")}>
-        <Button size="sm" onClick={() => setAdding(true)} disabled={current.profiles.profiles.length === 0}>
+        <Button size="sm" onClick={() => setEditing("")} disabled={current.profiles.profiles.length === 0}>
           <Plus className="size-4" /> {t("watchlists.add")}
         </Button>
       </PageHeader>
@@ -139,9 +162,12 @@ export function Watchlists() {
                   <Button size="sm" variant="outline" disabled={run.isPending || view.running || !view.connected} onClick={() => run.mutate(view.id)}>
                     <Play className="size-4" /> {t("watchlists.run")}
                   </Button>
-                  <Button size="sm" variant="ghost" title={t("watchlists.remove")} onClick={() => setRemoving(view.id)}>
-                    <Trash2 className="size-4" />
-                  </Button>
+                  <IconButton label={t("watchlists.edit", { name: view.name })} disabled={!source} onClick={() => setEditing(view.id)}>
+                    <Pencil />
+                  </IconButton>
+                  <IconButton label={t("watchlists.remove")} onClick={() => setRemoving(view.id)}>
+                    <Trash2 />
+                  </IconButton>
                 </div>
               </div>
               <RunLine view={view} />
@@ -194,14 +220,17 @@ export function Watchlists() {
         );
       })}
 
-      <AddDialog
-        open={adding}
-        profiles={current.profiles.profiles.map((p) => ({ token: p.token, name: p.name }))}
-        categories={[current.sab.manual_category, ...current.sab.categories]}
-        pending={patch.isPending}
-        onClose={() => setAdding(false)}
-        onAdd={(source) => save([...configured, source], () => setAdding(false))}
-      />
+      {editing !== null && (
+        <SourceDialog
+          source={sourceOf(editing) ?? null}
+          profiles={current.profiles.profiles.map((p) => ({ token: p.token, name: p.name }))}
+          categories={[current.sab.manual_category, ...current.sab.categories]}
+          pending={patch.isPending}
+          error={patch.error}
+          onClose={close}
+          onSave={store}
+        />
+      )}
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(open) => !open && setRemoving(null)}
@@ -292,7 +321,7 @@ function UserProfiles({
         <p className="text-muted-foreground text-xs">{t("watchlists.user_profiles.hint")}</p>
       </div>
       <div>
-        <Button size="sm" variant="outline" disabled={disabled || !canLoad || load.isPending} onClick={() => load.mutate()}>
+        <Button type="button" size="sm" variant="outline" disabled={disabled || !canLoad || load.isPending} onClick={() => load.mutate()}>
           {load.isPending ? <Loader2 className="size-4 animate-spin" /> : <Users className="size-4" />} {t("watchlists.user_profiles.load")}
         </Button>
       </div>
@@ -334,7 +363,7 @@ function TestConnection({ id, url = "", apiKey = "", disabled = false }: { id?: 
     onError: (e) => toast.error(t("watchlists.test.failed", { reason: (e as Error).message })),
   });
   return (
-    <Button size="sm" variant="outline" disabled={disabled || test.isPending} onClick={() => test.mutate()}>
+    <Button type="button" size="sm" variant="outline" disabled={disabled || test.isPending} onClick={() => test.mutate()}>
       {test.isPending ? <Loader2 className="size-4 animate-spin" /> : <Plug className="size-4" />} {t("watchlists.test.button")}
     </Button>
   );
@@ -559,38 +588,45 @@ function Connect({ id, name, plex, onClose }: { id: string; name: string; plex: 
   );
 }
 
-function AddDialog({
-  open,
+/** Add or edit one watchlist. An edit keeps its id, so the server restores masked keys and keeps the sign-in. */
+function SourceDialog({
+  source,
   profiles,
   categories,
   pending,
+  error,
   onClose,
-  onAdd,
+  onSave,
 }: {
-  open: boolean;
+  source: Source | null;
   profiles: { token: string; name: string }[];
   categories: string[];
   pending: boolean;
+  error: Error | null;
   onClose: () => void;
-  onAdd: (source: Source) => void;
+  onSave: (source: Source) => void;
 }) {
   const { t } = useTranslation();
-  const [kind, setKind] = useState<Source["kind"]>("trakt");
-  const [name, setName] = useState("");
-  const [profile, setProfile] = useState("");
-  const [profile4k, setProfile4k] = useState(NO_4K);
-  const [action, setAction] = useState<Source["action"]>("preflight");
-  const [category, setCategory] = useState("");
-  const [list, setList] = useState("");
-  const [clientId, setClientId] = useState("");
-  const [clientSecret, setClientSecret] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [seerrUrl, setSeerrUrl] = useState("");
-  const [interval, setIntervalMinutes] = useState(30);
-  const [limit, setLimit] = useState(20);
-  const [backlog, setBacklog] = useState(false);
-  const [declineGivenUp, setDeclineGivenUp] = useState(false);
-  const [userProfiles, setUserProfiles] = useState<UserProfile[]>([]);
+  const [kind, setKind] = useState<Source["kind"]>(source?.kind ?? "trakt");
+  const [name, setName] = useState(source?.name ?? "");
+  const [profile, setProfile] = useState(source?.profile_token ?? "");
+  const [profile4k, setProfile4k] = useState(source?.profile_token_4k || NO_4K);
+  const [action, setAction] = useState<Source["action"]>(source?.action ?? "preflight");
+  const [category, setCategory] = useState(source?.category ?? "");
+  const [list, setList] = useState(source?.list ?? "");
+  const [clientId, setClientId] = useState(source?.trakt_client_id ?? "");
+  const [clientSecret, setClientSecret] = useState(source?.trakt_client_secret ?? "");
+  const [apiKey, setApiKey] = useState((source?.kind === "seerr" ? source.seerr_api_key : source?.mdblist_api_key) ?? "");
+  const [seerrUrl, setSeerrUrl] = useState(source?.seerr_url ?? "");
+  const [interval, setIntervalMinutes] = useState(source?.poll_interval_minutes ?? 30);
+  const [limit, setLimit] = useState(source?.limit_per_run ?? 20);
+  const [backlog, setBacklog] = useState(source?.backlog ?? false);
+  const [declineGivenUp, setDeclineGivenUp] = useState(source?.decline_given_up ?? false);
+  const [userProfiles, setUserProfiles] = useState<UserProfile[]>(source?.seerr_user_profiles ?? []);
+  const values = [kind, name, profile, profile4k, action, category, list, clientId, clientSecret, apiKey, seerrUrl, interval, limit, backlog, declineGivenUp, userProfiles];
+  // The first render's values: what a dirty form is compared with.
+  const [initial] = useState(() => JSON.stringify(values));
+  const guard = useDiscardGuard(JSON.stringify(values) !== initial, onClose);
   const chosen = profile || profiles[0]?.token || "";
   const complete =
     name.trim() !== "" &&
@@ -600,16 +636,45 @@ function AddDialog({
       : kind === "seerr"
         ? URL.canParse(seerrUrl.trim()) && apiKey.trim() !== ""
         : kind === "plex" || (apiKey.trim() !== "" && list.trim() !== ""));
+  const submit = () =>
+    onSave({
+      id: source?.id ?? "",
+      kind,
+      name: name.trim(),
+      profile_token: chosen,
+      profile_token_4k: kind === "seerr" && profile4k !== NO_4K ? profile4k : "",
+      seerr_user_profiles: kind === "seerr" ? userProfiles : [],
+      decline_given_up: kind === "seerr" && declineGivenUp,
+      action,
+      enabled: source?.enabled ?? true,
+      poll_interval_minutes: interval,
+      limit_per_run: limit,
+      category: action === "enqueue" ? category || categories[0] || "" : "",
+      backlog,
+      list: kind === "trakt" || kind === "mdblist" ? list.trim() : "",
+      trakt_client_id: kind === "trakt" ? clientId.trim() : "",
+      trakt_client_secret: kind === "trakt" ? clientSecret.trim() : "",
+      mdblist_api_key: kind === "mdblist" ? apiKey.trim() : "",
+      seerr_url: kind === "seerr" ? seerrUrl.trim() : "",
+      seerr_api_key: kind === "seerr" ? apiKey.trim() : "",
+      hook_token: source?.hook_token ?? "",
+    });
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && guard.requestClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{t("watchlists.add_dialog.title")}</DialogTitle>
+          <DialogTitle>{source ? t("watchlists.edit_dialog.title", { name: source.name }) : t("watchlists.add_dialog.title")}</DialogTitle>
           <DialogDescription>{t("watchlists.add_dialog.description")}</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-3">
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
           <Field id="wl-kind" label={t("watchlists.field.kind")}>
-            <Select value={kind} onValueChange={(v) => setKind(v as Source["kind"])}>
+            <Select value={kind} disabled={source !== null} onValueChange={(v) => setKind(v as Source["kind"])}>
               <SelectTrigger id="wl-kind">
                 <SelectValue />
               </SelectTrigger>
@@ -656,7 +721,7 @@ function AddDialog({
                 <Input id="wl-api-key" type="password" autoComplete="off" className="font-mono" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
               </Field>
               <div>
-                <TestConnection url={seerrUrl.trim()} apiKey={apiKey.trim()} disabled={!URL.canParse(seerrUrl.trim()) || apiKey.trim() === ""} />
+                <TestConnection id={source?.id} url={seerrUrl.trim()} apiKey={apiKey.trim()} disabled={!URL.canParse(seerrUrl.trim()) || apiKey.trim() === ""} />
               </div>
             </>
           ) : (
@@ -702,6 +767,7 @@ function AddDialog({
           )}
           {kind === "seerr" && (
             <UserProfiles
+              id={source?.id}
               url={seerrUrl.trim()}
               apiKey={apiKey.trim()}
               canLoad={URL.canParse(seerrUrl.trim()) && apiKey.trim() !== ""}
@@ -739,26 +805,10 @@ function AddDialog({
           )}
           <div className="grid grid-cols-2 gap-3">
             <Field id="wl-interval" label={t("watchlists.field.interval")} hint={t("watchlists.hint.interval", { min: MIN_INTERVAL })}>
-              <Input
-                id="wl-interval"
-                type="number"
-                min={MIN_INTERVAL}
-                max={MAX_INTERVAL}
-                className="font-mono"
-                value={interval}
-                onChange={(e) => setIntervalMinutes(Math.min(MAX_INTERVAL, Math.max(1, Math.trunc(Number(e.target.value)) || MIN_INTERVAL)))}
-              />
+              <NumberInput id="wl-interval" min={MIN_INTERVAL} max={MAX_INTERVAL} className="font-mono" value={interval} onChange={setIntervalMinutes} />
             </Field>
             <Field id="wl-limit" label={t("watchlists.field.limit")} hint={t("watchlists.hint.limit")}>
-              <Input
-                id="wl-limit"
-                type="number"
-                min={1}
-                max={MAX_LIMIT}
-                className="font-mono"
-                value={limit}
-                onChange={(e) => setLimit(Math.min(MAX_LIMIT, Math.max(1, Math.trunc(Number(e.target.value)) || 1)))}
-              />
+              <NumberInput id="wl-limit" min={1} max={MAX_LIMIT} className="font-mono" value={limit} onChange={setLimit} />
             </Field>
           </div>
           <label className="flex items-start gap-2 text-sm">
@@ -777,42 +827,16 @@ function AddDialog({
               </span>
             </label>
           )}
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
-            {t("common.cancel")}
-          </Button>
-          <Button
-            disabled={pending || !complete || interval < MIN_INTERVAL}
-            onClick={() =>
-              onAdd({
-                id: "",
-                kind,
-                name: name.trim(),
-                profile_token: chosen,
-                profile_token_4k: kind === "seerr" && profile4k !== NO_4K ? profile4k : "",
-                seerr_user_profiles: kind === "seerr" ? userProfiles : [],
-                decline_given_up: kind === "seerr" && declineGivenUp,
-                action,
-                enabled: true,
-                poll_interval_minutes: interval,
-                limit_per_run: limit,
-                category: action === "enqueue" ? category || categories[0] || "" : "",
-                backlog,
-                list: kind === "trakt" || kind === "mdblist" ? list.trim() : "",
-                trakt_client_id: kind === "trakt" ? clientId.trim() : "",
-                trakt_client_secret: kind === "trakt" ? clientSecret.trim() : "",
-                mdblist_api_key: kind === "mdblist" ? apiKey.trim() : "",
-                seerr_url: kind === "seerr" ? seerrUrl.trim() : "",
-                seerr_api_key: kind === "seerr" ? apiKey.trim() : "",
-                hook_token: "",
-              })
-            }
-          >
-            {t("watchlists.add")}
-          </Button>
-        </DialogFooter>
+          {error && <Failure error={error} />}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={guard.requestClose}>
+              {t("common.cancel")}
+            </Button>
+            <Button disabled={pending || !complete}>{source ? t("common.save_changes") : t("watchlists.add")}</Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
+      {guard.dialog}
     </Dialog>
   );
 }

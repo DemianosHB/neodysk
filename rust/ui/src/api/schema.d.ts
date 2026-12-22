@@ -1474,6 +1474,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/indexers/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Checks that an indexer, saved or not, answers and accepts its key. A masked key is the
+         *     saved key of the indexer with the same name.
+         */
+        post: operations["post_indexer_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/library": {
         parameters: {
             query?: never;
@@ -4740,6 +4760,11 @@ export interface components {
              */
             timeoutSeconds: number | null;
         };
+        /**
+         * @description What the test found.
+         * @enum {string}
+         */
+        IndexerOutcome: "ok" | "unreachable" | "timed_out" | "key_refused" | "not_newznab" | "failed";
         /** @description One indexer's downloads over the last 30 days (v1 `IndexerRow` in the overview). */
         IndexerRow: {
             /**
@@ -4759,6 +4784,15 @@ export interface components {
              * @description `completed / (completed + failed)`, 0 when there were none.
              */
             success_rate: number;
+        };
+        IndexerTest: {
+            /** @description The indexer's own words or the HTTP status, without the URL and the key. */
+            detail: string | null;
+            /** @description Null when the answer did not say. */
+            keyAccepted: boolean | null;
+            outcome: components["schemas"]["IndexerOutcome"];
+            /** @description The address answered. */
+            reachable: boolean;
         };
         /** @enum {string} */
         InspectAccess: "plain" | "password_required" | "password_validated" | "unsupported" | "unknown";
@@ -7077,7 +7111,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2936c-ec8c-725e-93a3-3785ee67ecaf
+             * @default 01a29d32-a675-706c-a752-0d9e4ddae4b9
              */
             id: string;
             /**
@@ -13004,6 +13038,37 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_indexer_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectionDetails"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IndexerTest"];
+                };
+            };
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
