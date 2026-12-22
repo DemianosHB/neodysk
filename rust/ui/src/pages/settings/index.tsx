@@ -34,6 +34,7 @@ import { LibrarySettings } from "./library";
 import { at, categories, categoryDescriptions, categoryDiscards, categoryTitles, rebase, refusedMessages, same } from "./model";
 import { RecommendationsLink } from "./recommendations-link";
 import { TlsSettings } from "./tls";
+import { useSettingTarget } from "./use-setting-target";
 import { DownloadClientSettings } from "./download-client";
 import { MountSettings, PerformanceSection } from "./mount";
 import { NetworkSettings } from "./network";
@@ -87,6 +88,7 @@ export function Settings() {
     return () => removeEventListener("beforeunload", warn);
   }, [dirty]);
 
+  useSettingTarget(!!draft);
   if (slug === "admin-api" || slug === "authentication") return <Navigate to="/settings/access" replace />;
   if (slug === "support") return <Navigate to="/system" replace />;
   if (!category) return <Navigate to={`/settings/${categories[0].slug}`} replace />;

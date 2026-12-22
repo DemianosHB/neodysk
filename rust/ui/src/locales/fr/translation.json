@@ -503,7 +503,10 @@
     "test_connection": "Tester la connexion",
     "type_to_confirm": "Saisissez <code>{{expected}}</code> pour confirmer",
     "remove_named": "Supprimer {{name}}",
-    "details": "Détails"
+    "details": "Détails",
+    "advanced_changed_one": "{{count}} modifié",
+    "advanced_changed_other": "{{count}} modifiés",
+    "advanced_changed_many": "{{count}} modifiés"
   },
   "database": {
     "cancel": {
@@ -4008,7 +4011,12 @@
       "search_clear": "Effacer la recherche",
       "results_one": "{{count, number}} catégorie trouvée",
       "results_other": "{{count, number}} catégories trouvées",
-      "no_results": "Aucun paramètre ne correspond à « {{query}} »."
+      "no_results": "Aucun paramètre ne correspond à « {{query}} ».",
+      "setting_results_one": "{{count}} paramètre trouvé",
+      "setting_results_other": "{{count}} paramètres trouvés",
+      "single_settings": "Paramètres",
+      "in_account_menu": "dans le menu du compte",
+      "setting_results_many": "{{count}} paramètres trouvés"
     },
     "network": {
       "fetch_allow_hosts": "Hôtes NZB autorisés",
@@ -4083,8 +4091,8 @@
         "label": "Marquer les releases que le lecteur abandonne"
       },
       "budget": {
-        "hint": "3–180, 30 par défaut.",
-        "label": "Budget temps total (secondes)"
+        "label": "Budget temps total (secondes)",
+        "hint_v2": "Plus long, davantage de releases sont essayées avant l’abandon ; plus court, l’échec arrive plus tôt : 3–180, 30 par défaut."
       },
       "exclude": {
         "hint": "Une expression régulière par ligne. Les candidats correspondants sont sautés pendant la lecture ; vide retombe sur search.exclude_patterns.",
@@ -4103,12 +4111,12 @@
         "label": "Secondes d'inspection d'archive par Go"
       },
       "max_attempts": {
-        "hint": "1–10, 3 par défaut.",
-        "label": "Tentatives max"
+        "label": "Tentatives max",
+        "hint_v2": "Releases qu’un clic peut essayer au total. Davantage franchit une série de releases mortes ; moins, l’échec arrive plus tôt : 1–200, 10 par défaut."
       },
       "max_candidates": {
-        "hint": "1–200, 10 par défaut.",
-        "label": "Candidats max"
+        "label": "Candidats max",
+        "hint_v2": "Releases essayées en parallèle dans un même lot. Davantage en trouve une qui fonctionne plus vite, mais télécharge plus de NZB : 1–10, 3 par défaut."
       },
       "max_connections_per_stream": {
         "hint": "Connexions qu'une lecture peut utiliser en même temps, en plus du pool global de fournisseurs, pour qu'un stream n'affame pas les autres. 0 signifie illimité (défaut) ; 1 ou plus plafonne chaque stream, et la lecture anticipée reste dans ce plafond.",
@@ -4119,8 +4127,8 @@
         "label": "Streams NZB natifs"
       },
       "negative_cache": {
-        "hint": "1–1440, 5 par défaut.",
-        "label": "Cache négatif des candidats (minutes)"
+        "label": "Cache négatif des candidats (minutes)",
+        "hint_v2": "Durée pendant laquelle une release en échec n’est pas réessayée. Plus long évite des vérifications répétées ; plus court réessaie plus tôt : 1–1440, 5 par défaut."
       },
       "nzb_fetch": {
         "hint": "Combien de temps un clic de lecture attend le NZB d'une release chez l'indexeur. Les grosses releases peuvent prendre bien plus de 10 secondes à télécharger : 3–120, 30 par défaut. Plafonné au budget de lecture total moins 5 secondes.",
@@ -4133,20 +4141,20 @@
         "server": "Servir depuis neodysk (défaut)"
       },
       "resolution_cache": {
-        "hint": "1–720, 168 par défaut.",
-        "label": "TTL du cache de résolution (heures)"
+        "label": "TTL du cache de résolution (heures)",
+        "hint_v2": "Durée de réutilisation de la release choisie pour un titre. Plus long accélère les relectures ; plus court trouve plus tôt les releases récentes : 1–720, 168 par défaut."
       },
       "samples": {
-        "hint": "1–10, 3 par défaut.",
-        "label": "Échantillons de corps par candidat"
+        "label": "Échantillons de corps par candidat",
+        "hint_v2": "Plus d’échantillons détectent davantage de releases défectueuses avant la lecture, mais la retardent : 1–10, 3 par défaut."
       },
       "stall_marking": {
         "hint": "Les candidats qui avortent sur un blocage de service sont mémorisés, pour qu'une reprise à chaud du lecteur les saute au lieu de se rebloquer sur le même gagnant. Indicatif uniquement ; bascule en ouvert quand chaque candidat est marqué.",
         "label": "Marquage négatif des blocages"
       },
       "stall_marking_lifetime": {
-        "hint": "1–1440, 15 par défaut.",
-        "label": "Durée de vie des marques de blocage (minutes)"
+        "label": "Durée de vie des marques de blocage (minutes)",
+        "hint_v2": "Durée pendant laquelle une release marquée est ignorée. Plus long évite les répétitions plus longtemps ; plus court la réessaie plus tôt : 1–1440, 15 par défaut."
       },
       "stream_mode": {
         "direct": "À la demande (défaut)",
@@ -4176,8 +4184,8 @@
         "label": "Attente max des indexeurs (secondes)"
       },
       "max_attempts": {
-        "hint": "1–50, 20 par défaut.",
-        "label": "Candidats max à essayer"
+        "label": "Candidats max à essayer",
+        "hint_v2": "Nombre maximal de candidats vérifiés pour une liste de flux. Davantage trouve plus de releases valides, mais consomme plus des limites de téléchargement des indexeurs : 1–50, 20 par défaut."
       },
       "mode": {
         "full": "Complet",
@@ -4689,6 +4697,27 @@
         "stale": "Les paramètres ont été enregistrés depuis ce test. Testez à nouveau."
       },
       "title": "Bucket PAR2"
+    },
+    "find": {
+      "api_key": "clé API, jeton",
+      "cache": "cache, mise en cache",
+      "category": "catégorie, catégories",
+      "connections": "connexions",
+      "fallback": "repli, fallback, basculement",
+      "language": "langue, traduction",
+      "media_server": "Plex, Jellyfin, Emby, serveur multimédia, analyse",
+      "password": "mot de passe, connexion",
+      "permissions": "permissions, droits des fichiers, umask",
+      "providers": "serveur Usenet, mot de passe, connexions",
+      "proxy": "proxy inverse, reverse proxy, sous-chemin",
+      "public_url": "URL publique, URL de base, domaine",
+      "rate_limit": "limite de débit, limite de vitesse, bande passante",
+      "regex": "regex, expression régulière, filtre",
+      "retention": "rétention, conservation, nettoyage",
+      "strategy": "lien symbolique, symlink, STRM, stratégie d’import",
+      "theme": "thème, mode sombre, mode clair, apparence",
+      "timeout": "délai d’expiration, timeout, attente",
+      "two_factor": "2FA, double authentification, deux facteurs, TOTP"
     }
   },
   "setup": {

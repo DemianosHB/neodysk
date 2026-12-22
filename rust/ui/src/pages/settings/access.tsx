@@ -3,7 +3,8 @@ import { TriangleAlert } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Field, OptionCards, SettingsPanel, TextList, Toggle } from "../../ui";
+import { AdvancedSettings, Field, OptionCards, SettingsPanel, TextList, Toggle } from "../../ui";
+import { advancedDefaults, changedFrom, settingsIndex, ssoDefaults } from "./settings-index";
 import { Section } from "./nav";
 import { SecretField } from "../../components/secret-field";
 import { ApiReference } from "./api-reference";
@@ -16,11 +17,19 @@ import { useSettingsForm } from "./form";
 
 export function AccessSettings() {
   const { t } = useTranslation();
-  const { auth, callback, category, draft, fieldError, label, locked, oidc, passwordOffRefusal, patch, proven, saved, ssoSaved, status } = useSettingsForm();
+  const { auth, callback, category, draft, fieldError, label, locked, oidc, passwordOffRefusal, patch, proven, rejected, saved, ssoSaved, status } = useSettingsForm();
+  const advanced = (prefix: string, defaults: Readonly<Record<string, unknown>>) => {
+    const paths = Object.keys(defaults).filter((path) => path.startsWith(prefix));
+    return {
+      anchors: settingsIndex.flatMap((s) => (s.path && s.anchor && paths.includes(s.path) ? [s.anchor] : [])),
+      changed: changedFrom(defaults, draft, prefix),
+      keepOpen: paths.some((path) => locked(path) || rejected(path)),
+    };
+  };
   return (
     <Section category={category}>
       <SettingsPanel title={t("settings.access.sign_in")}>
-        <div className="space-y-3">
+        <div id="auth-mode" className="space-y-3">
           <Label>{label(t("settings.access.mode.label"), "auth.mode")}</Label>
           <OptionCards
             label={t("settings.access.mode.label")}
@@ -156,6 +165,7 @@ export function AccessSettings() {
                 patch("auth", { login_alert: { ...draft.auth.login_alert, admins_only } })
               }
             />
+            <AdvancedSettings {...advanced("auth.login_alert.", advancedDefaults)} anchors={["login-alert-interval"]}>
             <Field
               id="login-alert-interval"
               layout="row"
@@ -179,6 +189,7 @@ export function AccessSettings() {
                 }
               />
             </Field>
+            </AdvancedSettings>
           </>
         )}
       </SettingsPanel>
@@ -236,6 +247,7 @@ export function AccessSettings() {
           error={fieldError("auth.oidc.client_secret")}
           onChange={(client_secret) => oidc({ client_secret })}
         />
+        <AdvancedSettings {...advanced("auth.oidc.", ssoDefaults)}>
         <Field
           id="oidc-redirect-uri"
           label={label(t("settings.access.sso.redirect_uri"), "auth.oidc.redirect_uri")}
@@ -323,6 +335,7 @@ export function AccessSettings() {
             onChange={(e) => oidc({ user_role: e.target.value })}
           />
         </Field>
+        </AdvancedSettings>
         {auth.data?.account && (
           <div className="space-y-2">
             <Toggle
