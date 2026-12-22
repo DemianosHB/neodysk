@@ -71,6 +71,30 @@ test("a webhook that could not be saved stays in the dialog with its error", asy
   await expect(page.getByText(msg("notifications.toast.saved"), { exact: true })).toHaveCount(0);
 });
 
+test("a webhook draft cannot change while its save is on the way", async ({ page }) => {
+  await setUp(page);
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/v1/settings", async (route) => {
+    if (route.request().method() === "PUT") await held;
+    await route.fallback();
+  });
+  await page.goto("/settings/notifications");
+  await page.getByRole("button", { name: msg("notifications.add") }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel(msg("notifications.field.name")).fill("phone");
+  await dialog.getByLabel(msg("notifications.field.url"), { exact: true }).fill("https://example.com/hook");
+  await dialog.getByRole("button", { name: msg("common.save") }).click();
+  for (const field of ["notifications.field.name", "notifications.field.format", "notifications.field.secret", "notifications.enabled"]) {
+    await expect(dialog.getByLabel(msg(field), { exact: true })).toBeDisabled();
+  }
+  await expect(dialog.getByRole("button", { name: msg("common.cancel") })).toBeEnabled();
+  release();
+  await expect(dialog).toBeHidden();
+});
+
 for (const refused of [false, true]) {
   test(`copying a manifest URL ${refused ? "that the browser refuses shows the URL" : "says so"}`, async ({ page }) => {
     await page.addInitScript((deny) => {

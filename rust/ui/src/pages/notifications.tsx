@@ -360,7 +360,8 @@ function WebhookDialog({
           </DialogTitle>
           <DialogDescription>{t("notifications.dialog.description")}</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-3">
+        {/* A save closes the dialog, so nothing typed after it could be kept. */}
+        <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="webhook-name">{t("notifications.field.name")}</Label>
             <Input id="webhook-name" value={current.name} onChange={(e) => set({ name: e.target.value })} placeholder={t("notifications.placeholder.name")} {...notAPassword} />
@@ -438,7 +439,7 @@ function WebhookDialog({
             <Switch checked={current.enabled} onCheckedChange={(on) => set({ enabled: on })} />
             {t("notifications.enabled")}
           </label>
-        </div>
+        </fieldset>
         {error && <SaveError error={error} />}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button>
