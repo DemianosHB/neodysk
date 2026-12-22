@@ -40,6 +40,7 @@ When porting an upstream-check issue (label `upstream`):
 - Migrations take the fork's next free number (upstream's are taken), and new tables go into `transfer.rs`'s `TABLES`/`PARENTS`.
 - Keep the fork's tests for touched code and port upstream tests where they fit the fork's helpers; upstream tests are a specification, not a file to copy.
 - Verify locally with `cargo fmt --all --check` and the affected crates' tests before pushing.
+- Add the trailer `Upstream: #<upstream PR>` to the commit message. The upstream check counts a change as ported only when a commit subject or this trailer names it; a mention elsewhere in the body does not count.
 
 ## Companion repo and scratch space
 

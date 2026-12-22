@@ -84,7 +84,7 @@ On top of the upstream 2.x base (vendored from upstream `main` at `89db517`), th
 
 The full comparison table, with the crate behind each row: [wiki: Fork vs upstream](https://github.com/DemianosHB/neodysk/wiki/Fork-vs-Upstream). Every feature in detail: [Features](https://github.com/DemianosHB/neodysk/wiki/Features). Port status per v1 feature: [rust/PORTING.md](rust/PORTING.md).
 
-New upstream `feat`/`fix`/`perf` commits, dependency bumps and large chores are scanned daily by the *Rust upstream check* workflow ([`.github/workflows/rust-upstream-check.yml`](.github/workflows/rust-upstream-check.yml)) and filed as issues with the `upstream` label until they are ported.
+New upstream `feat`/`fix`/`perf` commits, reverts, dependency bumps and large chores are scanned daily by the *Rust upstream check* workflow ([`.github/workflows/rust-upstream-check.yml`](.github/workflows/rust-upstream-check.yml)) and filed as issues with the `upstream` label until they are ported; routine dependency bumps share one rolling issue.
 
 ## Branches and images
 
