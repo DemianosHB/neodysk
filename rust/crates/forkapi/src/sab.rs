@@ -26,6 +26,7 @@ use infinidysk_db::{
 use infinidysk_nntp::{Client, ProviderStats, WorkloadStats};
 use infinidysk_profiles::SearchService;
 use infinidysk_profiles::hits::HitType;
+use infinidysk_queue::SubmissionName;
 use infinidysk_queue::import::Snapshot;
 use infinidysk_queue::{Queue, Submission, service};
 use jiff::Span;
@@ -873,27 +874,38 @@ async fn add_url(
     // An explicit `nzbname` wins; then the first name the response suggests that is
     // valid. An invalid suggestion is skipped, never an error. Otherwise the job is
     // named by time.
-    let suggested = given.or_else(|| {
-        let names = fetched.nzb.as_ref().ok().map(|f| f.names.as_slice());
-        names
-            .unwrap_or_default()
-            .iter()
-            .find_map(|name| nzb_file_name(name).ok())
-    });
+    let suggested = given
+        .map(|name| (name, SubmissionName::Original))
+        .or_else(|| {
+            let fetched = fetched.nzb.as_ref().ok()?;
+            fetched
+                .names
+                .iter()
+                .find_map(|name| nzb_file_name(name).ok())
+                .map(|name| (name, fetched.name_source))
+        });
     // No name anywhere: the NZB's own meta name names the job.
-    let file_name = match suggested {
-        Some(name) => name,
-        None => match &fetched.nzb {
+    let (file_name, source) = if let Some(found) = suggested {
+        found
+    } else {
+        let meta = match &fetched.nzb {
             Ok(f) => {
                 let body = f.body.clone();
+                let source = f.name_source;
                 tokio::task::spawn_blocking(move || nzb_meta_name(&body))
                     .await
                     .ok()
                     .flatten()
-                    .unwrap_or_else(|| format!("Unnamed NZB {}.nzb", now_ms()))
+                    .map(|name| (name, source))
             }
-            Err(_) => format!("Unnamed NZB {}.nzb", now_ms()),
-        },
+            Err(_) => None,
+        };
+        meta.unwrap_or_else(|| {
+            (
+                format!("Unnamed NZB {}.nzb", now_ms()),
+                SubmissionName::Unverified,
+            )
+        })
     };
     let file_name = nzb_file_name(&file_name).map_err(bad)?;
     // v1 `AddUrlRequest`: an NZB URL served by a configured indexer attributes the grab
@@ -918,7 +930,7 @@ async fn add_url(
         Ok(nzb) => {
             state
                 .queue
-                .enqueue_with_unread_consent(&job, nzb.body, unread_client)
+                .enqueue_with_unread_consent(&job, nzb.body, unread_client, source)
                 .await
         }
         Err(reason) => state.queue.refuse(&job, 0, reason).await,

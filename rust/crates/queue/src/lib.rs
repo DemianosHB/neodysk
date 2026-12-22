@@ -5,6 +5,6 @@ pub mod repair;
 pub mod service;
 
 pub use service::{
-    Enqueued, HandoffFile, HandoffJob, HandoffWriter, InspectionSlot, Queue, QueueEvent, Stats,
-    Stopped, Submission, Written,
+    Enqueued, HandoffFile, HandoffJob, HandoffWriter, ImportDetails, InspectionSlot, Queue,
+    QueueEvent, Stats, Stopped, Submission, SubmissionName, Written,
 };

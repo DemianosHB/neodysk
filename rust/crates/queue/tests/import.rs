@@ -6342,3 +6342,51 @@ async fn a_play_job_is_queued_with_its_content_group() {
         group
     );
 }
+
+/// Notifications may name only what the user submitted (#1143): a password marker or a
+/// retry from History hides the name, and never shows the password.
+#[tokio::test(flavor = "multi_thread")]
+async fn import_events_name_a_fresh_submission_and_nothing_password_like() {
+    let (xml, _server, queue) = fixture_release(&[("p.7z", "7Zip.LZMA.7z")]).await;
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let events = Arc::clone(&events);
+        queue.set_events(Arc::new(move |event| events.lock().unwrap().push(event)));
+    }
+    let names = |events: &[infinidysk_queue::QueueEvent]| -> Vec<Option<String>> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                infinidysk_queue::QueueEvent::ImportFailed { details, .. } => {
+                    Some(details.name.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let mut failed = None;
+    for (file_name, category) in [
+        ("job{{placeholder-password}}.nzb", "tv"),
+        ("dir Password=placeholder/tail.nzb", "tv"),
+        ("job.nzb", "tv Password=placeholder"),
+    ] {
+        let job = Submission {
+            file_name,
+            category,
+            priority: 0,
+            post_processing: 0,
+            indexer_name: None,
+        };
+        failed = Some(queue.enqueue(&job, &xml).await.unwrap());
+        assert!(queue.process_next().await);
+    }
+    assert_eq!(
+        names(&events.lock().unwrap()),
+        [Some("job".to_owned()), None, None]
+    );
+
+    events.lock().unwrap().clear();
+    queue.retry(failed.unwrap()).await.unwrap();
+    assert!(queue.process_next().await);
+    assert_eq!(names(&events.lock().unwrap()), [None]);
+}

@@ -24,6 +24,7 @@ use infinidysk_db::{
 use infinidysk_health::Health;
 use infinidysk_nntp::{Client, catalog};
 use infinidysk_profiles::SearchService;
+use infinidysk_queue::SubmissionName;
 use infinidysk_queue::{Queue, Submission, service};
 use infinidysk_vfs::{Delivery, Session, Tracing, Vfs};
 use serde::{Deserialize, Serialize};
@@ -1713,10 +1714,14 @@ pub(crate) async fn queue_from_url(
             .and_then(|d| i64::try_from(d.as_millis()).ok())
             .unwrap_or(0)
     );
-    let name = nzbname
+    let (name, source) = nzbname
         .filter(|n| !n.trim().is_empty())
-        .or_else(|| fetched.as_ref().ok().and_then(|f| f.names.first().cloned()))
-        .unwrap_or(fallback);
+        .map(|name| (name, SubmissionName::Original))
+        .or_else(|| {
+            let fetched = fetched.as_ref().ok()?;
+            Some((fetched.names.first()?.clone(), fetched.name_source))
+        })
+        .unwrap_or((fallback, SubmissionName::Unverified));
     let file_name = sab::nzb_file_name(&name).map_err(|e| Fail::Bad(e.to_owned()))?;
     // v1 attributes an addurl grab to the indexer whose host serves the NZB URL.
     let indexer_name = indexers.match_enabled_by_host(url).map(|x| x.name.clone());
@@ -1741,7 +1746,12 @@ pub(crate) async fn queue_from_url(
     let writing = admin.queue.db().write_permit().await;
     let mut refused = None;
     let queued = match fetched {
-        Ok(fetched) => admin.queue.enqueue_owned(&job, fetched.body).await,
+        Ok(fetched) => {
+            admin
+                .queue
+                .enqueue_with_unread_consent(&job, fetched.body, false, source)
+                .await
+        }
         Err(reason) => {
             refused = Some(reason.clone());
             admin.queue.refuse(&job, 0, reason).await

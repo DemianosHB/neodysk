@@ -728,6 +728,7 @@ impl ForkContext for AppForkContext {
                     .await
                     .map(|fetched| SabFetched {
                         names: fetched.names,
+                        name_source: fetched.name_source,
                         body: fetched.body,
                     }),
                 // A broken fetcher is a known failure: one reason, no backtrace.
