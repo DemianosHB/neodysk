@@ -259,7 +259,7 @@ export function Overview() {
           )}
         </section>
         {used !== false && history.data && <IndexerStats overview={history.data} />}
-        {used !== false && history.data && <Reads reads={history.data.reads} />}
+        {history.data && <Reads reads={history.data.reads} />}
       </div>
     </>
   );
