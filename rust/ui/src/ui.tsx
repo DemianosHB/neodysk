@@ -516,6 +516,18 @@ export function OptionCards<T extends string>({
   );
 }
 
+/** The system's own words behind a translated failure, closed until asked for. */
+export function TechnicalDetail({ text }: { text?: string | null }) {
+  const { t } = useTranslation();
+  if (!text) return null;
+  return (
+    <details className="text-xs">
+      <summary className="text-muted-foreground cursor-pointer">{t("common.details")}</summary>
+      <code lang="en" className="mt-1 block break-words">{text}</code>
+    </details>
+  );
+}
+
 /** Bordered container for a table, so tables read as one panel. */
 export function Panel({ children, className, ref }: { children: ReactNode; className?: string; ref?: Ref<HTMLDivElement> }) {
   return (

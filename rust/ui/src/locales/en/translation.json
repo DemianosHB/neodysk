@@ -450,6 +450,7 @@
       "manual": "Copy text"
     },
     "delivery_play": "Play",
+    "details": "Details",
     "disabled": "Disabled",
     "discard": {
       "confirm": "Discard changes",
@@ -4558,6 +4559,7 @@
       "profile_placeholder": "e.g. Default",
       "profiles": "Open search profiles"
     },
+    "back": "Back",
     "docs": "Open the documentation for this step",
     "finish": "Finish",
     "indexer": {
@@ -4565,7 +4567,6 @@
       "api_key": "API key",
       "intro": "Optional: an indexer lets you search from the player. Prowlarr or a Newznab server both work.",
       "name": "Name",
-      "partial": "Fill in the name, URL and API key, or leave all three empty to skip.",
       "url": "URL",
       "url_hint": "The Newznab API address, e.g. https://indexer.example.com/api."
     },
@@ -4602,7 +4603,13 @@
       "username": "Username"
     },
     "required": "Fill this in",
+    "save_anyway": "Save anyway",
     "skip": "Skip setup",
+    "state": {
+      "done": "done",
+      "skipped": "skipped",
+      "warning": "saved, but the connection test failed"
+    },
     "step": "Step {{current}} of {{total}}",
     "steps": {
       "addon": "Addon URL",

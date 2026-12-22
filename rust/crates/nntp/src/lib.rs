@@ -137,6 +137,11 @@ pub enum Error {
     Placement(Box<Placement>),
 }
 
+/// A TLS error that a socket read or write carried.
+fn tls_cause(error: &std::io::Error) -> Option<&rustls::Error> {
+    error.get_ref().and_then(|inner| inner.downcast_ref())
+}
+
 /// A boxed [`Articles`] request.
 pub type ArticleFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
 
@@ -193,18 +198,26 @@ pub trait Articles: Send + Sync {
 }
 
 impl Error {
-    /// Why a connect failed, worded for the person who set the provider up.
+    /// Why a connect failed, worded for the person who set the provider up: one sentence
+    /// with a next step. The system's own words are in [`Self::connect_detail`].
     #[must_use]
     pub fn connect_problem(&self) -> String {
+        const TLS: &str =
+            "The TLS handshake failed. Check the port (usually 563) and the TLS setting.";
         match self {
             Self::AuthRejected { code, reply } => format!(
                 "The server rejected the login: {code} {reply}. Check the username, password and account."
             ),
-            Self::ConnectionLimit { code, reply } => {
-                format!("The server has no free connection for this account: {code} {reply}")
+            Self::ConnectionLimit { code, reply } => format!(
+                "The server has no free connection for this account: {code} {reply}. Lower the connection count or stop other clients."
+            ),
+            Self::Timeout => {
+                "The server did not answer in time. Check the server address and port, then try again."
+                    .to_owned()
             }
-            Self::Timeout => "The server did not answer in time.".to_owned(),
-            Self::Closed => "The server closed the connection.".to_owned(),
+            Self::Closed => {
+                "The server closed the connection. Check the port and the TLS setting.".to_owned()
+            }
             Self::Protocol => {
                 "The server did not answer like a news server; check the port and TLS setting."
                     .to_owned()
@@ -212,16 +225,35 @@ impl Error {
             Self::Status { code, reply } => {
                 format!("The server refused the connection: {code} {reply}")
             }
-            Self::Tls(error) => format!("The TLS handshake failed: {error}"),
-            Self::Io(error) => match error
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-            {
-                Some(tls) => format!("The TLS handshake failed: {tls}"),
-                None => format!("Could not reach the server: {error}"),
-            },
+            Self::Tls(_) => TLS.to_owned(),
+            Self::Io(error) if tls_cause(error).is_some() => TLS.to_owned(),
+            Self::Io(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                "Could not reach the server: it refused the connection. Check the server address and port."
+                    .to_owned()
+            }
+            // The resolver has no error kind of its own.
+            Self::Io(error) if error.to_string().contains("failed to lookup address") => {
+                "Could not reach the server: its name was not found. Check the spelling of the server address."
+                    .to_owned()
+            }
+            Self::Io(_) => {
+                "Could not reach the server. Check the address, the port and the network connection."
+                    .to_owned()
+            }
             Self::InvalidArgument(what) => format!("Invalid {what}."),
             other => other.to_string(),
+        }
+    }
+
+    /// The system's own text behind [`Self::connect_problem`], where the sentence leaves it out.
+    #[must_use]
+    pub fn connect_detail(&self) -> Option<String> {
+        match self {
+            Self::Tls(error) => Some(error.to_string()),
+            Self::Io(error) => {
+                Some(tls_cause(error).map_or_else(|| error.to_string(), ToString::to_string))
+            }
+            _ => None,
         }
     }
 

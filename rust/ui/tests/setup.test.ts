@@ -82,12 +82,8 @@ test("the saved provider carries what the settings page writes", () => {
   assert.equal(provider.enabled, true);
 });
 
-test("the indexer step accepts nothing filled in, and nothing half filled in", () => {
-  const empty = { name: "", url: "", apiKey: "" };
-  assert.equal(s.indexerFormError(empty), false, "all three empty skips the step");
-  assert.equal(s.indexerFormError({ ...empty, name: "Prowlarr" }), true);
+test("the indexer entry is trimmed and enabled", () => {
   const full = { name: " Prowlarr ", url: "https://idx.example.com/api/", apiKey: " k " };
-  assert.equal(s.indexerFormError(full), false);
   const indexer = s.indexerFromForm(full);
   assert.equal(indexer.name, "Prowlarr");
   assert.equal(indexer.url, "https://idx.example.com/api", "a trailing slash is dropped");
@@ -164,4 +160,33 @@ test("the addon URL is the manifest of every profile", () => {
   } as never);
   assert.deepEqual(urls, [{ name: "Movies", url: "http://host:3000/adapters/addon/abc/manifest.json" }]);
   assert.deepEqual(s.addonUrls("http://host:3000", settings(0, 0)), []);
+});
+
+test("only a saved step turns done, and skipping never takes that back", () => {
+  let steps = s.OPEN_STEPS;
+  steps = s.skipStep(steps, 0);
+  assert.deepEqual(steps, ["skipped", "open", "open", "open"]);
+  steps = s.withStep(steps, 0, "done");
+  assert.equal(steps[0], "done", "going back and saving turns a skipped step done");
+  steps = s.withStep(steps, 1, "warning");
+  assert.equal(s.skipStep(steps, 0)[0], "done", "skip after Back keeps the saved step");
+  assert.equal(s.skipStep(steps, 1)[1], "warning");
+});
+
+test("a submit names every missing field, the first one first", () => {
+  assert.deepEqual(s.providerFormErrors(s.providerForm()), ["name", "hostname", "username", "password"]);
+  assert.deepEqual(s.indexerFormErrors({ name: "", url: "", apiKey: "" }), ["name", "url", "apiKey"]);
+  assert.deepEqual(s.indexerFormErrors({ name: "a", url: "u", apiKey: "k" }), []);
+});
+
+test("saving a step again replaces what this wizard stored", () => {
+  const first = s.indexerFromForm({ name: "Old", url: "https://idx/api", apiKey: "k" });
+  const renamed = s.indexerFromForm({ name: "New", url: "https://idx2/api", apiKey: "k" });
+  assert.deepEqual(
+    s.withIndexer([first], renamed, first).map((i) => i.name),
+    ["New"],
+  );
+  const profile = s.profileFromName("Default", "t1");
+  assert.equal(s.withProfile([profile], s.profileFromName("Other", "t1")).length, 1);
+  assert.equal(s.withProfile([profile], s.profileFromName("Other", "t2")).length, 2);
 });

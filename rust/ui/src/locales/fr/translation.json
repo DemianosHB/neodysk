@@ -489,7 +489,8 @@
     "show_more": "Afficher plus",
     "test_connection": "Tester la connexion",
     "type_to_confirm": "Saisissez <code>{{expected}}</code> pour confirmer",
-    "remove_named": "Supprimer {{name}}"
+    "remove_named": "Supprimer {{name}}",
+    "details": "Détails"
   },
   "database": {
     "cancel": {
@@ -4352,7 +4353,6 @@
       "enabled": "Watchtower activé",
       "max_per_series": "Épisodes max par série (0 = tous)",
       "min_grabs": "Grabs min",
-      "profile": {},
       "ranking": {
         "label": "Classement",
         "largest": "Les plus gros d'abord",
@@ -4610,7 +4610,6 @@
       "api_key": "Clé API",
       "intro": "Facultatif : un indexeur permet de rechercher depuis le lecteur. Prowlarr ou un serveur Newznab font l'affaire.",
       "name": "Nom",
-      "partial": "Renseignez le nom, l'URL et la clé API, ou laissez les trois vides pour passer.",
       "url": "URL",
       "url_hint": "L'adresse de l'API Newznab, ex. https://indexer.example.com/api."
     },
@@ -4656,7 +4655,14 @@
       "provider": "Fournisseur"
     },
     "tab": "Configurer",
-    "title": "Configurer neodysk"
+    "title": "Configurer neodysk",
+    "back": "Retour",
+    "save_anyway": "Enregistrer quand même",
+    "state": {
+      "done": "terminé",
+      "warning": "enregistré, mais le test de connexion a échoué",
+      "skipped": "ignoré"
+    }
   },
   "stats": {
     "apps": {
