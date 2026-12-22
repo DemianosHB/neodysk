@@ -1,6 +1,7 @@
 import { expect, test } from "./fixtures";
 import { api } from "./guard";
 import { createAdmin } from "./helpers";
+import { msg } from "./messages";
 
 // Only the two endpoints that make the warnings appear are answered here; the server, the UI build and the
 // sign-in are real. The names are synthetic.
@@ -186,4 +187,19 @@ test("indexer use is shown before anything was imported or played", async ({ pag
   );
   await page.reload();
   await expect(page.getByRole("heading", { name: "Indexers" })).toBeVisible();
+});
+
+test("nobody is asked to choose between two ways that are both set up", async ({ page }) => {
+  const step = (id: string, path: "arr" | "streaming") => ({ id, done: true, path, section: null });
+  await page.route(
+    (url) => url.pathname === "/api/v1/settings/checklist",
+    (route) =>
+      route.fulfill({
+        json: { used: false, imported: false, items: [step("setup.arr_connected", "arr"), step("setup.indexer_configured", "streaming")] },
+      }),
+  );
+  await page.reload();
+  const card = page.getByRole("region", { name: "Get started" });
+  await expect(card).toBeVisible();
+  await expect(card.getByText(msg("overview.start.choose"))).toHaveCount(0);
 });

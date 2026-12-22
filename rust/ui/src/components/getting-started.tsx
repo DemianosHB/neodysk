@@ -87,7 +87,7 @@ export function GettingStarted() {
         </Button>
       </div>
       <ul className="border-t pt-1">{common.map(row)}</ul>
-      {arr.length > 0 && streaming.length > 0 && <p className="border-t px-4 py-2 text-pretty">{t("overview.start.choose")}</p>}
+      {arr.some((s) => !s.done) && streaming.some((s) => !s.done) && <p className="border-t px-4 py-2 text-pretty">{t("overview.start.choose")}</p>}
       {group(t("overview.start.with_arr"), arr)}
       {group(t("overview.start.with_streaming"), streaming)}
       <ul className="border-t pt-1">{last.map(row)}</ul>
