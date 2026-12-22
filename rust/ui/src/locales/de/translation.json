@@ -369,6 +369,8 @@
     "copied": "Kopiert",
     "copy": {
       "blocked": "Das automatische Kopieren wurde vom Browser blockiert",
+      "failed": "Kopieren fehlgeschlagen",
+      "field": "Text zum Kopieren von Hand",
       "manual": "Text kopieren"
     },
     "delivery_play": "Wiedergabe",
@@ -3641,6 +3643,11 @@
         "flag": "skipTlsVerification ist an: Der API-Schlüssel wird ohne Zertifikatsprüfung gesendet und kann abgefangen werden",
         "title_one": "Die TLS-Prüfung ist für einen Indexer mit API-Schlüssel aus",
         "title_other": "Die TLS-Prüfung ist für {{count, number}} Indexer mit API-Schlüssel aus"
+      },
+      "delete": {
+        "confirm": "Indexer entfernen",
+        "message": "neodysk durchsucht ihn nicht mehr. Suchprofile, die nur diesen Indexer nutzen, finden nichts, bis Sie sie bearbeiten.",
+        "title": "Indexer „{{name}}“ entfernen?"
       }
     },
     "library": {
@@ -3974,7 +3981,14 @@
         "description": "Qualitätssortierung, Audiosprachen und Fallback-Verhalten gelten für jede Suche über dieses Profil."
       },
       "threshold_movie": "Schwelle für den Film-Fallback",
-      "threshold_tv": "Schwelle für den Serien-Fallback"
+      "threshold_tv": "Schwelle für den Serien-Fallback",
+      "delete": {
+        "addons": "Addons, die mit der Manifest-Adresse dieses Profils installiert wurden, funktionieren nicht mehr.",
+        "confirm": "Profil entfernen",
+        "title": "Profil „{{name}}“ entfernen?",
+        "watchlists": "Diese Watchlists nutzen es und finden danach nichts mehr: {{names}}.",
+        "watchtower": "Watchtower sucht mit diesem Profil und nutzt danach das erste verbleibende."
+      }
     },
     "prowlarr": {
       "field": {
@@ -5005,7 +5019,12 @@
       "never": "nie",
       "remove": "{{name}} entfernen",
       "title": "Quellen",
-      "trust_of": "Vertrauen für {{name}}"
+      "trust_of": "Vertrauen für {{name}}",
+      "delete": {
+        "confirm": "Quelle entfernen",
+        "message": "Ihre Einträge zu toten Releases werden entfernt und blenden keine Ergebnisse mehr aus.",
+        "title": "Quelle „{{name}}“ entfernen?"
+      }
     },
     "stat": {
       "dead_entries": "Tote Einträge",
@@ -5149,7 +5168,14 @@
       "title_items": "Einträge",
       "title_shows": "Serien",
       "total_one": "{{count, number}} Eintrag gesamt",
-      "total_other": "{{count, number}} Einträge gesamt"
+      "total_other": "{{count, number}} Einträge gesamt",
+      "delete": {
+        "confirm": "Entfernen",
+        "message": "Was Watchtower vorbereitet hat, wird verworfen. Eine Liste, die den Titel weiter führt, kann ihn erneut hinzufügen.",
+        "title": "„{{title}}“ entfernen?",
+        "title_many_one": "{{count, number}} Eintrag entfernen?",
+        "title_many_other": "{{count, number}} Einträge entfernen?"
+      }
     },
     "kind": {
       "manual": "Manuell",
@@ -5205,7 +5231,12 @@
       "remove": "{{name}} entfernen",
       "scope_of": "Umfang von {{name}}",
       "sync": "{{name}} jetzt synchronisieren",
-      "title": "Quellen"
+      "title": "Quellen",
+      "delete": {
+        "confirm": "Quelle entfernen",
+        "message": "Watchtower liest diese Liste nicht mehr.",
+        "title": "Quelle „{{name}}“ entfernen?"
+      }
     },
     "state": {
       "expander": "Serien",

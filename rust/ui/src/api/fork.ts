@@ -330,6 +330,7 @@ export type ForkIndexer = {
 
 export type ForkDoc = {
   watchtower: ForkSettings["watchtower"];
+  watchlists: Schemas["WatchlistSource"][];
   warden: ForkSettings["warden"];
   indexers: {
     proxyUrl: string | null;

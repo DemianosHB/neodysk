@@ -410,6 +410,8 @@
     "copied": "Copied",
     "copy": {
       "blocked": "Automatic copying was blocked by the browser",
+      "failed": "Could not copy",
+      "field": "Text to copy by hand",
       "manual": "Copy text"
     },
     "delivery_play": "Play",
@@ -3636,6 +3638,11 @@
         "on": "On",
         "url": "URL"
       },
+      "delete": {
+        "confirm": "Remove indexer",
+        "message": "neodysk stops searching it. Search profiles that use only this indexer find nothing until you edit them.",
+        "title": "Remove indexer “{{name}}”?"
+      },
       "empty": "No indexers — add one below or sync from Prowlarr.",
       "enable": "Enable {{name}}",
       "field": {
@@ -4077,6 +4084,13 @@
         "token": "Token"
       },
       "copy_manifest": "Copy addon URL of {{name}}",
+      "delete": {
+        "addons": "Addons installed with this profile’s manifest URL stop working.",
+        "confirm": "Remove profile",
+        "title": "Remove profile “{{name}}”?",
+        "watchlists": "These watchlists use it and stop finding releases: {{names}}.",
+        "watchtower": "Watchtower searches with this profile and falls back to the first one left."
+      },
       "edit": "Edit {{name}}",
       "edit_unnamed": "Edit profile",
       "empty": "No profiles — add one to expose the Stremio/Newznab adapters.",
@@ -4988,6 +5002,11 @@
     "hide_dead": "Hide dead releases from search results",
     "sources": {
       "add": "Add source",
+      "delete": {
+        "confirm": "Remove source",
+        "message": "Its dead-release entries are removed and no longer hide results.",
+        "title": "Remove source “{{name}}”?"
+      },
       "empty": "Only the local list — add a remote source to corroborate.",
       "enable": "Enable {{name}}",
       "export": "Export sources",
@@ -5269,6 +5288,13 @@
         "title": "Title",
         "type": "Type"
       },
+      "delete": {
+        "confirm": "Remove",
+        "message": "What Watchtower prepared is discarded. A list that still names it can add it again.",
+        "title": "Remove “{{title}}”?",
+        "title_many_one": "Remove {{count, number}} item?",
+        "title_many_other": "Remove {{count, number}} items?"
+      },
       "empty": "No items match.",
       "empty_show": "No episodes for this show yet.",
       "field": {
@@ -5333,6 +5359,11 @@
         "on": "On",
         "scope": "Scope",
         "url": "URL"
+      },
+      "delete": {
+        "confirm": "Remove source",
+        "message": "Watchtower stops reading this list.",
+        "title": "Remove source “{{name}}”?"
       },
       "discover": "Discover catalogs",
       "empty": "No list sources yet — add one below or discover Stremio catalogs.",

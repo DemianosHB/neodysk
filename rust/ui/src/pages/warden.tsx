@@ -17,7 +17,7 @@ import {
 } from "../api/fork";
 import { ago, num } from "../format";
 import type { MessageKey } from "../i18n";
-import { Failure, Loading, SettingsSection } from "../ui";
+import { ConfirmButton, Failure, Loading, SettingsSection } from "../ui";
 import { useSettingsForm } from "./settings/form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -283,16 +283,16 @@ function SourceRow({
       </TableCell>
       <TableCell>
         {!isLocal && (
-          <Button
-            variant="ghost"
+          <ConfirmButton
             size="icon-sm"
-            aria-label={t("warden.sources.remove", { name: s.name })}
-            title={t("warden.sources.remove", { name: s.name })}
+            icon={<Trash2 />}
+            label={t("warden.sources.remove", { name: s.name })}
             disabled={disabled}
-            onClick={() => onMutate.mutate(() => wardenSourceRemove(s.id))}
-          >
-            <Trash2 />
-          </Button>
+            title={t("warden.sources.delete.title", { name: s.name })}
+            message={t("warden.sources.delete.message")}
+            confirm={t("warden.sources.delete.confirm")}
+            onConfirm={() => onMutate.mutate(() => wardenSourceRemove(s.id))}
+          />
         )}
       </TableCell>
     </TableRow>

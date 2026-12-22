@@ -2,16 +2,16 @@
 // Every step saves on its own, so a half-done wizard is not lost; skipping is remembered
 // per browser and never shown again.
 
+import { copyWithToast } from "../copy";
 import { useState } from "react";
 import { appOrigin } from "../base";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { Check, Copy, Loader2, Plug, SkipForward } from "lucide-react";
-import { toast } from "sonner";
 import type { Schemas } from "../api/client";
 import { api, body } from "../api/client";
 import type { MessageKey } from "../i18n";
-import { copyText, useCatalog, usePatchSettings, useSettings, uuid } from "../settings";
+import { useCatalog, usePatchSettings, useSettings, uuid } from "../settings";
 import {
   addonUrls,
   indexerFormError,
@@ -489,13 +489,7 @@ export function Setup() {
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() =>
-                        void copyText(entry.url).then(
-                          () => toast.success(t("setup.addon.copied")),
-                          (error: unknown) =>
-                            toast.error(error instanceof Error ? error.message : String(error)),
-                        )
-                      }
+                      onClick={() => void copyWithToast(entry.url, t("setup.addon.copied"))}
                     >
                       <Copy /> {t("setup.addon.copy")}
                     </Button>

@@ -124,10 +124,11 @@ export function NotificationsPanel({ title, description }: { title: string; desc
   const webhooks = view.settings.notifications.webhooks;
   const lastById = new Map(status.data.webhooks.map((w) => [w.webhook.id, w.last]));
 
-  const patch = (next: NotificationWebhook[]) => {
+  // In a dialog a failure is shown inside it (`save.error`); without one, as a toast.
+  const patch = (next: NotificationWebhook[], onSuccess?: () => void) => {
     save.mutate(
       { ...view.settings, notifications: { ...view.settings.notifications, webhooks: next } },
-      { onError: (e) => toast.error((e as Error).message) },
+      { onSuccess, onError: onSuccess ? undefined : (e) => toast.error((e as Error).message) },
     );
   };
 
@@ -139,16 +140,21 @@ export function NotificationsPanel({ title, description }: { title: string; desc
     const next = webhooks.some((w) => w.id === webhook.id)
       ? webhooks.map((w) => (w.id === webhook.id ? webhook : w))
       : [...webhooks, webhook];
-    patch(next);
-    setAdding(null);
-    setEditing(null);
-    toast.success(t("notifications.toast.saved"));
+    patch(next, () => {
+      setAdding(null);
+      setEditing(null);
+      toast.success(t("notifications.toast.saved"));
+    });
   };
 
   const remove = (id: string) => {
-    patch(webhooks.filter((w) => w.id !== id));
-    setDeleting(null);
-    toast.success(t("notifications.toast.removed"));
+    patch(
+      webhooks.filter((w) => w.id !== id),
+      () => {
+        setDeleting(null);
+        toast.success(t("notifications.toast.removed"));
+      },
+    );
   };
 
   return (
@@ -266,19 +272,36 @@ export function NotificationsPanel({ title, description }: { title: string; desc
         onClose={() => {
           setAdding(null);
           setEditing(null);
+          save.reset();
         }}
         onSave={saveWebhook}
+        saving={save.isPending}
+        error={save.error}
       />
 
-      <Dialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
+      <Dialog
+        open={deleting !== null}
+        onOpenChange={(open) => {
+          if (open) return;
+          setDeleting(null);
+          save.reset();
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("notifications.delete.title")}</DialogTitle>
             <DialogDescription>{t("notifications.delete.message")}</DialogDescription>
           </DialogHeader>
+          {save.error && <SaveError error={save.error} />}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDeleting(null)}>{t("common.cancel")}</Button>
-            <Button variant="destructive" onClick={() => deleting !== null && remove(deleting)}>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setDeleting(null);
+                save.reset();
+              }}
+            >{t("common.cancel")}</Button>
+            <Button variant="destructive" disabled={save.isPending} onClick={() => deleting !== null && remove(deleting)}>
               {t("notifications.delete.confirm")}
             </Button>
           </DialogFooter>
@@ -290,16 +313,28 @@ export function NotificationsPanel({ title, description }: { title: string; desc
   );
 }
 
+function SaveError({ error }: { error: Error }) {
+  return (
+    <p role="alert" lang="en" className="text-destructive text-sm break-words">
+      {error.message}
+    </p>
+  );
+}
+
 function WebhookDialog({
   open,
   webhook,
   onClose,
   onSave,
+  saving,
+  error,
 }: {
   open: boolean;
   webhook: NotificationWebhook | null;
   onClose: () => void;
   onSave: (webhook: NotificationWebhook) => void;
+  saving: boolean;
+  error: Error | null;
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<NotificationWebhook | null>(null);
@@ -404,9 +439,11 @@ function WebhookDialog({
             {t("notifications.enabled")}
           </label>
         </div>
+        {error && <SaveError error={error} />}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button>
           <Button
+            disabled={saving}
             onClick={() => {
               if (current.url.trim() === "") {
                 setUrlMissing(true);
