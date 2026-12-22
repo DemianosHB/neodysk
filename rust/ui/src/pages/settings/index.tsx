@@ -225,9 +225,6 @@ export function Settings() {
           {category.slug === "providers" && <Providers title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />}
           {category.slug === "arr" && <ArrInstances title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />}
           {category.slug === "database" && <DatabasePanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />}
-          {category.slug === "watchtower" && (
-            <WatchtowerSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
-          )}
           {category.slug === "indexers" && (
             <IndexersPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
           )}
@@ -237,32 +234,35 @@ export function Settings() {
               <AddonAccess />
             </div>
           )}
-          {category.slug === "prowlarr" && (
-            <ProwlarrPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
-          )}
-          {category.slug === "warden" && (
-            <WardenPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
-          )}
           {category.slug === "notifications" && (
             <NotificationsPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
           )}
-          {category.slug === "repair" && (
-            <RepairSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
-          )}
-          {category.slug === "search" && (
-            <SearchSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
-          )}
-          {category.slug === "preflight" && (
-            <PreflightSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
-          )}
-          {category.slug === "play" && (
-            <PlaySettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
-          )}
-          {category.slug === "grab" && (
-            <GrabSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
-          )}
           <SettingsFormProvider value={form}>
+          {category.slug === "warden" && (
+            <WardenPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+          )}
           <form id="settings" onSubmit={submit}>
+            {category.slug === "play" && (
+              <PlaySettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+            )}
+            {category.slug === "preflight" && (
+              <PreflightSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+            )}
+            {category.slug === "grab" && (
+              <GrabSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+            )}
+            {category.slug === "repair" && (
+              <RepairSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+            )}
+            {category.slug === "watchtower" && (
+              <WatchtowerSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+            )}
+            {category.slug === "prowlarr" && (
+              <ProwlarrPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+            )}
+            {category.slug === "search" && (
+              <SearchSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+            )}
             {category.slug === "download-client" && <DownloadClientSettings />}
             {category.slug === "library" && <LibrarySettings />}
             {category.slug === "imports" && <ImportsSettings />}

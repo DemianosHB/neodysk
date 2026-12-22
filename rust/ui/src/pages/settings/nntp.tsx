@@ -31,10 +31,11 @@ export function NntpSettings() {
               type="number"
               min={1}
               max={65535}
+              required
               className="font-mono"
               disabled={locked("nntp_listener.port")}
               value={draft.nntp_listener.port}
-              onChange={(e) => patch("nntp_listener", { port: Math.min(65535, Math.max(1, Math.trunc(Number(e.target.value)) || 1)) })}
+              onChange={(e) => patch("nntp_listener", { port: Number(e.target.value) })}
             />
           </Field>
           <Field
@@ -48,10 +49,11 @@ export function NntpSettings() {
               type="number"
               min={0}
               max={65535}
+              required
               className="font-mono"
               disabled={locked("nntp_listener.tls_port")}
               value={draft.nntp_listener.tls_port}
-              onChange={(e) => patch("nntp_listener", { tls_port: Math.min(65535, Math.max(0, Math.trunc(Number(e.target.value)) || 0)) })}
+              onChange={(e) => patch("nntp_listener", { tls_port: Number(e.target.value) })}
             />
           </Field>
           <Toggle
@@ -73,10 +75,11 @@ export function NntpSettings() {
               type="number"
               min={1}
               max={1000}
+              required
               className="font-mono"
               disabled={locked("nntp_listener.max_connections")}
               value={draft.nntp_listener.max_connections}
-              onChange={(e) => patch("nntp_listener", { max_connections: Math.min(1000, Math.max(1, Math.trunc(Number(e.target.value)) || 1)) })}
+              onChange={(e) => patch("nntp_listener", { max_connections: Number(e.target.value) })}
             />
           </Field>
           <Field
@@ -90,10 +93,11 @@ export function NntpSettings() {
               type="number"
               min={5}
               max={3600}
+              required
               className="font-mono"
               disabled={locked("nntp_listener.idle_timeout_seconds")}
               value={draft.nntp_listener.idle_timeout_seconds}
-              onChange={(e) => patch("nntp_listener", { idle_timeout_seconds: Math.min(3600, Math.max(5, Math.trunc(Number(e.target.value)) || 5)) })}
+              onChange={(e) => patch("nntp_listener", { idle_timeout_seconds: Number(e.target.value) })}
             />
           </Field>
         </SettingsPanel>

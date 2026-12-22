@@ -33,10 +33,11 @@ export function TlsSettings() {
             type="number"
             min={1}
             max={65535}
+            required
             className="font-mono"
             disabled={locked("tls.https_port")}
             value={draft.tls.https_port}
-            onChange={(e) => patch("tls", { https_port: Math.min(65535, Math.max(1, Math.trunc(Number(e.target.value)) || 1)) })}
+            onChange={(e) => patch("tls", { https_port: Number(e.target.value) })}
           />
         </Field>
         <Field

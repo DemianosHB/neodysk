@@ -9,6 +9,7 @@ import { getProwlarrSync, syncProwlarrNow, type ForkDoc, type ForkIndexer, type 
 import { ago } from "../format";
 import { copyText, useSaveSettings, useSettings } from "../settings";
 import { EditorSheet, Failure, Field, FieldGroup, Loading, SettingsSection } from "../ui";
+import { useSettingsForm } from "./settings/form";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,17 +26,12 @@ type Wt = ForkSettings["watchtower"];
 /** A product name, the same in every language. */
 const PROWLARR_BADGE = "prowlarr";
 
-/** Watchtower behaviour settings (`watchtower.*`), saved with the settings document. */
+/** Watchtower behaviour settings (`watchtower.*`), part of the settings form. */
 export function WatchtowerSettings({ title, description }: { title: string; description: string }) {
   const { t } = useTranslation();
-  const settings = useSettings();
-  const save = useSaveSettings();
-  if (settings.isPending) return <SettingsSection title={title} description={description}><Loading /></SettingsSection>;
-  if (settings.isError) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
-  const view = settings.data;
-  const w = view.settings.watchtower;
-  const patch = (next: Partial<Wt>) =>
-    save.mutate({ ...view.settings, watchtower: { ...w, ...next } }, { onError: (e) => toast.error((e as Error).message) });
+  const { draft, patch: patchDraft } = useSettingsForm();
+  const w = draft.watchtower;
+  const patch = (next: Partial<Wt>) => patchDraft("watchtower", next);
 
   const num = (key: keyof Wt) => (e: React.ChangeEvent<HTMLInputElement>) =>
     patch({ [key]: Number(e.target.value) } as Partial<Wt>);
@@ -127,7 +123,7 @@ function Num({ id, label, value, onChange }: { id: string; label: string; value:
   return (
     <div className="flex flex-col gap-1">
       <Label htmlFor={id}>{label}</Label>
-      <Input id={id} className="w-full" inputMode="numeric" value={String(value)} onChange={onChange} />
+      <Input id={id} type="number" min={0} required className="w-full" value={value} onChange={onChange} />
     </div>
   );
 }
@@ -622,8 +618,7 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
 /** Prowlarr pull-sync status + connection settings (`prowlarr.*`). */
 export function ProwlarrPanel({ title, description }: { title: string; description: string }) {
   const { t } = useTranslation();
-  const settings = useSettings();
-  const save = useSaveSettings();
+  const { draft, patch: patchDraft } = useSettingsForm();
   const client = useQueryClient();
   const status = useQuery({ queryKey: ["prowlarr-sync"], queryFn: () => getProwlarrSync(), refetchInterval: 30_000 });
   const sync = useMutation({
@@ -640,12 +635,8 @@ export function ProwlarrPanel({ title, description }: { title: string; descripti
     onError: (e) => toast.error((e as Error).message),
   });
 
-  if (settings.isPending) return <SettingsSection title={title} description={description}><Loading /></SettingsSection>;
-  if (settings.isError) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
-  const view = settings.data;
-  const p = view.settings.prowlarr;
-  const patch = (next: Partial<typeof p>) =>
-    save.mutate({ ...view.settings, prowlarr: { ...p, ...next } }, { onError: (e) => toast.error((e as Error).message) });
+  const p = draft.prowlarr;
+  const patch = (next: Partial<typeof p>) => patchDraft("prowlarr", next);
   const s = status.data;
 
   return (
@@ -683,7 +674,7 @@ export function ProwlarrPanel({ title, description }: { title: string; descripti
                 </>
               )}
             </span>
-            <Button size="sm" variant="outline" className="ml-auto" disabled={sync.isPending || !s.configured} onClick={() => sync.mutate()}>
+            <Button type="button" size="sm" variant="outline" className="ml-auto" disabled={sync.isPending || !s.configured} onClick={() => sync.mutate()}>
               <RefreshCw /> {t("settings.prowlarr.sync_now")}
             </Button>
           </div>
@@ -705,7 +696,7 @@ export function ProwlarrPanel({ title, description }: { title: string; descripti
           </div>
           <div className="flex flex-col gap-1">
             <Label htmlFor="prowlarr-interval">{t("settings.prowlarr.field.interval")}</Label>
-            <Input id="prowlarr-interval" inputMode="numeric" value={String(p.sync_interval_minutes)} onChange={(e) => patch({ sync_interval_minutes: Number(e.target.value) || 60 })} />
+            <Input id="prowlarr-interval" type="number" min={1} required value={p.sync_interval_minutes} onChange={(e) => patch({ sync_interval_minutes: Number(e.target.value) })} />
           </div>
           <label className="flex items-center gap-2 self-end pb-2 text-sm">
             <Switch checked={p.sync_enabled} onCheckedChange={(on) => patch({ sync_enabled: on })} />
