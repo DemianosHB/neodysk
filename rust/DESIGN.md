@@ -750,7 +750,7 @@ The signature control of the Providers settings (`AGENTS.md`: cascade routing is
 
 - Stored secrets show masked and typing replaces them; Reveal (`Eye`) and Copy (`Copy`) are separate icon buttons.
 - A freshly generated key says "Copy it now; it is hidden once saved."
-- Copying confirms with "Copied". Values users copy (keys, URLs) sit in a read-only input, not plain text.
+- Copying confirms with "Copied". Values users copy (keys, URLs) sit in a read-only input, not plain text. Use `copyWithToast` (`ui/src/copy.tsx`): it also answers a refused copy, with the text in a read-only input to copy by hand.
 - Secret fields that aren't the user's own credentials opt out of password managers (`data-1p-ignore`, `data-lpignore="true"`, `data-form-type="other"`, `data-bwignore`); credential fields set `autoComplete`.
 
 **Catalog choices**: a provider starts from a profile in the managed catalog, which fills host, port and backbone; a custom host is the escape hatch and may only pick an existing backbone (`AGENTS.md`).

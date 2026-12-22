@@ -15,7 +15,7 @@ import {
 } from "../api/fork";
 import { ago, bytes, num } from "../format";
 import type { MessageKey } from "../i18n";
-import { Failure, Loading, PAGE, PageHeader, Pager, Panel, Status, type Tone } from "../ui";
+import { ConfirmButton, Failure, Loading, PAGE, PageHeader, Pager, Panel, Status, type Tone } from "../ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -154,8 +154,13 @@ export function Watchtower() {
         data={data}
         params={p}
         disabled={mutate.isPending}
-        onMutate={(f, ok) => {
-          mutate.mutate(f, { onSuccess: () => ok && toast.success(t("common.saved")) });
+        onMutate={(f, ok, done) => {
+          mutate.mutate(f, {
+            onSuccess: () => {
+              if (ok) toast.success(t("common.saved"));
+              done?.();
+            },
+          });
         }}
       />
     </div>
@@ -394,16 +399,16 @@ function SourceRow({
           >
             <RefreshCw />
           </Button>
-          <Button
-            variant="ghost"
+          <ConfirmButton
             size="icon-sm"
-            aria-label={t("watchtower.sources.remove", { name: source.name })}
-            title={t("watchtower.sources.remove", { name: source.name })}
+            icon={<Trash2 />}
+            label={t("watchtower.sources.remove", { name: source.name })}
             disabled={disabled}
-            onClick={() => onMutate({ action: "remove-source", id: source.id }, false)}
-          >
-            <Trash2 />
-          </Button>
+            title={t("watchtower.sources.delete.title", { name: source.name })}
+            message={t("watchtower.sources.delete.message")}
+            confirm={t("watchtower.sources.delete.confirm")}
+            onConfirm={() => onMutate({ action: "remove-source", id: source.id }, false)}
+          />
         </div>
       </TableCell>
     </TableRow>
@@ -562,7 +567,7 @@ function ItemsPanel({
   data: WatchtowerData;
   params: ReturnType<typeof useParams>;
   disabled: boolean;
-  onMutate: (fields: Record<string, string>, ok: boolean) => void;
+  onMutate: (fields: Record<string, string>, ok: boolean, done?: () => void) => void;
 }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [qInput, setQInput] = useState(params.q);
@@ -582,8 +587,8 @@ function ItemsPanel({
     setSelected(on ? new Set(data.items.map((i) => i.key)) : new Set());
 
   const bulk = (action: "recheck-items" | "remove-items") => {
-    onMutate({ action, keys: [...selected].join("\n") }, true);
-    setSelected(new Set());
+    // The selection stays until the server has done it, so a failure can be tried again.
+    onMutate({ action, keys: [...selected].join("\n") }, true, () => setSelected(new Set()));
   };
 
   return (
@@ -611,9 +616,15 @@ function ItemsPanel({
             <Button size="sm" variant="outline" disabled={disabled} onClick={() => bulk("recheck-items")}>
               <RefreshCw /> {t("watchtower.items.recheck", { count: selected.size })}
             </Button>
-            <Button size="sm" variant="destructive" disabled={disabled} onClick={() => bulk("remove-items")}>
-              <Trash2 /> {t("watchtower.items.remove", { count: selected.size })}
-            </Button>
+            <ConfirmButton
+              variant="destructive"
+              disabled={disabled}
+              label={<><Trash2 /> {t("watchtower.items.remove", { count: selected.size })}</>}
+              title={t("watchtower.items.delete.title_many", { count: selected.size })}
+              message={t("watchtower.items.delete.message")}
+              confirm={t("watchtower.items.delete.confirm")}
+              onConfirm={() => bulk("remove-items")}
+            />
           </div>
         )}
       </div>
@@ -886,16 +897,16 @@ function ItemRow({
           >
             <RefreshCw />
           </Button>
-          <Button
-            variant="ghost"
+          <ConfirmButton
             size="icon-sm"
-            aria-label={t("watchtower.items.remove_item", { title: item.title })}
-            title={t("watchtower.items.remove_item", { title: item.title })}
+            icon={<Trash2 />}
+            label={t("watchtower.items.remove_item", { title: item.title })}
             disabled={disabled}
-            onClick={() => onMutate({ action: "remove-item", key: item.key }, false)}
-          >
-            <Trash2 />
-          </Button>
+            title={t("watchtower.items.delete.title", { title: item.title })}
+            message={t("watchtower.items.delete.message")}
+            confirm={t("watchtower.items.delete.confirm")}
+            onConfirm={() => onMutate({ action: "remove-item", key: item.key }, false)}
+          />
         </div>
       </TableCell>
     </TableRow>

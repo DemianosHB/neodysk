@@ -415,6 +415,8 @@
     "copied": "Copié",
     "copy": {
       "blocked": "La copie automatique a été bloquée par le navigateur",
+      "failed": "La copie a échoué",
+      "field": "Texte à copier à la main",
       "manual": "Copier le texte"
     },
     "delivery_play": "Lecture",
@@ -3688,6 +3690,11 @@
         "flag": "skipTlsVerification est activé : la clé API est envoyée sans validation de certificat et peut être interceptée",
         "title_one": "La vérification TLS est désactivée pour un indexeur avec une clé API",
         "title_other": "La vérification TLS est désactivée pour {{count, number}} indexeurs avec une clé API"
+      },
+      "delete": {
+        "confirm": "Supprimer l’indexeur",
+        "message": "neodysk ne l’interroge plus. Les profils de recherche qui n’utilisent que cet indexeur ne trouvent rien tant que vous ne les modifiez pas.",
+        "title": "Supprimer l’indexeur « {{name}} » ?"
       }
     },
     "library": {
@@ -4032,7 +4039,14 @@
         "description": "Le tri par qualité, les langues audio et le comportement de repli s'appliquent à chaque recherche via ce profil."
       },
       "threshold_movie": "Seuil de repli film",
-      "threshold_tv": "Seuil de repli série"
+      "threshold_tv": "Seuil de repli série",
+      "delete": {
+        "addons": "Les addons installés avec l’URL de manifeste de ce profil cessent de fonctionner.",
+        "confirm": "Supprimer le profil",
+        "title": "Supprimer le profil « {{name}} » ?",
+        "watchlists": "Ces listes de suivi l’utilisent et ne trouveront plus rien : {{names}}.",
+        "watchtower": "Watchtower cherche avec ce profil et prendra ensuite le premier restant."
+      }
     },
     "prowlarr": {
       "field": {
@@ -5038,7 +5052,12 @@
       "never": "jamais",
       "remove": "Supprimer {{name}}",
       "title": "Sources",
-      "trust_of": "Confiance de {{name}}"
+      "trust_of": "Confiance de {{name}}",
+      "delete": {
+        "confirm": "Supprimer la source",
+        "message": "Ses entrées de publications mortes sont supprimées et ne masquent plus de résultats.",
+        "title": "Supprimer la source « {{name}} » ?"
+      }
     },
     "stat": {
       "dead_entries": "Entrées mortes",
@@ -5335,7 +5354,14 @@
       "title_items": "Éléments",
       "title_shows": "Séries",
       "total_one": "{{count, number}} élément au total",
-      "total_other": "{{count, number}} éléments au total"
+      "total_other": "{{count, number}} éléments au total",
+      "delete": {
+        "confirm": "Supprimer",
+        "message": "Ce que Watchtower a préparé est abandonné. Une liste qui le contient encore peut l’ajouter à nouveau.",
+        "title": "Supprimer « {{title}} » ?",
+        "title_many_one": "Supprimer {{count, number}} élément ?",
+        "title_many_other": "Supprimer {{count, number}} éléments ?"
+      }
     },
     "kind": {
       "manual": "Manuel",
@@ -5391,7 +5417,12 @@
       "remove": "Supprimer {{name}}",
       "scope_of": "Portée de {{name}}",
       "sync": "Synchroniser {{name}} maintenant",
-      "title": "Sources"
+      "title": "Sources",
+      "delete": {
+        "confirm": "Supprimer la source",
+        "message": "Watchtower ne lit plus cette liste.",
+        "title": "Supprimer la source « {{name}} » ?"
+      }
     },
     "state": {
       "expander": "Séries",

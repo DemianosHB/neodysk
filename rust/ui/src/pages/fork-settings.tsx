@@ -7,8 +7,9 @@ import { toast } from "sonner";
 import type { MessageKey } from "../i18n";
 import { getProwlarrSync, syncProwlarrNow, type ForkDoc, type ForkIndexer, type ForkSettings } from "../api/fork";
 import { ago } from "../format";
-import { copyText, useSaveSettings, useSettings } from "../settings";
-import { EditorSheet, Failure, Field, FieldGroup, Loading, SettingsSection } from "../ui";
+import { copyWithToast } from "../copy";
+import { useSaveSettings, useSettings } from "../settings";
+import { ConfirmButton, EditorSheet, Failure, Field, FieldGroup, Loading, SettingsSection } from "../ui";
 import { useSettingsForm } from "./settings/form";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -221,20 +222,20 @@ export function IndexersPanel({ title, description }: { title: string; descripti
                   <TableCell className="hidden max-w-64 truncate md:table-cell" title={ix.url}>{ix.url}</TableCell>
                   <TableCell className="hidden max-w-32 truncate sm:table-cell">{ix.apiKey ? "••••" : "—"}</TableCell>
                   <TableCell>
-                    <Button
-                      variant="ghost"
+                    <ConfirmButton
                       size="icon-sm"
-                      aria-label={t("settings.indexers.remove", { name: ix.name })}
-                      disabled={ix.prowlarrIndexerId != null}
-                      title={
+                      icon={<Trash2 />}
+                      label={
                         ix.prowlarrIndexerId != null
                           ? t("settings.indexers.managed")
                           : t("settings.indexers.remove", { name: ix.name })
                       }
-                      onClick={() => patchList(indexers.filter((_, j) => j !== i))}
-                    >
-                      <Trash2 />
-                    </Button>
+                      disabled={ix.prowlarrIndexerId != null}
+                      title={t("settings.indexers.delete.title", { name: ix.name })}
+                      message={t("settings.indexers.delete.message")}
+                      confirm={t("settings.indexers.delete.confirm")}
+                      onConfirm={() => patchList(indexers.filter((_, j) => j !== i))}
+                    />
                   </TableCell>
                 </TableRow>
               ))}
@@ -488,6 +489,24 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
   const patchList = (next: Profile[]) =>
     save.mutate({ ...view.settings, profiles: { profiles: next as typeof cfg.profiles } }, { onError: (e) => toast.error((e as Error).message) });
 
+  /** What stops working with profile `p`, the `i`th in the list. */
+  const removalEffects = (p: Profile, i: number) => {
+    const { watchtower, watchlists } = view.settings;
+    const chosen = watchtower.profileToken.trim();
+    // An empty choice means the first profile (`resolve_profile_token`).
+    const watched = chosen === p.token || (watchtower.enabled && chosen === "" && i === 0);
+    const lists = watchlists
+      .filter((w) => [w.profile_token, w.profile_token_4k, ...w.seerr_user_profiles.map((u) => u.profile_token)].includes(p.token))
+      .map((w) => w.name);
+    return (
+      <>
+        <span className="block">{t("settings.profiles.delete.addons")}</span>
+        {watched && <span className="mt-2 block">{t("settings.profiles.delete.watchtower")}</span>}
+        {lists.length > 0 && <span className="mt-2 block">{t("settings.profiles.delete.watchlists", { names: lists.join(", ") })}</span>}
+      </>
+    );
+  };
+
   const add = () => {
     if (!name.trim()) return;
     // randomUUID needs a secure context; LAN IPs are not one, so build the token by hand.
@@ -540,7 +559,7 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
                       variant="ghost"
                       size="sm"
                       aria-label={t("settings.profiles.copy_manifest", { name: p.name })}
-                      onClick={() => void copyText(appOrigin() + "/adapters/addon/" + p.token + "/manifest.json")}
+                      onClick={() => void copyWithToast(appOrigin() + "/adapters/addon/" + p.token + "/manifest.json")}
                     >
                       <Copy /> {t("settings.profiles.manifest")}
                     </Button>
@@ -555,14 +574,15 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
                       >
                         <Pencil />
                       </Button>
-                      <Button
-                        variant="ghost"
+                      <ConfirmButton
                         size="icon-sm"
-                        aria-label={t("settings.profiles.remove", { name: p.name })}
-                        onClick={() => patchList(profiles.filter((_, j) => j !== i))}
-                      >
-                        <Trash2 />
-                      </Button>
+                        icon={<Trash2 />}
+                        label={t("settings.profiles.remove", { name: p.name })}
+                        title={t("settings.profiles.delete.title", { name: p.name })}
+                        message={removalEffects(p, i)}
+                        confirm={t("settings.profiles.delete.confirm")}
+                        onConfirm={() => patchList(profiles.filter((_, j) => j !== i))}
+                      />
                     </div>
                   </TableCell>
                 </TableRow>
