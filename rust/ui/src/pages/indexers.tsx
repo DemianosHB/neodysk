@@ -75,8 +75,9 @@ export function IndexersPanel({ title, description }: { title: string; descripti
   const { t } = useTranslation();
   const settings = useSettings();
   const save = useSaveSettings();
-  // The indexer being edited, by name: its row moves when others change. `"new"` for the add form, null when closed.
-  const [editing, setEditing] = useState<{ name: string } | "new" | null>(null);
+  // The indexer being edited as it was opened; its row is found by name, because rows move when others change.
+  // `"new"` for the add form, null when closed.
+  const [editing, setEditing] = useState<Indexer | "new" | null>(null);
 
   if (settings.isPending) return <SettingsSection title={title} description={description}><Loading /></SettingsSection>;
   if (!settings.data) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
@@ -105,6 +106,7 @@ export function IndexersPanel({ title, description }: { title: string; descripti
   };
 
   const store = (next: Indexer) => {
+    if (editing !== "new" && row < 0) return void toast.error(t("settings.save.gone"));
     const previous = indexers[row];
     // Profiles refer to indexers by name, so a rename goes into them in the same save.
     const profiles =
@@ -193,7 +195,7 @@ export function IndexersPanel({ title, description }: { title: string; descripti
                       <div className="flex justify-end gap-2">
                         <IconButton
                           label={managed ? t("settings.indexers.view", { name: ix.name }) : t("settings.indexers.edit", { name: ix.name })}
-                          onClick={() => setEditing({ name: ix.name })}
+                          onClick={() => setEditing(ix)}
                         >
                           {managed ? <Info /> : <Pencil />}
                         </IconButton>
@@ -229,7 +231,7 @@ export function IndexersPanel({ title, description }: { title: string; descripti
       </div>
       {editing !== null && (
         <IndexerSheet
-          indexer={indexers[row] ?? null}
+          indexer={editing === "new" ? null : (indexers[row] ?? editing)}
           taken={indexers.filter((_, i) => i !== row).map((x) => x.name.trim().toLowerCase())}
           saving={save.isPending}
           error={save.error}

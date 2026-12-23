@@ -382,6 +382,7 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
           indexers={view.settings.indexers.indexers.map((ix) => ({ name: ix.name, enabled: ix.enabled }))}
           saving={save.isPending}
           onSave={(next) => {
+            if (!profiles.some((x) => x.token === editing.token)) return void toast.error(t("settings.save.gone"));
             patchList(
               profiles.map((x) => (x.token === editing.token ? next : x)),
               () => setEditing(null),

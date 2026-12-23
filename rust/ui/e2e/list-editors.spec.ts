@@ -141,3 +141,45 @@ test("an indexer edited while another was removed elsewhere keeps its own row", 
   await expect(sheet).toBeHidden();
   expect((await serverSettings(page)).indexers.indexers.map((ix: { name: string }) => ix.name)).toEqual(["renamed", "third"]);
 });
+
+const gone: { slug: string; open: (page: Page) => Promise<void>; removed: Record<string, unknown>; save: string; count: (s: Record<string, any>) => number }[] = [
+  {
+    slug: "indexers",
+    open: (page) => page.getByRole("button", { name: msg("settings.indexers.edit", { name: "second" }) }).click(),
+    removed: { indexers: { indexers: [indexer("first")] } },
+    save: msg("common.save_changes"),
+    count: (s) => s.indexers.indexers.length - 1,
+  },
+  {
+    slug: "profiles",
+    open: (page) => page.getByRole("button", { name: msg("settings.profiles.edit", { name: "Evening" }) }).click(),
+    removed: { profiles: { profiles: [] } },
+    save: msg("common.save_changes"),
+    count: (s) => s.profiles.profiles.length,
+  },
+  {
+    slug: "notifications",
+    open: (page) => page.getByRole("button", { name: msg("media_servers.edit"), exact: true }).last().click(),
+    removed: { notifications: { media_servers: [] } },
+    save: msg("common.save"),
+    count: (s) => s.notifications.media_servers.length,
+  },
+];
+
+for (const { slug, open, removed, save, count } of gone) {
+  test(`${slug}: an entry removed elsewhere is neither added again nor said to be saved`, async ({ page }) => {
+    await page.goto(`/settings/${slug}`);
+    await open(page);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await patch(page, removed);
+    const button = dialog.getByRole("button", { name: save });
+    await button.click();
+    await expect(page.getByText(msg("settings.save.stale_list")).first()).toBeVisible();
+    await button.click();
+    await expect(page.getByText(msg("settings.save.gone")).first()).toBeVisible();
+    await expect(dialog).toBeVisible();
+    await expect(page.getByText(msg("media_servers.toast.saved"))).toHaveCount(0);
+    expect(count(await serverSettings(page))).toBe(0);
+  });
+}

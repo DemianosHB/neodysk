@@ -4300,6 +4300,7 @@
       "saving": "Änderungen werden gespeichert…",
       "stale": "Die Einstellungen haben sich inzwischen geändert. Deine Änderungen sind noch da: Speichere erneut.",
       "stale_list": "Die Einstellungen haben sich inzwischen geändert. Prüfe die Liste und versuche es erneut.",
+      "gone": "Dieser Eintrag wurde anderswo entfernt oder umbenannt. Schließe den Editor und prüfe die Liste.",
       "unsaved": "Du hast ungespeicherte Änderungen."
     },
     "search": {

@@ -4513,6 +4513,7 @@
       "saving": "Saving changes…",
       "stale": "The settings changed meanwhile. Your edits are kept: save again.",
       "stale_list": "The settings changed meanwhile. Check the list, then try again.",
+      "gone": "This entry was removed or renamed elsewhere. Close the editor and check the list.",
       "unsaved": "You have unsaved changes."
     },
     "search": {

@@ -69,6 +69,7 @@ export function MediaServers() {
       toast.error(t("media_servers.error.required"));
       return;
     }
+    if (!isNew && !servers.some((s) => s.id === server.id)) return void toast.error(t("settings.save.gone"));
     patch(isNew ? [...servers, server] : servers.map((s) => (s.id === server.id ? server : s)), () => {
       setDialog(null);
       toast.success(t("media_servers.toast.saved"));
