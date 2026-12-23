@@ -270,26 +270,37 @@ pub fn geometry_key(nzb_bytes: &[u8]) -> Option<String> {
     infinidysk_forkapi::play::pick_stream_file(&doc).map(nzb::File::content_hash)
 }
 
-/// v1 `PickSampleSegments`: largest non-PAR2 data file (else largest file), `n` segments
-/// spread evenly across the part range.
+/// The articles `stat` and `body` verification probes (v1 `PickSampleSegments`):
+/// `sample_count` of them spread evenly over the release's data, the first and the last
+/// included, so a split release is checked across its volumes. The data is every non-PAR2
+/// file of at least a fifth of the largest one, and every archive volume (the last can be
+/// short). A release whose largest file is a video is probed in that file alone: its other
+/// videos are samples or other episodes, which this click does not play.
 fn pick_sample_segments(doc: &nzb::Nzb, sample_count: usize) -> Vec<String> {
+    use infinidysk_queue::names::{self, Kind};
     let is_par2 = |subject: &str| subject.to_ascii_lowercase().contains(".par2");
     let size_of = |f: &nzb::File| -> u64 { f.segments.iter().map(|s| u64::from(s.bytes)).sum() };
-    let data_file = doc
-        .files
-        .iter()
-        .filter(|f| !f.segments.is_empty() && !is_par2(&f.subject))
-        .max_by_key(|f| size_of(f));
-    let any_file = data_file.or_else(|| {
-        doc.files
-            .iter()
-            .filter(|f| !f.segments.is_empty())
-            .max_by_key(|f| size_of(f))
-    });
-    let Some(file) = any_file else {
+    let listed = || doc.files.iter().filter(|f| !f.segments.is_empty());
+    let data = || listed().filter(|f| !is_par2(&f.subject));
+    let Some(largest) = data()
+        .max_by_key(|f| size_of(f))
+        .or_else(|| listed().max_by_key(|f| size_of(f)))
+    else {
         return Vec::new();
     };
-    let segs = &file.segments;
+    let mut files: Vec<&nzb::File> = if names::is_video(largest.name()) {
+        Vec::new()
+    } else {
+        let part_of_the_data = |f: &nzb::File| {
+            size_of(f).saturating_mul(5) >= size_of(largest)
+                || !matches!(names::classify(f.name()), Kind::Plain | Kind::Par2)
+        };
+        data().filter(|f| part_of_the_data(f)).collect()
+    };
+    if files.is_empty() {
+        files.push(largest);
+    }
+    let segs: Vec<&nzb::Segment> = files.iter().flat_map(|f| &f.segments).collect();
     let n = sample_count.min(segs.len());
     if n <= 1 {
         return vec![segs[0].id.clone()];
@@ -1131,6 +1142,48 @@ mod tests {
         let d2 = doc(vec![("only.par2", vec![5, 5])]);
         let s = pick_sample_segments(&d2, 2);
         assert_eq!(s.len(), 2);
+    }
+
+    #[test]
+    fn sample_segments_reach_the_volumes_of_a_split_release() {
+        // Ten volumes, the last one short, next to a small text file.
+        let names: Vec<String> = (1..=10)
+            .map(|n| format!("generic.part{n:02}.rar"))
+            .collect();
+        let mut files = vec![("generic.nfo", vec![1])];
+        for (i, name) in names.iter().enumerate() {
+            files.push((name.as_str(), if i == 9 { vec![10] } else { vec![100; 10] }));
+        }
+        let mut release = doc(files);
+        // Every segment id names its file, so a sample tells which volume it reads.
+        for (f, file) in release.files.iter_mut().enumerate() {
+            for (i, segment) in file.segments.iter_mut().enumerate() {
+                segment.id = format!("{f}-{i}@x");
+            }
+        }
+        let files_of = |samples: &[String]| -> Vec<usize> {
+            samples
+                .iter()
+                .map(|id| id.split('-').next().unwrap().parse().unwrap())
+                .collect()
+        };
+        let three = pick_sample_segments(&release, 3);
+        assert_eq!(three.first().map(String::as_str), Some("1-0@x"));
+        assert_eq!(three.last().map(String::as_str), Some("10-0@x"));
+        assert_eq!(files_of(&three), [1, 5, 10]);
+        let ten = pick_sample_segments(&release, 10);
+        assert_eq!(files_of(&ten), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+        // A pack of plain videos is not spread over episodes the click does not play.
+        let pack = doc(vec![
+            ("generic.series.S01E01.mkv", vec![10; 4]),
+            ("generic.series.S01E02.mkv", vec![10; 5]),
+        ]);
+        assert_eq!(pick_sample_segments(&pack, 3).len(), 3);
+        assert_eq!(
+            pick_sample_segments(&pack, 3).last().map(String::as_str),
+            Some("seg4@x")
+        );
     }
 
     #[test]
