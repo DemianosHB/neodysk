@@ -154,3 +154,44 @@ test("the keyboard removes a category, except when the environment sets them", a
   await page.reload();
   await expect(remove).toBeDisabled();
 });
+
+test("a change made elsewhere right after a save shows up", async ({ page }) => {
+  // The save lands, someone else saves, and only then does the first answer arrive.
+  await page.route("**/api/v1/settings", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    const mine = (await api(page).put("/api/v1/settings", { data: route.request().postDataJSON() })).json<{ settings: Record<string, any> }>();
+    const theirs = structuredClone(mine.settings);
+    theirs.webdav.idle_timeout_seconds = 42;
+    expect((await api(page).put("/api/v1/settings", { data: theirs })).status).toBe(200);
+    return route.fulfill({ json: mine });
+  });
+  await page.goto("/settings/webdav");
+  await page.locator("#dav-user").fill("first");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.locator("#dav-idle-timeout")).toHaveValue("42");
+});
+
+test("a save that fails after it was stored keeps the field put back meanwhile", async ({ page }) => {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/v1/settings", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    await api(page).put("/api/v1/settings", { data: route.request().postDataJSON() });
+    await released;
+    return route.fulfill({ status: 500, json: { error: "stored, then failed" } });
+  });
+  await page.goto("/settings/webdav");
+  const user = page.locator("#dav-user");
+  await expect(user).not.toHaveValue("");
+  const before = await user.inputValue();
+  await user.fill("first");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("button", { name: "Saving changes…" })).toBeDisabled();
+  await user.fill(before);
+  const reread = page.waitForResponse((r) => r.url().endsWith("/api/v1/settings") && r.request().method() === "GET");
+  release();
+  await reread;
+
+  await expect(page.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  await expect(user).toHaveValue(before);
+});

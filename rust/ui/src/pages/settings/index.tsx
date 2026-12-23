@@ -168,11 +168,7 @@ export function Settings() {
         // The save bar stays for those edits, and the usual corner would cover its buttons.
         toast.success(t("settings.save.done"), same(latest.current, draft) ? undefined : { position: "top-right" });
       },
-      // A bucket change commits after the settings are saved, so a failure may follow a save that went through.
-      onError: () => {
-        void client.invalidateQueries({ queryKey: ["settings"] });
-        void client.invalidateQueries({ queryKey: ["par2"] });
-      },
+      onError: () => void client.invalidateQueries({ queryKey: ["par2"] }),
     });
   };
   const submit = (event: FormEvent) => {
