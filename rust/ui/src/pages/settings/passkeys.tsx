@@ -36,7 +36,7 @@ export function Passkeys() {
   const host = list.data?.rp_id;
   const supported = passkeysSupported();
   return (
-    <div className="space-y-3">
+    <div id="passkeys" className="space-y-3">
       <div className="flex items-start justify-between gap-4">
         <div>
           <p className="text-sm font-medium">{t("settings.access.passkeys.label")}</p>

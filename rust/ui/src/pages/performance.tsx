@@ -93,7 +93,7 @@ export function PerformanceSettings({
   return (
     <>
       <SinceStart view={view.data} />
-      <div className="space-y-2">
+      <div id="performance-preset" className="space-y-2">
         <div className="flex h-6 items-center justify-between">
           <Label>
             {t("performance.preset.label")}
@@ -301,7 +301,11 @@ export function PerformanceSettings({
         )}
       </SettingsPanel>
 
-      <AdvancedSettings>
+      <AdvancedSettings
+        anchors={["read-ahead-memory", "meta-cache-size", "read-ahead-races", "fuse-readahead", "fuse-background"]}
+        changed={ADVANCED.filter((key) => value[key] != null).length}
+        keepOpen={ADVANCED.some((key) => off(key))}
+      >
         <SettingsPanel>
           <PowerSlider
             id="read-ahead-memory"
@@ -367,6 +371,9 @@ export function PerformanceSettings({
     </>
   );
 }
+
+/** The values behind "Advanced settings"; unset means the preset decides. */
+const ADVANCED = ["read_ahead_memory_mb", "meta_cache_mb", "read_ahead_hedges", "fuse_max_readahead_kb", "fuse_max_background"] as const;
 
 /** 25, 50, 75, 100 and 200% of a gigabit connection, in MB/s. */
 const DOWNLOAD_LIMIT_STOPS = [31, 63, 94, 125, 250];

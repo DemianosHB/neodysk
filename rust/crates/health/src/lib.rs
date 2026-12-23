@@ -76,9 +76,9 @@ pub const BACKFILLED_KEY: &str = "reconcile.linked_at";
 #[derive(Clone, Debug)]
 pub enum HealthEvent {
     /// Nothing could repair the file automatically.
-    Failed { item: ItemId, reason: String },
+    Failed { file: Box<Item>, reason: String },
     /// A replacement arrived and the broken file was deleted.
-    Repaired { item: ItemId },
+    Repaired { file: Box<Item> },
 }
 
 /// The outbound event callback [`Health::set_events`] installs.
@@ -356,8 +356,8 @@ impl Health {
         *self.events.lock().unwrap_or_else(PoisonError::into_inner) = Some(on_event);
     }
 
-    /// One health occurrence worth notifying about. Carries the item id, never the
-    /// path (which names the release) or any credential.
+    /// One health occurrence worth notifying about. Carries the file, never a
+    /// credential; the notifier picks what of it may be shown.
     fn notify(&self, event: HealthEvent) {
         let guard = self.events.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(on_event) = guard.as_ref() {
@@ -2405,10 +2405,12 @@ impl Health {
     ) -> Result<(), Error> {
         match (result, repair) {
             (_, Repair::ActionNeeded) => self.notify(HealthEvent::Failed {
-                item: item.id,
+                file: Box::new(item.clone()),
                 reason: message.to_owned(),
             }),
-            (_, Repair::Replaced) => self.notify(HealthEvent::Repaired { item: item.id }),
+            (_, Repair::Replaced) => self.notify(HealthEvent::Repaired {
+                file: Box::new(item.clone()),
+            }),
             _ => {}
         }
         let check = history_row(item, result, repair, message);

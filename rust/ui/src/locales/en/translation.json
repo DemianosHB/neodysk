@@ -451,6 +451,8 @@
   },
   "common": {
     "actions": "Actions",
+    "advanced_changed_one": "{{count}} changed",
+    "advanced_changed_other": "{{count}} changed",
     "advanced_settings": "Advanced settings",
     "cancel": "Cancel",
     "clear_filters": "Clear filters",
@@ -2232,6 +2234,14 @@
       },
       "verify_unknown": "Availability for {{file}}: <state>{{state}}</state>"
     },
+    "assessment": {
+      "affected_slices_one": "{{count, number}} affected slice in this set",
+      "affected_slices_other": "{{count, number}} affected slices in this set",
+      "selected_rows_one": "{{count, number}} independent recovery row selected",
+      "selected_rows_other": "{{count, number}} independent recovery rows selected",
+      "source_left": "Estimated source data left to process in this set: {{size}}",
+      "source_left_unknown": "Source data left to process in this set is unknown"
+    },
     "bucket": {
       "access": {
         "connecting": "Connecting…",
@@ -3739,6 +3749,27 @@
     "experiments": {
       "unfinished_warning": "Experiments are unfinished. Each applies after a restart; turn it off again if anything gets worse."
     },
+    "find": {
+      "api_key": "API key, token",
+      "cache": "cache, caching",
+      "category": "category, categories",
+      "connections": "connections",
+      "fallback": "fallback, failover, backup",
+      "language": "language, translation",
+      "media_server": "Plex, Jellyfin, Emby, media server, rescan",
+      "password": "password, login",
+      "permissions": "permissions, umask, chmod",
+      "providers": "usenet server, password, connections",
+      "proxy": "reverse proxy, subpath",
+      "public_url": "public URL, base URL, domain",
+      "rate_limit": "rate limit, speed limit, bandwidth, throttle",
+      "regex": "regex, regular expression, filter",
+      "retention": "retention, keep, cleanup",
+      "strategy": "symlink, strm, import strategy",
+      "theme": "theme, dark mode, light mode, appearance",
+      "timeout": "timeout, waiting time",
+      "two_factor": "2FA, two-factor, TOTP, authenticator"
+    },
     "grab": {
       "ceiling": {
         "hint": "Latest point in the file to still switch candidates: 5–120, default 5.",
@@ -3974,11 +4005,15 @@
     },
     "nav": {
       "category": "Settings category",
+      "in_account_menu": "in the account menu",
       "no_results": "No settings match “{{query}}”.",
       "results_one": "{{count, number}} category found",
       "results_other": "{{count, number}} categories found",
       "search": "Search settings",
-      "search_clear": "Clear search"
+      "search_clear": "Clear search",
+      "setting_results_one": "{{count}} setting found",
+      "setting_results_other": "{{count}} settings found",
+      "single_settings": "Single settings"
     },
     "network": {
       "fetch_allow_hosts": "Allowed NZB hosts",
@@ -4178,7 +4213,7 @@
         "label": "Mark releases the player abandons"
       },
       "budget": {
-        "hint": "3–180, default 30.",
+        "hint_v2": "Longer tries more releases before a click gives up; shorter fails sooner: 3–180, default 30.",
         "label": "Total time budget (seconds)"
       },
       "exclude": {
@@ -4198,11 +4233,11 @@
         "label": "Archive inspect seconds per GB"
       },
       "max_attempts": {
-        "hint": "1–10, default 3.",
+        "hint_v2": "Releases one click may try in total. More gets past a run of dead releases; fewer fails sooner: 1–200, default 10.",
         "label": "Max attempts"
       },
       "max_candidates": {
-        "hint": "1–200, default 10.",
+        "hint_v2": "Releases tried side by side in one batch. More finds a working one faster but costs more NZB downloads: 1–10, default 3.",
         "label": "Max candidates"
       },
       "max_connections_per_stream": {
@@ -4214,7 +4249,7 @@
         "label": "Native NZB streams"
       },
       "negative_cache": {
-        "hint": "1–1440, default 5.",
+        "hint_v2": "How long a release that failed is not tried again. Longer saves repeated checks; shorter retries sooner: 1–1440, default 5.",
         "label": "Candidate negative cache (minutes)"
       },
       "nzb_fetch": {
@@ -4228,11 +4263,11 @@
         "server": "Serve from neodysk (default)"
       },
       "resolution_cache": {
-        "hint": "1–720, default 168.",
+        "hint_v2": "How long the release chosen for a title is reused. Longer starts repeat plays faster; shorter picks up newer releases sooner: 1–720, default 168.",
         "label": "Resolution cache TTL (hours)"
       },
       "samples": {
-        "hint": "1–10, default 3.",
+        "hint_v2": "More samples catch more broken releases before playback but delay it: 1–10, default 3.",
         "label": "Body samples per candidate"
       },
       "stall_marking": {
@@ -4240,7 +4275,7 @@
         "label": "Stall negative marking"
       },
       "stall_marking_lifetime": {
-        "hint": "1–1440, default 15.",
+        "hint_v2": "How long a marked release is skipped. Longer avoids repeats for longer; shorter retries it sooner: 1–1440, default 15.",
         "label": "Stall mark lifetime (minutes)"
       },
       "stream_mode": {
@@ -4271,7 +4306,7 @@
         "label": "Indexer max wait (seconds)"
       },
       "max_attempts": {
-        "hint": "1–50, default 20.",
+        "hint_v2": "Candidates checked at most for one stream list. More finds more working releases but uses more of the indexers’ download limits: 1–50, default 20.",
         "label": "Max candidates to try"
       },
       "mode": {

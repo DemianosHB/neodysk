@@ -11,6 +11,7 @@
 use std::time::Duration;
 
 use infinidysk_queue::nzb::MAX_NZB;
+use infinidysk_queue::{SubmissionName, names::has_password_marker};
 use reqwest::header::{CONTENT_DISPOSITION, HeaderMap, HeaderValue, LOCATION};
 use reqwest::{Client, Url, redirect};
 use tracing::{info, warn};
@@ -103,6 +104,8 @@ fn failure_of(error: &infinidysk_http::Error) -> crate::nzb_fetch::FetchError {
 pub struct Fetched {
     /// Job names the response suggests, best first; see [`names`].
     pub names: Vec<String>,
+    /// A response header can repeat part of any URL in the redirect chain.
+    pub name_source: SubmissionName,
     pub body: Vec<u8>,
 }
 
@@ -130,8 +133,9 @@ impl Fetcher {
         policy: &Policy,
         trusted_host: Option<&str>,
     ) -> Result<Fetched, String> {
+        let source = url_name_source(url);
         let url = Url::parse(url).map_err(|_| "The URL is not valid.".to_owned())?;
-        tokio::time::timeout(TOTAL, self.follow(policy, trusted_host, url))
+        tokio::time::timeout(TOTAL, self.follow(policy, trusted_host, url, source))
             .await
             .unwrap_or_else(|_| Err("Fetching the NZB timed out after 60 seconds.".to_owned()))
     }
@@ -141,6 +145,7 @@ impl Fetcher {
         policy: &Policy,
         trusted_host: Option<&str>,
         mut url: Url,
+        mut name_source: SubmissionName,
     ) -> Result<Fetched, String> {
         for _ in 0..=MAX_REDIRECTS {
             let host = url.host_str().unwrap_or_default();
@@ -164,6 +169,9 @@ impl Fetcher {
                     .get(LOCATION)
                     .and_then(|l| l.to_str().ok())
                     .ok_or_else(|| format!("The indexer answered {status} without a location."))?;
+                if name_source == SubmissionName::Original {
+                    name_source = url_name_source(location);
+                }
                 url = url
                     .join(location)
                     .map_err(|_| "The indexer redirected to an invalid URL.".to_owned())?;
@@ -180,7 +188,11 @@ impl Fetcher {
                 }
                 body.extend_from_slice(&chunk);
             }
-            return Ok(Fetched { names, body });
+            return Ok(Fetched {
+                names,
+                name_source,
+                body,
+            });
         }
         Err(format!(
             "The indexer redirected more than {MAX_REDIRECTS} times."
@@ -258,6 +270,18 @@ fn reason(error: &reqwest::Error) -> String {
     }
     out.push('.');
     out
+}
+
+/// Checks the raw URL, because parsing a request or resolving a redirect can remove a
+/// marked segment followed by `..`. Drops ASCII tabs and newlines as the URL parser does.
+fn url_name_source(raw: &str) -> SubmissionName {
+    let path = raw.split(['?', '#']).next().unwrap_or(raw);
+    let path = path.replace(['\t', '\r', '\n'], "");
+    if has_password_marker(&percent_encoding::percent_decode_str(&path).decode_utf8_lossy()) {
+        SubmissionName::Unverified
+    } else {
+        SubmissionName::Original
+    }
 }
 
 /// Job names the response suggests, best first: `X-DNZB-Name`, the `Content-Disposition`
@@ -343,6 +367,23 @@ mod tests {
 
     use super::*;
     use tokio::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn a_password_marker_in_a_url_path_hides_the_suggested_names() {
+        for url in [
+            "http://h/job.nzb?password=placeholder",
+            "http://h/dir/job.nzb",
+        ] {
+            assert_eq!(url_name_source(url), SubmissionName::Original, "{url}");
+        }
+        for url in [
+            "http://h/download%20Password%3Dplaceholder/../job.nzb",
+            "%7B%7Bplaceholder/../next",
+            "http://h/a{\t{b/job.nzb",
+        ] {
+            assert_eq!(url_name_source(url), SubmissionName::Unverified, "{url}");
+        }
+    }
 
     #[test]
     fn a_failed_indexer_fetch_names_what_went_wrong() {

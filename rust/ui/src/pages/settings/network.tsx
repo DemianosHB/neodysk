@@ -63,26 +63,28 @@ export function NetworkSettings() {
             onChange={(e) => patch("network", { url_base: e.target.value })}
           />
         </Field>
-        <Field
-          label={label(t("settings.network.proxies"), "network.trusted_proxies", {
-            about: t("settings.network.proxies_about"),
-            text: t("settings.network.proxies_tip"),
-          })}
-          hint={<Trans i18nKey="settings.network.proxies_hint" components={{ code: <code /> }} />}
-          error={fieldError("network.trusted_proxies")}
-        >
-          <TextList
-            value={draft.network.trusted_proxies}
-            locked={locked("network.trusted_proxies")}
-            onChange={(trusted_proxies) => patch("network", { trusted_proxies })}
-            item={(n) => t("settings.network.proxies_item", { index: n })}
-            remove={(n) => t("settings.network.proxies_remove", { index: n })}
-            add={t("settings.network.proxies_add")}
-            // An address range is the same in every language. i18next-instrument-ignore-next-line
-            placeholder="172.18.0.0/16"
-            empty={t("settings.network.proxies_empty")}
-          />
-        </Field>
+        <div id="trusted-proxies">
+          <Field
+            label={label(t("settings.network.proxies"), "network.trusted_proxies", {
+              about: t("settings.network.proxies_about"),
+              text: t("settings.network.proxies_tip"),
+            })}
+            hint={<Trans i18nKey="settings.network.proxies_hint" components={{ code: <code /> }} />}
+            error={fieldError("network.trusted_proxies")}
+          >
+            <TextList
+              value={draft.network.trusted_proxies}
+              locked={locked("network.trusted_proxies")}
+              onChange={(trusted_proxies) => patch("network", { trusted_proxies })}
+              item={(n) => t("settings.network.proxies_item", { index: n })}
+              remove={(n) => t("settings.network.proxies_remove", { index: n })}
+              add={t("settings.network.proxies_add")}
+              // An address range is the same in every language. i18next-instrument-ignore-next-line
+              placeholder="172.18.0.0/16"
+              empty={t("settings.network.proxies_empty")}
+            />
+          </Field>
+        </div>
         <Field
           id="proxy-socks5"
           label={label(t("settings.network.socks5"), "proxy.socks5", {
@@ -132,35 +134,37 @@ export function NetworkSettings() {
           checked={draft.network.fetch_allow_private}
           onChange={(on) => patch("network", { fetch_allow_private: on })}
         />
-        <Field
-          label={label(t("settings.network.security_headers.label"), "network.security_headers")}
-          hint={t("settings.network.security_headers.hint")}
-          error={fieldError("network.security_headers")}
-        >
-          <OptionCards
-            label={t("settings.network.security_headers.label")}
-            value={draft.network.security_headers}
-            disabled={locked("network.security_headers")}
-            onChange={(security_headers) => patch("network", { security_headers })}
-            options={[
-              {
-                value: "off",
-                title: t("settings.network.security_headers.off"),
-                description: t("settings.network.security_headers.off_description"),
-              },
-              {
-                value: "baseline",
-                title: t("settings.network.security_headers.baseline"),
-                description: t("settings.network.security_headers.baseline_description"),
-              },
-              {
-                value: "strict",
-                title: t("settings.network.security_headers.strict"),
-                description: t("settings.network.security_headers.strict_description"),
-              },
-            ]}
-          />
-        </Field>
+        <div id="security-headers">
+          <Field
+            label={label(t("settings.network.security_headers.label"), "network.security_headers")}
+            hint={t("settings.network.security_headers.hint")}
+            error={fieldError("network.security_headers")}
+          >
+            <OptionCards
+              label={t("settings.network.security_headers.label")}
+              value={draft.network.security_headers}
+              disabled={locked("network.security_headers")}
+              onChange={(security_headers) => patch("network", { security_headers })}
+              options={[
+                {
+                  value: "off",
+                  title: t("settings.network.security_headers.off"),
+                  description: t("settings.network.security_headers.off_description"),
+                },
+                {
+                  value: "baseline",
+                  title: t("settings.network.security_headers.baseline"),
+                  description: t("settings.network.security_headers.baseline_description"),
+                },
+                {
+                  value: "strict",
+                  title: t("settings.network.security_headers.strict"),
+                  description: t("settings.network.security_headers.strict_description"),
+                },
+              ]}
+            />
+          </Field>
+        </div>
         <Toggle
           id="fetch-allowlist"
           label={label(t("settings.network.fetch_allowlist"), "network.fetch_allowlist_enabled", {

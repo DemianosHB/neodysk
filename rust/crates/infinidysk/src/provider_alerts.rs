@@ -64,13 +64,14 @@ pub(crate) async fn run(client: Arc<Client>, notifier: Arc<Notifier>, cancel: Ca
             _ = tick.tick() => {}
         }
         for alert in alerts.sample(&client.stats(), Instant::now()) {
+            let name = crate::notifications::labels::provider_label(&alert.name);
             let message = match alert.kind {
                 EventKind::ProviderRecovered => {
-                    format!("Provider {} is reachable again.", alert.name)
+                    format!("Provider {name} is reachable again.")
                 }
                 _ => format!(
                     "Provider {} has been unreachable for {} minutes.",
-                    alert.name,
+                    name,
                     GRACE.as_secs() / 60
                 ),
             };

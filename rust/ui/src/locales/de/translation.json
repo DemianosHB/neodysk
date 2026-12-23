@@ -422,7 +422,9 @@
     "test_connection": "Verbindung testen",
     "type_to_confirm": "Zum Bestätigen <code>{{expected}}</code> eingeben",
     "remove_named": "{{name}} entfernen",
-    "details": "Details"
+    "details": "Details",
+    "advanced_changed_one": "{{count}} geändert",
+    "advanced_changed_other": "{{count}} geändert"
   },
   "database": {
     "cancel": {
@@ -2207,6 +2209,14 @@
       "check_queued": "Verfügbarkeitsprüfung eingereiht",
       "repair_queued": "PAR2-Reparatur eingereiht"
     },
+    "assessment": {
+      "affected_slices_one": "{{count, number}} betroffener Block in diesem Satz",
+      "affected_slices_other": "{{count, number}} betroffene Blöcke in diesem Satz",
+      "selected_rows_one": "{{count, number}} unabhängige Wiederherstellungszeile ausgewählt",
+      "selected_rows_other": "{{count, number}} unabhängige Wiederherstellungszeilen ausgewählt",
+      "source_left": "Geschätzte noch zu verarbeitende Quelldaten in diesem Satz: {{size}}",
+      "source_left_unknown": "Die noch zu verarbeitenden Quelldaten in diesem Satz sind unbekannt"
+    },
     "bucket": {
       "access": {
         "connecting": "Verbinde …",
@@ -3920,7 +3930,11 @@
       "search_clear": "Suche löschen",
       "results_one": "{{count, number}} Kategorie gefunden",
       "results_other": "{{count, number}} Kategorien gefunden",
-      "no_results": "Keine Einstellungen passen zu „{{query}}“."
+      "no_results": "Keine Einstellungen passen zu „{{query}}“.",
+      "setting_results_one": "{{count}} Einstellung gefunden",
+      "setting_results_other": "{{count}} Einstellungen gefunden",
+      "single_settings": "Einzelne Einstellungen",
+      "in_account_menu": "im Kontomenü"
     },
     "network": {
       "fetch_allow_hosts": "Erlaubte NZB-Hosts",
@@ -3984,8 +3998,8 @@
         "label": "Vom Player abgebrochene Releases markieren"
       },
       "budget": {
-        "hint": "3–180, Standard 30.",
-        "label": "Gesamtzeitbudget (Sekunden)"
+        "label": "Gesamtzeitbudget (Sekunden)",
+        "hint_v2": "Länger probiert mehr Releases, bevor ein Klick aufgibt; kürzer meldet den Fehler früher: 3–180, Standard 30."
       },
       "exclude": {
         "hint": "Pro Zeile ein regulärer Ausdruck. Passende Kandidaten werden bei der Wiedergabe übersprungen; leer fällt auf search.exclude_patterns zurück.",
@@ -4004,12 +4018,12 @@
         "label": "Sekunden Archivprüfung pro GB"
       },
       "max_attempts": {
-        "hint": "1–10, Standard 3.",
-        "label": "Maximale Versuche"
+        "label": "Maximale Versuche",
+        "hint_v2": "Releases, die ein Klick insgesamt probieren darf. Mehr überwindet eine Reihe toter Releases; weniger meldet den Fehler früher: 1–200, Standard 10."
       },
       "max_candidates": {
-        "hint": "1–200, Standard 10.",
-        "label": "Maximale Kandidaten"
+        "label": "Maximale Kandidaten",
+        "hint_v2": "Releases, die in einem Durchgang gleichzeitig probiert werden. Mehr findet schneller eine funktionierende, lädt aber mehr NZBs: 1–10, Standard 3."
       },
       "max_connections_per_stream": {
         "hint": "Verbindungen, die eine einzelne Wiedergabe gleichzeitig nutzen darf, zusätzlich zum globalen Anbieter-Pool, damit ein Stream die anderen nicht aushungert. 0 bedeutet unbegrenzt (Standard); ab 1 ist jeder Stream begrenzt, das Vorauslesen bleibt innerhalb der Grenze.",
@@ -4020,8 +4034,8 @@
         "label": "Native NZB-Streams"
       },
       "negative_cache": {
-        "hint": "1–1440, Standard 5.",
-        "label": "Negativ-Cache für Kandidaten (Minuten)"
+        "label": "Negativ-Cache für Kandidaten (Minuten)",
+        "hint_v2": "Wie lange eine fehlgeschlagene Release nicht erneut probiert wird. Länger spart wiederholte Prüfungen; kürzer probiert früher erneut: 1–1440, Standard 5."
       },
       "nzb_fetch": {
         "hint": "Wie lange ein Play-Klick auf die NZB eines Releases vom Indexer wartet. Große Releases brauchen oft deutlich über 10 Sekunden: 3–120, Standard 30. Begrenzt auf das gesamte Play-Budget minus 5 Sekunden.",
@@ -4034,20 +4048,20 @@
         "server": "Von neodysk liefern (Standard)"
       },
       "resolution_cache": {
-        "hint": "1–720, Standard 168.",
-        "label": "Lebensdauer des Auflösungs-Caches (Stunden)"
+        "label": "Lebensdauer des Auflösungs-Caches (Stunden)",
+        "hint_v2": "Wie lange die für einen Titel gewählte Release wiederverwendet wird. Länger startet Wiederholungen schneller; kürzer findet neuere Releases früher: 1–720, Standard 168."
       },
       "samples": {
-        "hint": "1–10, Standard 3.",
-        "label": "Stichproben pro Kandidat"
+        "label": "Stichproben pro Kandidat",
+        "hint_v2": "Mehr Stichproben erkennen mehr defekte Releases vor der Wiedergabe, verzögern sie aber: 1–10, Standard 3."
       },
       "stall_marking": {
         "hint": "Kandidaten, die bei einem Hänger abbrechen, werden gemerkt, damit ein erneuter Versuch im warmen Player sie überspringt, statt wieder am selben Gewinner zu hängen. Nur beratend; fällt offen aus, wenn alle Kandidaten markiert sind.",
         "label": "Hänger negativ markieren"
       },
       "stall_marking_lifetime": {
-        "hint": "1–1440, Standard 15.",
-        "label": "Lebensdauer der Hänger-Markierung (Minuten)"
+        "label": "Lebensdauer der Hänger-Markierung (Minuten)",
+        "hint_v2": "Wie lange eine markierte Release übersprungen wird. Länger vermeidet Wiederholungen länger; kürzer probiert sie früher erneut: 1–1440, Standard 15."
       },
       "stream_mode": {
         "direct": "Bei Bedarf (Standard)",
@@ -4077,8 +4091,8 @@
         "label": "Maximale Wartezeit auf Indexer (Sekunden)"
       },
       "max_attempts": {
-        "hint": "1–50, Standard 20.",
-        "label": "Maximale Kandidaten"
+        "label": "Maximale Kandidaten",
+        "hint_v2": "Höchstzahl der Kandidaten, die für eine Stream-Liste geprüft werden. Mehr findet mehr funktionierende Releases, verbraucht aber mehr vom Download-Limit der Indexer: 1–50, Standard 20."
       },
       "mode": {
         "full": "Voll",
@@ -4604,6 +4618,27 @@
         "stale": "Die Einstellungen wurden seit diesem Test gespeichert. Teste erneut."
       },
       "title": "PAR2-Bucket"
+    },
+    "find": {
+      "api_key": "API-Schlüssel, Token",
+      "cache": "Cache, Zwischenspeicher",
+      "category": "Kategorie, Kategorien",
+      "connections": "Verbindungen",
+      "fallback": "Ausweichen, Fallback, Failover",
+      "language": "Sprache, Übersetzung",
+      "media_server": "Plex, Jellyfin, Emby, Medienserver, Neuscan",
+      "password": "Kennwort, Passwort, Anmeldung",
+      "permissions": "Berechtigungen, Dateirechte, umask",
+      "providers": "Usenet-Server, Passwort, Verbindungen",
+      "proxy": "Reverse-Proxy, Unterpfad",
+      "public_url": "öffentliche URL, Basis-URL, Domain",
+      "rate_limit": "Ratenbegrenzung, Geschwindigkeitslimit, Bandbreite",
+      "regex": "Regex, regulärer Ausdruck, Filter",
+      "retention": "Aufbewahrung, Retention, Aufräumen",
+      "strategy": "Symlink, STRM, Importstrategie",
+      "theme": "Design, Theme, Dunkelmodus, Hellmodus, Darstellung",
+      "timeout": "Zeitlimit, Timeout, Wartezeit",
+      "two_factor": "2FA, Zwei-Faktor, TOTP, Authenticator"
     }
   },
   "stats": {

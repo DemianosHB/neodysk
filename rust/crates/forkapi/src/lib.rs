@@ -511,6 +511,8 @@ pub struct SabFetch {
 pub struct SabFetched {
     /// Job names the response suggests, best first.
     pub names: Vec<String>,
+    /// Whether any of them may be shown in a notification.
+    pub name_source: infinidysk_queue::SubmissionName,
     pub body: Vec<u8>,
 }
 
