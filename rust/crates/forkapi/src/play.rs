@@ -3527,6 +3527,10 @@ impl Drop for Unattended<'_> {
 }
 
 /// v1 `CommitAsync`: reuse an existing queue/history item, else enqueue, then poll to completion.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the play route's context: state, candidate, entry, settings, budget, token, others left"
+)]
 async fn commit(
     state: &Arc<Play>,
     pv: &PreVerifyResult,
@@ -4670,6 +4674,10 @@ fn archive_password<'a>(nzb_file_name: &'a str, doc: &'a nzb::Nzb) -> Option<&'a
 /// video member of an archive set whose headers are inspected on the fly. Only stored
 /// (uncompressed) archive members are streamable; compressed or encrypted ones make this
 /// return `None`, so the caller queues the release instead.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the play route's context: state, candidate, NZB, entry, settings, budget, token, workload"
+)]
 async fn pick_stream_meta(
     state: &Arc<Play>,
     pv: &PreVerifyResult,

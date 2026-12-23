@@ -332,6 +332,6 @@ mod tests {
             ("new", geometry(10_000))
         );
         assert!(unsaved[0].2 > Duration::from_secs(50));
-        assert!(cache.take_unsaved().is_empty());
+        assert_eq!(cache.take_unsaved(), []);
     }
 }

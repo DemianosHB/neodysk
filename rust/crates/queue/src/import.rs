@@ -1237,21 +1237,15 @@ pub async fn import(
     omitted: &[Omitted],
 ) -> Result<Imported, Error> {
     let job = &job(client, rules, password, progress, None, source, repair);
+    // Boxed: the reads it holds would size every import's future.
     if rules.derive_volumes
         && password.is_none()
-        && let Some(outputs) = derive::outputs(job, nzb).await
+        && let Some(outputs) = Box::pin(derived(job, nzb, release, category, rules)).await
     {
-        let outputs = name(filter(outputs, job), release, usize::MAX).await;
-        let required = rules.owners.get(&category.to_lowercase());
-        // Anything wrong with it: the whole set is inspected below.
-        if require(&outputs, required.map_or(&[], Vec::as_slice), None).is_ok()
-            && ready(job, &outputs).await.is_ok()
-        {
-            return Ok(Imported::Files {
-                outputs,
-                checks: Vec::new(),
-            });
-        }
+        return Ok(Imported::Files {
+            outputs,
+            checks: Vec::new(),
+        });
     }
     // A read after layout can disprove the listed order even with unique
     // IDs and consecutive numbers. Rebuild any archive members cut from
@@ -1280,6 +1274,23 @@ pub async fn import(
             "measuring the affected files and planning again"
         );
     }
+}
+
+/// The outputs of a long stored set read at its first volumes only. `None` when anything
+/// about it is wrong, and the whole set is inspected.
+async fn derived(
+    job: &Arc<Job>,
+    nzb: &Nzb,
+    release: &str,
+    category: &str,
+    rules: &Rules,
+) -> Option<Vec<Output>> {
+    let outputs = Box::pin(derive::outputs(job, nzb)).await?;
+    let outputs = name(filter(outputs, job), release, usize::MAX).await;
+    let required = rules.owners.get(&category.to_lowercase());
+    require(&outputs, required.map_or(&[], Vec::as_slice), None).ok()?;
+    ready(job, &outputs).await.ok()?;
+    Some(outputs)
 }
 
 async fn attempt(

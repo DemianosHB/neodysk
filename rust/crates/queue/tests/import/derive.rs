@@ -97,6 +97,37 @@ async fn a_set_that_does_not_look_uniform_is_read_whole() {
     assert!(member.unverified.is_none());
     assert!(read >= 2 * VOLUMES, "{read}");
 
+    // A large file under a random name may be the video itself.
+    let mut with_other = set();
+    with_other.push(("q7w3e9r1t5".to_owned(), mkv(VOLUMES * 3 * ARTICLE, 6)));
+    let (xml, articles) = post_files(&with_other, ARTICLE);
+    let server = LoopbackServer::start(articles).await.unwrap();
+    let path = std::env::temp_dir().join(format!("infinidysk-queue-{}.sqlite", ItemId::new()));
+    let (_queue, client) = queue_budgeted(&[&server], &path, 5, 32).await;
+    let nzb = infinidysk_queue::nzb::parse(&xml).unwrap();
+    let progress = Arc::new(infinidysk_queue::import::Progress::default());
+    let rules = infinidysk_queue::import::Rules {
+        check_percent: 0,
+        derive_volumes: true,
+        ..Default::default()
+    };
+    infinidysk_queue::import::import(
+        &client,
+        &nzb,
+        "job",
+        "tv",
+        &rules,
+        None,
+        progress,
+        None,
+        None,
+        false,
+        &[],
+    )
+    .await
+    .unwrap();
+    assert!(server.body_commands() >= 2 * VOLUMES);
+
     // A set of a few volumes gains nothing.
     let video = mkv(4 * 3 * ARTICLE, 5);
     let short: Vec<_> = rar5_set("Clip.mkv", &video, 4)

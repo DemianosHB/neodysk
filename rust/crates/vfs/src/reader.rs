@@ -291,7 +291,7 @@ impl Checks {
             .filter(|(index, _)| unverified.parts.contains(index))
             .filter_map(|(index, part)| {
                 let head = part.segments.items.first()?;
-                Some((index, (head.id.clone(), head.size, part.data.clone())))
+                Some((index, (head.id.clone(), head.size, part.data)))
             })
             .collect();
         Self {
@@ -327,7 +327,7 @@ impl Checks {
                 Arc::clone(&self.client),
                 self.cache.clone(),
                 (id.clone(), *len),
-                (self.unverified.member.clone(), index, data.clone()),
+                (self.unverified.member.clone(), index, *data),
             );
             self.running = Some((index, tokio::spawn(check)));
         }
@@ -336,20 +336,16 @@ impl Checks {
         };
         let held = ready!(Pin::new(running).poll(cx));
         self.running = None;
-        Poll::Ready(match held.map_err(io::Error::other)?? {
-            true => {
-                self.unverified.pass(index);
-                Ok(())
-            }
-            false => {
-                tracing::warn!(
-                    volume = index + 1,
-                    "a derived volume does not hold the member; the set has to be read whole"
-                );
-                self.unverified.fail();
-                wrong()
-            }
-        })
+        if held.map_err(io::Error::other)?? {
+            self.unverified.pass(index);
+            return Poll::Ready(Ok(()));
+        }
+        tracing::warn!(
+            volume = index + 1,
+            "a derived volume does not hold the member; the set has to be read whole"
+        );
+        self.unverified.fail();
+        Poll::Ready(wrong())
     }
 }
 

@@ -57,6 +57,7 @@ pub(super) async fn outputs(job: &Arc<Job>, nzb: &Nzb) -> Option<Vec<Output>> {
 fn volumes(nzb: &Nzb) -> Option<Vec<&nzb::File>> {
     let mut set = None;
     let mut volumes = std::collections::BTreeMap::new();
+    let mut largest_other = 0;
     for file in &nzb.files {
         match names::classify(file.name()) {
             Kind::Rar { set: name, volume } => {
@@ -67,7 +68,9 @@ fn volumes(nzb: &Nzb) -> Option<Vec<&nzb::File>> {
                 }
             }
             Kind::Par2 => {}
-            Kind::Plain if media::kind(file.name()).is_none() => {}
+            Kind::Plain if media::kind(file.name()).is_none() => {
+                largest_other = largest_other.max(file.bytes());
+            }
             _ => return None,
         }
     }
@@ -78,6 +81,10 @@ fn volumes(nzb: &Nzb) -> Option<Vec<&nzb::File>> {
     }
     let volumes: Vec<_> = volumes.into_values().collect();
     let model = volumes[1];
+    // A large file of an unknown kind may be the video itself under a random name.
+    if largest_other > model.bytes() / 4 {
+        return None;
+    }
     let uniform = volumes[1..volumes.len() - 1].iter().all(|file| {
         let mut ids = std::collections::HashSet::new();
         !file.gap
@@ -148,6 +155,8 @@ fn member(
         || rest.iter().any(|e| media::kind(&e.name).is_some())
         || media::kind(&head.name) != Some(media::Kind::Video)
         || blocked(job, &head.name)
+        // Every volume holds a piece: a part's place in the list is its volume number.
+        || [head, middle, tail].iter().any(|e| e.data.is_empty())
     {
         return None;
     }
