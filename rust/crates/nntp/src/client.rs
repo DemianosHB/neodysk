@@ -937,12 +937,26 @@ impl Client {
             .await
     }
 
+    /// [`body`](Self::body) for a one-time import that sizes a file from its articles: one
+    /// without `=ybegin size=` counts as corrupt and the next provider is tried.
+    pub async fn sized_body(&self, message_id: &str) -> Result<Body, Error> {
+        let tag = Tag {
+            workload: Workload::Queue,
+            needs_size: true,
+            ..Tag::UNTRACKED
+        };
+        let message_id = Arc::<str>::from(message_id);
+        self.body_tagged(&message_id, tag).await
+    }
+
     /// Fetch a one-time import probe. Leave the file retryable if a quota kept
     /// a possible copy unchecked, even when a different backbone returned 430.
+    /// Like [`sized_body`](Self::sized_body), it needs the posted file size.
     pub async fn migration_body(&self, message_id: &str) -> Result<Body, Error> {
         let tag = Tag {
             workload: Workload::Queue,
             strict_quota: true,
+            needs_size: true,
             ..Tag::UNTRACKED
         };
         let message_id = Arc::<str>::from(message_id);
@@ -992,7 +1006,8 @@ impl Client {
     }
 
     /// Keep the transfer budget across providers when a repaired layout requires
-    /// a particular copy of a message ID.
+    /// a particular copy of a message ID. Repair places and proves articles by their posted
+    /// file size, so one without it counts as corrupt.
     pub async fn provider_body_placed_within(
         &self,
         message_id: &str,
@@ -1006,6 +1021,7 @@ impl Client {
             workload,
             probe: probe.cloned(),
             run: run.cloned(),
+            needs_size: true,
             ..Tag::UNTRACKED
         };
         let message_id = Arc::<str>::from(message_id);
@@ -1029,6 +1045,7 @@ impl Client {
             run: run.cloned(),
             expect,
             strict_quota: true,
+            needs_size: true,
             ..Tag::UNTRACKED
         };
         let message_id = Arc::<str>::from(message_id);

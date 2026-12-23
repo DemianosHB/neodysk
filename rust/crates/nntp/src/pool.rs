@@ -642,6 +642,8 @@ pub(crate) struct Tag {
     pub(crate) progress: Option<Progress>,
     /// Where the article must be posted; see [`Connection::read_body_with`].
     pub(crate) expect: Option<Expect>,
+    /// An article without `=ybegin size=` counts as a corrupt copy.
+    pub(crate) needs_size: bool,
     /// Expected `=ypart` offset for a header-only read; see [`Connection::read_head_with`].
     pub(crate) begin: Option<u64>,
     /// Gets bodies whose caller left before they arrived.
@@ -679,6 +681,7 @@ impl Tag {
         probe: None,
         progress: None,
         expect: None,
+        needs_size: false,
         begin: None,
         sink: None,
         fresh: false,
@@ -2713,11 +2716,17 @@ async fn run_loop(mut state: WorkerRun) {
                 match command {
                     Command::Body => state
                         .conn
-                        .read_body_for(tag.workload, tag.progress.as_ref(), tag.expect, |wait| {
-                            reply_wait = Some(wait);
-                            tag.step(Step::Receiving { provider });
-                            replied_at = Some(Instant::now());
-                        })
+                        .read_body_for(
+                            tag.workload,
+                            tag.progress.as_ref(),
+                            tag.expect,
+                            tag.needs_size,
+                            |wait| {
+                                reply_wait = Some(wait);
+                                tag.step(Step::Receiving { provider });
+                                replied_at = Some(Instant::now());
+                            },
+                        )
                         .await
                         .map(Some),
                     Command::Head => state
