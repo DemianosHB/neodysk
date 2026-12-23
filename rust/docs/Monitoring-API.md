@@ -6,7 +6,7 @@ This is a separate endpoint from `GET /api/v1/status`, which belongs to the web 
 
 ## Authentication
 
-The admin API key, as `Authorization: Bearer <key>` or `X-Api-Key: <key>` (Settings → Automation), or a UI session. Without one the answer is `401`. Behind a [URL base](Remote-Access) the path starts with it, for example `/neodysk/api/v1/monitoring`.
+The admin API key, as `Authorization: Bearer <key>` or `X-Api-Key: <key>` (Settings → System → Access), or a UI session. Without one the answer is `401`. Behind a [URL base](Remote-Access) the path starts with it, for example `/neodysk/api/v1/monitoring`.
 
 **The key has full admin rights.** Only the admin key is accepted outside a UI session; a read-only account works through a browser session, which Home Assistant cannot hold. So the key you give Home Assistant can also change settings and delete files. Keep it in `secrets.yaml` (`!secret`), never in `configuration.yaml`, and send it only over HTTPS or over a network you trust (home LAN, VPN; see [Remote access](Remote-Access)).
 

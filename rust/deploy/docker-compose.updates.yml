@@ -12,10 +12,10 @@
 # Back up ./config before you switch either on: an update runs new code against the
 # database, and going back means restoring that folder.
 #
-# Pin a release tag for production (`NEODYSK_TAG=v2.x.y` in .env) instead of letting an
+# Pin a release tag for production (`NEODYSK_TAG=vX.Y.Z` in .env) instead of letting an
 # updater follow `latest`: `latest` moves with every release, pre-releases included, so an
 # automatic update on `latest` installs betas. With a pin the updater installs nothing
-# until you move the pin yourself, and the sidebar's "v2.x.y available" hint tells you
+# until you move the pin yourself, and the sidebar's "vX.Y.Z available" hint tells you
 # when to move it.
 #
 # Both sidecars read the Docker socket, which is root-equivalent access on the host. Only

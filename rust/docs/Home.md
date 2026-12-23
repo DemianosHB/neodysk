@@ -6,10 +6,10 @@ This repository has one active line; the 1.x line is archived:
 
 | Ref | Line | Status |
 |---|---|---|
-| [`rust`](https://github.com/DemianosHB/neodysk/tree/rust) | Rust 2.x — the active development line, target for PRs | active |
+| [`rust`](https://github.com/DemianosHB/neodysk/tree/rust) | Rust line — active development, target for PRs | active |
 | [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) (tag) | C# 1.x | archived |
 
-The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust` (stable `v2.x.y` and pre-release `v2.x.y-beta.N` tags, see [Versioning](Whats-New#versioning)), the archived 1.x line published `ghcr.io/demianoshb/neodysk`.
+The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust` (stable `vX.Y.Z` and pre-release `vX.Y.Z-beta.N` tags, see [Versioning](Whats-New#versioning)), the archived 1.x line published `ghcr.io/demianoshb/neodysk`.
 
 > [!IMPORTANT]
 > **This fork is vibe-coded.** It is developed with AI coding agents (Mistral Vibe), not hand-written commit by commit. Expect the code, commits and review depth to differ from upstream — use it at your own risk and please report issues you find.
@@ -28,7 +28,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Connect Arr apps](Connect-Arr-Apps) — Sonarr, Radarr & Co. as a SABnzbd download client, Arr instances, webhooks
 - [Media servers](Media-Servers) — Plex, Jellyfin, Emby, Kodi: symlink or STRM mode, subtitles, credentials
 - [Streaming only](Streaming-Only) — click to playback without Arr apps: the shortest path from install to first stream
-- [Stremio addons](Stremio-Addons) — Nuvio, Streamio, AiOstreams via the search-profile addon manifest
+- [Stremio addons](Stremio-Addons) — Nuvio, Streamio, AIOStreams via the search-profile addon manifest
 - [Search and profiles](Search-and-Profiles) — indexers, search profiles and manual search
 - [Everyday usage](Everyday-Usage) — watching, requesting, searching, library health
 - [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight) — automatic grabs, the dead-release list and background verification
@@ -47,6 +47,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Updates and backups](Updates-and-Backups) — upgrading safely, automatic updates (Diun, Watchtower), backups, restore
 - [Features](Features) — what the fork adds on top of upstream 2.x
 - [Metrics and dashboards](Metrics-and-Dashboards) — Prometheus metrics, Grafana queries and alert rules
+- [Monitoring API](Monitoring-API) — a small, stable status endpoint for Home Assistant and uptime monitors
 
 **Help**
 - [FAQ](FAQ) — frequently asked questions
@@ -54,13 +55,13 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Troubleshooting](Troubleshooting) — how to report problems, support packs, read traces
 - [Support](Support) — where to get help and what to include in a report
 - [What's new](Whats-New) — release highlights and versioning
-- [Roadmap](Roadmap) — community feature research (Dec 2026): prioritized wishlist with issue links
+- [Roadmap](Roadmap) — community feature research (Dec 2026): what was asked for and how it was built
 
 **About the project**
 - [Fork vs upstream](Fork-vs-Upstream) — feature comparison table
 - [Porting status](Porting-Status) — v1 → Rust port status per feature
 - [Architecture](Architecture) — workspace crates and how a read flows through the system
-- [Performance](Performance) — measured figures vs the 1.x (C#) baselines, refreshed per release
+- [Performance](Performance) — measured figures vs the 1.x (C#) baselines
 - [Security and responsible use](Security-and-Responsible-Use) — legal notes
 
 **Developers**

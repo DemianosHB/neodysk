@@ -37,7 +37,7 @@ docker compose -f docker-compose.webdav-only.yml up -d
 | `/mnt:/mnt:rshared` → `/mnt:/mnt` | Plain bind mount: no propagation for a mount that does not exist, but the library folders for STRM files stay |
 | `INFINIDYSK__MOUNT__FUSE: "false"` added | Tells neodysk not to look for `/dev/fuse` and not to log a failure |
 
-The same switch is in the UI: **Settings → Mount → Serve the built-in FUSE mount** (`mount.fuse`). Leave the mount **directory** setting (`mount.dir`, default `/mnt/infinidysk`) as it is — paths neodysk hands to Arr apps and STRM URLs are built from it.
+The same switch is in the UI: **Settings → Platform → Mount → Serve the built-in FUSE mount** (`mount.fuse`). Leave the mount **directory** setting (`mount.dir`, default `/mnt/infinidysk`) as it is — paths neodysk hands to Arr apps and STRM URLs are built from it.
 
 Also set the **public URL** (Settings → System → Network) to the address players and Arr apps reach neodysk at, as in [Remote access](Remote-Access) or [Elfhosted](Elfhosted); STRM files and play URLs are built from it.
 
@@ -77,10 +77,11 @@ These are the real differences; none of them needs a workaround, but know them b
 - **Pin-to-disk and the disk cache still work.** `performance.pin_cache_gb` and the disk cache are below the delivery layer, so a pinned file is served from local disk over WebDAV exactly as it would be over the mount.
 - **Arr handoff is unchanged.** The Arr still imports the STRM files, and neodysk still reports completed downloads under `<mount.dir>/completed-symlinks` for the Arr's remote path mapping.
 - **Playback sessions and metrics are identical.** Reads over WebDAV and over the mount land in the same sessions, traces and [metrics](Metrics-and-Dashboards).
+- **Broken files can be deleted.** Without an Arr that imported it, a file that health checks find broken is deleted by default. See [Broken files no Arr can replace](Everyday-Usage#broken-files-no-arr-can-replace) before you rely on hand-added files.
 
 ## 5. How the container behaves without `/dev/fuse`
 
-If you start the **standard** template on a host without the device, neodysk does not crash or half-start. It logs one warning naming the reason and the fix — `FUSE mount disabled` with `reason=/dev/fuse is missing`, then the four compose lines to add, or "turn the built-in mount off in Settings → Mount or set `INFINIDYSK__MOUNT__FUSE=false`" — and everything else keeps running. `/healthz` reports the mount as `off`, so the container is healthy instead of being restarted in a loop. Turning the switch off yourself just makes the log quiet.
+If you start the **standard** template on a host without the device, neodysk does not crash or half-start. It logs one warning naming the reason and the fix — `FUSE mount disabled` with `reason=/dev/fuse is missing`, then the four compose lines to add, or "turn the built-in mount off in Settings → Mount or set `INFINIDYSK__MOUNT__FUSE=false`" (that page is under **Platform**) — and everything else keeps running. `/healthz` reports the mount as `off`, so the container is healthy instead of being restarted in a loop. Turning the switch off yourself just makes the log quiet.
 
 ## 6. Moving back to the FUSE mount
 
@@ -88,8 +89,8 @@ Nothing is converted; the switch is one setting:
 
 1. Stop the container.
 2. Add the four lines back to the compose file — `devices: /dev/fuse`, `cap_add: SYS_ADMIN`, `security_opt: apparmor:unconfined`, and `:rshared` on the library volume — or switch to [`docker-compose.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.yml).
-3. Set `INFINIDYSK__MOUNT__FUSE: "true"` (or turn **Settings → Mount → Serve the built-in FUSE mount** on) and start it again.
-4. Check **Settings → System** (or `GET /api/v1/status`) shows the mount as mounted, then point the media server at `/mnt/infinidysk` instead of WebDAV.
+3. Set `INFINIDYSK__MOUNT__FUSE: "true"` (or turn **Settings → Platform → Mount → Serve the built-in FUSE mount** on) and start it again.
+4. Check the **System** page (or `GET /api/v1/status`) shows the mount as mounted, then point the media server at `/mnt/infinidysk` instead of WebDAV.
 
 Symlink mode becomes usable again once the mount is up; existing STRM files keep working in both modes.
 

@@ -8,7 +8,7 @@ This page is the whole path, from a fresh install to the first stream. Nothing o
 
 - A Docker host and a Usenet provider account, as described in [Prerequisites](Prerequisites).
 - One Newznab **indexer** with an API key (or a Prowlarr instance that has them). Streaming needs an indexer, because the indexer is how a click finds a release.
-- A Stremio-based app that accepts custom addons: Stremio itself, Nuvio, Streamio or AiOStreams.
+- A Stremio-based app that accepts custom addons: Stremio itself, Nuvio, Streamio or AIOStreams.
 
 You do not need Sonarr, Radarr or any other Arr app, a Plex/Jellyfin/Emby/Kodi server, or the library mount. The compose template still grants the permissions for the virtual mount; leave them as they are.
 
@@ -87,7 +87,7 @@ Change one thing at a time and try again.
 - **Verification at click time.** `play.verify_mode` (`none` by default, or `stat` / `body`) checks a candidate before it plays. That can avoid a dead start but spends part of the click budget, so prefer Preflight first.
 - **Skipping bad releases.** A release that stalled or that the player abandoned is skipped for `play.stall_negative_marking_minutes` (default 15), so a retry serves the next candidate.
 
-How the cost of each setting was measured is on [Performance](Performance). Memory use after playback is being checked in [issue #567](https://github.com/DemianosHB/neodysk/issues/567).
+How the cost of each setting was measured is on [Performance](Performance). Memory use after playback was analyzed in [issue #567](https://github.com/DemianosHB/neodysk/issues/567): it falls back once playback has been idle for a while.
 
 ## If it does not play
 

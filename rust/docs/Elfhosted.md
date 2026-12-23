@@ -11,7 +11,7 @@ The primitives neodysk needs already exist: a settable **public URL**, `network.
 3. Put the `./config` volume on the platform's **persistent storage**, and start the app:
 
    ```bash
-   NEODYSK_TAG=v2.9.0 NEODYSK_PORT=3000 docker compose -f docker-compose.elfhosted.yml up -d
+   NEODYSK_TAG=vX.Y.Z NEODYSK_PORT=3000 docker compose -f docker-compose.elfhosted.yml up -d
    ```
 
    (The file name is not auto-discovered by Compose, hence `-f`; if your platform reads a fixed `docker-compose.yml`, rename the template to that.)
@@ -46,7 +46,7 @@ The home template mounts the library via FUSE (`/dev/fuse`, `SYS_ADMIN`, `/mnt:r
 
 Usenet streaming generates steady egress — check the platform's fair-use/bandwidth terms before pointing a large library at it. Pinning popular files to the disk cache (`performance.pin_cache_gb`) reduces repeat traffic.
 
-Everything neodysk stores lives in `./config` on the persistent volume; back it up before upgrades ([Updates and backups](Updates-and-Backups)). The config holds provider logins and API keys in readable form, so treat every backup as a secret — until encrypted off-site backups ([#796](https://github.com/DemianosHB/neodysk/issues/796)) land, export the config encrypted yourself and keep it off the app host.
+Everything neodysk stores lives in `./config` on the persistent volume; back it up before upgrades ([Updates and backups](Updates-and-Backups)). The config holds provider logins and API keys in readable form, so treat every backup as a secret. neodysk can encrypt its scheduled backups and copy them to S3-compatible storage or a WebDAV folder, which keeps a copy off the app host: see [Encrypted backups](Updates-and-Backups#encrypted-backups) and [Off-site copy](Updates-and-Backups#off-site-copy).
 
 ## Related
 

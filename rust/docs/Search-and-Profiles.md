@@ -28,7 +28,7 @@ The same profile serves the **Search page**, the **Stremio addon** ([Stremio add
 
 On the Search page, switch to **Titles**, type the name of a movie or series and pick it from the list. For a series, choose the season and episode; leave the episode empty for season packs. neodysk then lists the releases the selected profile's Stremio addon would list for that title, in the same order, and you can preview or queue them.
 
-It needs your own TMDB key: create a free account at [themoviedb.org](https://www.themoviedb.org/), copy the API key or read access token from the account's API settings, and enter it under **Settings → Search → TMDB key**. See [what is sent to TMDB](Security-and-Responsible-Use#title-search-and-tmdb). Without a key, or when TMDB is down, the release search works as before.
+It needs your own TMDB key: create a free account at [themoviedb.org](https://www.themoviedb.org/), copy the API key or read access token from the account's API settings, and enter it under **Settings → Extras → Search → TMDB key**. See [what is sent to TMDB](Security-and-Responsible-Use#title-search-and-tmdb). Without a key, or when TMDB is down, the release search works as before.
 
 ## Watchlists
 

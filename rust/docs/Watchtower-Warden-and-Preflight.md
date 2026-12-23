@@ -54,7 +54,7 @@ Preflight is **off by default**. Settings under **Settings → Playback & stream
 
 Warden remembers releases that are known to be dead (missing articles) and hides them from search results, so neither you nor Watchtower keep grabbing them. An entry is a **fingerprint** of a release, not its name. The list can be **shared from remote sources** and imported/exported, so several installs can keep one list.
 
-Manage it on the **Warden** page and under **Settings → Extras → Warden**. The admin routes (API-key gated): `GET /api/get-warden`, the `warden-import`/`warden-export` pair, and the `warden-source-*` routes for remote sources (see [API reference](API-Reference)).
+Manage it under **Settings → Extras → Warden**. The admin routes (API-key gated): `GET /api/get-warden`, the `warden-import`/`warden-export` pair, and the `warden-source-*` routes for remote sources (see [API reference](API-Reference)).
 
 ## Watchdog — the play log
 

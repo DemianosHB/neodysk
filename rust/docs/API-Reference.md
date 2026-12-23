@@ -5,9 +5,9 @@ neodysk serves three HTTP surfaces on port `3000`, plus the adapter routes. The 
 ## Authentication
 
 - **UI session** — what the web UI uses (login, `Secure` cookies).
-- **Admin API key** — `Authorization: Bearer <key>` or `X-Api-Key`; shown under Settings → Automation. Full access; treat it like a password.
+- **Admin API key** — `Authorization: Bearer <key>` or `X-Api-Key`; shown under Settings → System → Access. Full access; treat it like a password.
 - For monitoring clients such as Home Assistant, `GET /api/v1/monitoring` is a small payload with a stable, versioned shape: [Monitoring API](Monitoring-API).
-- **SABnzbd API key** — what Arr apps use; also accepted as `?apikey=` or `X-Api-Key` on the adapter routes.
+- **SABnzbd API key** — what Arr apps use, shown under Settings → Automation → Download client; also accepted as `?apikey=` or `X-Api-Key` on the adapter routes.
 - **Profile tokens** — the secret inside the addon and adapter URLs (`/adapters/…`). Treat them like passwords ([Accounts and access](Accounts-and-Access)).
 
 An unknown path under `/api/v1` never reaches `WebDAV`: without credentials it answers a JSON `401` (`{"error":"not signed in"}`), with admin credentials a JSON `404` (`{"error":"not found"}`), for every HTTP method. Neither answer carries a `WWW-Authenticate` challenge.
@@ -41,7 +41,7 @@ See [Connect Arr apps](Connect-Arr-Apps).
 | Queue & history | `/queue`, `/queue/{id}`, `/queue/actions` (POST: `retry`, `pause`, `resume` or `remove_queued` for up to 1000 ids, answered per id), `/queue/from-url`, `/queue/paused`, `/queue/forward-deletes`, `/queue/{id}/paused`, `/queue/{id}/nzb`, `/history`, `/history/plays`, `/history/remove` (POST, admin: up to 1000 ids), `/history/{id}`, `/history/{id}/retry`, `/history/{id}/nzb` |
 | Health | `/health`, `/health/summary`, `/health/action-needed`, `/health/action-needed/ids`, `/health/rejected`, `/health/par2` (jobs, local repair storage, referenced bucket storage), `/health/par2/bucket` (status), `/health/par2/bucket/uploads` (pause or resume), `/health/par2/bucket/check` (connection test; needs the `par2-bucket` experiment), `/health/par2/bucket/estimate` (what uploads, detaching and backups would move, from the local catalog alone; works without the experiment), `/health/par2/bucket/detach` (POST; brings repairs kept only in the bucket back to disk, then unbinds it; `expand_repairs=true` lets local storage grow past its normal size; objects in the bucket are never deleted), `/health/par2-jobs/{id}`, `/health/schedule`, `/health/scan` (GET/POST/DELETE) |
 | Library & links | `/library`, `/library/preview`, `/library/check`, `/library/confirm`, `/library/cancel`, `/library/keys/revoke`, `/library/legacy/stop`, `/library/altmount/paths/stop`, `/library/altmount/strm/stop`, `/library/decypharr/paths/stop` (POST; stops accepting imported Decypharr symlinks and retires their rollback mappings), `/library/decypharr/strm/stop` (POST; stops accepting signed Decypharr STRM links), `/links` |
-| Arr | `/arr/status`, `/arr/test`, `/arr/{id}/download-client` (POST, admin), `/arr/discover`, `/arr/reconcile`, `/arr/reconcile/{instance}/{at}`, `/arr/reconcile/{instance}/{at}/confirm`, `/arr/queue/remove-unimportable` |
+| Arr | `/arr/status`, `/arr/test`, `/arr/{id}/download-client` (POST, admin), `/arr/{id}/webhook` (POST; the address neodysk registers in the Arr for its events), `/arr/discover`, `/arr/reconcile`, `/arr/reconcile/{instance}/{at}`, `/arr/reconcile/{instance}/{at}/confirm`, `/arr/queue/remove-unimportable` |
 | Providers | `/providers/status`, `/providers/check` (answers `error`, a sentence with a next step, and `detail`, the system's own words where they differ), `/providers/{id}/speed-test`, `/providers/{id}/tune-connections`, `/providers/{id}/retry`, `/providers/{id}/usage/reset`, `/providers/tune-pipeline`, `/provider-tests`, `/provider-tests/{id}`, `/provider-usage` |
 | Backups & database | `/backups`, `/backups/{name}`, `/backups/{name}/file`, `/backups/{name}/restore`, `/backups/{name}/verify`, `/backups/upload`, `/backups/remote/test` (POST; uploads and removes a probe file using the saved off-site settings), `/backups/undo`, `/backups/last-restore`, `/backups/legacy`, `/database`, `/database/check`, `/database/cutover`, `/database/migration`, `/database/rollback/{revision}` (DELETE) |
 | Maintenance | `/maintenance`, `/maintenance/{job}/run`, `/maintenance/cancel`, `/maintenance/{job}/report`, `/maintenance/{job}/report/confirm`, `/maintenance/{job}/report/search` |
@@ -51,7 +51,7 @@ See [Connect Arr apps](Connect-Arr-Apps).
 | Addon access tokens | `/addon/tokens` (GET list, POST create; the secret is returned once), `/addon/tokens/{id}/revoke`, `/addon/tokens/{id}` (DELETE) |
 | NNTP tokens | `/nntp/tokens`, `/nntp/tokens/{id}`, `/nntp/tokens/{id}/revoke` |
 | Notifications | `/notifications`, `/notifications/test`, `/notifications/media-servers/test` |
-| Sessions, traces, reads | `/sessions`, `/sessions/{id}`, `/cold-starts`, `/traces`, `/traces/{id}`, `/traces/{id}/export`, `/reads`, `/tracing`, `/logs`, `/performance` |
+| Sessions, traces, reads | `/sessions`, `/sessions/{id}`, `/playback` (who is watching now, as the configured Plex, Jellyfin and Emby servers report it), `/cold-starts`, `/traces`, `/traces/{id}`, `/traces/{id}/export`, `/reads`, `/tracing`, `/logs`, `/performance` |
 | Title search | `/titles` (GET `q`, optional `language`), `/titles/releases` (GET `kind`, `id`, `profile`, and `season`/`episode` for a series; the releases the addon would list), `/titles/poster/{file}`; needs `search.tmdb_api_key` (else 409) |
 | NZB tools | `/nzb/preview`, `/nzb/inspect` |
 | Upgrade (1.x import) | `/upgrade/status`, `/upgrade/report`, `/upgrade/report/seen`, `/upgrade/retry`, `/upgrade/leftovers`, `/upgrade/leftovers/scan`, `/upgrade/leftovers/dismiss` |
@@ -91,6 +91,14 @@ their own ([Direct play and failover](Direct-play-and-failover) → Health and v
 | `/adapters/newznab/{token}/api` | Newznab adapter for Prowlarr |
 
 See [Stremio addons](Stremio-Addons) for the behavior behind them.
+
+## Files and health probe
+
+| Route | Purpose |
+|---|---|
+| `/` , `/content`, `/nzbs`, `/completed-symlinks`, `/.ids` | The virtual library over WebDAV ([WebDAV-only operation](WebDAV-Only)) |
+| `/view/{path}` | One file as an HTTP stream with `Range` support (GET, HEAD) |
+| `/healthz` | Container health probe: `status` and the state of the mount. Always at the root, also with a [URL base](Remote-Access) |
 
 ## Metrics
 

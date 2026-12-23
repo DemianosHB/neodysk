@@ -4,13 +4,15 @@
 #
 #   docker compose up -d
 #
-# and open http://<host>:3000: the first-run wizard creates the admin account, and no
-# one else can reach the port until you open it.
+# and open http://<host>:3000 right away: the first-run wizard creates the admin account.
+# Until an admin exists, anyone who reaches the port can create one, and "3000:3000" below
+# publishes it on every network interface of this host. On a host others can reach, use
+# "127.0.0.1:3000:3000" until the account exists.
 #
 # The image tag defaults to `latest`, which every release moves. Pin a release with
 # NEODYSK_TAG instead — the current version is in rust/version.txt:
 #
-#   NEODYSK_TAG=v2.5.0 docker compose up -d
+#   NEODYSK_TAG=vX.Y.Z docker compose up -d
 #
 # Data survives container recreation: everything neodysk stores lives in ./config, and
 # the library is streamed, so it takes no disk space of its own.

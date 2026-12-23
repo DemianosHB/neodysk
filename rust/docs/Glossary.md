@@ -25,10 +25,10 @@ Plain-language definitions of the terms used across this wiki and the neodysk UI
 | **Watchdog** | The log of every play attempt and its outcome (Watchdog page); the server-side counterpart of a player's diagnostics. |
 | **Warden** | The fork's dead-release list: releases known to be incomplete are hidden from search results. Can be shared from remote sources. |
 | **Search profile** | Your personal rule set for search: preferred quality, languages, things to exclude. Each profile can also be exposed as a Stremio addon. |
-| **Stremio addon** | A plugin for Stremio-based apps (Nuvio, Streamio, AiOstreams) that lists streams; neodysk can act as one and play results directly from Usenet. |
+| **Stremio addon** | A plugin for Stremio-based apps (Nuvio, Streamio, AIOStreams) that lists streams; neodysk can act as one and play results directly from Usenet. |
 | **Stall failover** | When a direct play stalls, the stream swaps to the next candidate of the content group mid-play — one hop per stall. |
 | **Geometry healing** | When an NZB's segment sizes are wrong, a provider quorum measures the actual posting layout and caches it per file, so playback starts with the first byte immediately. |
 | **Support pack** | A redacted diagnostic bundle from the System page, attached to bug reports. |
-| **Read trace** | A detailed log of a single playback read, showing where a stream stalled (Traces page). Each read names the app that read it with its full process name — the kernel cuts process names at 15 bytes, and neodysk recovers the full name from the program's `argv[0]` when the name may be cut (#1039). |
+| **Read trace** | A detailed log of a single playback read, showing where a stream stalled (System page → **Read traces**). Each read names the app that read it with its full process name — the kernel cuts process names at 15 bytes, and neodysk recovers the full name from the program's `argv[0]` when the name may be cut (#1039). |
 
 See also [What is neodysk?](What-is-neodysk) for the big picture.

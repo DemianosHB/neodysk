@@ -28,10 +28,10 @@ Yes — create one account per person and give each the right role ([Accounts an
 ## Playback
 
 **Why does playback buffer at the start or after seeking?**
-The file streams from Usenet in real time. Give it a moment to ramp up; the read trace on the Traces page shows exactly where a stream stalled if problems persist ([Troubleshooting](Troubleshooting)).
+The file streams from Usenet in real time. Give it a moment to ramp up; a read trace (System page → **Read traces**) shows exactly where a stream stalled if problems persist ([Troubleshooting](Troubleshooting)).
 
 **A file shows as damaged/missing. What happens?**
-Scheduled health checks detect it, ask the Arr for a replacement if possible, and otherwise repair it with PAR2. You can also trigger a full **Scan library** on the Library health page.
+Scheduled health checks detect it and ask the Arr for a replacement. With the PAR2 repair experiment on (**Settings → System → Experiments**, off by default) neodysk repairs the file itself when no replacement is found. A broken file that no Arr imported is deleted by default; how to keep it instead: [Broken files no Arr can replace](Everyday-Usage#broken-files-no-arr-can-replace). You can also trigger a full **Scan library** on the Library health page.
 
 **Can I watch something outside my home network?**
 Yes, safely via VPN or HTTPS (the built-in [HTTPS](HTTPS-and-Certificates) or a reverse proxy) — see [Remote access](Remote-Access). Never expose port 3000 with plain HTTP.
@@ -42,7 +42,7 @@ Yes, safely via VPN or HTTPS (the built-in [HTTPS](HTTPS-and-Certificates) or a 
 Those permissions let neodysk create the virtual mount your media server reads. The [Quick start](Quick-Start) compose file includes them; [System requirements](System-Requirements) explains each line.
 
 **Why does neodysk say "an active infinidysk mount already uses this directory"?**
-A neodysk is still serving that mount directory — usually the previous container, or one that has not finished stopping. Stop it before starting another; the new one never detaches a live mount. A killed container or a shutdown that could not unmount leaves the mount attached with nobody serving it, and the next start clears that itself (Linux 3.15 or later). On an older kernel, detach it first: `fusermount3 -uz /mnt/neodysk`. Details in [Troubleshooting](Troubleshooting#an-old-fuse-mount-blocks-startup).
+A neodysk is still serving that mount directory — usually the previous container, or one that has not finished stopping. Stop it before starting another; the new one never detaches a live mount. A killed container or a shutdown that could not unmount leaves the mount attached with nobody serving it, and the next start clears that itself (Linux 3.15 or later). On an older kernel, detach it first: `fusermount3 -uz /mnt/infinidysk` (or your own `mount.dir`). Details in [Troubleshooting](Troubleshooting#an-old-fuse-mount-blocks-startup).
 
 **How do I update?**
 Back up `/config`, pull the new image, recreate the container with the same config volume. Step by step: [Updates and backups](Updates-and-Backups).

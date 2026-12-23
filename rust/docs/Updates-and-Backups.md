@@ -6,11 +6,11 @@ Plain-language guide to keeping neodysk current and safe.
 
 Everything neodysk stores lives in the **config directory** (`/config` in the container, `./config` in the quick-start compose file): the database, settings, download history, backups, logs and the `repairs/` folder. **Back up the whole directory before every upgrade.** Moving to a new machine means copying this directory — nothing else.
 
-You can also let neodysk back itself up: scheduled backups are configured under Settings → System → Maintenance and cover the database (SQLite file copy or `pg_dump` for PostgreSQL, each paired with the `repairs/` folder). Restores run from the UI and verify the backup before touching the current data. A SQLite backup is self-contained: it carries the bytes of every saved repair, and repairs kept only in a [repair bucket](Configuration) are fetched from it while the backup is made, so a backup fails rather than silently leaving one out. The backup list shows how many repair files and bytes a restore writes. A backup with more than the normal 4 GB of repair storage asks for an extra confirmation (`expand_repairs=true` on the API) and needs room for the expanded files in the repair folder; neodysk checks both before it restarts. See [Configuration](Configuration) → Database.
+You can also let neodysk back itself up: scheduled backups are configured under Settings → System → Backups and cover the database (SQLite file copy or `pg_dump` for PostgreSQL, each paired with the `repairs/` folder). Restores run from the UI and verify the backup before touching the current data. A SQLite backup is self-contained: it carries the bytes of every saved repair, and repairs kept only in a [repair bucket](Configuration) are fetched from it while the backup is made, so a backup fails rather than silently leaving one out. The backup list shows how many repair files and bytes a restore writes. A backup with more than the normal 4 GB of repair storage asks for an extra confirmation (`expand_repairs=true` on the API) and needs room for the expanded files in the repair folder; neodysk checks both before it restarts. See [Configuration](Configuration) → Database.
 
 ## Encrypted backups
 
-Set a passphrase under **Settings → System → Maintenance → Backups → Storage** (`maintenance.backup.passphrase`, a secret) and every new backup is written as an `age` file: the file name gains `.age` (`<name>.sqlite.age` or `<name>.sql.age`), the plain copy is deleted once the encrypted one is verified, and the list shows it like any other backup. The passphrase is never stored inside a backup.
+Set a passphrase under **Settings → System → Backups → Storage** (`maintenance.backup.passphrase`, a secret) and every new backup is written as an `age` file: the file name gains `.age` (`<name>.sqlite.age` or `<name>.sql.age`), the plain copy is deleted once the encrypted one is verified, and the list shows it like any other backup. The passphrase is never stored inside a backup.
 
 - Restoring an encrypted backup asks for the passphrase, unless the same passphrase is still saved, and the check happens before anything in the config folder is touched: a wrong passphrase fails with "The backup passphrase does not open this backup" and leaves the current database alone.
 - Verification of an encrypted backup decrypts it to a private scratch file, checks it, and deletes the scratch file again.
@@ -26,14 +26,18 @@ A backup holds your settings as neodysk stores them, so **treat every backup and
 ## Updating the container
 
 1. Back up `/config` (copy it, or use a built-in backup).
-2. Pull the new image, e.g. `docker pull ghcr.io/demianoshb/neodysk-rust:latest` — or change the tag in your compose file to a specific version (`v2.x.y`, or a pre-release `v2.x.y-beta.N`).
+2. Pull the new image, e.g. `docker pull ghcr.io/demianoshb/neodysk-rust:latest` — or change the tag in your compose file to a specific version (`vX.Y.Z`, or a pre-release `vX.Y.Z-beta.N`).
 3. Recreate the container with the **same** config volume and settings:
    `docker compose up -d` after editing the file, or your usual compose workflow.
 4. Open the UI and check the System page: it shows the running version, and the release notes of what changed.
 
-**How you learn about a new release:** a published image checks this fork's image registry (`ghcr.io/demianoshb/neodysk-rust`) once an hour. When a newer `v2.x.y` release exists, the version box in the sidebar gets a highlighted border and an arrow icon, and the System page shows a "v2.x.y available" link to that release's notes on GitHub. A stable version is only offered stable releases; a pre-release is offered pre-releases too. `rust-dev` builds and images you built yourself do not check.
+**How you learn about a new release:** a published image checks this fork's image registry (`ghcr.io/demianoshb/neodysk-rust`) once an hour. When a newer `vX.Y.Z` release exists, the version box in the sidebar gets a highlighted border and an arrow icon, and the System page shows a "vX.Y.Z available" link to that release's notes on GitHub. A stable version is only offered stable releases; a pre-release is offered pre-releases too. `rust-dev` builds and images you built yourself do not check.
 
 Your library, history and settings carry over automatically — the config directory is the source of truth.
+
+### From 2.x to 3.x
+
+An ordinary update: back up, pull, recreate. There is no import and nothing to convert, and the image name stays the same. The major version changed because one admin API route did: `POST /api/v1/providers/{id}/speed-test` no longer accepts an empty body and needs a byte budget. Only your own scripts that call this route have to change ([API reference](API-Reference)); the web UI already does it.
 
 ## Choosing a version
 
@@ -67,7 +71,7 @@ Diun asks the registry once a day whether `ghcr.io/demianoshb/neodysk-rust:lates
 - `diun.enable=true` on the neodysk service is the opt-in marker; with `DIUN_PROVIDERS_DOCKER_WATCHBYDEFAULT=false` other containers stay quiet.
 - The notification is a plain JSON `POST` to `${DIUN_WEBHOOK_URL}`: a Discord/Slack/Gotify/ntfy webhook or your own endpoint. **Keep the URL out of the compose file** — put it in `.env` (which stays on the host) or your shell, and remember the URL itself is a credential. neodysk's own [notifications](Notifications) only send messages out, so they cannot receive Diun's; give Diun its own endpoint.
 - The schedule is `DIUN_WATCH_SCHEDULE`, six fields with seconds first (`0 30 4 * * *` is 04:30 daily). Diun's state lives in `./diun`.
-- neodysk already checks the registry itself once an hour and shows **"v2.x.y available"** in the sidebar and on the System page ([Updating the container](#updating-the-container)), so Diun adds a push notification, not the information.
+- neodysk already checks the registry itself once an hour and shows **"vX.Y.Z available"** in the sidebar and on the System page ([Updating the container](#updating-the-container)), so Diun adds a push notification, not the information.
 
 ### Option B — Watchtower (updates for you)
 
@@ -80,11 +84,11 @@ Watchtower pulls the newer image and recreates the container on a schedule.
 - `com.centurylinklabs.watchtower.enable=true` plus `WATCHTOWER_LABEL_ENABLE=true` limits it to neodysk, so it never touches your other stacks.
 - `WATCHTOWER_SCHEDULE` is six fields with seconds first (`0 0 4 * * *` is 04:00 daily). Put it in your quiet hours: the update **restarts the container**, which interrupts playback in progress, and the database starts under the new version's migrations.
 - `WATCHTOWER_CLEANUP=true` removes the replaced image, and `WATCHTOWER_ROLLING_RESTART=true` updates one container at a time.
-- Watchtower does **not** roll back a broken release. That is what the `/config` backup is for: restore it and pin the previous `v2.x.y` tag.
+- Watchtower does **not** roll back a broken release. That is what the `/config` backup is for: restore it and pin the previous `vX.Y.Z` tag.
 
 ### Pin a release tag on a public instance
 
-- **Recommended for production:** `NEODYSK_TAG=v2.x.y` in `.env`, and move the pin deliberately after reading the [release notes](Whats-New). `latest` follows every release, **pre-releases included**, so an automatic updater on `latest` installs betas while you sleep. Pinning turns "updates itself to something" into "tells me, and I decide".
+- **Recommended for production:** `NEODYSK_TAG=vX.Y.Z` in `.env`, and move the pin deliberately after reading the [release notes](Whats-New). `latest` follows every release, **pre-releases included**, so an automatic updater on `latest` installs betas while you sleep. Pinning turns "updates itself to something" into "tells me, and I decide".
 - `rust-dev` is never for production.
 - With a pin, Diun still tells you when a newer release exists; Watchtower finds nothing to do until you move the pin and update once.
 
@@ -106,7 +110,7 @@ The sidecars mount the Docker socket, which is root-equivalent access on the hos
 
 ## Off-site copy
 
-Under **Settings → System → Maintenance → Backups → Off-site copy** (`maintenance.backup.remote`) you can pick one remote target. After every successful local backup, neodysk uploads the same file there and removes the oldest copies beyond **Copies to keep** (`maintenance.backup.keep`). Only files named like neodysk's own backups (`infinidysk-…-scheduled` or `…-manual`) are removed; other files in the bucket or folder stay.
+Under **Settings → System → Backups → Off-site copy** (`maintenance.backup.remote`) you can pick one remote target. After every successful local backup, neodysk uploads the same file there and removes the oldest copies beyond **Copies to keep** (`maintenance.backup.keep`). Only files named like neodysk's own backups (`infinidysk-…-scheduled` or `…-manual`) are removed; other files in the bucket or folder stay.
 
 - **`s3`**: any S3-compatible service (AWS S3, MinIO, Backblaze B2, …). Set `endpoint`, `bucket`, `access_key` and `secret_key`; `region` defaults to `us-east-1` and `prefix` is an optional folder in the bucket. Requests use path-style addresses and `SigV4` signatures.
 - **`webdav`**: a WebDAV folder (a NAS share or a hosted service). Set `url` (the folder has to exist), and `username` and `password` when it needs them.
@@ -134,6 +138,6 @@ To restore, stop neodysk, load the dump into an empty database with `pg_restore 
 ## Restoring
 
 - From a **manual copy**: stop the container, replace `/config` with your backup, start again.
-- From a **built-in backup**: use the restore action in Settings → System → Maintenance. For PostgreSQL this reloads the matching `pg_dump` + `repairs/` pair; the current state is kept as an undo copy first.
+- From a **built-in backup**: use the restore action in Settings → System → Backups. For PostgreSQL this reloads the matching `pg_dump` + `repairs/` pair; the current state is kept as an undo copy first.
 
 Coming from 1.x instead of updating? That is a migration, not an update — see [Upgrade from 1.x](Upgrade-from-1x).

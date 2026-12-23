@@ -15,7 +15,7 @@ New feat/fix/perf commits, reverts, dependency bumps (fix(deps), chore(deps), bu
 | Indexer RSS/Atom feeds per category, with filters and one-click enqueue (#580) | — | **New** — `crates/indexer` `feed`, `feeds` setting, Feeds page |
 | Watchlist sync from Trakt, MDBList and Plex (#800), per-user Trakt app, preflight by default | — | **New** — `crates/infinidysk/src/watchlists`, `watchlists` setting, Watchlists page |
 | SOCKS5 outbound proxy with bypass list, for NNTP, indexer, Watchtower and NZB-fetch traffic | — | **Ported** — `crates/proxy`, `proxy.socks5` / `proxy.socks5_bypass` |
-| Read-ahead PAR2 repair (repair first, failover second) | PAR2 repair experiment only | **Ported** — `crates/stream/src/readahead.rs` |
+| Read-ahead PAR2 repair (repair first, failover second) | PAR2 repair experiment only | **Ported**, off by default: needs the `par2-repair` experiment and `repair.readahead_enabled` — `crates/stream/src/readahead.rs` |
 | Pin to disk: keep selected files in the disk cache permanently (prefetched whole, exempt from eviction) | — | **New** — Explorer → Pin to disk, `performance.pin_cache_gb` |
 | Subtitles: embedded MKV/WebM tracks and sidecar sub files served as separate files over WebDAV/FUSE (`Movie.de.srt` next to `Movie.mkv`), an embedded track streaming its cues as they are demuxed and then served from a cache, plus a Stremio `subtitles` addon resource — installation stays a custom addon | — | **New** — `library.subtitles` (default on), `crates/core` (`matroska.rs`), `crates/vfs`, `crates/forkapi` |
 | Searchable catalog in the Stremio addon: search the profile's indexers from inside Stremio/Nuvio, play the hits through the ordinary stream route — still the same custom addon | — | **New** — `catalog` resource with `search`/`skip` extras, `crates/forkapi` (`search.rs`, `play.rs`), `crates/profiles` |
@@ -33,13 +33,13 @@ This is the one full comparison table; the repository README keeps a short summa
 
 ## Images and tags
 
-This fork publishes **`ghcr.io/demianoshb/neodysk-rust`**: stable `v2.x.y` and pre-release `v2.x.y-beta.N` tags cut by release-please (each published tag also moves `latest`), and `rust-dev` from manual workflow runs on `rust` — see [Versioning](Whats-New#versioning). Upstream keeps `ghcr.io/infinidysk/infinidysk-next`; the fork's v1 image is `ghcr.io/demianoshb/neodysk`.
+This fork publishes **`ghcr.io/demianoshb/neodysk-rust`**: stable `vX.Y.Z` and pre-release `vX.Y.Z-beta.N` tags cut by release-please (each published tag also moves `latest`), and `rust-dev` from manual workflow runs on `rust` — see [Versioning](Whats-New#versioning). Upstream keeps `ghcr.io/infinidysk/infinidysk-next`; the fork's v1 image is `ghcr.io/demianoshb/neodysk`.
 
 ## Branches
 
 | Ref | Line | Image |
 |---|---|---|
-| [`rust`](https://github.com/DemianosHB/neodysk/tree/rust) | Rust 2.x — active development, target for PRs | `ghcr.io/demianoshb/neodysk-rust` |
+| [`rust`](https://github.com/DemianosHB/neodysk/tree/rust) | Rust line — active development, target for PRs | `ghcr.io/demianoshb/neodysk-rust` |
 | [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) (tag) | C# 1.x — archived | `ghcr.io/demianoshb/neodysk` |
 
 Per-feature port status — what is done and where it deviates from v1: [rust/PORTING.md](https://github.com/DemianosHB/neodysk/blob/rust/rust/PORTING.md) and [Porting status](Porting-Status) in this wiki.

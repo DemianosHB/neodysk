@@ -58,7 +58,7 @@ What it does:
   - A declined request that is approved again in Overseerr is handled as a new request.
   - The API key must belong to a user who may manage requests.
 - **Also handle the requests approved before it was added** works like the backlog switch of a list.
-- Without a public URL in **Settings → Network**, the webhook URL is built from the address you opened neodysk at; set the public URL if Overseerr reaches neodysk under another name.
+- Without a public URL in **Settings → System → Network**, the webhook URL is built from the address you opened neodysk at; set the public URL if Overseerr reaches neodysk under another name.
 - The list shows a request as `Request #<id> (TMDB <id>)`, with the season for a series: the requests API carries ids, not names.
 
 

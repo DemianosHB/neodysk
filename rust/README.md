@@ -1,4 +1,4 @@
-# neodysk — Rust 2.x workspace
+# neodysk — Rust workspace
 
 This folder is the Cargo workspace of [neodysk](../README.md), the DemianosHB fork of
 [infinidysk](https://github.com/infinidysk/infinidysk). The product README is the
