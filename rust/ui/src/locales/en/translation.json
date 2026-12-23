@@ -4501,6 +4501,7 @@
     "save": {
       "discard": "Discard",
       "done": "Settings saved",
+      "gone": "This entry was removed or renamed elsewhere. Close the editor and check the list.",
       "refused": {
         "mount_dir": "Save or discard your changes first, then move the mount.",
         "new_key": "Save or discard your changes first, then generate a new STRM key.",
@@ -4513,7 +4514,6 @@
       "saving": "Saving changes…",
       "stale": "The settings changed meanwhile. Your edits are kept: save again.",
       "stale_list": "The settings changed meanwhile. Check the list, then try again.",
-      "gone": "This entry was removed or renamed elsewhere. Close the editor and check the list.",
       "unsaved": "You have unsaved changes."
     },
     "search": {
