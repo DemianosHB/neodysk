@@ -1,5 +1,7 @@
 //! What a file name says about a file: archive volume, split part, or plain file.
 
+use infinidysk_core::episode::{EpisodeTag, episode_tag};
+
 /// How a file takes part in an import.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
@@ -182,6 +184,52 @@ pub fn is_obfuscated(stem: &str) -> bool {
         || gaps >= 3
         || (upper + lower >= 4 && digits >= 4 && gaps >= 1)
         || titled)
+}
+
+/// The episode a file stem names in any form that tells the files of a pack apart: the
+/// `S01E02` forms of [`episode_tag`], the same with separators (`S01 - E02`, `S01E02-E03`),
+/// and `1x02`. Wider than `episode_tag`, which also names the hand-off folders.
+pub fn pack_episode(stem: &str) -> Option<EpisodeTag> {
+    const SEPARATORS: [char; 4] = [' ', '.', '_', '-'];
+    // `S01 - E02` reads as `S01E02` without what separates a number from the next `E`.
+    let digit = |c: char| c.is_ascii_digit();
+    let mut joined = String::with_capacity(stem.len());
+    for part in stem.split_inclusive(SEPARATORS) {
+        let number = joined.trim_end_matches(SEPARATORS);
+        if number.ends_with(digit)
+            && part
+                .strip_prefix(['e', 'E'])
+                .is_some_and(|rest| rest.starts_with(digit))
+        {
+            joined.truncate(number.len());
+        }
+        joined.push_str(part);
+    }
+    episode_tag(&joined).or_else(|| {
+        stem.split(|c: char| !c.is_alphanumeric())
+            .find_map(cross_episode)
+    })
+}
+
+/// The episode of a word such as `1x02` or `1x02v2`. An episode has two or three digits and
+/// a season at most two, so `4x3` and `1920x1080` name none.
+fn cross_episode(word: &str) -> Option<EpisodeTag> {
+    let (season, rest) = word.split_once(['x', 'X'])?;
+    let (episode, version) = rest
+        .split_once(['v', 'V'])
+        .map_or((rest, None), |(episode, version)| (episode, Some(version)));
+    if season.len() > 2 || !(2..=3).contains(&episode.len()) {
+        return None;
+    }
+    if let Some(version) = version {
+        digits(version)?;
+    }
+    let episode = digits(episode)?;
+    Some(EpisodeTag {
+        season: digits(season)?,
+        first: episode,
+        last: episode,
+    })
 }
 
 /// Bytes in a path component: 255 less room for ` (n)` and `.rclonelink`.
@@ -517,6 +565,37 @@ mod tests {
         assert!(glob("a*b*c", "aXbYbZc") && !glob("a*b", "ab c"));
         assert!(is_sample("show-SAMPLE") && is_sample("x.proof.y"));
         assert!(!is_sample("samples") && !is_sample("example"));
+    }
+
+    #[test]
+    fn reads_the_episode_tags_of_a_pack() {
+        let tag = |stem| pack_episode(stem).map(|t| (t.season, t.first, t.last));
+        for (stem, expected) in [
+            ("S01E02", (1, 2, 2)),
+            ("s1e2", (1, 2, 2)),
+            ("S01E02v2", (1, 2, 2)),
+            ("S01E02E03", (1, 2, 3)),
+            ("S01E02-E03", (1, 2, 3)),
+            ("S01 - E02", (1, 2, 2)),
+            ("S01.E02", (1, 2, 2)),
+            ("1x02", (1, 2, 2)),
+            ("01X102v2", (1, 102, 102)),
+            ("generic 1x02 - part", (1, 2, 2)),
+        ] {
+            assert_eq!(tag(stem), Some(expected), "{stem}");
+        }
+        for stem in [
+            "a1b2c3d4e5f6",
+            "S01",
+            "1920x1080",
+            "720x480",
+            "4x3",
+            "k1x02",
+            "1x02k",
+            "0x1f",
+        ] {
+            assert_eq!(tag(stem), None, "{stem}");
+        }
     }
 
     #[test]

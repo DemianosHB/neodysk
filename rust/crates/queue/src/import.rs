@@ -15,7 +15,7 @@ use futures_util::{StreamExt as _, stream};
 use infinidysk_archive::crypt::{Derived, Encryption, Kdf};
 use infinidysk_archive::{Format, nesting, rar, sevenzip, zip};
 use infinidysk_core::crypt::{BLOCK, Cipher, Crypt};
-use infinidysk_core::episode::{EpisodeTag, episode_tag};
+use infinidysk_core::episode::EpisodeTag;
 use infinidysk_core::trace::{self, Causes, Probe, Trace};
 use infinidysk_core::{
     ArchiveFile, BlobId, ByteRange, Codec, FileMeta, FilePart, MultipartFile, NzbFile, Par2Proof,
@@ -5363,7 +5363,9 @@ async fn deobfuscate(outputs: &mut [Output], release: &str) {
         tokio::task::consume_budget().await;
         let (file, dirs) = output.path.split_last().expect("paths are never empty");
         if names::is_video(file)
-            && let Some(tag) = episode_tag(file)
+            && let Some(tag) = file
+                .rsplit_once('.')
+                .and_then(|(stem, _)| names::pack_episode(stem))
             && *first_tags.entry(dirs).or_insert(tag) != tag
         {
             packs.insert(dirs);
@@ -5378,7 +5380,7 @@ async fn deobfuscate(outputs: &mut [Output], release: &str) {
         };
         if names::is_video(file)
             && names::is_obfuscated(stem)
-            && !(packs.contains(dirs) && episode_tag(stem).is_some())
+            && !(packs.contains(dirs) && names::pack_episode(stem).is_some())
         {
             let name = dirs
                 .iter()
@@ -5427,6 +5429,29 @@ mod tests {
         deobfuscate(&mut pack, "generic.series.S01").await;
         let names: Vec<&str> = pack.iter().map(|o| o.path[0].as_str()).collect();
         assert_eq!(names, ["S01E01.mkv", "S01E02.mkv"]);
+
+        for pack in [
+            ["1x01.mkv", "1x02.mkv", "1x02.en.srt"],
+            ["S01 - E01.mkv", "S01 - E02.mkv", "S01 - E02.en.srt"],
+            ["S01E01.mkv", "S01E01-E02.mkv", "S01E01-E02.en.srt"],
+        ] {
+            let mut outputs = pack.map(output);
+            deobfuscate(&mut outputs, "generic.series.S01").await;
+            let names = outputs.map(|o| o.path[0].clone());
+            assert_eq!(names, pack);
+        }
+
+        // Two spellings of one episode are no pack, and a random name beside one is still replaced.
+        let mut spellings = [output("S01E01.mkv"), output("1x01.mkv")];
+        deobfuscate(&mut spellings, "generic.series").await;
+        assert!(spellings.iter().all(|o| o.path[0] == "generic.series.mkv"));
+        let mut mixed = [
+            output("1x01.mkv"),
+            output("1x02.mkv"),
+            output("a1b2c3d4e5f6.mkv"),
+        ];
+        deobfuscate(&mut mixed, "generic.series.S01").await;
+        assert_eq!(mixed[2].path[0], "generic.series.S01.mkv");
 
         // One video alone takes the release's name, which says more than its tag.
         let mut single = [output("S01E05.mkv")];
