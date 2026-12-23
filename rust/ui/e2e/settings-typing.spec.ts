@@ -48,7 +48,7 @@ for (const { slug, id, typed, section, key, stored } of cases) {
     // A slow connection: answers arrive while the next keys are typed.
     let saves = 0;
     await page.route("**/api/v1/settings", async (route) => {
-      if (route.request().method() === "PUT") {
+      if (route.request().method() === "PATCH") {
         saves += 1;
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
@@ -71,9 +71,9 @@ for (const { slug, id, typed, section, key, stored } of cases) {
 test("a typed Prowlarr API key is sent whole", async ({ page }) => {
   await page.goto("/settings/prowlarr");
   await type(page, "prowlarr-key", "abc123def456");
-  const sent = page.waitForRequest((r) => r.method() === "PUT" && r.url().endsWith("/api/v1/settings"));
+  const sent = page.waitForRequest((r) => r.method() === "PATCH" && r.url().endsWith("/api/v1/settings"));
   await save(page);
-  expect((await sent).postDataJSON().prowlarr.api_key).toBe("abc123def456");
+  expect((await sent).postDataJSON().changes.prowlarr.api_key).toBe("abc123def456");
   await expect(page.locator("#prowlarr-key")).toHaveValue("********");
 });
 
@@ -140,7 +140,7 @@ test("a switch waits for Save changes and leaving asks first", async ({ page }) 
 
 test("a failed save keeps the edits", async ({ page }) => {
   await page.route("**/api/v1/settings", (route) =>
-    route.request().method() === "PUT" ? route.fulfill({ status: 500, json: { error: "disk full" } }) : route.continue(),
+    route.request().method() === "PATCH" ? route.fulfill({ status: 500, json: { error: "disk full" } }) : route.continue(),
   );
   await page.goto("/settings/prowlarr");
   await type(page, "prowlarr-url", "http://prowlarr:9696");

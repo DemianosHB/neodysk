@@ -117,7 +117,7 @@ export function NotificationsPanel({ title, description }: { title: string; desc
       </SettingsSection>
     );
   }
-  if (settings.isError) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
+  if (!settings.data) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
   if (status.isError) return <SettingsSection title={title} description={description}><Failure error={status.error as Error} /></SettingsSection>;
 
   const view = settings.data;

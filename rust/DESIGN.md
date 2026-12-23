@@ -725,12 +725,13 @@ The signature control of the Providers settings (`AGENTS.md`: cascade routing is
 
 **Saving**
 
-- Save stays disabled until something changed; Discard appears only when there is something to discard.
+- Save stays disabled until something changed; Discard appears only when there is something to discard, or a save error to dismiss.
 - A settings category is one `<form id="settings">`. Its actions live in a sticky save bar at the bottom of the page that submits through `form="settings"` (Supabase: use a form ID when the submit button is outside the form). This replaces Supabase's per-card footer because a category saves as a whole. The bar shows while the form is dirty or the last save failed: the state on the left ("You have unsaved changes." or the save error, which also shows under the field it names through the error's `path`), then `Discard` (outline) and `Save changes` (primary).
 - Typing only changes the draft: no field saves on a key press, and no number is corrected while it is typed (typing 300 passes 3 and 30). Numbers use `NumberInput`, which keeps an empty field empty instead of turning it into 0; its limits are `min` and `max`, checked on save. A panel that cannot sit inside the form joins its inputs with `form="settings"`.
 - Pending: the submit button disables and shows a spinner; slow saves read "Saving changes…".
 - Success: a short toast ("Settings saved"); the bar goes away, unless the user edited the form while the save ran. Those edits stay unsaved, and the toast shows at the top right so it does not cover the bar.
-- Failure: shown beside the actions with `role="alert"`, edits kept; never only a toast. Field errors stay on their fields.
+- Failure: shown beside the actions with `role="alert"`, edits kept; never only a toast. Field errors stay on their fields. The page then reads the settings again, because a failed save may have been stored. When it cannot read them, the form stays, Save and Discard stay enabled, and jobs that run with saved settings wait.
+- A settings category saves on the revision its draft started from (`useSaveDraft`). When the settings changed since, the server refuses the save once; the page takes in the other change, keeps the edits and asks to save again.
 - Leaving a dirty form asks first: in-app navigation through a blocker dialog, closing the tab through `beforeunload`. Use the discard copy below.
 - Changes with side effects (converting library files, restarting) are not part of the draft. They run through their own preview or confirmation and wait until other unsaved changes are saved or discarded ("Save or discard your other changes first").
 - Settings that need a restart say so in their hint, and a page banner offers the restart once saved.

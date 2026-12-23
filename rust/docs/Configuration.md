@@ -36,7 +36,7 @@ Everything configurable in the UI (Settings page) can be mirrored this way; the 
 
 ## Saving settings
 
-A changed field or switch in a Settings category is a draft until you press **Save changes** in the bar at the bottom; **Discard** goes back to the saved values, and leaving the page with unsaved changes asks first. A number outside its limits is refused when you save, not changed for you. Lists save each entry on its own: adding, editing, switching or removing a provider, Arr instance, indexer, search profile, webhook or Warden source applies at once.
+A changed field or switch in a Settings category is a draft until you press **Save changes** in the bar at the bottom; **Discard** goes back to the saved values, and leaving the page with unsaved changes asks first. A number outside its limits is refused when you save, not changed for you. If a save fails, your edits stay on the page. If the settings were changed elsewhere in the meantime, for example in another browser tab, the first save is refused: the page takes in the other change, keeps your edits and asks you to save again. Lists save each entry on its own: adding, editing, switching or removing a provider, Arr instance, indexer, search profile, webhook or Warden source applies at once.
 
 ## Providers
 

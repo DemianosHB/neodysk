@@ -9,7 +9,7 @@ import { useAuth } from "../../auth";
 import { useQueryClient } from "@tanstack/react-query";
 import { bucketGate, bucketShown } from "../../par2-bucket";
 import { bucketOffMessage, tested, useBucketCheck, useBucketEstimate } from "../par2-bucket";
-import { type Settings as Doc, useSaveSettings, useSettings } from "../../settings";
+import { type Settings as Doc, type SettingsView, useSaveDraft, useSettings } from "../../settings";
 import { PreviewDialog, previewKind, type PreviewRequest } from "../../library";
 import { DatabasePanel } from "../../database";
 import { AddonAccess } from "../addon-access";
@@ -46,7 +46,7 @@ export function Settings() {
   const { category: slug } = useParams();
   const category = categories.find((c) => c.slug === slug);
   const settings = useSettings();
-  const save = useSaveSettings();
+  const save = useSaveDraft();
   const client = useQueryClient();
   const bucketCheck = useBucketCheck();
   const bucketTest = useRef<HTMLButtonElement>(null);
@@ -59,33 +59,41 @@ export function Settings() {
   const [refused, setRefused] = useState<PreviewRequest | null>(null);
   // The server document the draft started from, so updates from elsewhere keep the user's edits.
   const base = useRef<Doc | null>(null);
+  // The revision of `base`: a save is refused when the server has moved on since.
+  const baseRevision = useRef("");
   // The draft the last save sent, so a field error goes once the user edits that field.
   const submitted = useRef<Doc | null>(null);
-  // The same draft, only until the page has taken in how that save ended.
-  const inFlight = useRef<Doc | null>(null);
+  // Every draft sent since `base` was read, until the page has taken in how those saves ended.
+  const inFlight = useRef<Doc[]>([]);
+  // Set after a failed save whose settings could not be read again: when the page last read them. Until it reads
+  // them, it cannot tell whether that save was stored.
+  const [unread, setUnread] = useState<number | null>(null);
+  // Discard is reading the settings.
+  const [discarding, setDiscarding] = useState(false);
   // The draft on the page now, so a finished save knows whether edits followed it.
   const latest = useRef(draft);
   useLayoutEffect(() => {
     latest.current = draft;
   }, [draft]);
   const saving = save.isPending;
+  const { data: loaded, dataUpdatedAt: loadedAt } = settings;
   useEffect(() => {
     // Server data waits while a save runs: only its end tells what the draft is based on.
-    if (!settings.data || saving) return;
-    const next = settings.data.settings;
+    if (!loaded || saving || (unread !== null && loadedAt <= unread)) return;
+    const next = loaded.settings;
     // React may run the updater after this effect returns, so it must not read the refs.
     const prev = base.current;
-    const sent = inFlight.current;
-    setDraft((d) => {
-      if (!d || !prev) return next;
-      // An edit made after the save was sent stays, even one back to the old value.
-      return (sent ? rebase(d, sent, rebase(sent, prev, next)) : rebase(d, prev, next)) as Doc;
-    });
+    const seen = [prev, ...inFlight.current];
+    // An edit made after a save was sent stays, even one back to the old value.
+    setDraft((d) => (d && prev ? (rebase(d, seen, next) as Doc) : next));
     base.current = next;
-    inFlight.current = null;
-  }, [settings.data, saving]);
-  // While a save runs, even the old value is a change from what is about to be saved.
-  const dirty = !!draft && !!settings.data && (saving || !same(draft, settings.data.settings));
+    baseRevision.current = loaded.revision;
+    inFlight.current = [];
+    setUnread(null);
+  }, [loaded, loadedAt, saving, unread]);
+  // While a save runs or its end is unknown, even the old value may be a change from what the server holds.
+  const unsettled = saving || unread !== null;
+  const dirty = !!draft && !!loaded && (unsettled || !same(draft, loaded.settings));
   // The page stays mounted when the category changes; what belongs to the category left behind goes.
   const { reset: forgetSave } = save;
   const { reset: forgetCheck } = bucketCheck;
@@ -108,8 +116,8 @@ export function Settings() {
   if (slug === "admin-api" || slug === "authentication") return <Navigate to="/settings/access" replace />;
   if (slug === "support") return <Navigate to="/system" replace />;
   if (!category) return <Navigate to={`/settings/${categories[0].slug}`} replace />;
-  if (settings.isPending) return <Loading />;
-  if (settings.isError) return <Failure error={settings.error} />;
+  // A failed re-read keeps the page: its form may hold unsaved edits.
+  if (!settings.data) return settings.isError ? <Failure error={settings.error} /> : <Loading />;
   if (!draft) return <Loading />;
 
   const view = settings.data;
@@ -118,8 +126,35 @@ export function Settings() {
     setDraft((d) => (d ? { ...d, [key]: { ...d[key], ...value } } : d));
   const reset = (doc: Doc) => {
     setDraft(doc);
-    inFlight.current = null;
+    inFlight.current = [];
+    setUnread(null);
     setRefused(null);
+    save.reset();
+  };
+  /** Goes back to the settings the server holds. Edits stay while the page cannot read those. */
+  const discard = async () => {
+    if (unread === null) return reset(view.settings);
+    const clicked = latest.current;
+    setDiscarding(true);
+    const read = await settings.refetch();
+    setDiscarding(false);
+    if (read.isSuccess) {
+      reset(read.data.settings);
+      // What was typed while the read ran was not part of what the user discarded.
+      setDraft((d) => (d ? (rebase(latest.current, [clicked], read.data.settings) as Doc) : d));
+    }
+    // The save bar stays, and the usual corner would cover its buttons.
+    else if (read.error) toast.error(read.error.message, { position: "top-right" });
+  };
+  /** Drops the edits on the way to another category. */
+  const leave = () => {
+    if (unread === null) return reset(view.settings);
+    // What the server holds stays unknown until a read succeeds, so the draft goes back to what it started from.
+    setDraft(base.current);
+    inFlight.current = [];
+    setRefused(null);
+    save.reset();
+    void client.invalidateQueries({ queryKey: ["settings"] });
   };
   const saved = view.settings;
   // The hosts of the enabled indexers: always on the NZB-fetch allowlist, never typed by hand.
@@ -152,14 +187,17 @@ export function Settings() {
     patch("auth", { oidc: { ...draft.auth.oidc, ...v }, ...(!ssoSaved && { local_login: true }) });
   const callback = `${draft.network.public_url || appOrigin()}${draft.network.public_url ? BASE_PATH : ""}/auth/oidc/callback`;
   const bucket = bucketGate(view.settings.par2_bucket, view.revision, draft.par2_bucket, tested(bucketCheck));
+  const stale = (error: Error | null) => error instanceof HttpError && error.status === 409;
   const send = () => {
     submitted.current = draft;
-    inFlight.current = draft;
-    save.mutate(draft, {
+    inFlight.current.push(draft);
+    save.mutate({ settings: draft, revision: baseRevision.current }, {
       onSuccess: () => {
         // What was sent is saved, so the effect above replaces it with the server's version (secrets come back
         // masked) and keeps the edits made since.
         base.current = draft;
+        inFlight.current = [];
+        setUnread(null);
         setRefused(null);
         // The save moved the revision, so an earlier test no longer counts.
         bucketCheck.reset();
@@ -168,7 +206,20 @@ export function Settings() {
         // The save bar stays for those edits, and the usual corner would cover its buttons.
         toast.success(t("settings.save.done"), same(latest.current, draft) ? undefined : { position: "top-right" });
       },
-      onError: () => void client.invalidateQueries({ queryKey: ["par2"] }),
+      onError: (error) => {
+        void client.invalidateQueries({ queryKey: ["par2"] });
+        // The save hook has read the settings again by now, unless that failed too.
+        const read = client.getQueryState<SettingsView>(["settings"]);
+        if (!read?.data || read.isInvalidated) {
+          setUnread(read?.dataUpdatedAt ?? 0);
+          return;
+        }
+        // Refused, but the server holds this draft: an earlier save whose answer got lost had stored it.
+        if (stale(error) && same(latest.current, read.data.settings)) {
+          save.reset();
+          toast.success(t("settings.save.done"));
+        }
+      },
     });
   };
   const submit = (event: FormEvent) => {
@@ -227,7 +278,7 @@ export function Settings() {
   const form: SettingsForm = {
     category, draft, saved, view, locked, patch, label, rejected, invalid, fieldError, previewChange, address, addressHint,
     status, auth, indexerHosts, ssoSaved, proven, ssoEdited, passwordOff, passwordOffRefusal, oidc, callback, save, reset, submit, setDraft,
-    bucket, bucketCheck, bucketTest, dirty,
+    bucket, bucketCheck, bucketTest, dirty, unsettled,
   };
 
   return (
@@ -321,8 +372,7 @@ export function Settings() {
         description={t(categoryDiscards[category.slug])}
         onKeep={() => blocker.reset?.()}
         onDiscard={() => {
-          reset(view.settings);
-          save.reset();
+          leave();
           blocker.proceed?.();
         }}
       />
@@ -332,7 +382,9 @@ export function Settings() {
           {save.isError || (refused && dirty) ? (
             <p role="alert" className="text-destructive mr-auto flex items-start gap-2">
               <CircleAlert className="mt-0.5 size-4 shrink-0" />
-              {save.isError ? (
+              {stale(save.error) ? (
+                t("settings.save.stale")
+              ) : save.isError ? (
                 // The server writes this reason, so it stays English on a translated page.
                 <span lang="en">{save.error.message}</span>
               ) : (
@@ -347,15 +399,13 @@ export function Settings() {
           <Button
             type="button"
             variant="outline"
-            disabled={!dirty || save.isPending}
-            onClick={() => {
-              reset(view.settings);
-              save.reset();
-            }}
+            // With nothing left to discard it dismisses the error.
+            disabled={save.isPending || discarding || !(dirty || save.isError)}
+            onClick={() => void discard()}
           >
             {t("settings.save.discard")}
           </Button>
-          <Button form="settings" disabled={!dirty || save.isPending}>
+          <Button form="settings" disabled={!dirty || save.isPending || discarding}>
             {save.isPending && <Loader2 className="animate-spin" />}
             {save.isPending ? t("settings.save.saving") : t("settings.save.save")}
           </Button>

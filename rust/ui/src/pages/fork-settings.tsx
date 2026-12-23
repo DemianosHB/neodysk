@@ -222,7 +222,7 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
   const [editing, setEditing] = useState<Profile | null>(null);
 
   if (settings.isPending) return <SettingsSection title={title} description={description}><Loading /></SettingsSection>;
-  if (settings.isError) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
+  if (!settings.data) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
   const view = settings.data;
   const cfg = view.settings.profiles;
   const profiles = cfg.profiles;

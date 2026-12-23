@@ -79,7 +79,7 @@ export function IndexersPanel({ title, description }: { title: string; descripti
   const [editing, setEditing] = useState<number | "new" | null>(null);
 
   if (settings.isPending) return <SettingsSection title={title} description={description}><Loading /></SettingsSection>;
-  if (settings.isError) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
+  if (!settings.data) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
   const view = settings.data;
   const doc = view.settings as unknown as ForkDoc;
   const cfg = doc.indexers;

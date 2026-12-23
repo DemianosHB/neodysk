@@ -60,10 +60,23 @@ export function useUnignoreFinding() {
 
 /** Saves the whole settings document; masked secrets sent back unchanged are kept. */
 export function useSaveSettings() {
+  return useSave((settings: Settings) => body(api.PUT("/api/v1/settings", { body: settings })));
+}
+
+/**
+ * Saves a draft of the whole settings document that started from `revision`. The server refuses it with a 409
+ * when the settings changed since, so a draft cannot undo what the page has not seen.
+ */
+export function useSaveDraft() {
+  return useSave(({ settings, revision }: { settings: Settings; revision: string }) =>
+    body(api.PATCH("/api/v1/settings", { body: { revision, changes: settings } })),
+  );
+}
+
+function useSave<T>(send: (value: T) => Promise<Schemas["SettingsView"]>) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (settings: Settings) =>
-      body(api.PUT("/api/v1/settings", { body: settings })).then((v) => v as SettingsView),
+    mutationFn: (value: T) => send(value).then((v) => v as SettingsView),
     onSuccess: (view) => {
       client.setQueryData(["settings"], view);
       // A read that ran beside the save may be older than `view` or newer from elsewhere. Read again.

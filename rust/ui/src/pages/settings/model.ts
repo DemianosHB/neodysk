@@ -8,11 +8,14 @@ export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.strin
 /** The value at a dotted settings path, like `sab.api_key`. */
 export const at = (doc: unknown, path: string): unknown => path.split(".").reduce((v, k) => (isObject(v) ? v[k] : undefined), doc);
 
-/** Moves `draft` onto `next`: takes the server's value wherever the user left `base` untouched. */
-export function rebase(draft: unknown, base: unknown, next: unknown): unknown {
-  if (same(draft, base)) return next;
-  if (!isObject(draft) || !isObject(base) || !isObject(next)) return draft;
-  return Object.fromEntries(Object.keys(next).map((k) => [k, rebase(draft[k], base[k], next[k])]));
+/**
+ * Moves `draft` onto `next`: takes the server's value wherever the draft matches every one of `bases`, the documents
+ * the user saw or sent. A value put back after it was sent differs from what was sent, so it stays.
+ */
+export function rebase(draft: unknown, bases: unknown[], next: unknown): unknown {
+  if (bases.every((base) => same(draft, base))) return next;
+  if (!isObject(draft) || !isObject(next) || !bases.every(isObject)) return draft;
+  return Object.fromEntries(Object.keys(next).map((k) => [k, rebase(draft[k], bases.map((base) => base[k]), next[k])]));
 }
 
 export type Group = "platform" | "automation" | "streaming" | "extras" | "system";
