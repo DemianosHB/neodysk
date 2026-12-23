@@ -14,6 +14,7 @@ import {
 } from "../api/notifications";
 import { ago, stamp } from "../format";
 import { MASK, notAPassword, useSaveSettings, useSettings, uuid } from "../settings";
+import { HttpError } from "../api/client";
 import { MediaServers } from "./media-servers";
 import { Empty, Failure, Loading, SettingsSection, Status } from "../ui";
 import { Badge } from "@/components/ui/badge";
@@ -127,7 +128,7 @@ export function NotificationsPanel({ title, description }: { title: string; desc
   // In a dialog a failure is shown inside it (`save.error`); without one, as a toast.
   const patch = (next: NotificationWebhook[], onSuccess?: () => void) => {
     save.mutate(
-      { ...view.settings, notifications: { ...view.settings.notifications, webhooks: next } },
+      { settings: { ...view.settings, notifications: { ...view.settings.notifications, webhooks: next } }, revision: view.revision },
       { onSuccess, onError: onSuccess ? undefined : (e) => toast.error((e as Error).message) },
     );
   };
@@ -196,6 +197,7 @@ export function NotificationsPanel({ title, description }: { title: string; desc
                     <div className="flex items-center gap-2">
                       <Switch
                         checked={w.enabled}
+                        disabled={save.isPending}
                         onCheckedChange={(on) => patch(webhooks.map((x) => (x.id === w.id ? { ...x, enabled: on } : x)))}
                         aria-label={
                           w.name === ""
@@ -315,7 +317,7 @@ export function NotificationsPanel({ title, description }: { title: string; desc
 
 function SaveError({ error }: { error: Error }) {
   return (
-    <p role="alert" lang="en" className="text-destructive text-sm break-words">
+    <p role="alert" lang={error instanceof HttpError && error.server ? "en" : undefined} className="text-destructive text-sm break-words">
       {error.message}
     </p>
   );

@@ -58,10 +58,10 @@ export function MediaServers() {
   const view = settings.data;
   const servers = view.settings.notifications.media_servers;
 
-  const patch = (next: MediaServer[]) =>
+  const patch = (next: MediaServer[], onSuccess: () => void) =>
     save.mutate(
-      { ...view.settings, notifications: { ...view.settings.notifications, media_servers: next } },
-      { onError: (e) => toast.error((e as Error).message) },
+      { settings: { ...view.settings, notifications: { ...view.settings.notifications, media_servers: next } }, revision: view.revision },
+      { onSuccess, onError: (e) => toast.error((e as Error).message) },
     );
 
   const saveServer = (server: MediaServer, isNew: boolean) => {
@@ -69,9 +69,10 @@ export function MediaServers() {
       toast.error(t("media_servers.error.required"));
       return;
     }
-    patch(isNew ? [...servers, server] : servers.map((s) => (s.id === server.id ? server : s)));
-    setDialog(null);
-    toast.success(t("media_servers.toast.saved"));
+    patch(isNew ? [...servers, server] : servers.map((s) => (s.id === server.id ? server : s)), () => {
+      setDialog(null);
+      toast.success(t("media_servers.toast.saved"));
+    });
   };
 
   return (
@@ -133,6 +134,7 @@ export function MediaServers() {
           isNew={dialog.isNew}
           onClose={() => setDialog(null)}
           onSave={saveServer}
+          saving={save.isPending}
         />
       )}
 
@@ -146,10 +148,13 @@ export function MediaServers() {
             <Button variant="outline" onClick={() => setDeleting(null)}>{t("common.cancel")}</Button>
             <Button
               variant="destructive"
+              disabled={save.isPending}
               onClick={() => {
-                if (deleting !== null) patch(servers.filter((s) => s.id !== deleting));
-                setDeleting(null);
-                toast.success(t("media_servers.toast.removed"));
+                if (deleting === null) return;
+                patch(servers.filter((s) => s.id !== deleting), () => {
+                  setDeleting(null);
+                  toast.success(t("media_servers.toast.removed"));
+                });
               }}
             >
               {t("media_servers.delete.confirm")}
@@ -166,7 +171,9 @@ function ServerDialog({
   isNew,
   onClose,
   onSave,
+  saving,
 }: {
+  saving: boolean;
   server: MediaServer;
   isNew: boolean;
   onClose: () => void;
@@ -248,7 +255,7 @@ function ServerDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button>
-          <Button onClick={() => onSave({ ...draft, path_map: parsePathMap(mapText) }, isNew)}>{t("common.save")}</Button>
+          <Button disabled={saving} onClick={() => onSave({ ...draft, path_map: parsePathMap(mapText) }, isNew)}>{t("common.save")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

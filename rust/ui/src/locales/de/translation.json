@@ -4299,6 +4299,7 @@
       "save": "Änderungen speichern",
       "saving": "Änderungen werden gespeichert…",
       "stale": "Die Einstellungen haben sich inzwischen geändert. Deine Änderungen sind noch da: Speichere erneut.",
+      "stale_list": "Die Einstellungen haben sich inzwischen geändert. Prüfe die Liste und versuche es erneut.",
       "unsaved": "Du hast ungespeicherte Änderungen."
     },
     "search": {

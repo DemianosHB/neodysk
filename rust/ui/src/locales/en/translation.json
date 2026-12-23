@@ -4512,6 +4512,7 @@
       "save": "Save changes",
       "saving": "Saving changes…",
       "stale": "The settings changed meanwhile. Your edits are kept: save again.",
+      "stale_list": "The settings changed meanwhile. Check the list, then try again.",
       "unsaved": "You have unsaved changes."
     },
     "search": {

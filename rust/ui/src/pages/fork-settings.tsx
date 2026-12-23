@@ -227,8 +227,12 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
   const cfg = view.settings.profiles;
   const profiles = cfg.profiles;
 
-  const patchList = (next: Profile[]) =>
-    save.mutate({ ...view.settings, profiles: { profiles: next as typeof cfg.profiles } }, { onError: (e) => toast.error((e as Error).message) });
+  // A refused save keeps what was typed, so the sheet and the name field only clear once it went through.
+  const patchList = (next: Profile[], onSuccess?: () => void) =>
+    save.mutate(
+      { settings: { ...view.settings, profiles: { profiles: next as typeof cfg.profiles } }, revision: view.revision },
+      { onSuccess, onError: (e) => toast.error((e as Error).message) },
+    );
 
   /** What stops working with profile `p`, the `i`th in the list. */
   const removalEffects = (p: Profile, i: number) => {
@@ -252,7 +256,8 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
     if (!name.trim()) return;
     // randomUUID needs a secure context; LAN IPs are not one, so build the token by hand.
     const token = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
-    patchList([
+    patchList(
+      [
       ...profiles,
       {
         token,
@@ -267,8 +272,9 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
         tvFallbackMinResults: 3,
         requireAddonConfiguration: false,
       },
-    ]);
-    setName("");
+      ],
+      () => setName(""),
+    );
   };
 
   return (
@@ -376,8 +382,10 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
           indexers={view.settings.indexers.indexers.map((ix) => ({ name: ix.name, enabled: ix.enabled }))}
           saving={save.isPending}
           onSave={(next) => {
-            patchList(profiles.map((x) => (x.token === editing.token ? next : x)));
-            setEditing(null);
+            patchList(
+              profiles.map((x) => (x.token === editing.token ? next : x)),
+              () => setEditing(null),
+            );
           }}
           onClose={() => setEditing(null)}
         />
