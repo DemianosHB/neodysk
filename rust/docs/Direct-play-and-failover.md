@@ -13,6 +13,8 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
   - A failover that found no release to switch to is tried again 30 seconds later, as long as the stream keeps stalling.
   - A stall is only a slow release. It leaves the advisory stall mark (`play.stall_negative_marking_enabled`, default off) and nothing else: the next click may play it again, and a release with the same title from another indexer can take the running stream over. Missing or corrupt articles still rule the release out by its title.
   - A failover skips a release Warden lists as dead, as a click does.
+  - **The backup is prepared while the stream plays.** A release of 256 MB or more that has played for 30 seconds gets the release it would fail over to resolved in the background: its NZB, its verification, its archive inspection and its measured length. A later swap then finds all of it in the caches. This runs behind every running stream, only while a provider connection is free, once per click, and its NZB download counts against the indexer's limits like any other. A `HEAD` or a player's short read in the middle of the file prepares nothing.
+  - A swap checks the next two releases at once and takes the better ranked one that passes. With the next one not prepared this can cost one NZB download more than checking them in turn.
 - The video inside a release is chosen the way the library chooses it: a sample next to the
   episode does not become the stream, and when an NZB holds both a small video and the packed
   release, the archive's member plays when it is the bigger one.

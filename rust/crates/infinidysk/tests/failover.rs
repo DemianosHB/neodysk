@@ -226,6 +226,22 @@ async fn build(
     Arc<Queue>,
     Arc<Orchestrator>,
 ) {
+    build_with(db, client, indexer_url, "").await
+}
+
+/// [`build`] with more settings on the one indexer, as JSON fields led by a comma.
+async fn build_with(
+    db: Db,
+    client: Arc<Client>,
+    indexer_url: String,
+    indexer: &str,
+) -> (
+    Arc<Play>,
+    Arc<Vfs>,
+    Arc<failover::Failover>,
+    Arc<Queue>,
+    Arc<Orchestrator>,
+) {
     let mut env: Vec<(String, String)> = [
         (
             "INFINIDYSK__AUTH__API_KEY".to_owned(),
@@ -247,7 +263,9 @@ async fn build(
         ),
         (
             "INFINIDYSK__INDEXERS__INDEXERS".to_owned(),
-            format!(r#"[{{"name":"a","url":"{indexer_url}","apiKey":"k","enabled":true}}]"#),
+            format!(
+                r#"[{{"name":"a","url":"{indexer_url}","apiKey":"k","enabled":true{indexer}}}]"#
+            ),
         ),
         (
             "INFINIDYSK__PROFILES__PROFILES".to_owned(),
@@ -1755,6 +1773,17 @@ impl Pair {
         b: Option<(&str, usize, Option<Duration>)>,
         prepare: impl Fn(&LoopbackServer, &[Article]),
     ) -> Self {
+        Self::build(b, prepare, "", None).await
+    }
+
+    /// [`Pair::new`] with more `indexer` settings and, when `broken` is set, a release
+    /// ranked before the backup whose NZB takes that long to arrive and is unreadable.
+    async fn build(
+        b: Option<(&str, usize, Option<Duration>)>,
+        prepare: impl Fn(&LoopbackServer, &[Article]),
+        indexer: &str,
+        broken: Option<Duration>,
+    ) -> Self {
         let data = marked_data(1, 40);
         let data_b = marked_data(5, b.map_or(1, |(_, n, _)| n));
         let articles = post("a", "rel-a", &data, ARTICLE);
@@ -1772,6 +1801,9 @@ impl Pair {
             let nzb = nzb_xml_exact(&articles_b, data_b.len(), "b.mkv");
             routes.push(("/b.nzb".to_owned(), nzb, delay));
         }
+        if let Some(delay) = broken {
+            routes.push(("/broken.nzb".to_owned(), b"no NZB".to_vec(), delay));
+        }
         let (addr, asked) = delayed_nzb_server(routes).await;
         let path = std::env::temp_dir().join(format!(
             "infinidysk-failover-stall-{}.sqlite",
@@ -1781,12 +1813,19 @@ impl Pair {
             .await
             .unwrap();
         let (play, vfs, failover, _queue, _preflight) =
-            build(db, client(&server), format!("http://{addr}")).await;
+            build_with(db, client(&server), format!("http://{addr}"), indexer).await;
         let mut releases = vec![candidate(
             "Release A 2026 1080p",
             &format!("http://{addr}/a.nzb"),
             i64::try_from(data.len()).unwrap(),
         )];
+        if broken.is_some() {
+            releases.push(candidate(
+                "Release X 2026 1080p",
+                &format!("http://{addr}/broken.nzb"),
+                i64::try_from(data.len()).unwrap(),
+            ));
+        }
         if let Some((title, ..)) = b {
             releases.push(candidate(
                 title,
@@ -1983,4 +2022,112 @@ async fn a_failover_skips_a_release_warden_lists_as_dead() {
             .is_none()
     );
     assert_eq!(pair.backup_fetches(), 0);
+}
+
+/// Starts a direct play of release A and keeps its response open, as a player does.
+async fn playing(pair: &Pair, method: &str, range: Option<&str>) -> axum::response::Response {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(format!("/api/search/tok/play/{}.mkv", pair.tokens[0]));
+    if let Some(range) = range {
+        request = request.header("range", range);
+    }
+    let response = play::router(Arc::clone(&pair.play))
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert!(response.status().is_success(), "{}", response.status());
+    response
+}
+
+/// While a release plays, the next one is resolved in the background, so a later stall
+/// swaps to it without asking the indexer again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_backup_of_a_running_stream_is_prepared() {
+    let pair = Pair::new(
+        Some(("Release B 2026 1080p", 40, Some(Duration::ZERO))),
+        |_, _| {},
+    )
+    .await;
+    pair.play
+        .set_fallback_preparation(Duration::from_millis(100), 0);
+    let _response = playing(&pair, "GET", None).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(pair.backup_fetches(), 1);
+    let item = pair.vfs.sessions().list()[0].item;
+    let mut inbox = pair.vfs.failover_inbox(item);
+    pair.failover.stall(item);
+    assert!(
+        next_swap(&mut inbox, Duration::from_secs(3))
+            .await
+            .is_some()
+    );
+    assert_eq!(pair.backup_fetches(), 1);
+}
+
+/// Only a release that is being played is worth a backup: not a `HEAD`, not a player's
+/// short read in the middle of the file and not a short release.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_probe_or_a_short_release_prepares_no_backup() {
+    for (method, range, min_bytes) in [
+        ("HEAD", None, 0),
+        ("GET", Some("bytes=1000-2000"), 0),
+        ("GET", None, u64::MAX),
+    ] {
+        let pair = Pair::new(
+            Some(("Release B 2026 1080p", 40, Some(Duration::ZERO))),
+            |_, _| {},
+        )
+        .await;
+        pair.play
+            .set_fallback_preparation(Duration::from_millis(100), min_bytes);
+        let _response = playing(&pair, method, range).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(pair.backup_fetches(), 0, "{method} {range:?} {min_bytes}");
+    }
+}
+
+/// Preparing a backup counts against the indexer's download limit like any fetch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_backup_is_prepared_past_the_download_limit() {
+    let pair = Pair::build(
+        Some(("Release B 2026 1080p", 40, Some(Duration::ZERO))),
+        |_, _| {},
+        r#","downloadLimit":1"#,
+        None,
+    )
+    .await;
+    pair.play
+        .set_fallback_preparation(Duration::from_millis(100), 0);
+    let _response = playing(&pair, "GET", None).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(pair.backup_fetches(), 0);
+}
+
+/// A swap checks the next two releases at once, so a slow one that turns out unusable
+/// does not delay the one after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_swap_does_not_wait_for_one_release_after_the_other() {
+    let slow = Duration::from_secs(2);
+    let pair = Pair::build(
+        Some(("Release B 2026 1080p", 40, Some(slow))),
+        |_, _| {},
+        "",
+        Some(slow),
+    )
+    .await;
+    let (_handle, item) = pair.open();
+    let mut inbox = pair.vfs.failover_inbox(item);
+    let stalled = std::time::Instant::now();
+    pair.failover.stall(item);
+    assert!(
+        next_swap(&mut inbox, Duration::from_secs(8))
+            .await
+            .is_some()
+    );
+    assert!(
+        stalled.elapsed() < Duration::from_millis(3500),
+        "{:?}",
+        stalled.elapsed()
+    );
 }

@@ -46,10 +46,10 @@
 //! stalled read triggers `grab.stall-failover-*` via the session watch, and release failure
 //! at all providers swaps the open stream mid-stream (#61) through the in-memory `DirectLink`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::SeekFrom;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -79,7 +79,7 @@ use infinidysk_search::sorter::QualitySortMode;
 use infinidysk_search::{audio, language, quality};
 use infinidysk_settings::Play as PlaySettings;
 use infinidysk_stream::Report;
-use infinidysk_vfs::{Delivery, Origin, Vfs};
+use infinidysk_vfs::{Delivery, Origin, Session, Vfs};
 
 use infinidysk_db::play_cache::Kind as KeptKind;
 
@@ -168,6 +168,13 @@ const VERDICT_REUSE: Duration = Duration::from_mins(10);
 const ORPHAN_IDLE_SECS: u64 = 5 * 60;
 /// How often newly measured geometry is written to the database.
 const GEOMETRY_SAVE_EVERY: Duration = Duration::from_secs(30);
+/// How long a direct stream runs before the release it would fail over to is prepared:
+/// past the probes a player opens and drops.
+const PREPARE_AFTER: Duration = Duration::from_secs(30);
+/// A release smaller than this is over before a backup pays off.
+const PREPARE_MIN_BYTES: u64 = 256 * 1024 * 1024;
+/// How many clicks are remembered as prepared.
+const PREPARED_CLICKS: usize = 1024;
 /// SAB priority `Force` (v1 `QueueItem.PriorityOption.Force`).
 const PRIORITY_FORCE: i16 = 2;
 /// SAB post-processing `None` (v1 `QueueItem.PostProcessingOption.None`).
@@ -244,6 +251,13 @@ pub struct Play {
     last_seen: Mutex<HashMap<JobId, Timestamp>>,
     /// Seconds a queued job no player asks for is kept ([`ORPHAN_IDLE_SECS`]).
     idle_cleanup_secs: AtomicU64,
+    /// How long a direct stream runs before its backup is prepared, in milliseconds
+    /// ([`PREPARE_AFTER`]), and the size below which it gets none
+    /// ([`PREPARE_MIN_BYTES`]).
+    prepare_after_ms: AtomicU64,
+    prepare_min_bytes: AtomicU64,
+    /// The clicks that had a backup prepared, oldest first: one per playback.
+    prepared: Mutex<VecDeque<String>>,
     /// In-flight leader leases per content group (v1 `PlayResolutionCoalescer`, simplified).
     coalescer: Arc<Coalescer<Publication>>,
     /// The NZBs clicks fetched and verified, kept for the followers, the sidecar
@@ -305,6 +319,9 @@ pub fn build(
         counters,
         last_seen: Mutex::new(HashMap::new()),
         idle_cleanup_secs: AtomicU64::new(ORPHAN_IDLE_SECS),
+        prepare_after_ms: AtomicU64::new(PREPARE_AFTER.as_secs() * 1000),
+        prepare_min_bytes: AtomicU64::new(PREPARE_MIN_BYTES),
+        prepared: Mutex::default(),
         coalescer: Arc::default(),
         nzbs: NzbStore::default(),
         inspections: Inspections::default(),
@@ -1710,6 +1727,14 @@ impl Play {
         if let Err(error) = self.db.play_cache_put(kind, key, value, expires_at).await {
             debug!(reason = %error, "could not save a play cache entry");
         }
+    }
+
+    /// Sets how long a direct stream runs before its backup is prepared, and the size
+    /// below which a release gets none.
+    pub fn set_fallback_preparation(&self, after: Duration, min_bytes: u64) {
+        let after = u64::try_from(after.as_millis()).unwrap_or(u64::MAX);
+        self.prepare_after_ms.store(after, Ordering::Relaxed);
+        self.prepare_min_bytes.store(min_bytes, Ordering::Relaxed);
     }
 
     /// Sets how long a queued job no player asks for is kept (default 5 minutes). Tests
@@ -3882,7 +3907,15 @@ async fn stream_direct(
     click_id: &str,
 ) -> Option<Response> {
     let resolved = resolve_stream(
-        state, pv, nzb_token, entry, settings, deadline, total_ct, click_id,
+        state,
+        pv,
+        nzb_token,
+        entry,
+        settings,
+        deadline,
+        total_ct,
+        click_id,
+        Workload::Stream,
     )
     .await?;
     let measure = match (&resolved.measure_key, pv.nzb_bytes.as_deref()) {
@@ -3917,6 +3950,7 @@ async fn resolve_stream(
     deadline: Instant,
     total_ct: &CancellationToken,
     click_id: &str,
+    workload: Workload,
 ) -> Option<Resolved> {
     let Some(bytes) = pv.nzb_bytes.as_deref() else {
         debug!(
@@ -3951,8 +3985,10 @@ async fn resolve_stream(
             }
         }
     };
-    let (meta, name) =
-        pick_stream_meta(state, pv, &doc, entry, settings, deadline, total_ct).await?;
+    let (meta, name) = pick_stream_meta(
+        state, pv, &doc, entry, settings, deadline, total_ct, workload,
+    )
+    .await?;
     // The file direct play streams is keyed by the content hash of the segments it
     // reads: a plain video file by its own segment ids, a stored archive member by the
     // ids covering its volumes, whose posted placement determines the member's. A
@@ -4335,6 +4371,14 @@ async fn serve_resolved(
     // play stream must not keep the read in the active reads while it holds the connection.
     let idle_secs = u64::from(settings.webdav_idle_timeout_seconds);
     let idle_timeout = (idle_secs > 0).then(|| Duration::from_secs(idle_secs));
+    if settings.play.watchdog_enabled
+        && size >= state.prepare_min_bytes.load(Ordering::Relaxed)
+        && !(ServedRange { start, remaining }).is_side_request()
+        && state.failover.get().is_some()
+        && let (Some(session), Some(link)) = (&session, link)
+    {
+        prepare_fallback(state, session, link.clone(), settings.clone());
+    }
     let body =
         infinidysk_webdav::idle_guarded_body(stream, session, state.vfs.sessions(), idle_timeout);
     state.counters.record(PlayOutcome::Streamed);
@@ -4620,6 +4664,7 @@ async fn pick_stream_meta(
     settings: &PlayView,
     deadline: Instant,
     total_ct: &CancellationToken,
+    workload: Workload,
 ) -> Option<(Arc<FileMeta>, String)> {
     let episode = requested_episode(&entry.r#type, &entry.id);
     let plain = pick_stream_file_for(doc, episode);
@@ -4706,6 +4751,7 @@ async fn pick_stream_meta(
                 ttl,
                 cap: archive_inspect_cap(settings, declared_bytes),
                 declared_bytes,
+                workload,
             };
             // A cold start of a packed release reads gigabytes before the first byte. Say so
             // once, so the log shows "cold start" instead of silence, and again when the
@@ -4718,10 +4764,12 @@ async fn pick_stream_meta(
                 "play direct stream: inspecting the archive set of this release (cold start); \
                  it goes on in the background if the player gives up"
             );
-            let cold_start =
+            // A backup prepared in the background keeps nobody waiting.
+            let cold_start = (workload == Workload::Stream).then(|| {
                 state
                     .cold_starts
-                    .begin(&job.title, "inspecting-archive", declared_bytes);
+                    .begin(&job.title, "inspecting-archive", declared_bytes)
+            });
             tokio::spawn(async move {
                 let _cold_start = cold_start;
                 let started = Instant::now();
@@ -4769,6 +4817,8 @@ struct Inspection {
     ttl: Duration,
     cap: Duration,
     declared_bytes: u64,
+    /// [`Workload::Health`] for a backup nobody waits for yet.
+    workload: Workload,
 }
 
 /// Inspects the archive set of a release and keeps the stream it found in the inspection
@@ -4787,13 +4837,14 @@ async fn run_inspection(job: Inspection) -> Found {
         ttl,
         cap,
         declared_bytes,
+        workload,
     } = job;
     // No existence sampling: the stream zero-fills missing articles, as WebDAV does.
-    // The inspection gates the play request, so it runs as stream work, not queue work.
+    // An inspection a play request waits for runs as stream work, not queue work.
     let rules = qimport::Rules {
         check_percent: 0,
         stream_compressed,
-        workload: Workload::Stream,
+        workload,
         ..Default::default()
     };
     let nzb_file_name = search::to_nzb_file_name(&title);
@@ -4840,7 +4891,11 @@ async fn run_inspection(job: Inspection) -> Found {
                 declared_bytes,
                 "play direct stream: archive inspection timed out; falling back to queue path"
             );
-            state.ctx.preflight_mark_uninspectable(&url);
+            // Behind running streams an inspection may time out for want of a
+            // connection, which says nothing about the release.
+            if workload == Workload::Stream {
+                state.ctx.preflight_mark_uninspectable(&url);
+            }
             return None;
         }
         Ok(Err(e)) => {
@@ -5429,45 +5484,182 @@ pub(crate) async fn resolve_fallback(
     deadline: Instant,
     ct: &CancellationToken,
 ) -> Option<(Resolved, Candidate)> {
-    let play = &settings.play;
-    for c in fallback_candidates(state, entry, &link.nzb_url, tried, settings).await {
-        let pv = pre_verify(
-            state,
+    let candidates = fallback_candidates(state, entry, &link.nzb_url, tried, settings).await;
+    let click = Fallback {
+        state,
+        entry,
+        link,
+        settings,
+        deadline,
+        ct,
+        workload: Workload::Stream,
+    };
+    // Two at a time, so an unusable release does not delay the one ranked after it.
+    for pair in candidates.chunks(2) {
+        let [first, rest @ ..] = pair else {
+            continue;
+        };
+        // The second is checked alongside, as a task, so a download it started is
+        // finished and counted even when the first passes. A first whose NZB is here
+        // already, as a prepared backup's is, needs no company.
+        let second = rest
+            .first()
+            .filter(|_| cached_nzb_bytes(state, &first.nzb_url).is_none())
+            .map(|c| tokio::spawn(verify_candidate(state, c, settings, ct)));
+        let pv = verify_candidate(state, first, settings, ct).await;
+        if let Some(resolved) = click.resolve(&pv).await {
+            return Some((resolved, first.clone()));
+        }
+        if let Some(c) = rest.first() {
+            let pv = match second {
+                Some(task) => task.await.ok(),
+                None => Some(verify_candidate(state, c, settings, ct).await),
+            };
+            if let Some(pv) = pv
+                && let Some(resolved) = click.resolve(&pv).await
+            {
+                return Some((resolved, c.clone()));
+            }
+        }
+    }
+    None
+}
+
+/// [`pre_verify`] of a fallback candidate, owned, so it can run as its own task.
+fn verify_candidate(
+    state: &Arc<Play>,
+    c: &Candidate,
+    settings: &PlayView,
+    ct: &CancellationToken,
+) -> impl Future<Output = PreVerifyResult> + Send + use<> {
+    let (state, c, settings, ct) = (Arc::clone(state), c.clone(), settings.clone(), ct.clone());
+    async move {
+        let play = &settings.play;
+        pre_verify(
+            &state,
             &c,
             play.verify_mode(),
             play.verify_sample_count(),
             play.prefer_subtitles,
-            settings,
-            ct,
-        )
-        .await;
-        if pv.verdict != Verdict::Available || pv.nzb_bytes.is_none() {
-            continue;
-        }
-        if let Some(resolved) = resolve_stream(
-            state,
-            &pv,
-            &link.nzb_token,
-            entry,
-            settings,
-            deadline,
-            ct,
-            &link.click_id,
+            &settings,
+            &ct,
         )
         .await
-        {
-            // The swap compares the new release's length with the old one's, so the new
-            // one is measured first, the way the first response measured the old one:
-            // both sides then speak of the same kind of length (#946).
-            if let (Some(key), Some(bytes)) = (&resolved.measure_key, pv.nzb_bytes.as_deref()) {
-                state
-                    .measure_geometry_before_open(bytes, key.clone(), deadline, ct)
-                    .await;
-            }
-            return Some((resolved, c));
-        }
     }
-    None
+}
+
+/// What resolving a verified fallback candidate needs.
+struct Fallback<'a> {
+    state: &'a Arc<Play>,
+    entry: &'a Entry,
+    link: &'a DirectLink,
+    settings: &'a PlayView,
+    deadline: Instant,
+    ct: &'a CancellationToken,
+    workload: Workload,
+}
+
+impl Fallback<'_> {
+    /// The release a swap can take, when `pv` verified and holds a streamable file.
+    async fn resolve(&self, pv: &PreVerifyResult) -> Option<Resolved> {
+        if pv.verdict != Verdict::Available || pv.nzb_bytes.is_none() {
+            return None;
+        }
+        let resolved = resolve_stream(
+            self.state,
+            pv,
+            &self.link.nzb_token,
+            self.entry,
+            self.settings,
+            self.deadline,
+            self.ct,
+            &self.link.click_id,
+            self.workload,
+        )
+        .await?;
+        // The swap compares the new release's length with the old one's, so the new
+        // one is measured first, the way the first response measured the old one:
+        // both sides then speak of the same kind of length (#946).
+        if let (Some(key), Some(bytes)) = (&resolved.measure_key, pv.nzb_bytes.as_deref()) {
+            self.state
+                .measure_geometry_before_open(bytes, key.clone(), self.deadline, self.ct)
+                .await;
+        }
+        Some(resolved)
+    }
+}
+
+/// Resolves the release a stream of `link` would fail over to, some time after it
+/// started and while it is still open: its NZB, verdict, archive inspection and geometry
+/// land in the caches a swap reads, so a later stall does not wait for them. Nothing is
+/// pinned to the play token. Once per click, and only while providers are free.
+fn prepare_fallback(
+    state: &Arc<Play>,
+    session: &Arc<Session>,
+    link: DirectLink,
+    settings: PlayView,
+) {
+    let state = Arc::clone(state);
+    let session = Arc::downgrade(session);
+    let after = Duration::from_millis(state.prepare_after_ms.load(Ordering::Relaxed));
+    tokio::spawn(async move {
+        tokio::time::sleep(after).await;
+        let open = session
+            .upgrade()
+            .is_some_and(|session| session.closed_at().is_none());
+        if !open
+            || state.vfs.client().free_permits() == Some(0)
+            || state.inspection_slots.available_permits() == 0
+        {
+            return;
+        }
+        {
+            let mut prepared = state
+                .prepared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if prepared.contains(&link.click_id) {
+                return;
+            }
+            prepared.push_back(link.click_id.clone());
+            if prepared.len() > PREPARED_CLICKS {
+                prepared.pop_front();
+            }
+        }
+        let cache = state.search.service.cache();
+        let Some(entry) = cache.get_exact(
+            &link.nzb_token,
+            &link.profile_token,
+            &link.content_group_key,
+        ) else {
+            return;
+        };
+        let budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
+        let ct = budget_token(budget);
+        let tried = HashSet::new();
+        let candidates =
+            fallback_candidates(&state, &entry, &link.nzb_url, &tried, &settings).await;
+        if let Some(c) = candidates.first() {
+            let pv = verify_candidate(&state, c, &settings, &ct).await;
+            let backup = Fallback {
+                state: &state,
+                entry: &entry,
+                link: &link,
+                settings: &settings,
+                deadline: Instant::now() + budget,
+                ct: &ct,
+                // Behind every running stream.
+                workload: Workload::Health,
+            };
+            if backup.resolve(&pv).await.is_some() {
+                debug!(
+                    url = %redact::credentials(&c.nzb_url),
+                    "play direct stream: the backup of this stream is prepared"
+                );
+            }
+        }
+        ct.cancel();
+    });
 }
 
 /// v1 `BuildRedirectAsync` → 302 to `/view/.ids/…?downloadKey=…&extension=…`.
