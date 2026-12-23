@@ -268,7 +268,7 @@ impl BodyFramer {
     /// Where a later part that posted no `=ypart` starts, from its number and decoded
     /// length. The last part ends the file; one before it counts only when its length
     /// splits the file evenly.
-    // ponytail: an uneven split or a missing `total=` has no answer. Those need the lengths
+    // An uneven split or a missing `total=` has no answer: those would need the lengths
     // of all earlier parts, so a pass over the whole file.
     fn implied_offset(&self, len: usize) -> Option<u64> {
         let (part, total) = self.later_part()?;
