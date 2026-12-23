@@ -66,6 +66,10 @@ export function useSaveSettings() {
       body(api.PUT("/api/v1/settings", { body: settings })).then((v) => v as SettingsView),
     onSuccess: (view) => {
       client.setQueryData(["settings"], view);
+      // A read still on its way may be older than `view`, or newer from elsewhere. Read again.
+      if (client.isFetching({ queryKey: ["settings"], exact: true })) {
+        void client.invalidateQueries({ queryKey: ["settings"], exact: true });
+      }
       void client.invalidateQueries({ queryKey: ["auth"] });
     },
   });

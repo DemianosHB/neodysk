@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { NumberInput } from "@/components/number-input";
 import { withBase } from "./base";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
@@ -387,17 +388,15 @@ export function BackupsPanel({
               }
               hint={t("backups.storage.keep_hint")}
             >
-              <Input
+              <NumberInput
                 id="backup-keep"
-                type="number"
                 min={1}
                 max={100}
-                required
                 disabled={locked("maintenance.backup.keep")}
                 value={value.keep}
-                onChange={(e) => setBackup({ keep: Number(e.target.value) })}
+                onChange={(next) => setBackup({ keep: next })}
               />
-              {v && v.database_bytes > 0 && (
+              {v && v.database_bytes > 0 && !Number.isNaN(value.keep) && (
                 <p className={free != null && need > free ? "text-warning-text text-xs" : "text-muted-foreground text-xs"}>
                   {free != null
                     ? t("backups.storage.need_free", { each: bytes(v.database_bytes), total: bytes(need), free: bytes(free) })

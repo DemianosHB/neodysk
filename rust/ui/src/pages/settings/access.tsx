@@ -1,4 +1,5 @@
 import { Trans, useTranslation } from "react-i18next";
+import { NumberInput } from "@/components/number-input";
 import { TriangleAlert } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
@@ -115,17 +116,15 @@ export function AccessSettings() {
                 hint={key === "duration_minutes" ? t("settings.access.ip_block.duration_hint") : undefined}
                 error={fieldError(`auth.ip_block.${key}`)}
               >
-                <Input
+                <NumberInput
                   id={id}
-                  type="number"
                   className="w-28"
                   min={min}
                   max={max}
-                  required
                   disabled={locked(`auth.ip_block.${key}`)}
                   value={draft.auth.ip_block[key]}
-                  onChange={(e) =>
-                    patch("auth", { ip_block: { ...draft.auth.ip_block, [key]: Number(e.target.value) } })
+                  onChange={(next) =>
+                    patch("auth", { ip_block: { ...draft.auth.ip_block, [key]: next } })
                   }
                 />
               </Field>
@@ -173,18 +172,16 @@ export function AccessSettings() {
               hint={t("settings.access.login_alert.min_interval_hint")}
               error={fieldError("auth.login_alert.min_interval_seconds")}
             >
-              <Input
+              <NumberInput
                 id="login-alert-interval"
-                type="number"
                 className="w-28"
                 min={0}
                 max={86400}
-                required
                 disabled={locked("auth.login_alert.min_interval_seconds")}
                 value={draft.auth.login_alert.min_interval_seconds}
-                onChange={(e) =>
+                onChange={(next) =>
                   patch("auth", {
-                    login_alert: { ...draft.auth.login_alert, min_interval_seconds: Number(e.target.value) },
+                    login_alert: { ...draft.auth.login_alert, min_interval_seconds: next },
                   })
                 }
               />

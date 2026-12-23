@@ -34,6 +34,7 @@ function TagInput({
           {tag}
           <button
             type="button"
+            disabled={disabled}
             aria-label={t("common.remove_named", { name: tag })}
             className="-my-1 grid size-6 place-items-center rounded-full text-muted-foreground hover:text-foreground"
             onClick={() => onChange(value.filter((other) => other !== tag))}

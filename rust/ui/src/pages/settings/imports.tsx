@@ -1,6 +1,6 @@
 import { Trans, useTranslation } from "react-i18next";
+import { NumberInput } from "@/components/number-input";
 import { num, pct } from "../../format";
-import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Field, SettingsPanel, TextList, Toggle } from "../../ui";
 import { Section } from "./nav";
@@ -99,16 +99,14 @@ export function ImportsSettings() {
           hint={t("settings.imports.retention_hint")}
           error={fieldError("queue.nzb_retention_days")}
         >
-          <Input
+          <NumberInput
             id="queue-retention"
-            type="number"
             className="w-28"
             min={0}
             max={3650}
-            required
             disabled={locked("queue.nzb_retention_days")}
             value={draft.queue.nzb_retention_days}
-            onChange={(e) => patch("queue", { nzb_retention_days: Number(e.target.value) })}
+            onChange={(next) => patch("queue", { nzb_retention_days: next })}
           />
         </Field>
         <Field
@@ -121,20 +119,18 @@ export function ImportsSettings() {
           hint={t("settings.imports.history_retention_hint")}
           error={fieldError("queue.history_retention_days")}
         >
-          <Input
+          <NumberInput
             id="queue-history-retention"
-            type="number"
             className="w-28"
             min={1}
             max={3650}
-            required
             disabled={
               locked("queue.history_retention_days") ||
               draft.queue.history_retention_days == null
             }
             value={draft.queue.history_retention_days ?? 30}
-            onChange={(e) =>
-              patch("queue", { history_retention_days: Number(e.target.value) })
+            onChange={(next) =>
+              patch("queue", { history_retention_days: next })
             }
           />
         </Field>

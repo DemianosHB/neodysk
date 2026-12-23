@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { NumberInput } from "@/components/number-input";
 import { MASK } from "../../settings";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -90,16 +91,14 @@ export function WebdavSettings() {
           hint={t("settings.webdav.idle_timeout_hint")}
           error={fieldError("webdav.idle_timeout_seconds")}
         >
-          <Input
+          <NumberInput
             id="dav-idle-timeout"
-            type="number"
             className="w-28 tabular-nums"
             min={0}
             max={600}
-            required
             disabled={locked("webdav.idle_timeout_seconds")}
             value={draft.webdav.idle_timeout_seconds}
-            onChange={(e) => patch("webdav", { idle_timeout_seconds: Number(e.target.value) })}
+            onChange={(next) => patch("webdav", { idle_timeout_seconds: next })}
           />
         </Field>
       </SettingsPanel>
