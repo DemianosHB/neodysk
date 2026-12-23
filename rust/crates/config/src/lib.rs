@@ -239,6 +239,9 @@ pub struct Search {
     /// Seconds a stream-route search result is reused for the same profile, type and id
     /// (#761), default 30, clamp 0..=300; 0 turns the cache off. Server-side only.
     pub result_cache_seconds: u32,
+    /// The user's TMDB key (API key or read access token) for the title search (#1140).
+    /// Empty turns the title search off, and nothing is sent to TMDB.
+    pub tmdb_api_key: Secret,
 }
 
 /// `search.result_cache_seconds` default and clamp (#761).
@@ -264,6 +267,7 @@ impl Default for Search {
             search_user_agent: format!("nzbdav/{}", env!("CARGO_PKG_VERSION")),
             resolvers_enabled: true,
             result_cache_seconds: DEFAULT_SEARCH_RESULT_CACHE_SECONDS,
+            tmdb_api_key: Secret::default(),
         }
     }
 }
@@ -2971,6 +2975,7 @@ impl Settings {
         for f in &mut out.feeds {
             f.url = f.url.masked();
         }
+        out.search.tmdb_api_key = out.search.tmdb_api_key.masked();
         for w in &mut out.watchlists {
             w.trakt_client_secret = w.trakt_client_secret.masked();
             w.mdblist_api_key = w.mdblist_api_key.masked();
@@ -3101,6 +3106,9 @@ impl Settings {
                 f.url.restore(&c.url);
             }
         }
+        self.search
+            .tmdb_api_key
+            .restore(&current.search.tmdb_api_key);
         for w in &mut self.watchlists {
             if let Some(c) = current
                 .watchlists

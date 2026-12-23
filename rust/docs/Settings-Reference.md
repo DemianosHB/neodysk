@@ -283,6 +283,7 @@ Needs the `par2-bucket` experiment ([Configuration → Experiments](Configuratio
 | `search.search_user_agent` | `nzbdav/0.0.0` | `INFINIDYSK__SEARCH__SEARCH_USER_AGENT` | User-Agent for indexer search requests . |  |
 | `search.resolvers_enabled` | On | `INFINIDYSK__SEARCH__RESOLVERS_ENABLED` | Master switch for the external-ID resolvers (TVmaze/Wikidata/Kitsu/anime-lists). |  |
 | `search.result_cache_seconds` | `30` | `INFINIDYSK__SEARCH__RESULT_CACHE_SECONDS` | Seconds a search result is reused when the same profile asks for the same type and id again (clamp 0–300; `0` = off). Repeated stream-list requests then cost no indexer API hits. See [Stremio addons](Stremio-Addons). |  |
+| `search.tmdb_api_key` | empty | `INFINIDYSK__SEARCH__TMDB_API_KEY` | TMDB API key or read access token. Turns on the [title search](Search-and-Profiles#find-releases-by-title); names typed there are sent to TMDB. Empty turns it off. | [Search and profiles](Search-and-Profiles#find-releases-by-title) |
 
 ## `indexers`
 

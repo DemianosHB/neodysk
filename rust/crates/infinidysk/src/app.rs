@@ -351,6 +351,12 @@ pub async fn serve_with_primary(
         return Ok(Exit::Stopped);
     }
     crate::upgrade::fill_handoff_jobs_migrated(&db, &boot.config_dir).await;
+    // Another TMDB, for tests and a self-run mirror (#1140). The user's key goes there.
+    let from_env = |name: &str| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    let titles = Arc::new(crate::titles::Titles::from_bases(
+        from_env("INFINIDYSK_TMDB_URL"),
+        from_env("INFINIDYSK_TMDB_IMAGE_URL"),
+    ));
     let mut store = ConfigStore::load_in(db.clone(), vars, default_cache_dir.clone())
         .await
         .context("loading settings")?;
@@ -1311,6 +1317,7 @@ pub async fn serve_with_primary(
         notifier,
         feeds: Arc::clone(&feeds),
         watchlists: Arc::clone(&watchlists),
+        titles,
         database: Arc::clone(&database),
         api_docs: boot.api_docs,
         leftovers: Arc::new(crate::upgrade::leftovers::Leftovers::new(

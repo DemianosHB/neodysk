@@ -2711,6 +2711,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/titles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_titles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/titles/poster/{file}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_poster"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/titles/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_releases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tls": {
         parameters: {
             query?: never;
@@ -7272,7 +7320,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a29ed3-e23d-74ec-a4a2-9de0410a3d17
+             * @default 01a29fd6-2e28-76e4-9cce-df394f03dfea
              */
             id: string;
             /**
@@ -7938,6 +7986,9 @@ export interface components {
             /** @description Such as "Features" or "Bug Fixes". */
             title: string;
         };
+        ReleasesAnswer: {
+            results: components["schemas"]["Release"][];
+        };
         /** @description Where a copy of every backup is sent besides the backup folder. */
         RemoteBackup: {
             /**
@@ -8540,6 +8591,12 @@ export interface components {
              */
             search_user_agent: string;
             /**
+             * @description The user's TMDB key (API key or read access token) for the title search (#1140).
+             *     Empty turns the title search off, and nothing is sent to TMDB.
+             * @default
+             */
+            tmdb_api_key: components["schemas"]["Secret"];
+            /**
              * @description User-Agent for NZB retrieval (v1 `api.user-agent`); default `SABnzbd/5.1.0`.
              * @default SABnzbd/5.1.0
              */
@@ -9010,6 +9067,7 @@ export interface components {
              *       "resolvers_enabled": true,
              *       "result_cache_seconds": 30,
              *       "search_user_agent": "nzbdav/0.0.0",
+             *       "tmdb_api_key": "",
              *       "user_agent": "SABnzbd/5.1.0"
              *     }
              */
@@ -9355,6 +9413,24 @@ export interface components {
         };
         /** @enum {string} */
         TestWarning: "reduced_capacity" | "single_connection" | "stalls" | "repeated_articles" | "cleanup_unverified" | "not_stored";
+        Title: {
+            /**
+             * Format: int64
+             * @description The metadata service's id, used to ask for the releases.
+             */
+            id: number;
+            kind: components["schemas"]["TitleKind"];
+            name: string;
+            /** @description The poster's file name, served by `/api/v1/titles/poster/{file}`. */
+            poster?: string | null;
+            /** Format: int32 */
+            year?: number | null;
+        };
+        /** @enum {string} */
+        TitleKind: "movie" | "series";
+        TitlesAnswer: {
+            titles: components["schemas"]["Title"][];
+        };
         /**
          * @description One TLS certificate for everything neodysk serves over TLS: the HTTPS web interface and
          *     the NNTP listener. Without `cert_file` and `key_file` neodysk generates and keeps a
@@ -15310,6 +15386,122 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ApiError"];
                 };
+            };
+        };
+    };
+    get_titles: {
+        parameters: {
+            query: {
+                q: string;
+                language?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitlesAnswer"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_poster: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": unknown;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_releases: {
+        parameters: {
+            query: {
+                kind: components["schemas"]["TitleKind"];
+                id: number;
+                profile: string;
+                season?: number;
+                episode?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleasesAnswer"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

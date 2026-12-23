@@ -4438,6 +4438,11 @@
       "search_agent": {
         "hint": "Envoyé sur les requêtes de recherche des indexeurs.",
         "label": "User-Agent de recherche des indexeurs"
+      },
+      "tmdb_key": {
+        "copy": "Copier la clé TMDB",
+        "hint": "Clé API ou jeton d'accès en lecture de votre compte TMDB. Active la recherche par titre sur la page Recherche ; les noms saisis y sont envoyés à TMDB. Vide la désactive.",
+        "label": "Clé TMDB"
       }
     },
     "secret": {
@@ -5209,6 +5214,32 @@
       "release_notes": "Voir les notes de version",
       "update_available": "{{version}} disponible"
     }
+  },
+  "titles": {
+    "aria": "Nom du film ou de la série",
+    "episode": "Épisode",
+    "kind": {
+      "movie": "Film",
+      "series": "Série"
+    },
+    "mode": {
+      "label": "Mode de recherche",
+      "releases": "Publications",
+      "titles": "Titres"
+    },
+    "none": "Aucun film ni série ne porte ce nom",
+    "off": {
+      "action": "Ouvrir les réglages de recherche",
+      "body": "Ajoutez votre clé TMDB sous Réglages, Recherche. La recherche de publications fonctionne sans elle.",
+      "title": "La recherche par titre est désactivée"
+    },
+    "pick_profile": "Ajoutez un profil de recherche pour lister les publications",
+    "placeholder": "Nom d'un film ou d'une série",
+    "privacy": "Le nom saisi est envoyé à TMDB (themoviedb.org) par ce serveur. Votre navigateur ne contacte que ce serveur.",
+    "season": "Saison",
+    "show_releases": "Afficher les publications",
+    "submit": "Trouver des titres",
+    "whole_season": "Laissez l'épisode vide pour la saison entière."
   },
   "traces": {
     "attribution": {

@@ -52,6 +52,7 @@ See [Connect Arr apps](Connect-Arr-Apps).
 | NNTP tokens | `/nntp/tokens`, `/nntp/tokens/{id}`, `/nntp/tokens/{id}/revoke` |
 | Notifications | `/notifications`, `/notifications/test`, `/notifications/media-servers/test` |
 | Sessions, traces, reads | `/sessions`, `/sessions/{id}`, `/cold-starts`, `/traces`, `/traces/{id}`, `/traces/{id}/export`, `/reads`, `/tracing`, `/logs`, `/performance` |
+| Title search | `/titles` (GET `q`, optional `language`), `/titles/releases` (GET `kind`, `id`, `profile`, and `season`/`episode` for a series; the releases the addon would list), `/titles/poster/{file}`; needs `search.tmdb_api_key` (else 409) |
 | NZB tools | `/nzb/preview`, `/nzb/inspect` |
 | Upgrade (1.x import) | `/upgrade/status`, `/upgrade/report`, `/upgrade/report/seen`, `/upgrade/retry`, `/upgrade/leftovers`, `/upgrade/leftovers/scan`, `/upgrade/leftovers/dismiss` |
 

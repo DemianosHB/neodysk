@@ -4320,6 +4320,11 @@
       "search_agent": {
         "hint": "Wird bei Suchanfragen an Indexer gesendet.",
         "label": "User-Agent für Indexer-Suchen"
+      },
+      "tmdb_key": {
+        "copy": "TMDB-Schlüssel kopieren",
+        "hint": "API-Schlüssel oder Lese-Zugriffstoken aus deinem TMDB-Konto. Schaltet die Titelsuche auf der Suchseite ein; dort eingegebene Namen werden an TMDB gesendet. Leer schaltet sie aus.",
+        "label": "TMDB-Schlüssel"
       }
     },
     "secret": {
@@ -4997,6 +5002,32 @@
       "release_notes": "Versionshinweise ansehen",
       "update_available": "{{version}} verfügbar"
     }
+  },
+  "titles": {
+    "aria": "Name des Films oder der Serie",
+    "episode": "Folge",
+    "kind": {
+      "movie": "Film",
+      "series": "Serie"
+    },
+    "mode": {
+      "label": "Suchmodus",
+      "releases": "Releases",
+      "titles": "Titel"
+    },
+    "none": "Kein Film und keine Serie heißt so",
+    "off": {
+      "action": "Sucheinstellungen öffnen",
+      "body": "Trag deinen TMDB-Schlüssel unter Einstellungen, Suche ein. Die Release-Suche funktioniert auch ohne.",
+      "title": "Die Titelsuche ist aus"
+    },
+    "pick_profile": "Lege ein Suchprofil an, um Releases zu sehen",
+    "placeholder": "Name eines Films oder einer Serie",
+    "privacy": "Der eingegebene Name geht über diesen Server an TMDB (themoviedb.org). Dein Browser spricht nur mit diesem Server.",
+    "season": "Staffel",
+    "show_releases": "Releases anzeigen",
+    "submit": "Titel suchen",
+    "whole_season": "Lass die Folge leer für die ganze Staffel."
   },
   "traces": {
     "attribution": {

@@ -26,6 +26,16 @@ If you believe material in this repository infringes your rights, report it via 
 - Report security vulnerabilities privately (see [SECURITY.md](https://github.com/DemianosHB/neodysk/blob/rust/SECURITY.md)) rather than in a public issue.
 - **Scanning:** the published image is rescanned weekly for HIGH and CRITICAL fixes in its base image and packages (Trivy), and the Rust crates are checked against the RustSec advisory database (`cargo audit`); findings land in the repository's Security tab. The full list of scanners: [Development → Security scanning](Development#security-scanning).
 
+## Title search and TMDB
+
+The **Titles** mode of the Search page is off until you enter your own [TMDB](https://www.themoviedb.org/) key (`search.tmdb_api_key`). While it is on:
+
+- the server sends the name you type, and the id of the title you pick, to `api.themoviedb.org`;
+- the server loads the posters from `image.tmdb.org` and passes them on, so your browser contacts only neodysk;
+- the releases come from your own indexers, as for the Stremio addon.
+
+TMDB sees the server's address (or your outbound proxy's) and your key. Answers are kept in memory for ten minutes. The key is stored like other secrets, is never shown again and never appears in a log or error. Clear it to turn the feature off.
+
 ## HTTP security headers
 
 The server adds a baseline itself, so it is safe without a hardened reverse proxy (`network.security_headers`, default `baseline`, applies at once):

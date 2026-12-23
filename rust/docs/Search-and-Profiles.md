@@ -24,6 +24,12 @@ A **search profile** is your rule set for search: which indexers to ask, what qu
 
 The same profile serves the **Search page**, the **Stremio addon** ([Stremio addons](Stremio-Addons)), the **Newznab adapter** for Prowlarr, and **Watchtower** ([Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)).
 
+## Find releases by title
+
+On the Search page, switch to **Titles**, type the name of a movie or series and pick it from the list. For a series, choose the season and episode; leave the episode empty for season packs. neodysk then lists the releases the selected profile's Stremio addon would list for that title, in the same order, and you can preview or queue them.
+
+It needs your own TMDB key: create a free account at [themoviedb.org](https://www.themoviedb.org/), copy the API key or read access token from the account's API settings, and enter it under **Settings → Search → TMDB key**. See [what is sent to TMDB](Security-and-Responsible-Use#title-search-and-tmdb). Without a key, or when TMDB is down, the release search works as before.
+
 ## Watchlists
 
 A [watchlist](Watchlists) (Trakt, MDBList or Plex) searches every new title on it with one of your search profiles, so the profile's indexers, filters and quality rules decide which release is found. By default the best candidates are only checked ([preflight](Watchtower-Warden-and-Preflight)), so the addon shows the title as ready; the queue action is an explicit choice.

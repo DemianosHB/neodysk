@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { AdvancedSettings, Field, Locked, SettingsPanel, SettingsSection, Toggle } from "../ui";
 import { useSettingsForm } from "./settings/form";
+import { SecretField } from "../components/secret-field";
 import { advancedDefaults, changedFrom, settingsIndex } from "./settings/settings-index";
 import { NumberInput } from "@/components/number-input";
 import { Input } from "@/components/ui/input";
@@ -133,6 +134,16 @@ export function SearchSettings({ title, description }: SectionProps) {
         checked={s.resolvers_enabled}
         disabled={locked("search.resolvers_enabled")}
         onChange={(on) => patch({ resolvers_enabled: on })}
+      />
+      <SecretField
+        id="search-tmdb-key"
+        label={t("settings.search.tmdb_key.label")}
+        copyLabel={t("settings.search.tmdb_key.copy")}
+        hint={t("settings.search.tmdb_key.hint")}
+        noAutofill
+        value={s.tmdb_api_key}
+        locked={locked("search.tmdb_api_key")}
+        onChange={(tmdb_api_key) => patch({ tmdb_api_key })}
       />
       <Field
         id="search-result-cache"

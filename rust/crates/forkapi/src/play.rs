@@ -457,21 +457,10 @@ async fn stream(
         return StatusCode::NOT_FOUND.into_response();
     }
     let ct = CancellationToken::new();
-    let Some(mut result) = stream_outcome(&state, &token, &r#type, &id, &ct).await else {
+    let Some(result) = state.stream_list(&token, &r#type, &id, arrived, &ct).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let settings = state.view().await;
-    wait_for_preflight(&state, &result, &settings, arrived).await;
-    let hidden = hide_known_dead(&mut result, |c| is_known_dead(&state, &settings, c));
-    if hidden > 0 {
-        debug!(
-            hidden,
-            shown = result.candidates.len(),
-            r#type = %result.r#type,
-            id = %result.id,
-            "stream list: left out releases known to be dead"
-        );
-    }
     let broken = state.ctx.preflight_broken_history(negative_ttl(&settings));
     let names: Vec<String> = result
         .candidates
@@ -507,6 +496,36 @@ async fn stream(
         })
         .collect();
     search::cors_headers(Json(StreamResponse { streams }).into_response())
+}
+
+impl Play {
+    /// The releases the addon lists for `id` with `profile_token`, in its order: the search,
+    /// a short wait for its preflight and without those known to be dead. The title search
+    /// (#1140) asks here too, so both list the same. `None` for an unknown profile or type.
+    pub async fn stream_list(
+        &self,
+        profile_token: &str,
+        r#type: &str,
+        id: &str,
+        arrived: Instant,
+        ct: &CancellationToken,
+    ) -> Option<infinidysk_profiles::SearchOutcome> {
+        self.search.sync_settings().await;
+        let mut result = stream_outcome(self, profile_token, r#type, id, ct).await?;
+        let settings = self.view().await;
+        wait_for_preflight(self, &result, &settings, arrived).await;
+        let hidden = hide_known_dead(&mut result, |c| is_known_dead(self, &settings, c));
+        if hidden > 0 {
+            debug!(
+                hidden,
+                shown = result.candidates.len(),
+                r#type = %result.r#type,
+                id = %result.id,
+                "stream list: left out releases known to be dead"
+            );
+        }
+        Some(result)
+    }
 }
 
 /// How long a stream list may still wait for the preflight its search started: at most

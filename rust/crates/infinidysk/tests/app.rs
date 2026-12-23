@@ -5548,3 +5548,131 @@ async fn queue_actions_answer_per_id() {
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
+
+/// TMDB and one Newznab indexer in one server; `queries` keeps what the indexer was asked.
+async fn serve_titles(queries: Arc<std::sync::Mutex<Vec<String>>>) -> SocketAddr {
+    use axum::extract::RawQuery;
+    use axum::routing::get;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let rss = concat!(
+        r#"<?xml version="1.0"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>"#,
+        r#"<item><title>Paper.Harbor.S01E02.720p.WEB-DL</title><guid>a</guid><link>http://nzb.example/a.nzb</link><enclosure url="http://nzb.example/a.nzb" length="1000"/></item>"#,
+        r#"<item><title>Paper.Harbor.S01E02.2160p.WEB-DL</title><guid>b</guid><link>http://nzb.example/b.nzb</link><enclosure url="http://nzb.example/b.nzb" length="9000"/></item>"#,
+        r#"</channel></rss>"#
+    );
+    let app = axum::Router::new()
+        .route(
+            "/api",
+            get(move |RawQuery(query): RawQuery| {
+                queries.lock().unwrap().push(query.unwrap_or_default());
+                async move { rss }
+            }),
+        )
+        .route(
+            "/3/search/multi",
+            get(|| async {
+                r#"{"results":[{"id":9,"media_type":"tv","name":"Paper Harbor","first_air_date":"2031-01-01","poster_path":"/p.jpg"}]}"#
+            }),
+        )
+        .route(
+            "/3/tv/9/external_ids",
+            get(|| async { r#"{"imdb_id":"tt0000009"}"# }),
+        )
+        .route("/img/p.jpg", get(|| async { "jpeg bytes" }));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+#[tokio::test]
+async fn the_title_search_lists_the_releases_the_addon_lists() {
+    let queries = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mock = serve_titles(Arc::clone(&queries)).await;
+    let env = [
+        ("INFINIDYSK_TMDB_URL", format!("http://{mock}/3")),
+        ("INFINIDYSK_TMDB_IMAGE_URL", format!("http://{mock}/img")),
+        ("INFINIDYSK__SEARCH__RESOLVERS_ENABLED", "false".to_owned()),
+        (
+            "INFINIDYSK__INDEXERS__INDEXERS",
+            format!(r#"[{{"name":"a","url":"http://{mock}","apiKey":"k","enabled":true}}]"#),
+        ),
+        (
+            "INFINIDYSK__PROFILES__PROFILES",
+            r#"[{"token":"tok","name":"P"}]"#.to_owned(),
+        ),
+    ];
+
+    // Off without a key: nothing is sent anywhere.
+    let (addr, cancel, server, _) = start_with(None, env.clone()).await;
+    let get = |path: &str| admin_request("GET", path, "");
+    let (head, _) = send(addr, &get("/api/v1/titles?q=paper")).await;
+    assert!(head.starts_with("HTTP/1.1 409"), "{head}");
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+
+    let mut env = env.to_vec();
+    env.push(("INFINIDYSK__SEARCH__TMDB_API_KEY", "k3y".to_owned()));
+    let (addr, cancel, server, _) = start_with(None, env).await;
+
+    let (_, body) = send(addr, &get("/api/v1/settings")).await;
+    assert!(!body.contains("k3y"), "the key is masked");
+
+    let (head, body) = send(addr, &get("/api/v1/titles?q=paper")).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head} {body}");
+    let found: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(found["titles"][0]["name"], "Paper Harbor");
+    assert_eq!(found["titles"][0]["kind"], "series");
+
+    let (head, body) = send(addr, &get("/api/v1/titles/poster/p.jpg")).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(body, "jpeg bytes");
+
+    let (head, body) = send(
+        addr,
+        &get("/api/v1/titles/releases?kind=series&id=9&season=1&episode=2&profile=tok"),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head} {body}");
+    let releases: Value = serde_json::from_str(&body).unwrap();
+    let titles = |list: &Value, field: &str| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r[field].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let ours = titles(&releases["results"], "title");
+    assert_eq!(ours.len(), 2, "{body}");
+    assert_eq!(releases["results"][0]["resolution"], "2160p");
+    let asked = queries.lock().unwrap().join("\n");
+    assert!(asked.contains("season=1"), "{asked}");
+    assert!(asked.contains("imdbid=0000009"), "{asked}");
+
+    // The addon names the same releases in the same order.
+    let (_, body) = send(
+        addr,
+        &get("/adapters/addon/tok/stream/series/tt0000009:1:2.json"),
+    )
+    .await;
+    let streams: Value = serde_json::from_str(&body).unwrap();
+    let listed = streams["streams"].as_array().unwrap();
+    assert!(!listed.is_empty(), "{body}");
+    for (stream, title) in listed.iter().zip(&ours) {
+        assert!(stream.to_string().contains(title.as_str()), "{stream}");
+    }
+
+    let (head, _) = send(
+        addr,
+        &get("/api/v1/titles/releases?kind=series&id=9&profile=tok"),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+    let (head, _) = send(
+        addr,
+        &get("/api/v1/titles/releases?kind=series&id=9&season=1&profile=nope"),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
