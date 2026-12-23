@@ -4298,6 +4298,7 @@
       },
       "save": "Änderungen speichern",
       "saving": "Änderungen werden gespeichert…",
+      "stale": "Die Einstellungen haben sich inzwischen geändert. Deine Änderungen sind noch da: Speichere erneut.",
       "unsaved": "Du hast ungespeicherte Änderungen."
     },
     "search": {

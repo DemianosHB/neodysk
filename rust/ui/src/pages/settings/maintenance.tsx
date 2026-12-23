@@ -23,20 +23,20 @@ export function BackupsSettings() {
 }
 
 export function MaintenanceSettings() {
-  const { category, draft, invalid, locked, save, saved, setDraft } = useSettingsForm();
+  const { category, draft, invalid, locked, saved, setDraft, unsettled } = useSettingsForm();
   return (
     <Section category={category}>
       <MaintenancePanel
         value={draft.maintenance}
         locked={locked}
         invalid={invalid}
-        // While a save runs, what the server holds is not known, so the jobs wait then too.
+        // The jobs also wait while what the server holds is not known.
         unreadScopeDirty={
-          save.isPending ||
+          unsettled ||
           draft.maintenance.unread_days !== saved.maintenance.unread_days ||
           !same(draft.maintenance.unread_categories, saved.maintenance.unread_categories)
         }
-        recoveryBudgetDirty={save.isPending || draft.maintenance.recovery_download_mb !== saved.maintenance.recovery_download_mb}
+        recoveryBudgetDirty={unsettled || draft.maintenance.recovery_download_mb !== saved.maintenance.recovery_download_mb}
         onChange={(maintenance) => setDraft((d) => (d ? { ...d, maintenance } : d))}
       />
     </Section>

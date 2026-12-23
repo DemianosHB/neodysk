@@ -4416,6 +4416,7 @@
       },
       "save": "Enregistrer les modifications",
       "saving": "Enregistrement des modifications…",
+      "stale": "Les paramètres ont changé entre-temps. Vos modifications sont conservées : enregistrez à nouveau.",
       "unsaved": "Vous avez des modifications non enregistrées."
     },
     "search": {

@@ -165,7 +165,7 @@ export function Providers({ title, description }: { title: string; description: 
     useSensor(KeyboardSensor),
   );
 
-  if (settings.isPending || settings.isError || catalog.isPending || catalog.isError)
+  if (!settings.data || catalog.isPending || catalog.isError)
     return (
       <SettingsSection title={title} description={description}>
         {settings.isError ? <Failure error={settings.error} /> : catalog.isError ? <Failure error={catalog.error} /> : <Loading />}

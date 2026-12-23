@@ -72,7 +72,7 @@ async function holdSaves(page: Page): Promise<() => void> {
   let release!: () => void;
   const released = new Promise<void>((resolve) => { release = resolve; });
   await page.route("**/api/v1/settings", async (route) => {
-    if (route.request().method() === "PUT") await released;
+    if (route.request().method() === "PATCH") await released;
     return route.fallback();
   });
   return release;
@@ -158,8 +158,8 @@ test("the keyboard removes a category, except when the environment sets them", a
 test("a change made elsewhere right after a save shows up", async ({ page }) => {
   // The save lands, someone else saves, and only then does the first answer arrive.
   await page.route("**/api/v1/settings", async (route) => {
-    if (route.request().method() !== "PUT") return route.fallback();
-    const mine = (await api(page).put("/api/v1/settings", { data: route.request().postDataJSON() })).json<{ settings: Record<string, any> }>();
+    if (route.request().method() !== "PATCH") return route.fallback();
+    const mine = (await api(page).patch("/api/v1/settings", { data: route.request().postDataJSON() })).json<{ settings: Record<string, any> }>();
     const theirs = structuredClone(mine.settings);
     theirs.webdav.idle_timeout_seconds = 42;
     expect((await api(page).put("/api/v1/settings", { data: theirs })).status).toBe(200);
@@ -175,8 +175,8 @@ test("a save that fails after it was stored keeps the field put back meanwhile",
   let release!: () => void;
   const released = new Promise<void>((resolve) => { release = resolve; });
   await page.route("**/api/v1/settings", async (route) => {
-    if (route.request().method() !== "PUT") return route.fallback();
-    await api(page).put("/api/v1/settings", { data: route.request().postDataJSON() });
+    if (route.request().method() !== "PATCH") return route.fallback();
+    await api(page).patch("/api/v1/settings", { data: route.request().postDataJSON() });
     await released;
     return route.fulfill({ status: 500, json: { error: "stored, then failed" } });
   });
@@ -194,4 +194,149 @@ test("a save that fails after it was stored keeps the field put back meanwhile",
 
   await expect(page.getByRole("button", { name: "Save changes" })).toBeEnabled();
   await expect(user).toHaveValue(before);
+});
+
+/**
+ * Stores every save but answers it with an error. With `cutOff`, settings cannot be read from the first such save
+ * until `reconnect` is called; from then on, saves are answered normally.
+ */
+async function loseSaves(page: Page, cutOff: boolean): Promise<{ release: () => void; reconnect: () => void }> {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let lost = true;
+  let down = false;
+  await page.route("**/api/v1/settings", async (route) => {
+    const method = route.request().method();
+    if (method === "GET") return down ? route.fulfill({ status: 502, body: "" }) : route.fallback();
+    if (!lost) return route.fallback();
+    await api(page)[method === "PUT" ? "put" : "patch"]("/api/v1/settings", { data: route.request().postDataJSON() });
+    await released;
+    down = cutOff;
+    return route.fulfill({ status: 502, json: { error: "the answer got lost" } });
+  });
+  return { release, reconnect: () => { lost = down = false; } };
+}
+
+const saveChanges = (page: Page) => page.getByRole("button", { name: "Save changes" });
+const discard = (page: Page) => page.getByRole("button", { name: "Discard", exact: true });
+
+for (const back of [false, true]) {
+  test(`${back ? "a field put back" : "an edit"} stays when neither the save nor the settings can be read`, async ({ page }) => {
+    const { release, reconnect } = await loseSaves(page, true);
+    await page.goto("/settings/webdav");
+    const user = page.locator("#dav-user");
+    await expect(user).not.toHaveValue("");
+    const wanted = back ? await user.inputValue() : "first";
+    await user.fill("first");
+    await saveChanges(page).click();
+    await expect(page.getByRole("button", { name: "Saving changes…" })).toBeDisabled();
+    await user.fill(wanted);
+    release();
+
+    await expect(page.getByRole("alert")).toHaveText("the answer got lost");
+    await expect(user).toHaveValue(wanted);
+    // Whether the save went through is unknown, so both stay possible.
+    await expect(saveChanges(page)).toBeEnabled();
+    await expect(discard(page)).toBeEnabled();
+    expect((await serverSettings(page)).webdav.user).toBe("first");
+
+    reconnect();
+    await saveChanges(page).click();
+    if (back) {
+      // The lost save moved the settings on, so this one is refused once.
+      await expect(page.getByRole("alert")).toContainText("The settings changed meanwhile");
+      await expect(user).toHaveValue(wanted);
+      await saveChanges(page).click();
+    }
+    await expect(page.getByText("Settings saved")).toBeVisible();
+    await expect(saveChanges(page)).toBeHidden();
+    await expect(user).toHaveValue(wanted);
+    expect((await serverSettings(page)).webdav.user).toBe(wanted);
+  });
+}
+
+test("Discard after a lost save shows what the server holds", async ({ page }) => {
+  const { release, reconnect } = await loseSaves(page, true);
+  await page.goto("/settings/webdav");
+  const user = page.locator("#dav-user");
+  await expect(user).not.toHaveValue("");
+  await user.fill("first");
+  await saveChanges(page).click();
+  await user.fill("second");
+  release();
+  await expect(page.getByRole("alert")).toHaveText("the answer got lost");
+
+  // Still cut off: there is nothing to go back to yet, so the edit stays.
+  await discard(page).click();
+  await expect(page.getByText("Bad Gateway")).toBeVisible();
+  await expect(user).toHaveValue("second");
+
+  reconnect();
+  await discard(page).click();
+  await expect(user).toHaveValue("first");
+  await expect(discard(page)).toBeHidden();
+});
+
+test("Discard dismisses the error of a save that was stored", async ({ page }) => {
+  const { release } = await loseSaves(page, false);
+  await page.goto("/settings/webdav");
+  const user = page.locator("#dav-user");
+  await expect(user).not.toHaveValue("");
+  await user.fill("first");
+  await saveChanges(page).click();
+  release();
+  await expect(page.getByRole("alert")).toHaveText("the answer got lost");
+  await expect(saveChanges(page)).toBeDisabled();
+  await discard(page).click();
+  await expect(page.getByRole("alert")).toBeHidden();
+  await expect(user).toHaveValue("first");
+});
+
+test("a save never undoes a change made elsewhere since the page read the settings", async ({ page }) => {
+  await page.goto("/settings/webdav");
+  const user = page.locator("#dav-user");
+  await expect(user).not.toHaveValue("");
+  const theirs = await serverSettings(page);
+  theirs.webdav.idle_timeout_seconds = 42;
+  expect((await api(page).put("/api/v1/settings", { data: theirs })).status).toBe(200);
+
+  await user.fill("first");
+  await saveChanges(page).click();
+  await expect(page.getByRole("alert")).toContainText("The settings changed meanwhile");
+  await expect(user).toHaveValue("first");
+  await expect(page.locator("#dav-idle-timeout")).toHaveValue("42");
+  expect((await serverSettings(page)).webdav).toMatchObject({ user: theirs.webdav.user, idle_timeout_seconds: 42 });
+
+  await saveChanges(page).click();
+  await expect(saveChanges(page)).toBeHidden();
+  expect((await serverSettings(page)).webdav).toMatchObject({ user: "first", idle_timeout_seconds: 42 });
+});
+
+test("a maintenance job waits while a save may have changed what it does", async ({ page }) => {
+  const { release } = await loseSaves(page, true);
+  await page.goto("/settings/maintenance");
+  const days = page.locator("#unread-days");
+  await expect(days).not.toHaveValue("");
+  const before = await days.inputValue();
+  const waits = page.getByText("Save these settings first to run it.");
+  await expect(waits).toBeHidden();
+  await days.fill("77");
+  await saveChanges(page).click();
+  await days.fill(before);
+  release();
+  await expect(page.getByRole("alert").filter({ hasText: "the answer got lost" })).toBeVisible();
+  await expect(waits).toBeVisible();
+});
+
+test("a webhook draft stays open when neither the save nor the settings can be read", async ({ page }) => {
+  const { release } = await loseSaves(page, true);
+  release();
+  await page.goto("/settings/notifications");
+  await page.getByRole("button", { name: "Add webhook" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name").fill("phone");
+  await dialog.getByLabel("URL", { exact: true }).fill("https://example.com/hook");
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("the answer got lost");
+  await expect(dialog.getByLabel("Name")).toHaveValue("phone");
 });

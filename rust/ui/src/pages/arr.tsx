@@ -52,7 +52,7 @@ export function ArrInstances({ title, description }: { title: string; descriptio
     refetchInterval: 5000,
   }).data;
 
-  if (settings.isPending || settings.isError)
+  if (!settings.data)
     return (
       <SettingsSection title={title} description={description}>
         {settings.isError ? <Failure error={settings.error} /> : <Loading />}

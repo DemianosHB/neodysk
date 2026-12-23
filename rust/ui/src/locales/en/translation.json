@@ -4511,6 +4511,7 @@
       },
       "save": "Save changes",
       "saving": "Saving changes…",
+      "stale": "The settings changed meanwhile. Your edits are kept: save again.",
       "unsaved": "You have unsaved changes."
     },
     "search": {
