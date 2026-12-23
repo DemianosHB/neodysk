@@ -183,3 +183,48 @@ for (const { slug, open, removed, save, count } of gone) {
     expect(count(await serverSettings(page))).toBe(0);
   });
 }
+
+/** Holds every save until the returned function is called. */
+async function holdSaves(page: Page) {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/v1/settings", async (route) => {
+    if (route.request().method() === "PATCH") await released;
+    return route.fallback();
+  });
+  return async () => {
+    const answered = page.waitForResponse((r) => r.request().method() === "PATCH");
+    release();
+    await answered;
+    await page.waitForLoadState("networkidle");
+  };
+}
+
+test("a late media server save leaves the dialog opened since", async ({ page }) => {
+  await page.goto("/settings/notifications");
+  await expect(page.getByText("den", { exact: true })).toBeVisible();
+  const release = await holdSaves(page);
+  const dialog = page.getByRole("dialog");
+  await page.getByRole("button", { name: msg("media_servers.edit"), exact: true }).last().click();
+  await dialog.getByRole("button", { name: msg("common.save") }).click();
+  await dialog.getByRole("button", { name: msg("common.cancel") }).click();
+  await page.getByRole("button", { name: msg("media_servers.add") }).click();
+  await dialog.getByLabel(msg("media_servers.field.name")).fill("attic");
+  await release();
+  await expect(page.getByText(msg("media_servers.toast.saved"))).toBeVisible();
+  await expect(dialog.getByLabel(msg("media_servers.field.name"))).toHaveValue("attic");
+});
+
+test("a late profile save leaves the profile opened since", async ({ page }) => {
+  await patch(page, { profiles: { profiles: [{ token: "abc123", name: "Evening" }, { token: "def456", name: "Morning" }] } });
+  await page.goto("/settings/profiles");
+  const release = await holdSaves(page);
+  const sheet = page.getByRole("dialog");
+  await page.getByRole("button", { name: msg("settings.profiles.edit", { name: "Evening" }) }).click();
+  await sheet.getByRole("button", { name: msg("common.save_changes") }).click();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await page.getByRole("button", { name: msg("settings.profiles.edit", { name: "Morning" }) }).click();
+  await release();
+  await expect(sheet).toBeVisible();
+});

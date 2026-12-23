@@ -70,8 +70,10 @@ export function MediaServers() {
       return;
     }
     if (!isNew && !servers.some((s) => s.id === server.id)) return void toast.error(t("settings.save.gone"));
+    // The answer may come after this dialog was cancelled and another opened.
+    const saved = dialog;
     patch(isNew ? [...servers, server] : servers.map((s) => (s.id === server.id ? server : s)), () => {
-      setDialog(null);
+      setDialog((current) => (current === saved ? null : current));
       toast.success(t("media_servers.toast.saved"));
     });
   };
@@ -153,7 +155,7 @@ export function MediaServers() {
               onClick={() => {
                 if (deleting === null) return;
                 patch(servers.filter((s) => s.id !== deleting), () => {
-                  setDeleting(null);
+                  setDeleting((current) => (current === deleting ? null : current));
                   toast.success(t("media_servers.toast.removed"));
                 });
               }}

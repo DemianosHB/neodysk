@@ -273,7 +273,7 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
         requireAddonConfiguration: false,
       },
       ],
-      () => setName(""),
+      () => setName((current) => (current === name ? "" : current)),
     );
   };
 
@@ -385,7 +385,8 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
             if (!profiles.some((x) => x.token === editing.token)) return void toast.error(t("settings.save.gone"));
             patchList(
               profiles.map((x) => (x.token === editing.token ? next : x)),
-              () => setEditing(null),
+              // The answer may come after this sheet was closed and another profile opened.
+              () => setEditing((current) => (current === editing ? null : current)),
             );
           }}
           onClose={() => setEditing(null)}
