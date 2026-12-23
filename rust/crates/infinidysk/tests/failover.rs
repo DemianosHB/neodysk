@@ -1942,3 +1942,45 @@ async fn a_failover_that_found_no_release_is_tried_again_later() {
     }
     assert!(pair.backup_fetches() > 1, "{}", pair.backup_fetches());
 }
+
+/// A release Warden lists as dead is not worth a swap, as a click would not try it either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failover_skips_a_release_warden_lists_as_dead() {
+    let mut pair = Pair::new(
+        Some(("Release B 2026 1080p", 40, Some(Duration::ZERO))),
+        |_, _| {},
+    )
+    .await;
+    let size = i64::try_from(pair.data.len()).unwrap();
+    let release = |name: &str, title: &str| {
+        candidate(title, &format!("http://{}/{name}.nzb", pair.addr), size)
+    };
+    let mut dead = release("b", "Release B 2026 1080p");
+    dead.poster = Some("poster@example".to_owned());
+    dead.usenet_date = Some("2026-01-02T03:04:05Z".parse().unwrap());
+    let fingerprint = infinidysk_profiles::preferred::warden_fingerprint(
+        dead.size,
+        dead.poster.as_deref(),
+        dead.usenet_date,
+    );
+    infinidysk_forkapi::ForkContext::warden(pair.play.ctx.as_ref())
+        .unwrap()
+        .mark_dead(fingerprint.as_deref())
+        .await;
+    pair.tokens = pair.play.search.service.cache().add_group(
+        vec![release("a", "Release A 2026 1080p"), dead],
+        "movie",
+        "tok",
+        "tt0000001",
+        Timestamp::now(),
+    );
+    let (_handle, item) = pair.open();
+    let mut inbox = pair.vfs.failover_inbox(item);
+    pair.failover.stall(item);
+    assert!(
+        next_swap(&mut inbox, Duration::from_secs(3))
+            .await
+            .is_none()
+    );
+    assert_eq!(pair.backup_fetches(), 0);
+}

@@ -12,12 +12,14 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
   - A stall that ends before the backup is ready keeps the release, so a short hiccup does not cut the response. A release that stalls a second time is swapped even if it recovers again.
   - A failover that found no release to switch to is tried again 30 seconds later, as long as the stream keeps stalling.
   - A stall is only a slow release. It leaves the advisory stall mark (`play.stall_negative_marking_enabled`, default off) and nothing else: the next click may play it again, and a release with the same title from another indexer can take the running stream over. Missing or corrupt articles still rule the release out by its title.
+  - A failover skips a release Warden lists as dead, as a click does.
 - The video inside a release is chosen the way the library chooses it: a sample next to the
   episode does not become the stream, and when an NZB holds both a small video and the packed
   release, the archive's member plays when it is the bigger one.
 - **A season pack streams the episode you clicked**, whether its episodes are plain files or
   members of an archive. The episode is read from the file names (`S01E02`, `1x02`, ranges
-  included); when no file names it, the largest video plays. The inspection of a packed pack is
+  included); when no file names it, the largest video plays. A pack keeps the episode tags of its
+  files on import, also when their names would otherwise count as obfuscated. The inspection of a packed pack is
   kept for all its episodes, so the next episode does not read the archive again.
 - A head of filler is not a stream: when the release's first segment is zero-filled at every provider, the play URL answers a retryable `503` with `Retry-After` instead of handing the player a poisoned container header, and the batch fires the next verified candidate — including the ones the hedge had not reached yet.
 - **Hedged batches start the backups whenever the primary cannot play the click.** A batch starts only the best-ranked release and holds the others back for `play.hedge_delay_seconds`. If that release ends before the delay with nothing to play (its NZB could not be fetched, every article is missing, or it verified but its stream or queue commit failed), the held-back releases start at once instead of waiting for a timer that no longer matters. A release that verifies and streams starts no backup at all. A release counts as an attempt only after it has really been started.

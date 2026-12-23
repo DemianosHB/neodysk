@@ -2374,6 +2374,7 @@ name = "infinidysk-forkapi"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "flate2",
  "futures-util",
  "httpdate",
  "infinidysk-auth",

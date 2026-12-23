@@ -582,11 +582,15 @@ fn is_known_dead(state: &Play, settings: &PlayView, c: &Candidate) -> bool {
     {
         return true;
     }
-    settings.warden_hide_dead
-        && state.ctx.warden().is_some_and(|w| {
-            let fp = preferred::warden_fingerprint(c.size, c.poster.as_deref(), c.usenet_date);
-            w.is_dead_cached(fp.as_deref())
-        })
+    settings.warden_hide_dead && warden_lists_dead(state, c)
+}
+
+/// Whether Warden lists the candidate's fingerprint as dead.
+fn warden_lists_dead(state: &Play, c: &Candidate) -> bool {
+    state.ctx.warden().is_some_and(|w| {
+        let fp = preferred::warden_fingerprint(c.size, c.poster.as_deref(), c.usenet_date);
+        w.is_dead_cached(fp.as_deref())
+    })
 }
 
 /// Leaves the candidates `is_dead` names out of a stream list, with their play tokens.
@@ -792,10 +796,7 @@ fn cached_sidecar_subtitles(
         let Some(bytes) = cached_nzb_bytes(state, &candidate.nzb_url) else {
             continue;
         };
-        let Ok(xml) = nzb::decompress(&bytes) else {
-            continue;
-        };
-        let Ok(doc) = nzb::parse(&xml) else {
+        let Some(doc) = parse_nzb(&bytes) else {
             continue;
         };
         for file in &doc.files {
@@ -1250,10 +1251,8 @@ async fn play_sidecar(
         );
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(file) = nzb::decompress(&bytes)
-        .ok()
-        .and_then(|xml| nzb::parse(&xml).ok())
-        .and_then(|doc| doc.files.into_iter().find(|f| f.name() == name))
+    let Some(file) =
+        parse_nzb(&bytes).and_then(|doc| doc.files.into_iter().find(|f| f.name() == name))
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -2116,13 +2115,7 @@ async fn leader_body(
         quality_sort,
     );
     let mark_stalled = play.stall_negative_marking_enabled;
-    let warden = state.ctx.warden();
-    let is_dead = |c: &Candidate| {
-        let fp = preferred::warden_fingerprint(c.size, c.poster.as_deref(), c.usenet_date);
-        warden
-            .as_ref()
-            .is_some_and(|w| w.is_dead_cached(fp.as_deref()))
-    };
+    let is_dead = |c: &Candidate| warden_lists_dead(state, c);
     // Fork (stall negative marking): advisory marks; ignored for this click when every
     // non-permanently-excluded candidate already carries a warm stall mark (fail-open).
     let mark_abandoned = play.abandon_marking_enabled;
@@ -3218,10 +3211,7 @@ fn sidecar_check(detect: bool, nzb_bytes: &[u8]) -> (bool, Option<Arc<nzb::Nzb>>
     if !detect {
         return (false, None);
     }
-    let doc = nzb::decompress(nzb_bytes)
-        .ok()
-        .and_then(|xml| nzb::parse(&xml).ok())
-        .map(Arc::new);
+    let doc = parse_nzb(nzb_bytes).map(Arc::new);
     let sidecar = doc.as_deref().is_some_and(has_sidecar_subtitles);
     (sidecar, doc)
 }
@@ -4885,6 +4875,12 @@ fn packed_release(doc: &nzb::Nzb) -> bool {
     })
 }
 
+/// An NZB as an indexer delivered it, plain or compressed.
+fn parse_nzb(bytes: &[u8]) -> Option<nzb::Nzb> {
+    let xml = nzb::decompress(bytes).ok()?;
+    nzb::parse(&xml).ok()
+}
+
 /// Whether `size` is at most a fifth of `declared`: the ratio the library treats as a
 /// sample next to the release (`is_sample_file`), here for a packed release whose only
 /// video file is the sample the packer left outside the archive.
@@ -4903,7 +4899,7 @@ pub struct PlainStreamFile {
 }
 
 pub fn plain_stream_file(nzb_bytes: &[u8]) -> Option<PlainStreamFile> {
-    let doc = nzb::parse(nzb_bytes).ok()?;
+    let doc = parse_nzb(nzb_bytes)?;
     if packed_release(&doc) {
         return None;
     }
@@ -4986,7 +4982,7 @@ fn inspected_member_size(state: &Play, nzb_url: &str, episode: Option<Episode>) 
 /// The details above from a cached NZB; `None` when the NZB does not parse or has no
 /// streamable video file.
 fn nzb_stream_details(nzb_bytes: &[u8], episode: Option<Episode>) -> Option<NzbStreamDetails> {
-    let doc = nzb::parse(nzb_bytes).ok()?;
+    let doc = parse_nzb(nzb_bytes)?;
     let picked = pick_stream_file_for(&doc, episode)?;
     let idx = doc.files.iter().position(|f| std::ptr::eq(f, picked))?;
     Some(NzbStreamDetails {
@@ -5164,6 +5160,7 @@ async fn fallback_candidates(
         c.nzb_url != current_nzb_url
             && !tried.contains(&c.nzb_url)
             && !state.ctx.preflight_is_failed(&c.nzb_url, neg_ttl)
+            && !warden_lists_dead(state, c)
             && !state.ctx.preflight_is_stalled(&c.nzb_url, stall_ttl)
             && !state
                 .ctx
@@ -5865,6 +5862,22 @@ mod tests {
             pick_stream_file(&doc).map(nzb::File::name),
             Some("a.episode.1080p.mkv")
         );
+    }
+
+    #[test]
+    fn a_compressed_nzb_describes_the_same_stream_as_a_plain_one() {
+        let xml = br#"<?xml version="1.0"?><nzb><file poster="p" date="0" subject="generic.mkv yEnc"><groups><group>a.b</group></groups><segments><segment bytes="1000" number="1">a@t</segment></segments></file></nzb>"#;
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gzip, xml).unwrap();
+        let gzip = gzip.finish().unwrap();
+        for bytes in [xml.as_slice(), &gzip] {
+            let details = nzb_stream_details(bytes, None).expect("stream details");
+            assert_eq!(details.file_name, "generic.mkv");
+            assert_eq!(
+                plain_stream_file(bytes).expect("plain file").name,
+                "generic.mkv"
+            );
+        }
     }
 
     #[test]

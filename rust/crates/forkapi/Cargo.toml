@@ -39,6 +39,7 @@ uuid.workspace = true
 infinidysk-mount.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
 infinidysk-proxy.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread"] }
 tracing-subscriber.workspace = true
