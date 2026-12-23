@@ -21,8 +21,9 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
 - **A season pack streams the episode you clicked**, whether its episodes are plain files or
   members of an archive. The episode is read from the file names (`S01E02`, `1x02`, ranges
   included); when no file names it, the largest video plays. A pack keeps the episode tags of its
-  files on import, also when their names would otherwise count as obfuscated. The inspection of a packed pack is
-  kept for all its episodes, so the next episode does not read the archive again.
+  files on import (also `S01 - E02` and `1x02`), even when their names would otherwise count as
+  obfuscated. The inspection of a packed pack is kept for all its episodes, so the next episode
+  does not read the archive again.
 - A head of filler is not a stream: when the release's first segment is zero-filled at every provider, the play URL answers a retryable `503` with `Retry-After` instead of handing the player a poisoned container header, and the batch fires the next verified candidate — including the ones the hedge had not reached yet.
 - **Hedged batches start the backups whenever the primary cannot play the click.** A batch starts only the best-ranked release and holds the others back for `play.hedge_delay_seconds`. If that release ends before the delay with nothing to play (its NZB could not be fetched, every article is missing, or it verified but its stream or queue commit failed), the held-back releases start at once instead of waiting for a timer that no longer matters. A release that verifies and streams starts no backup at all. A release counts as an attempt only after it has really been started.
 - **A ready backup does not wait for a slow primary.** A better ranked release gets twice `play.hedge_delay_seconds` more once a backup is verified; after that the backup plays. The wait also ends 5 seconds before the click's budget, so the backup can still open its stream.
