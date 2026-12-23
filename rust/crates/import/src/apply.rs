@@ -861,7 +861,11 @@ async fn convert(
                 }));
             }
             (
-                FileMeta::Multipart(MultipartFile { parts, crypt: None }),
+                FileMeta::Multipart(MultipartFile {
+                    unverified: None,
+                    parts,
+                    crypt: None,
+                }),
                 false,
             )
         }
@@ -907,7 +911,14 @@ async fn convert(
                         .await?,
                 );
             }
-            (FileMeta::Multipart(MultipartFile { parts, crypt }), false)
+            (
+                FileMeta::Multipart(MultipartFile {
+                    unverified: None,
+                    parts,
+                    crypt,
+                }),
+                false,
+            )
         }
     };
     if let FileMeta::Multipart(m) = &meta

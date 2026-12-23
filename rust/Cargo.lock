@@ -2710,6 +2710,7 @@ name = "infinidysk-vfs"
 version = "0.0.0"
 dependencies = [
  "flate2",
+ "infinidysk-archive",
  "infinidysk-core",
  "infinidysk-db",
  "infinidysk-nntp",

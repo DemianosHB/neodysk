@@ -18,6 +18,8 @@ use simd_yenc::crc32;
 
 #[path = "import/adjacent.rs"]
 mod adjacent;
+#[path = "import/derive.rs"]
+mod derive;
 #[path = "import/downloads.rs"]
 mod downloads;
 

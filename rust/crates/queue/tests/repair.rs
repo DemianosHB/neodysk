@@ -1068,6 +1068,7 @@ async fn bounded_execution_verifies_whole_sources_before_returning_replacement_a
     // A part whose data runs past the verified sizes keeps its layout uncovered.
     let reach = source.segments.size();
     let mut target = infinidysk_core::FileMeta::Multipart(infinidysk_core::MultipartFile {
+        unverified: None,
         parts: vec![infinidysk_core::FilePart {
             segments: source.segments.clone(),
             offset: 0,

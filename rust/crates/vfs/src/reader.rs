@@ -1,16 +1,21 @@
 //! Seekable readers over a file's bytes: in memory, one segment run, or parts of several.
 
+use std::collections::BTreeMap;
+use std::future::Future as _;
 use std::io::{self, Cursor, SeekFrom};
 use std::ops::Range;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
+use infinidysk_archive::rar as rar_headers;
 use infinidysk_core::crypt::{BLOCK, Chains};
 use infinidysk_core::trace::Trace;
 use infinidysk_core::wait::Watch;
-use infinidysk_core::{BlobId, Codec, FileMeta, Par2Proof, Segments, repair::Omitted};
-use infinidysk_nntp::{Client, Expect};
+use infinidysk_core::{
+    BlobId, ByteRange, Codec, FileMeta, Par2Proof, Segments, Unverified, repair::Omitted,
+};
+use infinidysk_nntp::{Client, Expect, Workload};
 use infinidysk_stream::{
     Access, Budget, Cache, Filler, Gaps, Layout, Report, Segment, SegmentReader,
 };
@@ -129,6 +134,7 @@ impl Reader {
                 len,
                 pos: 0,
                 inner_pos: 0,
+                checks: None,
             })
         };
         Ok(match meta {
@@ -146,7 +152,15 @@ impl Reader {
             }
             FileMeta::Multipart(file) => {
                 let parts = parts_reader(file.parts.iter(), &mut segments, &mut omitted, source)?;
-                let parts = parts.over(reader(segments, omitted)?);
+                let mut parts = parts.over(reader(segments, omitted)?);
+                parts.checks = file.unverified.as_ref().map(|unverified| {
+                    Box::new(Checks::new(
+                        &file.parts,
+                        Arc::clone(unverified),
+                        Arc::clone(client),
+                        cache.map(Arc::clone),
+                    ))
+                });
                 match &file.crypt {
                     None => Self::Parts(parts),
                     Some(crypt) => {
@@ -248,8 +262,131 @@ impl Spans {
             len: self.len,
             pos: 0,
             inner_pos: 0,
+            checks: None,
         }
     }
+}
+
+/// The checks of the parts direct play derived without reading their volume (#1217).
+struct Checks {
+    unverified: Arc<Unverified>,
+    client: Arc<Client>,
+    cache: Option<Arc<Cache>>,
+    /// The first segment of each part's volume, its length and where the member's bytes
+    /// lie in the volume, by part index.
+    volumes: BTreeMap<usize, (String, u32, ByteRange)>,
+    running: Option<(usize, tokio::task::JoinHandle<io::Result<bool>>)>,
+}
+
+impl Checks {
+    fn new(
+        parts: &[infinidysk_core::FilePart],
+        unverified: Arc<Unverified>,
+        client: Arc<Client>,
+        cache: Option<Arc<Cache>>,
+    ) -> Self {
+        let volumes = parts
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| unverified.parts.contains(index))
+            .filter_map(|(index, part)| {
+                let head = part.segments.items.first()?;
+                Some((index, (head.id.clone(), head.size, part.data.clone())))
+            })
+            .collect();
+        Self {
+            unverified,
+            client,
+            cache,
+            volumes,
+            running: None,
+        }
+    }
+
+    /// Ready once part `index` may be served: it was read by the inspection, or its
+    /// volume's headers hold what was derived for it. A derived layout has no empty
+    /// part, so a part's span has its index.
+    fn poll(&mut self, cx: &mut Context<'_>, index: usize) -> Poll<io::Result<()>> {
+        let wrong = || {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a volume of this set is not the one derived for it",
+            ))
+        };
+        if self.unverified.failed() {
+            return Poll::Ready(wrong());
+        }
+        if !self.unverified.needs_check(index) {
+            return Poll::Ready(Ok(()));
+        }
+        let Some((id, len, data)) = self.volumes.get(&index) else {
+            return Poll::Ready(wrong());
+        };
+        if self.running.as_ref().is_none_or(|(at, _)| *at != index) {
+            let check = holds(
+                Arc::clone(&self.client),
+                self.cache.clone(),
+                (id.clone(), *len),
+                (self.unverified.member.clone(), index, data.clone()),
+            );
+            self.running = Some((index, tokio::spawn(check)));
+        }
+        let Some((_, running)) = &mut self.running else {
+            return Poll::Ready(wrong());
+        };
+        let held = ready!(Pin::new(running).poll(cx));
+        self.running = None;
+        Poll::Ready(match held.map_err(io::Error::other)?? {
+            true => {
+                self.unverified.pass(index);
+                Ok(())
+            }
+            false => {
+                tracing::warn!(
+                    volume = index + 1,
+                    "a derived volume does not hold the member; the set has to be read whole"
+                );
+                self.unverified.fail();
+                wrong()
+            }
+        })
+    }
+}
+
+/// Whether the volume starting with the article `id` is volume `number` of the set and
+/// continues `member` at `data`. An error says nothing either way.
+async fn holds(
+    client: Arc<Client>,
+    cache: Option<Arc<Cache>>,
+    (id, len): (String, u32),
+    (member, number, data): (String, usize, ByteRange),
+) -> io::Result<bool> {
+    use infinidysk_nntp::Error as E;
+    let expect = Some(Expect::exact(0, len));
+    let body = match client
+        .body_with(&id, Workload::Stream, None, None, expect)
+        .await
+    {
+        Ok(body) => body,
+        Err(E::NotFound | E::Placement(_) | E::Yenc(_) | E::CrcMismatch { .. }) => {
+            return Ok(false);
+        }
+        Err(error) => return Err(io::Error::other(error)),
+    };
+    if let Some(cache) = cache {
+        cache.insert(&id, &body);
+    }
+    let mut scanner = rar_headers::Scanner::new();
+    let Ok(rar_headers::Step::Entry(entry)) = scanner.next(0, &body.data) else {
+        return Ok(false);
+    };
+    Ok(scanner.volume().number == u32::try_from(number).ok()
+        && entry.name == member
+        && entry.stored
+        && !entry.encrypted
+        && entry.split_before
+        && entry.split_after
+        && entry.data == (data.start..data.end))
 }
 
 /// Read-ahead ceiling in segments: `read_ahead` bytes' worth, at least 2. The
@@ -598,6 +735,7 @@ pub struct PartsReader {
     len: u64,
     pos: u64,
     inner_pos: u64,
+    checks: Option<Box<Checks>>,
 }
 
 impl rar::RarSource for PartsReader {
@@ -649,6 +787,9 @@ impl PartsReader {
             return Poll::Ready(Ok(()));
         }
         let span = self.starts.partition_point(|&s| s <= self.pos) - 1;
+        if let Some(checks) = &mut self.checks {
+            ready!(checks.poll(cx, span))?;
+        }
         let at = self.ats[span] + (self.pos - self.starts[span]);
         let end = self.starts.get(span + 1).copied().unwrap_or(self.len);
         if self.inner_pos != at {
@@ -1993,6 +2134,7 @@ mod tests {
         let (_server, client) = loopback(Vec::new()).await;
         let budget = Budget::new(1 << 20);
         let meta = FileMeta::Multipart(infinidysk_core::MultipartFile {
+            unverified: None,
             parts: Vec::new(),
             crypt: Some(infinidysk_core::crypt::Crypt {
                 key: infinidysk_core::crypt::Key::Aes256([1; 32]),
@@ -2053,6 +2195,7 @@ mod tests {
             .await
             .unwrap();
         let meta = FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: vec![
                 FilePart {
                     segments: segments_of(&a_vol1, vol1.data.len(), ARTICLE),
@@ -2518,6 +2661,7 @@ mod tests {
         // so the inner layout continues past the member's logical end.
         let file_len = volume_len - 640;
         let meta = FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: vec![FilePart {
                 segments: Segments {
                     items: corpus

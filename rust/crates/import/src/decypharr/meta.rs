@@ -276,7 +276,11 @@ pub fn classify(file: &NzbFileMeta) -> Outcome {
             })
             .collect();
         Ok(Outcome::OfflineUntrustedTail(FileMeta::Multipart(
-            MultipartFile { parts, crypt },
+            MultipartFile {
+                unverified: None,
+                parts,
+                crypt,
+            },
         )))
     });
     match result {

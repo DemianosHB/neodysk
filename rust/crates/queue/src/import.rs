@@ -31,6 +31,7 @@ use tokio::task::JoinSet;
 use crate::names::{self, Kind};
 use crate::nzb::{self, Nzb};
 
+mod derive;
 mod inspect;
 
 pub use inspect::{
@@ -288,6 +289,10 @@ pub struct Rules {
     /// inspection of a direct play sets `Workload::Stream` so it is not starved by
     /// background work.
     pub workload: Workload,
+    /// Read only the first two and the last volume of a long stored RAR5 set and derive
+    /// the ones between, for a reader to check as it reaches them (#1217). Only for
+    /// direct play, which holds the result in memory.
+    pub derive_volumes: bool,
 }
 
 impl Default for Rules {
@@ -299,6 +304,7 @@ impl Default for Rules {
             owners: HashMap::new(),
             stream_compressed: true,
             workload: Workload::Queue,
+            derive_volumes: false,
         }
     }
 }
@@ -1231,6 +1237,22 @@ pub async fn import(
     omitted: &[Omitted],
 ) -> Result<Imported, Error> {
     let job = &job(client, rules, password, progress, None, source, repair);
+    if rules.derive_volumes
+        && password.is_none()
+        && let Some(outputs) = derive::outputs(job, nzb).await
+    {
+        let outputs = name(filter(outputs, job), release, usize::MAX).await;
+        let required = rules.owners.get(&category.to_lowercase());
+        // Anything wrong with it: the whole set is inspected below.
+        if require(&outputs, required.map_or(&[], Vec::as_slice), None).is_ok()
+            && ready(job, &outputs).await.is_ok()
+        {
+            return Ok(Imported::Files {
+                outputs,
+                checks: Vec::new(),
+            });
+        }
+    }
     // A read after layout can disprove the listed order even with unique
     // IDs and consecutive numbers. Rebuild any archive members cut from
     // the old layout. Each NZB file can trigger at most one more pass.
@@ -3014,10 +3036,12 @@ async fn member_meta(
             "{name}: encrypted inside an encrypted archive member"
         ))),
         (Some(crypt), true) => Ok(FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: plain,
             crypt: Some(crypt),
         })),
         (None, true) => Ok(FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: plain,
             crypt: None,
         })),
@@ -4449,6 +4473,7 @@ fn split_set(vols: Vec<Volume>, origin: Origin) -> Vec<Output> {
                 Output {
                     path: path_of(&v.name),
                     meta: FileMeta::Multipart(MultipartFile {
+                        unverified: None,
                         parts: v.part(0..v.size(), false).unwrap_or_default(),
                         crypt,
                     }),
@@ -4469,7 +4494,11 @@ fn split_set(vols: Vec<Volume>, origin: Origin) -> Vec<Output> {
     });
     vec![Output {
         path,
-        meta: FileMeta::Multipart(MultipartFile { parts, crypt }),
+        meta: FileMeta::Multipart(MultipartFile {
+            unverified: None,
+            parts,
+            crypt,
+        }),
         origin,
     }]
 }
@@ -5353,6 +5382,7 @@ mod tests {
             path: vec![format!("source-{file}.bin")],
             origin: POSTED,
             meta: FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: vec![FilePart {
                     segments: Segments {
                         items: vec![Segment {
@@ -5637,6 +5667,7 @@ mod tests {
         let out = |path: &str| Output {
             path: path.split('/').map(str::to_owned).collect(),
             meta: FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: Vec::new(),
                 crypt: None,
             }),
@@ -5678,6 +5709,7 @@ mod tests {
                 .map(str::to_owned)
                 .to_vec(),
             meta: FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: Vec::new(),
                 crypt: None,
             }),
@@ -5703,6 +5735,7 @@ mod tests {
                 .map(str::to_owned)
                 .to_vec(),
             meta: FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: Vec::new(),
                 crypt: None,
             }),

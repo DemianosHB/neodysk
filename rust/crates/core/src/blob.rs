@@ -186,7 +186,11 @@ pub fn encode_meta(meta: &FileMeta) -> Result<Vec<u8>, Error> {
     }
     let v1 = match meta {
         FileMeta::Nzb(f) => Some(MetaV1::Nzb(f.clone())),
-        FileMeta::Multipart(MultipartFile { parts, crypt: None }) => Some(MetaV1::Multipart {
+        FileMeta::Multipart(MultipartFile {
+            unverified: None,
+            parts,
+            crypt: None,
+        }) => Some(MetaV1::Multipart {
             parts: parts.clone(),
         }),
         FileMeta::Multipart(_) | FileMeta::Archive(_) | FileMeta::Sliced(_) => None,
@@ -207,9 +211,11 @@ pub fn decode_meta_limited(bytes: &[u8], limit: usize) -> Result<FileMeta, Error
     match blob.version {
         1 => Ok(match postcard::from_bytes(&payload)? {
             MetaV1::Nzb(f) => FileMeta::Nzb(f),
-            MetaV1::Multipart { parts } => {
-                FileMeta::Multipart(MultipartFile { parts, crypt: None })
-            }
+            MetaV1::Multipart { parts } => FileMeta::Multipart(MultipartFile {
+                unverified: None,
+                parts,
+                crypt: None,
+            }),
         }),
         2 | 3 => Ok(postcard::from_bytes::<OwnedV2>(&payload)?.into()),
         4 => {
@@ -392,6 +398,7 @@ mod tests {
         let mut no_proof = part.clone();
         no_proof.proof = None;
         let multipart = FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: vec![part, unknown, no_proof],
             crypt: Some(Crypt {
                 key: Key::Aes256([5; 32]),
@@ -468,6 +475,7 @@ mod tests {
                 }),
             }),
             FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: vec![FilePart {
                     segments: segments(3),
                     offset: 768_000,
@@ -491,6 +499,7 @@ mod tests {
             assert_eq!(decode_meta(&bytes).expect("decodes"), meta);
         }
         let encrypted = FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: vec![],
             crypt: Some(Crypt {
                 key: Key::Aes256([5; 32]),

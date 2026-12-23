@@ -87,7 +87,8 @@ use crate::failover::DirectLink;
 pub use crate::play_cache::ColdStart;
 use crate::play_cache::{
     Coalescer, ColdStarts, Flights, Found, Inspections, Join, Member, Members, NzbStore, Pins,
-    StoredNzb, await_found, decode_geometry, decode_members, encode_geometry, encode_members,
+    StoredNzb, await_found, decode_geometry, decode_members, disproved, encode_geometry,
+    encode_members,
 };
 use crate::search::{self, Search};
 use crate::timeline;
@@ -258,6 +259,9 @@ pub struct Play {
     prepare_min_bytes: AtomicU64,
     /// The clicks that had a backup prepared, oldest first: one per playback.
     prepared: Mutex<VecDeque<String>>,
+    /// Releases whose derived volumes proved wrong, by [`kept_inspection_key`]: they are
+    /// inspected whole (#1217).
+    read_whole: Mutex<HashSet<String>>,
     /// In-flight leader leases per content group (v1 `PlayResolutionCoalescer`, simplified).
     coalescer: Arc<Coalescer<Publication>>,
     /// The NZBs clicks fetched and verified, kept for the followers, the sidecar
@@ -322,6 +326,7 @@ pub fn build(
         prepare_after_ms: AtomicU64::new(PREPARE_AFTER.as_secs() * 1000),
         prepare_min_bytes: AtomicU64::new(PREPARE_MIN_BYTES),
         prepared: Mutex::default(),
+        read_whole: Mutex::default(),
         coalescer: Arc::default(),
         nzbs: NzbStore::default(),
         inspections: Inspections::default(),
@@ -4398,6 +4403,11 @@ async fn serve_pinned(
     req: &DirectReq<'_>,
 ) -> Option<Response> {
     let pinned = state.pins.get(token, nzb_token)?;
+    // A derived volume that did not hold sends the click back to a full inspection.
+    if disproved(&pinned.meta) {
+        state.pins.remove(token, nzb_token);
+        return None;
+    }
     // Switching `play.stream-mode` away from `direct` takes effect on a pinned token too.
     if settings.play.stream_mode() != "direct" {
         state.pins.remove(token, nzb_token);
@@ -4633,6 +4643,10 @@ fn archive_inspect_cap(settings: &PlayView, declared_bytes: u64) -> Duration {
     Duration::from_secs(base.saturating_add(per_gb.saturating_mul(declared_bytes / GB)))
 }
 
+fn lock_set(set: &Mutex<HashSet<String>>) -> std::sync::MutexGuard<'_, HashSet<String>> {
+    set.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The key an inspection is saved under: the NZB's articles and the password that opens
 /// them, so a copy without the password stays locked. Never the URL, which can hold the
 /// indexer's API key.
@@ -4691,16 +4705,23 @@ async fn pick_stream_meta(
     // the queue path (#385). The mark never reads as a dead candidate — the queue
     // path still plays the release.
     let inspection_key = format!("{}|{}", pv.candidate.nzb_url, settings.stream_compressed);
+    // The same release by its articles, for what is remembered beyond its URL.
+    let kept_key = kept_inspection_key(doc, &pv.candidate.title, settings.stream_compressed);
     if let Some(known) = state.inspections.get(&inspection_key) {
-        debug!(
-            url = %redact::credentials(&pv.candidate.nzb_url),
-            videos = known.len(),
-            "play direct stream: reusing the archive inspection of this release"
-        );
-        return choose_member(&known, episode);
+        if !known.iter().any(|(meta, _)| disproved(meta)) {
+            debug!(
+                url = %redact::credentials(&pv.candidate.nzb_url),
+                videos = known.len(),
+                "play direct stream: reusing the archive inspection of this release"
+            );
+            return choose_member(&known, episode);
+        }
+        // A reader found that a derived volume does not hold what was derived for it
+        // (#1217): this time every volume is read.
+        lock_set(&state.read_whole).insert(kept_key.clone());
+        state.inspections.remove(&inspection_key);
     }
     // An inspection kept from before a restart.
-    let kept_key = kept_inspection_key(doc, &pv.candidate.title, settings.stream_compressed);
     let ttl = Duration::from_secs(u64::from(settings.play.geometry_cache_ttl_seconds()));
     if let Some(known) = state.kept_inspection(&kept_key).await {
         state.inspections.put(&inspection_key, &known, ttl);
@@ -4845,6 +4866,8 @@ async fn run_inspection(job: Inspection) -> Found {
         check_percent: 0,
         stream_compressed,
         workload,
+        // Read the first volumes of a long set only, unless that already proved wrong.
+        derive_volumes: !lock_set(&state.read_whole).contains(&kept_key),
         ..Default::default()
     };
     let nzb_file_name = search::to_nzb_file_name(&title);
@@ -6550,6 +6573,7 @@ mod tests {
             proof: None,
         };
         let meta = FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: vec![part(&["a@x", "b@x"]), part(&["c@x"])],
             crypt: None,
         });

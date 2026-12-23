@@ -1812,6 +1812,7 @@ async fn adhoc_archive_member_open_is_prehealed_by_the_geometry_cache() {
     // A stored member that is the whole single volume: the `Multipart` meta direct play
     // builds for a stored RAR/7z member, one part covering the volume's segments.
     let meta = FileMeta::Multipart(MultipartFile {
+        unverified: None,
         parts: vec![FilePart {
             segments,
             offset: 0,
@@ -5618,4 +5619,121 @@ async fn measured_geometry_outlives_a_restart() {
     let again = restarted(&play, Arc::new(vfs));
     again.restore_geometry().await;
     assert_eq!(again.vfs.geometry().get("key-of-a-file"), Some(measured));
+}
+
+/// A stored RAR5 set of 40 volumes holding `data`, posted with the contents of the volumes
+/// at `swapped` exchanged, behind one direct-play token.
+async fn long_stored_set(
+    data: &[u8],
+    swapped: Option<(usize, usize)>,
+) -> (Router, Arc<Play>, LoopbackServer, String) {
+    const ARTICLE: usize = 700;
+    let mut vols = rar5_set("generic.packed.mkv", data, 40);
+    if let Some((a, b)) = swapped {
+        vols.swap(a, b);
+    }
+    let mut articles = Vec::new();
+    let mut files: Vec<(String, Vec<Article>, usize)> = Vec::new();
+    for (i, v) in vols.iter().enumerate() {
+        let name = format!("x.part{:02}.rar", i + 1);
+        let posted = post(&format!("vol{i}"), &name, v, ARTICLE);
+        articles.extend(posted.iter().cloned());
+        files.push((format!("{name} yEnc"), posted, v.len()));
+    }
+    let server = LoopbackServer::start(articles).await.unwrap();
+    let xml = nzb_xml_multi(
+        &files
+            .iter()
+            .map(|(s, a, l)| (s.as_str(), a.as_slice(), ARTICLE, *l))
+            .collect::<Vec<_>>(),
+    );
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt558",
+        Timestamp::now(),
+    );
+    let url = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    (app, play, server, url)
+}
+
+fn packed_data() -> Vec<u8> {
+    let mut data = vec![0x1A, 0x45, 0xDF, 0xA3];
+    data.extend(Corpus::generate(45, 40 * 3, 700).data);
+    data
+}
+
+/// A long stored set starts after a read of its first two and last volume, and serves the
+/// same bytes read through or sought into.
+#[tokio::test]
+async fn play_starts_a_long_stored_set_from_its_first_volumes() {
+    let data = packed_data();
+    let (app, _play, server, url) = long_stored_set(&data, None).await;
+    let head = send(&app, "HEAD", &url, &[]).await;
+    assert_eq!(head.code, StatusCode::OK);
+    assert_eq!(
+        head.headers.get(header::CONTENT_LENGTH).unwrap(),
+        &data.len().to_string()
+    );
+    // The verification samples and the inspection, not two articles of every volume.
+    assert!(
+        server.body_commands() <= 10,
+        "{} bodies before the first byte",
+        server.body_commands()
+    );
+    let size = data.len();
+    for (start, end) in [
+        (size / 2, size / 2 + 5_000),
+        (size - 100, size - 1),
+        (10, 20),
+    ] {
+        let range = format!("bytes={start}-{end}");
+        let r = send(&app, "GET", &url, &[("range", &range)]).await;
+        assert_eq!(r.code, StatusCode::PARTIAL_CONTENT, "{range}");
+        assert_eq!(r.body, &data[start..=end], "{range}");
+    }
+    let whole = send(&app, "GET", &url, &[]).await;
+    assert!(whole.body == data, "streamed member bytes differ");
+}
+
+/// A volume that does not hold what was derived for it ends the response before any of
+/// its bytes, and the next request reads every volume.
+#[tokio::test]
+async fn play_never_serves_a_derived_volume_it_could_not_check() {
+    let data = packed_data();
+    let (app, _play, _server, url) = long_stored_set(&data, Some((20, 21))).await;
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri(&url).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    let mut got = Vec::new();
+    let cut = loop {
+        match body.frame().await {
+            Some(Ok(frame)) => got.extend_from_slice(&frame.into_data().unwrap_or_default()),
+            Some(Err(_)) => break true,
+            None => break false,
+        }
+    };
+    assert!(cut, "a swapped volume has to end the response");
+    assert!(data.starts_with(&got), "wrong bytes were served");
+
+    let again = send(&app, "GET", &url, &[]).await;
+    assert_eq!(again.code, StatusCode::OK, "{}", again.text());
+    assert!(again.body == data, "streamed member bytes differ");
 }

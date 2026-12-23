@@ -511,6 +511,7 @@ mod tests {
         };
         // Index 2 of the first run must not become the second run's first segment.
         let meta = FileMeta::Multipart(infinidysk_core::MultipartFile {
+            unverified: None,
             parts: vec![run(vec![2, u32::MAX]), run(vec![0])],
             crypt: None,
         });

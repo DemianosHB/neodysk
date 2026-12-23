@@ -126,6 +126,7 @@ async fn archive_members_check_their_stored_ranges_without_a_par2_proof() {
         unreachable!()
     };
     let archive = FileMeta::Multipart(MultipartFile {
+        unverified: None,
         parts: vec![FilePart {
             segments: plain.segments,
             offset: 0,

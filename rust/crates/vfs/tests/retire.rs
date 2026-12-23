@@ -74,6 +74,7 @@ async fn retirement_replaces_buffered_bytes_at_the_open_cursor() {
             })
         } else {
             FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: vec![FilePart {
                     segments: segments.clone(),
                     offset: 0,

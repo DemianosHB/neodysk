@@ -1127,7 +1127,11 @@ fn convert_nested(
         for (i, part) in parts.iter_mut().enumerate() {
             part.split_after = i + 1 < count;
         }
-        return Outcome::File(FileMeta::Multipart(MultipartFile { parts, crypt: None }));
+        return Outcome::File(FileMeta::Multipart(MultipartFile {
+            unverified: None,
+            parts,
+            crypt: None,
+        }));
     }
 
     // All-AES nested archive: FileMeta::Sliced (blob v5).
@@ -1423,6 +1427,7 @@ fn layout(
         return Ok(Outcome::Probe);
     };
     Ok(Outcome::File(FileMeta::Multipart(MultipartFile {
+        unverified: None,
         parts,
         crypt,
     })))
@@ -1707,6 +1712,7 @@ pub(super) async fn probe_convert(
     if let Some(c) = crypt {
         Chains::single(&c, total_data).map_err(|e| ProbeError::permanent(e.reason()))?;
         Ok(FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts,
             crypt: Some(c),
         }))
@@ -1716,7 +1722,11 @@ pub(super) async fn probe_convert(
                 "probed slices do not add up to the file size",
             ));
         }
-        Ok(FileMeta::Multipart(MultipartFile { parts, crypt: None }))
+        Ok(FileMeta::Multipart(MultipartFile {
+            unverified: None,
+            parts,
+            crypt: None,
+        }))
     }
 }
 
@@ -1799,6 +1809,7 @@ async fn probe_nested(
             part.split_after = i + 1 < count;
         }
         return Ok(FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: all_parts,
             crypt: None,
         }));

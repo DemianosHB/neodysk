@@ -479,7 +479,12 @@ pub(crate) fn decode_geometry(value: &[u8]) -> Option<HealedGeometry> {
 /// The members of an inspection, each name with its metadata blob (which carries its own
 /// version too). `None` for a release too big to be kept at all.
 pub(crate) fn encode_members(members: &[Member]) -> Option<Vec<u8>> {
-    if weight_of_members(members) > INSPECTION_BYTES {
+    // A derived layout is only as good as the checks its readers run, and those are not
+    // stored (#1217).
+    let derived = members
+        .iter()
+        .any(|(meta, _)| matches!(&**meta, FileMeta::Multipart(f) if f.unverified.is_some()));
+    if derived || weight_of_members(members) > INSPECTION_BYTES {
         return None;
     }
     let items = members
@@ -529,6 +534,11 @@ fn weight_of(meta: &FileMeta) -> u64 {
         .saturating_add(1_024)
 }
 
+/// Whether a reader found a derived volume of `meta` not to hold what was derived for it.
+pub(crate) fn disproved(meta: &FileMeta) -> bool {
+    matches!(meta, FileMeta::Multipart(f) if f.unverified.as_ref().is_some_and(|u| u.failed()))
+}
+
 fn weight_of_members(members: &[Member]) -> u64 {
     members.iter().fold(0, |total: u64, (meta, _)| {
         total.saturating_add(weight_of(meta))
@@ -536,6 +546,10 @@ fn weight_of_members(members: &[Member]) -> u64 {
 }
 
 impl Inspections {
+    pub(crate) fn remove(&self, key: &str) {
+        locked(&self.held).remove(key);
+    }
+
     /// The videos inspected for `key`, if they are still held.
     pub(crate) fn get(&self, key: &str) -> Option<Members> {
         let now = Instant::now();

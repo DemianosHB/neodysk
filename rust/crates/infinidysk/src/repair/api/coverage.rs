@@ -568,6 +568,7 @@ mod tests {
     /// own with an omitted article, and a volume without a PAR2 set.
     fn meta() -> FileMeta {
         FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: vec![
                 // The volume is shared: `a` holds only the previous member's bytes.
                 part(&["a", "b", "c"], (15, 30), Some(proof(1))),

@@ -126,6 +126,7 @@ async fn serves_content_links_ids_and_queued_nzbs() {
     let mut tail = segments(&a_vol2, vol2.len());
     tail.items.remove(0);
     let member_meta = FileMeta::Multipart(MultipartFile {
+        unverified: None,
         parts: vec![
             FilePart {
                 segments: segments(&a_vol1, vol1.len()),
@@ -164,6 +165,7 @@ async fn serves_content_links_ids_and_queued_nzbs() {
         unreachable!()
     };
     let encrypted_meta = FileMeta::Multipart(MultipartFile {
+        unverified: None,
         parts: member_file.parts.clone(),
         crypt: Some(crypt),
     });
