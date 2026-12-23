@@ -815,36 +815,51 @@ pub async fn serve_with_primary(
         crate::provider_alerts::run(Arc::clone(&client), Arc::clone(&notifier), cancel.clone()),
     );
     queue.set_events({
+        use crate::notifications::labels;
         let notifier = Arc::clone(&notifier);
         let forwarder = Arc::clone(&forwarder);
         Arc::new(move |event| match event {
-            QueueEvent::ImportCompleted { job, storage } => {
+            QueueEvent::ImportCompleted {
+                job,
+                storage,
+                details,
+            } => {
                 // Noted first, so the scan the event starts already knows the folder (#801).
                 if let Some(storage) = storage {
                     notifier.note_scan_path(&storage);
                 }
-                notifier.emit(
-                    crate::notifications::EventKind::QueueImportCompleted,
-                    "Import completed.".to_owned(),
-                    Some(job.to_string()),
-                );
+                notifier.emit_import(labels::import_line(&details), Some(job.to_string()));
             }
-            QueueEvent::ImportFailed { job, reason } => notifier.emit(
+            QueueEvent::ImportFailed {
+                job,
+                reason,
+                details,
+            } => notifier.emit(
                 crate::notifications::EventKind::QueueImportFailed,
-                format!("Import failed: {reason}"),
+                format!("Import failed: {reason}\n{}", labels::import_line(&details)),
                 Some(job.to_string()),
             ),
-            QueueEvent::Forwarded { job, reason } => {
+            QueueEvent::Forwarded { job, reason, name } => {
                 forwarder.wake();
                 notifier.emit(
                     crate::notifications::EventKind::QueueForwarded,
-                    format!("Forwarded to SABnzbd: {reason}"),
+                    format!(
+                        "Forwarded to SABnzbd: {reason}\n{}",
+                        labels::job_label(name.as_deref())
+                    ),
                     Some(job.to_string()),
                 );
             }
-            QueueEvent::ForwardFinished { job, ok: false } => notifier.emit(
+            QueueEvent::ForwardFinished {
+                job,
+                ok: false,
+                name,
+            } => notifier.emit(
                 crate::notifications::EventKind::QueueImportFailed,
-                "SABnzbd did not complete the forwarded download.".to_owned(),
+                format!(
+                    "SABnzbd did not complete the forwarded download.\n{}",
+                    labels::job_label(name.as_deref())
+                ),
                 Some(job.to_string()),
             ),
             QueueEvent::ForwardFinished { ok: true, .. } => {}
@@ -852,18 +867,25 @@ pub async fn serve_with_primary(
     });
     health.set_events({
         let notifier = Arc::clone(&notifier);
+        // Weak: the queue keeps its health verifier alive, not the other way round.
+        let queue = Arc::downgrade(&queue);
         Arc::new(move |event| {
+            use crate::notifications::labels;
             use infinidysk_health::HealthEvent;
+            let file_name = |file: &infinidysk_db::Item| {
+                let queue = queue.upgrade();
+                labels::file_label(queue.as_ref().and_then(|q| q.file_report_name(file)))
+            };
             match event {
-                HealthEvent::Failed { item, reason } => notifier.emit(
+                HealthEvent::Failed { file, reason } => notifier.emit(
                     crate::notifications::EventKind::HealthFailed,
-                    format!("Health check failed: {reason}"),
-                    Some(item.to_string()),
+                    format!("Health check failed: {reason}\n{}", file_name(&file)),
+                    Some(file.id.to_string()),
                 ),
-                HealthEvent::Repaired { item } => notifier.emit(
+                HealthEvent::Repaired { file } => notifier.emit(
                     crate::notifications::EventKind::HealthRepaired,
-                    "A broken file was replaced.".to_owned(),
-                    Some(item.to_string()),
+                    format!("A broken file was replaced.\n{}", file_name(&file)),
+                    Some(file.id.to_string()),
                 ),
             }
         })

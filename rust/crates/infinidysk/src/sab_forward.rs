@@ -680,6 +680,7 @@ impl Forwarder {
             self.queue.emit(QueueEvent::ForwardFinished {
                 job: job.id,
                 ok: outcome.is_ok(),
+                name: self.queue.take_report_name(job.id),
             });
             self.queue.history_changed();
             info!(job = %job.id, external_id, ok = outcome.is_ok(), "forwarded job finished");

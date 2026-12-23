@@ -2,7 +2,7 @@
 //! `/content/<category>/<job>`.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -33,6 +33,8 @@ const BACKOFF_MINUTES: [u64; 5] = [1, 2, 4, 8, 15];
 /// Upper bound on idle sleeps, so jobs waiting to retry start without a wake-up.
 const POLL: Duration = Duration::from_secs(5);
 const MAX_DUPLICATES: u32 = 99;
+/// Names remembered for notifications; less than 1 MB at the maximum component length.
+const MAX_REPORT_NAMES: usize = 4096;
 const REJECTED: &str =
     "Rejected: this NZB shares an article with a release that health recently replaced.";
 /// Jobs importing at once unless configured.
@@ -202,6 +204,11 @@ pub struct Queue {
     /// connection budget; running imports finish.
     benchmark: OnceLock<BenchmarkGate>,
     metadata_sink: OnceLock<MetadataSink>,
+    /// Only fresh submissions have the original spelling: a stored name may have lost
+    /// its password markers when an inner NZB replaced the original.
+    report_names: Mutex<BTreeMap<JobId, String>>,
+    /// Files that took a verified job name during deobfuscation.
+    verified_files: Mutex<BTreeSet<ItemId>>,
 }
 
 type MetadataSink = Box<dyn Fn(BlobId, u64, FileMeta) + Send + Sync>;
@@ -282,20 +289,65 @@ const RETRIED: usize = 2;
 const BYTES: usize = 3;
 const IMPORT_MS: usize = 4;
 
-/// A queue occurrence an outbound notifier may care about. Carries ids, never
-/// release names or credentials.
+/// Whether the submitted name may appear in a notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubmissionName {
+    /// As the user or their client sent it; still checked for password markers.
+    Original,
+    /// A generated name, or one that may have lost its password markers on the way.
+    Unverified,
+}
+
+impl SubmissionName {
+    fn report_name(self, job: &Submission<'_>) -> Option<String> {
+        // WebDAV splits the decoded path into category and file name.
+        if self == Self::Unverified || names::has_password_marker(job.category) {
+            return None;
+        }
+        names::report_name(job.file_name)
+    }
+}
+
+/// What a notification may say about an import: never a path, a password or an error.
+#[derive(Clone, Debug)]
+pub struct ImportDetails {
+    /// The submitted NZB name, when it is safe to show.
+    pub name: Option<String>,
+    pub category: String,
+    pub total_bytes: u64,
+    /// Files published; `None` for an import that did not complete.
+    pub files: Option<usize>,
+}
+
+/// A queue occurrence an outbound notifier may care about. Never carries credentials.
 #[derive(Clone, Debug)]
 pub enum QueueEvent {
     /// The job's files are stored and visible in the library (#568). `storage` is the folder
     /// handed to the Arr or written with STRM files, when there is one (#801).
-    ImportCompleted { job: JobId, storage: Option<String> },
+    ImportCompleted {
+        job: JobId,
+        storage: Option<String>,
+        details: ImportDetails,
+    },
     /// The job moved to failed history with `reason`.
-    ImportFailed { job: JobId, reason: String },
+    ImportFailed {
+        job: JobId,
+        reason: String,
+        details: ImportDetails,
+    },
     /// The job cannot be streamed and moved to the external SABnzbd (#571).
-    Forwarded { job: JobId, reason: String },
+    Forwarded {
+        job: JobId,
+        reason: String,
+        name: Option<String>,
+    },
     /// The external SABnzbd finished a forwarded job: `ok` when it completed, `false`
     /// when it failed or removed the job.
-    ForwardFinished { job: JobId, ok: bool },
+    ForwardFinished {
+        job: JobId,
+        ok: bool,
+        name: Option<String>,
+    },
 }
 
 enum Outcome {
@@ -406,6 +458,8 @@ impl Queue {
             inspecting: AtomicBool::new(false),
             benchmark: OnceLock::new(),
             metadata_sink: OnceLock::new(),
+            report_names: Mutex::default(),
+            verified_files: Mutex::default(),
         }
     }
 
@@ -599,6 +653,29 @@ impl Queue {
         &self.db
     }
 
+    fn report_names(&self) -> std::sync::MutexGuard<'_, BTreeMap<JobId, String>> {
+        self.report_names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The name a notification may show for job `id`, forgetting it.
+    pub fn take_report_name(&self, id: JobId) -> Option<String> {
+        self.report_names().remove(&id)
+    }
+
+    /// The name a notification may show for `file`. Deobfuscation copies a job name into
+    /// the video and its sidecars, so such a name shows only if the submission was seen.
+    pub fn file_report_name<'a>(&self, file: &'a Item) -> Option<&'a str> {
+        let hidden = uses_job_name(file)
+            && !self
+                .verified_files
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&file.id);
+        (!hidden).then_some(&file.name)
+    }
+
     /// The jobs being imported right now, in start order.
     pub fn active(&self) -> Vec<JobId> {
         self.lock_active().iter().map(|(id, _)| *id).collect()
@@ -611,6 +688,9 @@ impl Queue {
         // its token by the time the row goes, and a later claim no longer sees the row.
         let _serial = self.serial.lock().await;
         let removed = self.db.remove_job(id).await?;
+        if removed {
+            self.take_report_name(id);
+        }
         if removed && let Some((_, running)) = self.lock_active().iter().find(|(j, _)| *j == id) {
             running.removed.cancel();
         }
@@ -645,18 +725,21 @@ impl Queue {
     /// matches one health remembers is recorded as failed and returns that job; a name-only
     /// match queues for a full availability check on import.
     pub async fn enqueue_owned(&self, job: &Submission<'_>, raw: Vec<u8>) -> Result<JobId, Error> {
-        self.enqueue_with_unread_consent(job, raw, false).await
+        self.enqueue_with_unread_consent(job, raw, false, SubmissionName::Original)
+            .await
     }
 
     /// Records explicit consent for unread cleanup in shared categories. A duplicate
-    /// can withdraw consent, but cannot grant it to an existing job.
+    /// can withdraw consent, but cannot grant it to an existing job. The name source
+    /// affects notifications only.
     pub async fn enqueue_with_unread_consent(
         &self,
         job: &Submission<'_>,
         raw: Vec<u8>,
         consent: bool,
+        source: SubmissionName,
     ) -> Result<JobId, Error> {
-        self.submit_nzb(job, raw, consent, None).await
+        self.submit_nzb(job, raw, consent, None, source).await
     }
 
     /// Like [`enqueue_owned`](Self::enqueue_owned) for a play commit: `content_group` is
@@ -668,7 +751,8 @@ impl Queue {
         raw: Vec<u8>,
         content_group: Option<&str>,
     ) -> Result<JobId, Error> {
-        self.submit_nzb(job, raw, false, content_group).await
+        self.submit_nzb(job, raw, false, content_group, SubmissionName::Original)
+            .await
     }
 
     async fn submit_nzb(
@@ -677,7 +761,9 @@ impl Queue {
         raw: Vec<u8>,
         consent: bool,
         content_group: Option<&str>,
+        source: SubmissionName,
     ) -> Result<JobId, Error> {
+        let report_name = source.report_name(job);
         let decompressed = blocking(move || -> Result<Vec<u8>, nzb::Error> {
             // A plain NZB is not compressed, so it is used as it came instead of copied.
             let owned = match nzb::decompress(&raw)? {
@@ -696,7 +782,7 @@ impl Queue {
         };
         Ok(
             match self
-                .enqueue_parsed(job, xml, consent, content_group)
+                .enqueue_parsed(job, xml, consent, content_group, report_name)
                 .await?
             {
                 Placement::Queued(id) | Placement::Rejected(id) => id,
@@ -714,6 +800,7 @@ impl Queue {
         xml: Vec<u8>,
         consent: bool,
         content_group: Option<&str>,
+        report_name: Option<String>,
     ) -> Result<Placement, Error> {
         let checked = blocking(move || -> Result<_, nzb::Error> {
             let parsed = nzb::parse(&xml)?;
@@ -785,9 +872,22 @@ impl Queue {
             move || blob::encode_nzb(&xml)
         })
         .await?;
-        self.db
+        // Registered before the row can be claimed. A miss only hides a name.
+        if let Some(name) = report_name {
+            let mut names = self.report_names();
+            if names.len() >= MAX_REPORT_NAMES {
+                names.pop_first();
+            }
+            names.insert(entry.id, name);
+        }
+        if let Err(error) = self
+            .db
             .enqueue_with_unread_consent(&entry, &encoded, consent)
-            .await?;
+            .await
+        {
+            self.take_report_name(entry.id);
+            return Err(error.into());
+        }
         self.wake.notify_one();
         Ok(Placement::Queued(entry.id))
     }
@@ -831,7 +931,11 @@ impl Queue {
             let Some(name) = part.name else {
                 // The upload is one NZB; `expand` already decompressed it within the cap.
                 out.single = true;
-                return match self.enqueue_parsed(job, part.data, false, None).await {
+                let report_name = SubmissionName::Original.report_name(job);
+                return match self
+                    .enqueue_parsed(job, part.data, false, None, report_name)
+                    .await
+                {
                     Ok(Placement::Queued(id)) => {
                         out.queued.push(id);
                         Ok(out)
@@ -852,8 +956,11 @@ impl Queue {
                 file_name: &file_name,
                 ..job.clone()
             };
+            // The member's folders count too: they may hold a password marker.
+            let report_name = names::report_name(&name)
+                .and_then(|_| SubmissionName::Original.report_name(&submission));
             match self
-                .enqueue_parsed(&submission, part.data, false, None)
+                .enqueue_parsed(&submission, part.data, false, None, report_name)
                 .await
             {
                 Ok(Placement::Queued(id)) => out.queued.push(id),
@@ -939,7 +1046,9 @@ impl Queue {
             post_processing: 0,
             indexer_name: job.indexer_name.as_deref(),
         };
-        self.enqueue_owned(&resubmit, xml).await
+        // History can hold a rewritten file name, even one without a marker left.
+        self.enqueue_with_unread_consent(&resubmit, xml, false, SubmissionName::Unverified)
+            .await
     }
 
     /// Imports jobs as they become due, up to the concurrency limit at once, forever.
@@ -1167,9 +1276,11 @@ impl Queue {
         }
         tracing::warn!(job = %job.id, %reason, "import cannot be streamed; forwarding it to the external SABnzbd");
         if self.db.start_forward(job.id, &reason, now_ms()).await? {
+            let name = self.report_names().get(&job.id).cloned();
             self.emit(QueueEvent::Forwarded {
                 job: job.id,
                 reason,
+                name,
             });
         }
         Ok(())
@@ -1182,6 +1293,12 @@ impl Queue {
             on_event(QueueEvent::ImportFailed {
                 job: job.id,
                 reason: reason.clone(),
+                details: ImportDetails {
+                    name: self.take_report_name(job.id),
+                    category: job.category.clone(),
+                    total_bytes: job.total_bytes,
+                    files: None,
+                },
             });
         }
         let history = history(job, started, JobStatus::Failed, Some(reason), None);
@@ -1280,9 +1397,31 @@ impl Queue {
                 }
             }
             tracing::info!(job = %job.id, files = count, "import completed");
+            let name = self.take_report_name(job.id);
+            if name.as_deref() == Some(job.job_name.as_str()) {
+                let mut verified = self
+                    .verified_files
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for item in items
+                    .iter()
+                    .filter(|i| i.kind != ItemKind::Directory && uses_job_name(i))
+                {
+                    if verified.len() >= MAX_REPORT_NAMES {
+                        verified.pop_first();
+                    }
+                    verified.insert(item.id);
+                }
+            }
             self.emit(QueueEvent::ImportCompleted {
                 job: job.id,
                 storage: history.storage.clone().filter(|s| !s.is_empty()),
+                details: ImportDetails {
+                    name,
+                    category: history.category.clone(),
+                    total_bytes: history.total_bytes,
+                    files: Some(count),
+                },
             });
             self.count(COMPLETED, 1);
             self.count(BYTES, history.total_bytes);
@@ -1741,6 +1880,33 @@ fn tree(
     Ok((items, blobs, files))
 }
 
+/// The job folder in `/content/<category>/<job>/…` and the file can each have their own
+/// duplicate suffix. Sidecars can have several extensions.
+fn uses_job_name(file: &Item) -> bool {
+    fn without_duplicate(name: &str, max: u32) -> Option<&str> {
+        let (stem, digits) = name.strip_suffix(')')?.rsplit_once(" (")?;
+        if digits.starts_with(['0', '+']) {
+            return None;
+        }
+        (2..=max).contains(&digits.parse().ok()?).then_some(stem)
+    }
+
+    let Some(folder) = file.path.split('/').nth(3) else {
+        return false;
+    };
+    let duplicate = file
+        .name
+        .rsplit_once('.')
+        .and_then(|(stem, _)| without_duplicate(stem, u32::MAX));
+    let matches = |job: &str| {
+        file.name
+            .strip_prefix(job)
+            .is_some_and(|s| s.starts_with('.'))
+            || duplicate == Some(job)
+    };
+    matches(folder) || without_duplicate(folder, MAX_DUPLICATES).is_some_and(matches)
+}
+
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
@@ -1809,9 +1975,39 @@ fn history(
 
 #[cfg(test)]
 mod tests {
+    use super::{Item, ItemId, ItemKind, uses_job_name};
     use std::fmt::Write as _;
     use std::sync::Arc;
     use std::time::Duration;
+
+    #[test]
+    fn a_file_named_after_its_job_folder_is_recognised() {
+        let file = |path: &str| Item {
+            id: ItemId::CONTENT,
+            parent: None,
+            name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            path: path.to_owned(),
+            kind: ItemKind::NzbFile,
+            size: None,
+            meta_blob: None,
+            nzb_blob: None,
+            created_at: 0,
+            release_date: None,
+            health_state: infinidysk_db::HealthState::Unchecked,
+            encrypted: false,
+            pinned: false,
+        };
+        for path in [
+            "/content/tv/job/job.mkv",
+            "/content/tv/job (2)/job.en.srt",
+            "/content/tv/job/job (2).mkv",
+        ] {
+            assert!(uses_job_name(&file(path)), "{path}");
+        }
+        for path in ["/content/tv/job/other.mkv", "/content/tv/job/jobs.mkv"] {
+            assert!(!uses_job_name(&file(path)), "{path}");
+        }
+    }
 
     use infinidysk_db::{Db, now_ms};
     use infinidysk_nntp::{Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};

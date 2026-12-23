@@ -6,9 +6,10 @@
 //! the same SSRF protections as NZB fetches (see [`crate::fetch`]), signs generic
 //! payloads with `X-Signature: sha256=HMAC(secret, body)` when a secret is set, and
 //! keeps the last attempt per webhook in the database for the UI. Payloads carry ids
-//! (`item`), never secrets.
+//! (`item`) and only the names [`labels`] allows, never secrets.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -57,6 +58,10 @@ const RECENT: usize = 32;
 pub(crate) const IMPORT_GROUP_WINDOW: Duration = Duration::from_secs(30);
 /// Imports one group holds; a full group is sent at once.
 const IMPORT_GROUP_MAX: usize = 100;
+/// Imports a grouped message names before it only counts the rest.
+const IMPORTS_NAMED: usize = 3;
+
+pub(crate) mod labels;
 
 /// The kinds a webhook subscribes to, and the SAB `warnings` severities; the enum lives in
 /// `infinidysk-settings` because the notification settings list it.
@@ -122,8 +127,8 @@ struct ImportGroup {
     jobs: HashSet<String>,
     /// Imports that carry no job id; each counts on its own.
     anonymous: usize,
-    /// The only job's text, kept for a group of one.
-    first: Option<(String, Option<String>)>,
+    /// The first [`IMPORTS_NAMED`] imports: their line and job.
+    named: Vec<(String, Option<String>)>,
     /// When the group is sent.
     flush_at: Option<tokio::time::Instant>,
 }
@@ -136,8 +141,8 @@ impl ImportGroup {
             self.anonymous += 1;
             true
         };
-        if counted && self.first.is_none() {
-            self.first = Some((event.message.clone(), event.item.clone()));
+        if counted && self.named.len() < IMPORTS_NAMED {
+            self.named.push((event.message.clone(), event.item.clone()));
         }
         if counted && self.flush_at.is_none() {
             self.flush_at = Some(tokio::time::Instant::now() + window);
@@ -161,16 +166,29 @@ impl ImportGroup {
         self.flush_at.unwrap_or_else(tokio::time::Instant::now)
     }
 
-    /// The event for everything collected, and an empty group. A group of one keeps its
-    /// own message and job; a larger one names the count.
+    /// The event for everything collected, and an empty group. A group of one names its
+    /// import and keeps its job; a larger one counts them and names the first few.
     fn take(&mut self) -> Option<Event> {
         let count = self.len();
-        let first = self.first.take();
+        let mut named = std::mem::take(&mut self.named);
         *self = Self::default();
-        let (message, item) = match (count, first) {
-            (0, _) => return None,
-            (1, Some((message, item))) => (message, item),
-            _ => (format!("{count} imports completed."), None),
+        let (message, item) = match count {
+            0 => return None,
+            1 => {
+                let (line, item) = named.pop().unwrap_or_default();
+                (format!("Import completed.\n{line}"), item)
+            }
+            _ => {
+                let mut message = format!("{count} imports completed.");
+                for (line, _) in &named {
+                    message.push_str("\n• ");
+                    message.push_str(line);
+                }
+                if count > named.len() {
+                    let _ = write!(message, "\n… and {} more", count - named.len());
+                }
+                (message, None)
+            }
         };
         Some(Event {
             kind: EventKind::QueueImportCompleted,
@@ -302,6 +320,11 @@ impl Notifier {
             recent.push_back(event.clone());
         }
         let _ = self.tx.send(event);
+    }
+
+    /// Publishes one finished import; `line` names it in the grouped message.
+    pub fn emit_import(&self, line: String, item: Option<String>) {
+        self.emit(EventKind::QueueImportCompleted, line, item);
     }
 
     /// The newest [`RECENT`] events, newest first.
@@ -789,6 +812,21 @@ fn escape_angle(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// Keeps punctuation in names literal in an embed description, links included.
+fn escape_discord(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(
+            c,
+            '\\' | '*' | '_' | '~' | '`' | '|' | '>' | '[' | ']' | '(' | ')'
+        ) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// An `application/x-www-form-urlencoded` body.
 fn form(pairs: &[(&str, &str)]) -> String {
     use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -851,7 +889,7 @@ fn encode(webhook: &Webhook, event: &Event) -> Result<Encoded, String> {
                 "username": "neodysk",
                 "embeds": [{
                     "title": event.kind.title(),
-                    "description": clip(&event.message, CHAT_TEXT_MAX),
+                    "description": escape_discord(&clip(&event.message, CHAT_TEXT_MAX)),
                     "color": color,
                     "timestamp": jiff::Timestamp::from_millisecond(event.timestamp_ms)
                         .unwrap_or_else(|_| jiff::Timestamp::now())
@@ -1087,7 +1125,7 @@ mod tests {
     fn import(job: Option<&str>) -> Event {
         Event {
             kind: EventKind::QueueImportCompleted,
-            message: "Import completed.".to_owned(),
+            message: format!("job {}", job.unwrap_or("?")),
             timestamp_ms: 0,
             item: job.map(str::to_owned),
         }
@@ -1098,7 +1136,7 @@ mod tests {
         let mut group = ImportGroup::default();
         group.add(&import(Some("7")), IMPORT_GROUP_WINDOW);
         let event = group.take().expect("one import");
-        assert_eq!(event.message, "Import completed.");
+        assert_eq!(event.message, "Import completed.\njob 7");
         assert_eq!(event.item.as_deref(), Some("7"));
         assert!(group.is_empty() && group.take().is_none());
     }
@@ -1111,7 +1149,10 @@ mod tests {
         }
         group.add(&import(None), IMPORT_GROUP_WINDOW);
         let event = group.take().expect("a group");
-        assert_eq!(event.message, "4 imports completed.");
+        assert_eq!(
+            event.message,
+            "4 imports completed.\n• job 1\n• job 2\n• job 3\n… and 1 more"
+        );
         assert_eq!(event.item, None);
         assert!(group.is_empty());
     }
@@ -1273,6 +1314,14 @@ mod tests {
                 .len(),
             1,
             "the expired keys are gone"
+        );
+    }
+
+    #[test]
+    fn discord_shows_names_literally_links_included() {
+        assert_eq!(
+            escape_discord("job__01__ [x](https://example.com)"),
+            "job\\_\\_01\\_\\_ \\[x\\]\\(https://example.com\\)"
         );
     }
 
