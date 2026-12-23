@@ -73,6 +73,7 @@ enum State {
 }
 
 /// Incremental framer of one article body. See the module docs.
+#[allow(clippy::struct_excessive_bools)] // Independent facts about one article.
 pub struct BodyFramer {
     expect: Option<Expect>,
     workload: Workload,
@@ -88,6 +89,10 @@ pub struct BodyFramer {
     total: Option<u32>,
     offset: u64,
     expected: usize,
+    /// A later part whose `=ypart` is missing: `offset` stays 0 until its length is known and
+    /// [`implied_offset`](Self::implied_offset) can place it. A caller that expects a position
+    /// gets no bytes before that.
+    unplaced: bool,
     /// Whether the placement was checked against `expect`; a `=ypart` line is only seen by
     /// the decoder, so the check waits for it or the first byte.
     checked: bool,
@@ -126,6 +131,7 @@ impl BodyFramer {
             total: None,
             offset: 0,
             expected: 0,
+            unplaced: false,
             checked: false,
             wrong: false,
             fed: false,
@@ -253,6 +259,37 @@ impl BodyFramer {
         }))
     }
 
+    /// The number and count of a part after the first, when they can be right.
+    fn later_part(&self) -> Option<(u64, u64)> {
+        let (part, total) = (self.part?, self.total?);
+        (1 < part && part <= total).then(|| (part.into(), total.into()))
+    }
+
+    /// Where a later part that posted no `=ypart` starts, from its number and decoded
+    /// length. The last part ends the file; one before it counts only when its length
+    /// splits the file evenly.
+    // An uneven split or a missing `total=` has no answer: those would need the lengths
+    // of all earlier parts, so a pass over the whole file.
+    fn implied_offset(&self, len: usize) -> Option<u64> {
+        let (part, total) = self.later_part()?;
+        let len = len as u64;
+        let last = self.file_size.checked_sub(len)?;
+        if len == 0 || last == 0 {
+            return None;
+        }
+        if part == total {
+            return Some(last);
+        }
+        // No overflow: a `u32` times a length within the decoded limit.
+        let even = (total - 1) * len < self.file_size && self.file_size <= total * len;
+        even.then_some((part - 1) * len)
+    }
+
+    /// Whether the caller expects a position this article does not have yet.
+    fn awaits_place(&self) -> bool {
+        self.unplaced && self.expect.is_some()
+    }
+
     /// Lines before `=ybegin`.
     fn preamble(&mut self, rest: &[u8], pos: &mut usize) -> Option<Step> {
         match take_line(&mut self.line, rest, MAX_LINE_LEN) {
@@ -273,6 +310,7 @@ impl BodyFramer {
                         return None;
                     };
                     self.file_size = size;
+                    self.unplaced = self.later_part().is_some();
                     self.expected = usize::try_from(size).unwrap_or(usize::MAX);
                     self.state = State::Data;
                 } else {
@@ -323,11 +361,11 @@ impl BodyFramer {
         *pos += used;
         if !self.checked && self.data.len() > decoded {
             self.checked = true;
-            self.wrong = self.wrong_offset(self.offset);
+            self.wrong = !self.unplaced && self.wrong_offset(self.offset);
         }
         if self.wrong {
             self.data.clear();
-        } else if !self.misplaced(self.offset, self.expected) {
+        } else if !self.awaits_place() && !self.misplaced(self.offset, self.expected) {
             self.ready = self.data.len();
         }
         match end {
@@ -379,6 +417,14 @@ impl BodyFramer {
         }
         self.decoder = DecoderState::default();
         self.state = State::Data;
+        // Data before a late range line was posted at 0, and its length proves no position.
+        if self.unplaced && self.checked && self.line.starts_with(b"part") {
+            self.unplaced = false;
+            self.wrong = self.wrong_offset(self.offset);
+            if self.wrong {
+                self.data.clear();
+            }
+        }
         if self.wrong {
             if self.line.starts_with(b"end") {
                 self.fail_drained(self.placement(self.offset, self.expected, None));
@@ -413,6 +459,7 @@ impl BodyFramer {
             }
             Some((begin, len)) => {
                 (self.offset, self.expected) = (begin, len);
+                self.unplaced = false;
                 if self.data.is_empty() {
                     // Sized by the part, not by the whole file.
                     self.data = DecodingBuffer::default();
@@ -502,6 +549,13 @@ impl BodyFramer {
                 expected,
                 actual: self.crc,
             });
+        }
+        // A part that cannot be placed stays at 0, as posted. No later segment takes it
+        // there, but a migrated file whose sizes are a guess still plays it.
+        if self.unplaced
+            && let Some(offset) = self.implied_offset(len)
+        {
+            (self.offset, self.expected) = (offset, len);
         }
         // SABnzbd keeps an article whose decoded length differs from its headers; only a
         // caller's layout makes that length wrong.
@@ -870,6 +924,77 @@ mod tests {
                 }
                 Outcome::Incomplete => panic!("{head}{trailer}: incomplete"),
             }
+        }
+    }
+
+    #[test]
+    fn a_later_part_without_ypart_is_placed_by_its_number() {
+        // Numbers, file size, decoded length and the offset they give, if any.
+        let cases = [
+            // Three articles of 4, 4 and 2 bytes.
+            ("part=2 total=3", 10, 4, Some(4)),
+            ("part=3 total=3", 10, 2, Some(8)),
+            // Not an even split, no part count, or numbers that cannot be right.
+            ("part=2 total=3", 10, 3, None),
+            ("part=2 total=3", 10, 5, None),
+            ("part=2", 10, 4, None),
+            ("part=4 total=3", 10, 4, None),
+            // The whole file, whatever its number.
+            ("part=2 total=2", 4, 4, None),
+        ];
+        for (number, size, len, offset) in cases {
+            let data = vec![b'a'; len];
+            let input = article(
+                &format!("=ybegin {number} line=128 size={size} name=x\r\n"),
+                &data,
+                &format!("=yend size={len} pcrc32={}\r\n", crc(&data)),
+            );
+            // A reader that expects the part's place, or any other when it has none.
+            let expect = Expect::exact(offset.unwrap_or(1), u32::try_from(len).unwrap());
+            let mut framer = BodyFramer::new(Workload::Stream, Some(expect));
+            for byte in &input {
+                framer.advance(std::slice::from_ref(byte));
+                assert!(framer.unsent().is_none(), "{number}: published unplaced");
+            }
+            match same_however_cut(&input, Some(expect)) {
+                Outcome::Done(body, _) => {
+                    let at = offset.expect(number);
+                    assert!(body.contains(&format!("offset: {at},")), "{number}: {body}");
+                }
+                Outcome::Failed(error) => {
+                    assert!(
+                        offset.is_none() && error.contains("Placement"),
+                        "{number}: {error}"
+                    );
+                }
+                Outcome::Incomplete => panic!("{number}: incomplete"),
+            }
+            // Without a position to check against, the article is read as posted.
+            let Outcome::Done(body, _) = same_however_cut(&input, None) else {
+                panic!("{number}: not done");
+            };
+            let at = offset.unwrap_or(0);
+            assert!(body.contains(&format!("offset: {at},")), "{number}: {body}");
+        }
+    }
+
+    #[test]
+    fn data_before_a_late_ypart_is_never_placed() {
+        for late in [
+            "=ypart begin=5 end=8\r\n",
+            "=ypart begin=5 end=\r\n",
+            "=ypart \r\n",
+            "=ypart begin=5 end=\r\n=ypart begin=5 end=8\r\n",
+        ] {
+            // Four decoded bytes, the length of an even part 2, split by the late range.
+            let input = format!(
+                "=ybegin part=2 total=3 line=128 size=10 name=x\r\nK\r\n{late}LMN\r\n=yend size=4\r\n.\r\n"
+            );
+            let outcome = same_however_cut(input.as_bytes(), Some(Expect::exact(4, 4)));
+            let Outcome::Failed(error) = outcome else {
+                panic!("{late:?}: {outcome:?}");
+            };
+            assert!(error.contains("Placement"), "{late:?}: {error}");
         }
     }
 }
