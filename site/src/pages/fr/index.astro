@@ -110,7 +110,7 @@ const jsonLd = {
         <div class="card"><h3>Pas de téléchargement</h3><p>La médiathèque streame directement depuis vos fournisseurs Usenet, les médias n'occupent donc aucun espace disque.</p></div>
         <div class="card"><h3>Un conteneur</h3><p>Un seul binaire Rust avec un montage FUSE et WebDAV intégrés. Pas de sidecar rclone.</p></div>
         <div class="card"><h3>Client SABnzbd plug-in</h3><p>Sonarr, Radarr, Lidarr et les autres applications Arr l'ajoutent comme client de téléchargement SABnzbd. Aucun plugin nécessaire.</p></div>
-        <div class="card"><h3>Les fichiers restent lisibles</h3><p>Les contrôles d'intégrité et la réparation PAR2 trouvent et réparent les fichiers endommagés avec le temps.</p></div>
+        <div class="card"><h3>Les fichiers restent lisibles</h3><p>Les contrôles d'intégrité trouvent les fichiers endommagés avec le temps et demandent un remplacement à Sonarr ou Radarr. La réparation PAR2 est une expérimentation facultative.</p></div>
         <div class="card"><h3>La lecture d'abord</h3><p>Le débit et le préchargement ont priorité sur la mémoire, pour qu'un stream démarre et continue.</p></div>
         <div class="card"><h3>Streamer sans applications Arr</h3><p>Ajoutez l'addon à un lecteur basé sur Stremio, recherchez, appuyez sur lecture. Ni Sonarr, Radarr ni serveur multimédia requis. <a href="/fr/docs/streaming-only/">Lire le guide</a>.</p></div>
         <div class="card"><h3>Des problèmes réparables</h3><p>Un échec affiche une raison claire et une étape suivante, et une trace de lecture montre où la lecture a calé.</p></div>
@@ -122,7 +122,7 @@ const jsonLd = {
   <section id="more">
     <div class="wrap">
       <h2>Plus que du streaming</h2>
-      <p class="lead">Tout ce qui suit est intégré et reste désactivé tant que vous ne l'activez pas.</p>
+      <p class="lead">Tout ce qui suit est intégré. La plupart des fonctions restent désactivées tant que vous ne les activez pas.</p>
       <div class="grid">
         <div class="card"><h3>Listes de suivi et demandes</h3><p>Les titres d'une liste Trakt, MDBList ou Plex et les demandes approuvées d'Overseerr ou de Jellyseerr sont recherchés et préparés, avec un profil dédié pour la 4K. Aucune application Arr requise. <a href="/fr/docs/watchlists/">En savoir plus</a>.</p></div>
         <div class="card"><h3>Notifications</h3><p>Discord, Slack, Telegram, Pushover, Gotify, ntfy ou tout webhook signalent les contrôles d'intégrité échoués, les réparations, les imports en échec et un fournisseur en panne ou rétabli. <a href="/fr/docs/notifications/">En savoir plus</a>.</p></div>
