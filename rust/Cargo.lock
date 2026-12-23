@@ -2579,6 +2579,7 @@ name = "infinidysk-par2"
 version = "0.0.0"
 dependencies = [
  "md-5",
+ "reedsolomon-rs 0.6.1",
  "simd-yenc",
  "thiserror 2.0.21",
 ]
@@ -4194,6 +4195,16 @@ name = "reedsolomon-rs"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fa6456b04d0cf4e5f503f5b27e17d86623ae2de6001213a6090d2b31bceb4ba7"
+dependencies = [
+ "memmap2",
+ "rayon",
+]
+
+[[package]]
+name = "reedsolomon-rs"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "189996b630c5c9ee71eec3bc9518809973f062f51a4a0a7acee699cb0014c71d"
 dependencies = [
  "memmap2",
  "rayon",
@@ -5854,7 +5865,7 @@ dependencies = [
  "memchr",
  "ppmd-turbo",
  "rayon",
- "reedsolomon-rs",
+ "reedsolomon-rs 0.5.0",
  "rmp-serde",
  "serde",
  "sha2 0.11.3",
