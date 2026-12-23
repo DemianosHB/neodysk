@@ -68,6 +68,8 @@ export function Settings() {
   // Set after a failed save whose settings could not be read again: when the page last read them. Until it reads
   // them, it cannot tell whether that save was stored.
   const [unread, setUnread] = useState<number | null>(null);
+  // Discard is reading the settings.
+  const [discarding, setDiscarding] = useState(false);
   // The draft on the page now, so a finished save knows whether edits followed it.
   const latest = useRef(draft);
   useLayoutEffect(() => {
@@ -132,10 +134,27 @@ export function Settings() {
   /** Goes back to the settings the server holds. Edits stay while the page cannot read those. */
   const discard = async () => {
     if (unread === null) return reset(view.settings);
+    const clicked = latest.current;
+    setDiscarding(true);
     const read = await settings.refetch();
-    if (read.isSuccess) reset(read.data.settings);
+    setDiscarding(false);
+    if (read.isSuccess) {
+      reset(read.data.settings);
+      // What was typed while the read ran was not part of what the user discarded.
+      setDraft((d) => (d ? (rebase(latest.current, [clicked], read.data.settings) as Doc) : d));
+    }
     // The save bar stays, and the usual corner would cover its buttons.
     else if (read.error) toast.error(read.error.message, { position: "top-right" });
+  };
+  /** Drops the edits on the way to another category. */
+  const leave = () => {
+    if (unread === null) return reset(view.settings);
+    // What the server holds stays unknown until a read succeeds, so the draft goes back to what it started from.
+    setDraft(base.current);
+    inFlight.current = [];
+    setRefused(null);
+    save.reset();
+    void client.invalidateQueries({ queryKey: ["settings"] });
   };
   const saved = view.settings;
   // The hosts of the enabled indexers: always on the NZB-fetch allowlist, never typed by hand.
@@ -353,8 +372,7 @@ export function Settings() {
         description={t(categoryDiscards[category.slug])}
         onKeep={() => blocker.reset?.()}
         onDiscard={() => {
-          reset(view.settings);
-          if (unread !== null) void client.invalidateQueries({ queryKey: ["settings"] });
+          leave();
           blocker.proceed?.();
         }}
       />
@@ -382,12 +400,12 @@ export function Settings() {
             type="button"
             variant="outline"
             // With nothing left to discard it dismisses the error.
-            disabled={save.isPending || !(dirty || save.isError)}
+            disabled={save.isPending || discarding || !(dirty || save.isError)}
             onClick={() => void discard()}
           >
             {t("settings.save.discard")}
           </Button>
-          <Button form="settings" disabled={!dirty || save.isPending}>
+          <Button form="settings" disabled={!dirty || save.isPending || discarding}>
             {save.isPending && <Loader2 className="animate-spin" />}
             {save.isPending ? t("settings.save.saving") : t("settings.save.save")}
           </Button>

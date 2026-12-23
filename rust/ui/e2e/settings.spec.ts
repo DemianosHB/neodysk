@@ -340,3 +340,51 @@ test("a webhook draft stays open when neither the save nor the settings can be r
   await expect(dialog.getByRole("alert")).toHaveText("the answer got lost");
   await expect(dialog.getByLabel("Name")).toHaveValue("phone");
 });
+
+test("what is typed while Discard reads the settings stays", async ({ page }) => {
+  const { release, reconnect } = await loseSaves(page, true);
+  await page.goto("/settings/webdav");
+  const user = page.locator("#dav-user");
+  await expect(user).not.toHaveValue("");
+  await user.fill("first");
+  await saveChanges(page).click();
+  release();
+  await expect(page.getByRole("alert")).toHaveText("the answer got lost");
+
+  reconnect();
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route("**/api/v1/settings", async (route) => {
+    if (route.request().method() === "GET") await answered;
+    return route.fallback();
+  });
+  await discard(page).click();
+  // Nothing may be saved or discarded again while that read runs.
+  await expect(discard(page)).toBeDisabled();
+  await expect(saveChanges(page)).toBeDisabled();
+  await user.fill("typed");
+  answer();
+  await expect(discard(page)).toBeEnabled();
+  await expect(user).toHaveValue("typed");
+});
+
+test("leaving after a lost save keeps the jobs waiting until the settings are read", async ({ page }) => {
+  const { release } = await loseSaves(page, true);
+  await page.goto("/settings/maintenance");
+  const days = page.locator("#unread-days");
+  await expect(days).not.toHaveValue("");
+  const before = await days.inputValue();
+  await days.fill("77");
+  await saveChanges(page).click();
+  release();
+  await expect(page.getByRole("alert").filter({ hasText: "the answer got lost" })).toBeVisible();
+
+  await page.getByRole("link", { name: "WebDAV", exact: true }).click();
+  await page.getByRole("button", { name: "Discard changes" }).click();
+  await expect(page).toHaveURL(/settings\/webdav/);
+  // Leaving again asks again: what the server holds is still unknown.
+  await page.getByRole("link", { name: "Maintenance", exact: true }).click();
+  await page.getByRole("button", { name: "Discard changes" }).click();
+  await expect(days).toHaveValue(before);
+  await expect(page.getByText("Save these settings first to run it.")).toBeVisible();
+});
