@@ -1,6 +1,6 @@
 # Quick start
 
-A new install of the Rust 2.x line (branch `rust`). Coming from 1.x? See [Upgrade from 1.x](Upgrade-from-1x) instead.
+A new install of the Rust line (branch `rust`). Coming from 1.x? See [Upgrade from 1.x](Upgrade-from-1x) instead.
 
 Only want to press play in a Stremio-based app, without Sonarr, Radarr or a media server? Follow [Streaming only](Streaming-Only) instead of steps 3 and 4 below.
 
@@ -17,9 +17,9 @@ curl -fsSLO https://raw.githubusercontent.com/DemianosHB/neodysk/rust/rust/deplo
 docker compose up -d
 ```
 
-The ready-to-run template [`rust/deploy/docker-compose.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.yml) carries every volume, device and permission neodysk needs, with a comment per variable. Its image tag defaults to `latest`; pin a release with `NEODYSK_TAG`, for example `NEODYSK_TAG=v2.7.0 docker compose up -d` (the current version is in [`rust/version.txt`](https://github.com/DemianosHB/neodysk/blob/rust/rust/version.txt)).
+The ready-to-run template [`rust/deploy/docker-compose.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.yml) carries every volume, device and permission neodysk needs, with a comment per variable. Its image tag defaults to `latest`; pin a release with `NEODYSK_TAG`, for example `NEODYSK_TAG=vX.Y.Z docker compose up -d` (the current version is in [`rust/version.txt`](https://github.com/DemianosHB/neodysk/blob/rust/rust/version.txt)).
 
-Available tags: `latest` (the newest published tag — pre-releases move it too), `v2.x.y` (pin a specific version; the way to stay on stable releases), `v2.x.y-beta.N` (pre-releases), `rust-dev` (manual workflow run on `rust`). Linux x64 and arm64. How versions are cut: [What's new → Versioning](Whats-New#versioning).
+Available tags: `latest` (the newest published tag — pre-releases move it too), `vX.Y.Z` (pin a specific version; the way to stay on stable releases), `vX.Y.Z-beta.N` (pre-releases), `rust-dev` (manual workflow run on `rust`). Linux x64 and arm64. How versions are cut: [What's new → Versioning](Whats-New#versioning).
 
 Hosting on a managed platform such as Elfhosted instead of your own Docker host? Use the template [`rust/deploy/docker-compose.elfhosted.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.elfhosted.yml) and follow [Elfhosted and managed hosting](Elfhosted).
 
@@ -76,6 +76,6 @@ Files are streamed from your providers on first read; playback starts without wa
 - Set up Plex, Jellyfin, Emby or Kodi: [Media servers](Media-Servers)
 - Connect Arr apps: [Connect Arr apps](Connect-Arr-Apps) and the upstream [connect-arr docs](https://www.infinidysk.com/v2/install/connect-arr/)
 - Stream without Arr apps (click to playback): [Streaming only](Streaming-Only)
-- Play via Stremio-based addons (Nuvio, Streamio, AiOstreams): [Stremio addons](Stremio-Addons)
-- All settings: upstream [settings reference](https://www.infinidysk.com/v2/reference/settings/) and [Configuration](Configuration)
+- Play via Stremio-based addons (Nuvio, Streamio, AIOStreams): [Stremio addons](Stremio-Addons)
+- All settings: [Settings reference](Settings-Reference) and [Configuration](Configuration)
 - Docker details: upstream [docker install docs](https://www.infinidysk.com/v2/install/docker/)

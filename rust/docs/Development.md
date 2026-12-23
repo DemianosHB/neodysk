@@ -28,6 +28,9 @@ PR CI runs these jobs in parallel:
 | `deny` | `cargo deny` |
 | `ui` | `npm audit`, oxlint, the UI build and tests, the i18n check |
 | `e2e` | the Playwright browser tests in `rust/ui/e2e` against the real debug binary |
+| `tokio-console` | `cargo check` of the diagnostics build with Tokio's task instrumentation, which no release compiles |
+| `workflow-scripts` | the fixture tests of the scripts in `.github/scripts` (release notes, upstream check, ponytail check, PostgreSQL test filter) |
+| `ponytail` | every `ponytail:` marker links its tracking issue |
 
 PRs that only change `rust/ui/` or `rust/docs/` skip the Rust jobs. PRs do not run a release build: clippy type-checks the workspace and the test job builds it, and the Docker workflow builds the release binary on tags. A PostgreSQL test is found by the `INFINIDYSK_TEST_POSTGRES_URL` it reads, so keep such a test in the file (or a module below the file) that reads the variable.
 

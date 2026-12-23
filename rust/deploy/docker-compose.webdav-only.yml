@@ -9,7 +9,8 @@
 #
 #   docker compose -f docker-compose.webdav-only.yml up -d
 #
-# and open http://<host>:3000: the first-run wizard creates the admin account.
+# and open http://<host>:3000 right away: the first-run wizard creates the admin account.
+# Until an admin exists, anyone who reaches the port can create one.
 #
 # Every setting that differs from docker-compose.yml is marked "WebDAV-only" below. The
 # full guide, including what changes for Plex/Jellyfin/Emby/Kodi and how to move back to
@@ -18,7 +19,7 @@
 # The image tag defaults to `latest`, which every release moves. Pin a release with
 # NEODYSK_TAG instead — the current version is in rust/version.txt:
 #
-#   NEODYSK_TAG=v2.5.0 docker compose -f docker-compose.webdav-only.yml up -d
+#   NEODYSK_TAG=vX.Y.Z docker compose -f docker-compose.webdav-only.yml up -d
 services:
   neodysk:
     image: ghcr.io/demianoshb/neodysk-rust:${NEODYSK_TAG:-latest}

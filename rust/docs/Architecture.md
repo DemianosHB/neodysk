@@ -62,6 +62,7 @@ The invariant this depends on: `tokio::task::block_in_place` must never appear (
 | `forkapi` | v1-fork API routes split out of the binary (SABnzbd API, `/healthz`, search, play, Prowlarr sync, warden, watchdog, watchtower, play's failover driver; #73, #394) |
 | `config` | Settings store (`infinidysk_config`, re-exported as the binary's `config`): defaults, database and `INFINIDYSK__…` layers, validation, secret masking, the file modes a write applies (#394) |
 | `nntp` | NNTP client and provider pool (RFC 3977), circuit breaker, provider catalog |
+| `nntpd` | Reader-only NNTP listener for external clients, with scoped tokens ([NNTP access](NNTP-Access)) |
 | `yenc` | yEnc decode (FFI crate) |
 | `stream` | Streaming engine: segments, prefetch, read-ahead PAR2 (`readahead.rs`) |
 | `archive` | RAR4/RAR5/7z stored-member extraction |

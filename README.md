@@ -26,7 +26,7 @@
 
 neodysk is a Usenet-backed virtual filesystem. Sonarr, Radarr and other Arr apps add it as a SABnzbd download client; your media server then reads the files over a native FUSE mount or WebDAV while neodysk streams them from your Usenet providers on demand — nothing is downloaded to disk first.
 
-This repository is the **DemianosHB fork** of [infinidysk/infinidysk](https://github.com/infinidysk/infinidysk). The `rust` branch (the branch you are reading) is the fork's **Rust 2.x line**: upstream's 2.x rewrite, with the v1-only features ported back on top in Rust. The C# 1.x line is archived as the [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) tag.
+This repository is the **DemianosHB fork** of [infinidysk/infinidysk](https://github.com/infinidysk/infinidysk). The `rust` branch (the branch you are reading) is the fork's **Rust line** (version 2 and up): upstream's 2.x rewrite, with the v1-only features ported back on top in Rust. The C# 1.x line is archived as the [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) tag.
 
 > [!IMPORTANT]
 > **This fork is vibe-coded.** It is developed with AI coding agents (Mistral Vibe), not hand-written commit by commit. Expect the code, commits and review depth to differ from upstream — use it at your own risk and please report issues you find.
@@ -36,13 +36,13 @@ This repository is the **DemianosHB fork** of [infinidysk/infinidysk](https://gi
 - **No download.** The library streams straight from your Usenet providers, so it takes no disk space.
 - **One container.** A single Rust binary with a built-in FUSE mount. There is no rclone sidecar.
 - **Drop-in SABnzbd replacement.** Arr apps add it as a SABnzbd download client. No plugin is needed.
-- **Files stay playable.** Health checks and PAR2 repair find and fix damaged files over time.
+- **Files stay playable.** Health checks find damaged files over time and ask the Arr for a replacement. PAR2 repair is an experiment, off by default.
 - **Playback first.** Throughput and prefetch have priority over memory usage.
 - **Problems you can fix from the UI.** A failure shows one clear reason and a next step, and a read trace shows where playback stalled.
 
 ## Quick start
 
-A new install. Coming from 1.x or altmount? Follow [Upgrade from 1.x](https://github.com/DemianosHB/neodysk/wiki/Upgrade-from-1x) instead, so your library and history carry over — moving from 1.x to 2.x is a breaking change, and changing the image name alone is not an upgrade.
+A new install. Coming from 1.x or altmount? Follow [Upgrade from 1.x](https://github.com/DemianosHB/neodysk/wiki/Upgrade-from-1x) instead, so your library and history carry over — moving from 1.x to the Rust line is a breaking change, and changing the image name alone is not an upgrade.
 
 ```bash
 mkdir -p neodysk && cd neodysk
@@ -51,7 +51,7 @@ curl -fsSLO https://raw.githubusercontent.com/DemianosHB/neodysk/rust/rust/deplo
 docker compose up -d
 ```
 
-The template [rust/deploy/docker-compose.yml](rust/deploy/docker-compose.yml) carries every volume, device and permission the container needs and explains each variable in a comment. Its image tag defaults to `latest`; pin a release with `NEODYSK_TAG`, for example `NEODYSK_TAG=v2.7.0 docker compose up -d` — the current version is in [rust/version.txt](rust/version.txt).
+The template [rust/deploy/docker-compose.yml](rust/deploy/docker-compose.yml) carries every volume, device and permission the container needs and explains each variable in a comment. Its image tag defaults to `latest`; pin a release with `NEODYSK_TAG`, for example `NEODYSK_TAG=vX.Y.Z docker compose up -d` — the current version is in [rust/version.txt](rust/version.txt).
 
 On **Unraid**, **TrueNAS SCALE** or **Synology** the install goes through the platform's own template or app catalog instead of compose: see [wiki: NAS platforms](https://github.com/DemianosHB/neodysk/wiki/NAS-Platforms).
 
@@ -64,7 +64,7 @@ Open `http://<host>:3000`, create the admin account and follow the setup wizard 
 | **Port** | `3000`, shared by the UI, the SABnzbd API and WebDAV |
 | **Mount** | The library is mounted at `/mnt/infinidysk` |
 | **Image** | `ghcr.io/demianoshb/neodysk-rust`, for Linux x64 and arm64 |
-| **Tags** | `v2.x.y` stable, `v2.x.y-beta.N` pre-release; every published tag also moves `latest`. `rust-dev` comes from manual workflow runs. Details: [What's new → Versioning](https://github.com/DemianosHB/neodysk/wiki/Whats-New#versioning) |
+| **Tags** | `vX.Y.Z` stable, `vX.Y.Z-beta.N` pre-release; every published tag also moves `latest`. `rust-dev` comes from manual workflow runs. Details: [What's new → Versioning](https://github.com/DemianosHB/neodysk/wiki/Whats-New#versioning) |
 
 Keep the container current: back up `./config` before an upgrade, pin a release tag, and let Diun or Watchtower automate it ([wiki: Updates and backups → Automatic updates](https://github.com/DemianosHB/neodysk/wiki/Updates-and-Backups#automatic-updates)).
 
@@ -79,7 +79,7 @@ On top of the upstream 2.x base (vendored from upstream `main` at `89db517`), th
 - **Watchtower, Preflight and Warden:** a wanted list with automatic grabs, background verification and a shared dead-release list
 - **Watchlists and requests:** titles on a Trakt, MDBList or Plex watchlist and approved Overseerr/Jellyseerr requests are searched and prepared or queued, without an Arr app
 - **Library:** subtitles served next to the video on the mount, season packs handed off episode by episode, pin to disk, a manual library scan, archived NZB uploads, an NZB preview
-- **Network and repair:** SOCKS5 outbound proxy with a bypass list, read-ahead PAR2 repair while streaming
+- **Network and repair:** SOCKS5 outbound proxy with a bypass list, and read-ahead PAR2 repair while streaming (off by default: needs the PAR2 repair experiment and `repair.readahead_enabled`)
 - **Fixes:** STRM handoff permissions with a configurable umask, and smaller v1 parity items
 
 The full comparison table, with the crate behind each row: [wiki: Fork vs upstream](https://github.com/DemianosHB/neodysk/wiki/Fork-vs-Upstream). Every feature in detail: [Features](https://github.com/DemianosHB/neodysk/wiki/Features). Port status per v1 feature: [rust/PORTING.md](rust/PORTING.md).
@@ -90,7 +90,7 @@ New upstream `feat`/`fix`/`perf` commits, reverts, dependency bumps and large ch
 
 | Ref | Line | Image |
 |---|---|---|
-| [`rust`](https://github.com/DemianosHB/neodysk/tree/rust) (this branch) | Rust 2.x — active development, target for PRs | `ghcr.io/demianoshb/neodysk-rust` |
+| [`rust`](https://github.com/DemianosHB/neodysk/tree/rust) (this branch) | Rust line — active development, target for PRs | `ghcr.io/demianoshb/neodysk-rust` |
 | [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) (tag) | C# 1.x — archived, no more fixes | `ghcr.io/demianoshb/neodysk` |
 
 Upstream publishes its own image, `ghcr.io/infinidysk/infinidysk-next`. Upstream 1.x docs are at [infinidysk.com/v1](https://www.infinidysk.com/v1/).

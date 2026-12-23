@@ -6,7 +6,7 @@ Open an issue at [DemianosHB/neodysk/issues](https://github.com/DemianosHB/neody
 
 - the **image tag** (shown on the System page and in `/api/v1/status`)
 - a **support pack** from the System page
-- for playback problems, a **read trace** (Traces page) covering the stall
+- for playback problems, a **read trace** (System page → **Read traces**) covering the stall
 - steps to reproduce and what you expected
 
 **Never post provider passwords, API keys or cookies.** Release names are not needed either — describe the file generically (e.g. "stored RAR5 episode", "obfuscated 7z season pack").
@@ -36,11 +36,11 @@ A killed container or a shutdown that ran out of retries can leave the mount att
 - A mount that stops answering gets 3 seconds per check. It is then reported (`the previous FUSE mount did not respond within 3 seconds`), the worker keeps waiting in the background, and stopping neodysk still returns at once. Detaching the stuck mount by hand lets the next retry continue without a restart.
 - Repeated failures log and publish their reason once, not once per retry, so a long outage does not fill the log.
 
-Automatic cleanup of a disconnected FUSE mount needs Linux 3.15 or later. On older kernels the mount owner must detach the old mount before neodysk can mount again:
+Automatic cleanup of a disconnected FUSE mount needs Linux 3.15 or later. On older kernels the mount owner must detach the old mount before neodysk can mount again (`/mnt/infinidysk` is the default; use your own `mount.dir` if you changed it):
 
 ```bash
-fusermount3 -uz /mnt/neodysk     # as the user that mounted it
-sudo umount -l /mnt/neodysk      # as root
+fusermount3 -uz /mnt/infinidysk  # as the user that mounted it
+sudo umount -l /mnt/infinidysk   # as root
 ```
 
 ### "Cannot be streamed" archive failures
@@ -59,7 +59,7 @@ The job's status on the Queue page carries the reason of the last attempt. Typic
 
 ### Playback stalls
 
-Check the Traces page for where the read stalled, the provider priority levels, and the read-ahead/PAR2 experiment settings. Two numbers there separate a slow article from a provider splitting its bandwidth: **Body throughput** is each article's own speed (bytes over the time from the reply to the last byte, however many seconds that took), **Bodies at once** is the most articles one provider delivered at the same time. A low body throughput with a single body at once is a slow provider or article; a moderate one with several bodies at once means the connections shared one provider's bandwidth. Health checks and PAR2 repair fix damaged files over time; **Repair via Arr** comes before PAR2.
+Check a read trace (System page → **Read traces**) for where the read stalled, the provider priority levels, and the read-ahead/PAR2 experiment settings. Two numbers there separate a slow article from a provider splitting its bandwidth: **Body throughput** is each article's own speed (bytes over the time from the reply to the last byte, however many seconds that took), **Bodies at once** is the most articles one provider delivered at the same time. A low body throughput with a single body at once is a slow provider or article; a moderate one with several bodies at once means the connections shared one provider's bandwidth. Health checks get damaged files replaced over time through **Repair via Arr**; PAR2 repair comes after that, and only with its [experiment](Configuration#experiments) on.
 
 A very high bitrate file, such as a 4K remux, can outrun the read-ahead window. **Read-ahead** (**Settings → Platform → Performance**) accepts 1–16000 MB — enough for a 16 GB window — and defaults to the selected preset's value (60 MB on Balanced, 150 MB on Max playback). A wider window asks the providers for more of the file ahead of the player, and how much of it may be held decoded is capped separately by **Read-ahead memory, all files** (`performance.read_ahead_memory_mb`), so raising the window alone does not raise memory use.
 
@@ -69,7 +69,7 @@ Playback stuttered although the providers were fast enough: the server's own Tok
 
 ### The log warns "the log file is missing lines"
 
-A slow or stalled log folder (NFS, a full disk, a slow USB drive) no longer blocks playback. Log lines queue to a dedicated writer thread; when the queue is full, new lines are dropped from the file and counted. At most once per 10 seconds a warning appears with `dropped=<total>` and `reason=the log folder is too slow`. The console output has every line; the Logs page and the log file only the newest. Fix the log folder (free space, fix the mount) and the gaps stop.
+A slow or stalled log folder (NFS, a full disk, a slow USB drive) no longer blocks playback. Log lines queue to a dedicated writer thread; when the queue is full, new lines are dropped from the file and counted. At most once per 10 seconds a warning appears with `dropped=<total>` and `reason=the log folder is too slow`. The console output has every line; the **Logs** section of the System page and the log file only the newest. Fix the log folder (free space, fix the mount) and the gaps stop.
 
 ### The log warns "no segment serves the read position"
 
@@ -99,7 +99,7 @@ The mount and WebDAV are read-only, so a media server that saves sidecar files t
 
 ### Playback restarts after a pause (WebDAV idle timeout)
 
-A connection whose client stops reading is closed after `webdav.idle_timeout_seconds` (default 300, Settings → WebDAV). The setting governs every HTTP response — WebDAV, `/view` and play streams — both the stalled-write guard on the connection and the idle guard on the stream body, and a change applies live, also to open connections at their next stall. Players that fill a buffer and then stop reading (low-bitrate video on mobile and web players buffers 60–180 s) lose the connection when the pause exceeds the timeout and reconnect when the buffer runs dry, which looks like a spinner. Raise the value above the longest pause your players take; `0` never closes an idle connection. The log line `closing a stalled connection` carries `idle_timeout_s` (the value in force) and `rule` (`write_stall`, or `slow_drip` for a client that stays below 64 KB per timeout window in two consecutive windows).
+A connection whose client stops reading is closed after `webdav.idle_timeout_seconds` (default 300, Settings → Platform → WebDAV). The setting governs every HTTP response — WebDAV, `/view` and play streams — both the stalled-write guard on the connection and the idle guard on the stream body, and a change applies live, also to open connections at their next stall. Players that fill a buffer and then stop reading (low-bitrate video on mobile and web players buffers 60–180 s) lose the connection when the pause exceeds the timeout and reconnect when the buffer runs dry, which looks like a spinner. Raise the value above the longest pause your players take; `0` never closes an idle connection. The log line `closing a stalled connection` carries `idle_timeout_s` (the value in force) and `rule` (`write_stall`, or `slow_drip` for a client that stays below 64 KB per timeout window in two consecutive windows).
 
 ### A virtual subtitle file is slow on first read
 

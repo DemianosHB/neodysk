@@ -1,9 +1,9 @@
 # Performance figures
 
-This page publishes the measured performance of neodysk 2.x (this branch, built on the infinidysk 2.x base) against the
-published 1.x (C#) baselines. It is refreshed once per release; each refresh is a pull
-request whose title lands in the release notes, so every release carries a line pointing
-here.
+This page publishes the measured performance of the Rust line (this branch, built on the infinidysk 2.x base; "2.x" in the tables) against the
+published 1.x (C#) baselines. The figures below were
+measured on v2.0.0; newer releases have not been measured for this page yet. Each refresh is
+a pull request whose title lands in the release notes.
 
 ## Reproduce a run
 

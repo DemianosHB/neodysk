@@ -53,10 +53,12 @@ test("settings pages", async ({ page }) => {
   await createAdmin(page);
 
   // No test talks to a Usenet server: the provider check answers as a working login would.
-  await page.route("**/api/v1/providers/check", (route) => route.fulfill({ json: { ok: true } }));
+  await page.route("**/api/v1/providers/check", (route) => route.fulfill({ json: { error: null } }));
 
-  // The wizard, on its first step, filled in and tested.
+  // The wizard asks how neodysk will be used, then shows its provider step: filled in and tested.
   await page.waitForURL(/setup/);
+  await page.getByRole("radio", { name: /^Streaming only/ }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByLabel("Name", { exact: true }).fill("Primary EU");
   await page.getByLabel("Server", { exact: true }).fill("news-eu.example.net");
   await page.getByLabel("Connections", { exact: true }).fill("30");
@@ -104,6 +106,16 @@ test("settings pages", async ({ page }) => {
     const url = new URL(route.request().url());
     const real = (await api(page).get(`${url.pathname}${url.search}`)).json<Record<string, unknown>>();
     await route.fulfill({ json: { ...real, read_bps: 50e6, fetch_bps: 61e6, reads: liveReads() } });
+  });
+  // The overview shows an install in use: no getting-started list, and no warning that the made-up
+  // servers cannot be reached.
+  await page.route("**/api/v1/settings/checklist", (route) =>
+    route.fulfill({ json: { used: true, imported: true, items: [] } }),
+  );
+  await page.route("**/api/v1/settings/recommendations**", async (route) => {
+    const url = new URL(route.request().url());
+    const real = (await api(page).get(`${url.pathname}${url.search}`)).json<{ id: string }[]>();
+    await route.fulfill({ json: real.filter((r) => r.id !== "setup.provider_reachable") });
   });
   // The live stream would overwrite the made-up first paint with the idle instance.
   await page.route("**/api/v1/events", (route) => route.abort());

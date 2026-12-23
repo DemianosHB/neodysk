@@ -49,7 +49,7 @@ From Windows or macOS you can also copy the XML to the Unraid flash share, at `\
 
 | Field | Value | Why |
 |---|---|---|
-| Repository | `ghcr.io/demianoshb/neodysk-rust:latest` | The neodysk image; pin a release by changing the tag, e.g. `:v2.8.0` |
+| Repository | `ghcr.io/demianoshb/neodysk-rust:latest` | The neodysk image; pin a release by changing the tag, e.g. `:vX.Y.Z` |
 | WebUI | `http://[IP]:[PORT:3000]/` | Opens the web interface |
 | Config | `/mnt/user/appdata/neodysk` → `/config` | Settings and database; back this folder up ([Updates and backups](Updates-and-Backups)) |
 | Library | host `/mnt/infinidysk` → `/mnt/infinidysk`, Access Mode **Read/Write:Shared** | Shared propagation, so the mount neodysk creates in that folder reaches the host and other containers. Nothing else of the host is mapped into the container |

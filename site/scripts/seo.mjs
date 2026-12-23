@@ -26,7 +26,7 @@ export const docsSeo = {
   FAQ: {
     title: "neodysk FAQ: Usenet streaming questions answered",
     description:
-      "Answers to common questions about neodysk: how streaming without a download works, what it needs, how it differs from rclone and SABnzbd, and its limits.",
+      "Answers to common questions about neodysk: how streaming without a download works, what it needs, how to set it up, and why playback can stall.",
   },
   Features: {
     title: "neodysk features: streaming, repair, WebDAV and FUSE",
@@ -49,9 +49,9 @@ export const docsSeo = {
       "Fix common neodysk problems: playback that stalls or fails, imports that do not finish, provider and connection errors, and what the log lines mean.",
   },
   "Upgrade-from-1x": {
-    title: "Upgrade to neodysk 2.x from 1.x, Decypharr or altmount",
+    title: "Move to neodysk from infinidysk 1.x, Decypharr or altmount",
     description:
-      "Move an existing infinidysk 1.x, altmount or Decypharr Usenet library to neodysk 2.x with the one-time importer, and roll back while the old links still work.",
+      "Move an existing infinidysk 1.x, altmount or Decypharr Usenet library to neodysk with the one-time importer, and roll back while the old links still work.",
   },
   "Settings-Reference": {
     title: "neodysk settings reference: every option and variable",

@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible problem in InfiniDysk
+description: Report a reproducible problem in neodysk
 type: Bug
 body:
   - type: markdown
@@ -7,7 +7,7 @@ body:
       value: |
         Thanks for taking the time to report a problem.
 
-        Please do not include Usenet credentials, API keys, passwords, NZB contents, or other private data. InfiniDysk supports legally obtained content only; reports involving copyright infringement will be closed.
+        Please do not include Usenet credentials, API keys, passwords, NZB contents, or other private data. neodysk supports legally obtained content only; reports involving copyright infringement will be closed.
 
   - type: checkboxes
     id: prerequisites
@@ -16,15 +16,15 @@ body:
       options:
         - label: I have searched existing issues and did not find a duplicate.
           required: true
-        - label: I am using InfiniDysk with legally obtained content.
+        - label: I am using neodysk with legally obtained content.
           required: true
 
   - type: input
     id: version
     attributes:
-      label: InfiniDysk version
-      description: Enter the version shown in the InfiniDysk UI or the Docker image tag.
-      placeholder: "e.g. 0.6.4 or ghcr.io/infinidysk/infinidysk:0.6.4"
+      label: neodysk version
+      description: Enter the version shown in the sidebar and on the System page, or the Docker image tag.
+      placeholder: "e.g. vX.Y.Z or ghcr.io/demianoshb/neodysk-rust:vX.Y.Z"
     validations:
       required: true
 
@@ -33,8 +33,13 @@ body:
     attributes:
       label: Installation method
       options:
-        - Official Docker image
-        - Dumbarr
+        - Docker Compose (template from this repository)
+        - Docker Compose, WebDAV-only
+        - Docker, own compose file or docker run
+        - Unraid
+        - TrueNAS SCALE
+        - Synology
+        - Elfhosted or another managed platform
         - Built from source
         - Other
     validations:
@@ -45,13 +50,23 @@ body:
     attributes:
       label: Affected area
       options:
-        - WebDAV or streaming
+        - Playback or streaming
+        - FUSE mount
+        - WebDAV
         - Usenet provider connection
-        - Queue, NZB processing, or health checks
+        - Queue or NZB processing
+        - Health checks or repair
         - SABnzbd-compatible API
-        - Sonarr, Radarr, or another integration
-        - Admin UI
-        - Authentication
+        - Sonarr, Radarr, or another Arr app
+        - Plex, Jellyfin, Emby, or Kodi
+        - Indexers, search, or profiles
+        - Stremio addon or direct play
+        - Watchtower, Preflight, or Warden
+        - Feeds or watchlists
+        - Import from 1.x, altmount, or Decypharr
+        - Backups or updates
+        - Web UI
+        - Sign-in and accounts
         - Other
     validations:
       required: true
@@ -98,19 +113,20 @@ body:
     id: last-working-version
     attributes:
       label: Last working version (if known)
-      description: The InfiniDysk version or Docker image tag where the behavior last worked.
-      placeholder: "e.g. 0.6.3 or ghcr.io/infinidysk/infinidysk:0.6.3"
+      description: The neodysk version or Docker image tag where the behavior last worked.
+      placeholder: "e.g. vX.Y.Z or ghcr.io/demianoshb/neodysk-rust:vX.Y.Z"
 
   - type: textarea
     id: logs
     attributes:
       label: Technical support pack, relevant logs, or screenshots
       description: |
-        For the most useful diagnostics, open **Settings → Support** in InfiniDysk and select
-        **Generate & download**. Review the downloaded ZIP, then drag it into this field to upload it.
-        The pack automatically redacts credentials, API keys, tokens, URL credentials, sensitive URL
-        parameters, and IP addresses; it can still contain file names, paths, account usernames, and DNS
-        names. Do not attach NZB contents or other private data. You can also paste redacted logs (inside
+        For the most useful diagnostics, open the **System** page in neodysk and select
+        **Download support pack**. For a playback problem, record a read trace first (**Read traces** on
+        the same page) and include it in the pack.
+        Passwords, API keys, provider usernames and public IP addresses are removed. File and release
+        names, paths and host names stay, so review the ZIP before you attach it to this public issue.
+        Do not attach NZB contents or other private data. You can also paste redacted logs (inside
         ```text fences) or attach screenshots.
 
   - type: textarea

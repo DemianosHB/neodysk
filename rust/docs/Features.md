@@ -38,9 +38,9 @@ Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com
 | Search profiles (quality/language sorting, exclude patterns, strict matching, fallback queries, external-ID resolvers) | `crates/search`, `crates/profiles` |
 | Stremio addon + Newznab adapter routes (`/adapters/…`) and play routes (`/api/search/…/nzb/…nzb`, `play/…mkv`) — stream entries carry release name, size, parsed quality, `fileIdx`, availability and PAR2 info for AIOStreams/Nuvio labels, and an opt-in `nzbUrl` variant (`play.emit_nzb_url`) for players with their own Usenet engine, play URLs honor `play.base_url` behind a reverse proxy, and live sessions are inspectable via **System → Sessions** / `/api/v1/sessions` — see [Stremio addons](Stremio-Addons) | `crates/forkapi` (`search.rs`, `play.rs`), `crates/vfs` |
 | On-demand play streaming (`play.stream_mode=direct`): serves the verified winner straight from Usenet, range-capable, with stall failover mid-stream (an in-memory swap, nothing is queued), a play token that keeps serving the release it started with across seeks, and healed geometry for releases whose NZB segment sizes are wrong — see [Direct play and failover](Direct-play-and-failover) | `crates/forkapi/src/play.rs`, `crates/forkapi/src/failover.rs`, `crates/stream/src/geometry.rs`, `crates/nntp/src/client.rs` |
-| Watchtower, Preflight, Warden and the Watchdog log behind them | `crates/db` + routes, UI pages `watchtower`, `watchdog`, `warden` |
+| Watchtower, Preflight, Warden and the Watchdog log behind them | `crates/db` + routes, UI pages `watchtower` and `watchdog`, **Settings → Extras → Warden** |
 | SOCKS5 outbound proxy with bypass list for NNTP, indexer HTTP, Watchtower requests and NZB fetches | `crates/proxy`, config `proxy.socks5` / `proxy.socks5_bypass` |
-| Read-ahead PAR2 repair (repair first, failover second) while streaming | `crates/stream/src/readahead.rs` |
+| Read-ahead PAR2 repair (repair first, failover second) while streaming; off by default, needs the `par2-repair` experiment and `repair.readahead_enabled` | `crates/stream/src/readahead.rs` |
 | STRM handoff file permissions fixed to `0666`/`0777` (upstream regression [infinidysk#1969](https://github.com/infinidysk/infinidysk/issues/1969)); optional `imports.handoff_permissions` for one exact mode and `imports.umask` for group-writable handoffs and cached segments | import path |
 | Smaller v1 parity items: WebDAV idle timeout on streamed reads, play URLs built from the request host, unread-download tracking | various |
 
@@ -71,7 +71,7 @@ Archive streaming notes: Stored RAR and 7z archives inside archives (a RAR in a 
 
 ## More in this release line
 
-Smaller features that landed across v2.5–v2.7 and live on their own pages:
+Smaller features that live on their own pages:
 
 - **Setup wizard** on a fresh install: provider login with a live connection test, an optional indexer, the performance preset and the addon manifest URL — see [Quick start](Quick-Start#2-first-run)
 - **Settings recommendations**: a page that checks the saved settings (first-run setup, security, providers, performance) against best practices, shows a before → after preview, lets you ignore or snooze a finding and applies one only on a click, with undo — see [Configuration → Settings recommendations](Configuration#settings-recommendations)
@@ -86,4 +86,4 @@ Smaller features that landed across v2.5–v2.7 and live on their own pages:
 
 ## Web UI pages
 
-The UI (`rust/ui/`) has pages for overview, explorer, queue, providers, health, stats/performance/traces, arr, search, watchtower, watchdog, warden, settings (incl. fork and v1-behavior sections), system, player and notifications.
+The menu of the UI (`rust/ui/`) groups its pages by task: **Operate** (Overview, Queue with the download history, Explorer, Search), **Automate** (Watchtower, Feeds, Watchlists), **Diagnose** (Library health, Watchdog, Stats, System with sessions, read traces and logs) and **More** (Recommendations, Settings). Providers, Arr instances, Warden and notifications are sections of Settings.

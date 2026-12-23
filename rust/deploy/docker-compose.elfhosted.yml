@@ -17,7 +17,7 @@
 # The image tag defaults to `latest`, which every release moves. Pin a release with
 # NEODYSK_TAG instead — the current version is in rust/version.txt:
 #
-#   NEODYSK_TAG=v2.9.0 NEODYSK_PORT=3000 docker compose -f docker-compose.elfhosted.yml up -d
+#   NEODYSK_TAG=vX.Y.Z NEODYSK_PORT=3000 docker compose -f docker-compose.elfhosted.yml up -d
 #
 # Data survives container recreation: everything neodysk stores lives in ./config.
 # Put that folder on the platform's persistent storage.

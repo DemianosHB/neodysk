@@ -75,7 +75,7 @@ Set it up under **Settings → System → Access → Sign-in alerts** (`auth.log
 
 ## API keys (for apps, not people)
 
-- The **admin API key** and the **SABnzbd API key** (used by Sonarr/Radarr as the download-client key) are shown under Settings → Automation. Treat them like passwords — anyone with the SAB key can queue downloads. See [Connect Arr apps](Connect-Arr-Apps).
+- The **admin API key** is shown under Settings → System → Access, the **SABnzbd API key** (used by Sonarr/Radarr as the download-client key) under Settings → Automation → Download client. Treat them like passwords — anyone with the SAB key can queue downloads. See [Connect Arr apps](Connect-Arr-Apps).
 - The **Stremio addon manifest URLs** contain a per-profile token that acts as the secret — never post them publicly. To give each person their own URL and end one person's access without touching the others, create **addon access links** (Settings → Extras → Profiles). See [Stremio addons](Stremio-Addons#personal-access-links-one-url-per-person).
 
 ## Read-only WebDAV credential for your media server

@@ -224,7 +224,7 @@ plays is what a start problem looks like. The Stats page still counts probes as 
 The panel lists the open reads plus the newest 100 finished reads of the last 24 hours.
 They are kept in memory only, so a restart empties the list. The remove-unread recorder
 reads finished reads from its own list, so the panel never competes with it. The direct-play
-summary on the Health page uses the same list.
+summary on the Library health page uses the same list.
 
 The list shows ten playbacks per page; use **Previous** and **Next** to move through the rest.
 A playback is the reads of one file by one program, plus the short reads that belong to it.

@@ -3,7 +3,7 @@
 ## Before you ask
 
 1. Check the [FAQ](FAQ) and [Troubleshooting](Troubleshooting).
-2. Make sure you run a published image tag (`latest`, `v2.x.y`, or a `v2.x.y-beta.N` pre-release), not `rust-dev`, unless you are testing a development build.
+2. Make sure you run a published image tag (`latest`, `vX.Y.Z`, or a `vX.Y.Z-beta.N` pre-release), not `rust-dev`, unless you are testing a development build.
 3. Gather the details a report needs (below).
 
 ## Where to report
@@ -18,7 +18,7 @@
 
 - The **image tag** (shown on the System page and in `/api/v1/status`).
 - A **support pack** downloaded from the System page.
-- For playback problems: a **read trace** from the Traces page covering the stall.
+- For playback problems: a **read trace** covering the stall (System page → **Read traces**).
 - Steps to reproduce, and what you expected to happen.
 
 For a memory question, the support pack carries `status/memory.json`: the process's own memory

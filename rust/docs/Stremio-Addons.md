@@ -1,6 +1,6 @@
-# Stremio addons (Nuvio, Streamio, AiOstreams)
+# Stremio addons (Nuvio, Streamio, AIOStreams)
 
-The fork exposes every search profile as a Stremio-compatible addon, so Stremio-based addons such as **Nuvio**, **Streamio** and **AiOstreams** can resolve and play Usenet releases directly from your configured indexers — nothing is downloaded to disk first; the play URL streams the video from your providers on demand.
+The fork exposes every search profile as a Stremio-compatible addon, so Stremio-based addons such as **Nuvio**, **Streamio** and **AIOStreams** can resolve and play Usenet releases directly from your configured indexers — nothing is downloaded to disk first; the play URL streams the video from your providers on demand.
 
 ## 1. Prerequisites
 
@@ -47,7 +47,7 @@ A parallel Newznab adapter for Prowlarr & friends lives at `/adapters/newznab/<t
 
 Add the manifest URL as a **custom addon** in the respective addon:
 
-- **AiOstreams**: add a custom addon with the manifest URL above.
+- **AIOStreams**: add a custom addon with the manifest URL above.
 - **Nuvio** / **Streamio**: in the addon's settings, add the manifest URL as a custom addon / custom source.
 - **Plain Stremio**: add the manifest URL directly as an addon URL.
 
@@ -128,7 +128,7 @@ The extra entry carries:
 - no `url`: the entry is a source of its own, and a stream object names exactly one source
 - `behaviorHints.bingeGroup` ends in `|native`, and `failoverId`/`extra.failoverId` are `<nzbToken>-native`, so auto-play and grouping keep the two variants apart
 
-**`servers` is deliberately not sent.** That field holds real provider connection strings (`nntps://user:pass@host:563/4`), so emitting it would hand every client — and anything in between, such as a hosted AIOStreams instance — the provider credentials. A scoped token instead of the credentials only works if neodysk terminates the NNTP connection itself, which needs its own listener, TLS certificate and token revocation; that is a separate piece of work, so the `nzbUrl` variant is for players that **already have their own provider or NNTP settings**, which the two players above do.
+**`servers` is deliberately not sent.** That field holds real provider connection strings (`nntps://user:pass@host:563/4`), so emitting it would hand every client — and anything in between, such as a hosted AIOStreams instance — the provider credentials. So the `nzbUrl` variant is for players that **already have their own provider or NNTP settings**, which the two players above do. Those settings can point at neodysk itself: its NNTP listener serves your providers' articles to a client that signs in with a scoped, revocable token ([NNTP access](NNTP-Access)). The addon does not put the listener or a token into its streams; you enter them in the player.
 
 The play-URL entry stays first and unchanged, so a client that ignores `nzbUrl` keeps streaming through neodysk.
 

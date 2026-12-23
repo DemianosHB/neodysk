@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Domain `https://neodysk.stream`; marketing pages in English (default), German and French; the docs stay English; no analytics, cookies, third-party scripts or remote fonts.
+- Domain `https://neodysk.stream`; marketing pages in English (default), German and French; the docs stay English; no cookies or remote fonts; GoatCounter (visit counts, no cookies) is the only third-party script.
 - Colors: background `#070e1c`, gradient `#0194f7` → `#23a336`, accent `#139c8f`. Dark-first; a light theme exists for Starlight's toggle.
 - Never write media, show or release titles anywhere (copy, alt text, illustrations).
 - The responsible-use note is visible on the landing page and links the legal section of the README.
