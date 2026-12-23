@@ -1,11 +1,11 @@
 name: Feature request
-description: Suggest an improvement to InfiniDysk
+description: Suggest an improvement to neodysk
 type: Feature
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for sharing an idea. Feature requests should describe a legitimate use case for InfiniDysk; the project supports legally obtained content only.
+        Thanks for sharing an idea. Feature requests should describe a legitimate use case for neodysk; the project supports legally obtained content only.
 
   - type: checkboxes
     id: prerequisites
@@ -45,13 +45,23 @@ body:
     attributes:
       label: Relevant area
       options:
-        - WebDAV or streaming
+        - Playback or streaming
+        - FUSE mount
+        - WebDAV
         - Usenet provider connection
-        - Queue, NZB processing, or health checks
+        - Queue or NZB processing
+        - Health checks or repair
         - SABnzbd-compatible API
-        - Sonarr, Radarr, or another integration
-        - Admin UI
-        - Authentication
+        - Sonarr, Radarr, or another Arr app
+        - Plex, Jellyfin, Emby, or Kodi
+        - Indexers, search, or profiles
+        - Stremio addon or direct play
+        - Watchtower, Preflight, or Warden
+        - Feeds or watchlists
+        - Import from 1.x, altmount, or Decypharr
+        - Backups or updates
+        - Web UI
+        - Sign-in and accounts
         - Documentation
         - Other
 
@@ -77,4 +87,4 @@ body:
         <!-- nzbdav-votes-footer -->
         ---
 
-        **Upvote this request** by reacting with a thumbs-up (👍) on this issue. Thumbs-up counts are tracked as Votes on the project board and help us prioritize feature work.
+        **Upvote this request** by reacting with a thumbs-up (👍) on this issue. Thumbs-up counts help us prioritize feature work.

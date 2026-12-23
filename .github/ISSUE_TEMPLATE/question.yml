@@ -1,11 +1,11 @@
 name: Question
-description: Ask a usage or configuration question about InfiniDysk
+description: Ask a usage or configuration question about neodysk
 type: Question
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for your question. Please do not include Usenet credentials, API keys, passwords, NZB contents, or other private data.
+        Thanks for your question. The [documentation](https://neodysk.stream/docs/) and its [FAQ](https://neodysk.stream/docs/faq/) may already answer it. Please do not include Usenet credentials, API keys, passwords, NZB contents, or other private data.
 
         For a reproducible problem use the **Bug report** template, for an idea use **Feature request**.
 
@@ -16,15 +16,15 @@ body:
       options:
         - label: I have searched existing issues and did not find an answer.
           required: true
-        - label: I am using InfiniDysk with legally obtained content.
+        - label: I am using neodysk with legally obtained content.
           required: true
 
   - type: input
     id: version
     attributes:
-      label: InfiniDysk version
-      description: Enter the version shown in the InfiniDysk UI or the Docker image tag.
-      placeholder: "e.g. 0.6.4 or ghcr.io/infinidysk/infinidysk:0.6.4"
+      label: neodysk version
+      description: Enter the version shown in the sidebar and on the System page, or the Docker image tag.
+      placeholder: "e.g. vX.Y.Z or ghcr.io/demianoshb/neodysk-rust:vX.Y.Z"
     validations:
       required: true
 
@@ -33,13 +33,23 @@ body:
     attributes:
       label: Relevant area
       options:
-        - WebDAV or streaming
+        - Playback or streaming
+        - FUSE mount
+        - WebDAV
         - Usenet provider connection
-        - Queue, NZB processing, or health checks
+        - Queue or NZB processing
+        - Health checks or repair
         - SABnzbd-compatible API
-        - Sonarr, Radarr, or another integration
-        - Admin UI
-        - Authentication
+        - Sonarr, Radarr, or another Arr app
+        - Plex, Jellyfin, Emby, or Kodi
+        - Indexers, search, or profiles
+        - Stremio addon or direct play
+        - Watchtower, Preflight, or Warden
+        - Feeds or watchlists
+        - Import from 1.x, altmount, or Decypharr
+        - Backups or updates
+        - Web UI
+        - Sign-in and accounts
         - Installation or Docker
         - Other
     validations:
