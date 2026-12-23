@@ -5518,3 +5518,104 @@ async fn a_job_whose_player_hung_up_is_cleaned_up() {
     .await
     .expect("the unattended job is removed");
 }
+
+/// As after a restart: another `Play` on the same database and provider, with nothing held
+/// in memory.
+fn restarted(play: &Play, vfs: Arc<Vfs>) -> Arc<Play> {
+    infinidysk_forkapi::play::build(
+        Arc::clone(&play.ctx),
+        Arc::clone(&play.search),
+        Arc::clone(&play.queue),
+        play.db.clone(),
+        vfs,
+        None,
+        Arc::default(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archive_inspection_outlives_a_restart() {
+    const ARTICLE: usize = 700;
+    let mut member = vec![0x1A, 0x45, 0xDF, 0xA3];
+    member.extend(Corpus::generate(205, 6, ARTICLE).data);
+    let data: &'static [u8] = member.clone().leak();
+    let volume = rar5_volume(
+        0,
+        true,
+        &[RarChunk {
+            name: "generic.kept.mkv",
+            total: u64::try_from(data.len()).unwrap(),
+            data,
+            split_before: false,
+            split_after: false,
+        }],
+    );
+    let posted = post("kept", "kept.rar", &volume, ARTICLE);
+    let server = LoopbackServer::start(posted.clone()).await.unwrap();
+    let xml = nzb_xml("kept.rar yEnc", &posted, ARTICLE, volume.len());
+    let (addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-kept>",
+            &format!("http://{addr}/k.nzb"),
+            20_000,
+        )],
+        "movie",
+        "tok",
+        "tt702",
+        Timestamp::now(),
+    );
+    let url = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    assert_eq!(send(&app, "HEAD", &url, &[]).await.code, StatusCode::OK);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let again = infinidysk_forkapi::play::router(restarted(&play, Arc::clone(&play.vfs)));
+    let before = server.body_commands();
+    let head = send(&again, "HEAD", &url, &[]).await;
+    assert_eq!(head.code, StatusCode::OK);
+    assert_eq!(
+        head.headers[header::CONTENT_LENGTH],
+        member.len().to_string().as_str()
+    );
+    assert_eq!(
+        server.body_commands(),
+        before,
+        "the headers were read again"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn measured_geometry_outlives_a_restart() {
+    let (_app, play, db) = build_app_with_client(
+        "http://127.0.0.1:1/api",
+        PROFILES,
+        &[],
+        Arc::new(Client::new([])),
+    )
+    .await;
+    let measured = infinidysk_stream::HealedGeometry {
+        part_len: 700,
+        file_size: 6_900,
+        segments: 10,
+    };
+    play.vfs.geometry().store("key-of-a-file", measured);
+    play.save_geometry().await;
+
+    let vfs = Vfs::new(
+        db.clone(),
+        Arc::new(Client::new([])),
+        Budget::new(1 << 20),
+        1 << 20,
+        "/mnt/dysk/",
+    );
+    let again = restarted(&play, Arc::new(vfs));
+    again.restore_geometry().await;
+    assert_eq!(again.vfs.geometry().get("key-of-a-file"), Some(measured));
+}

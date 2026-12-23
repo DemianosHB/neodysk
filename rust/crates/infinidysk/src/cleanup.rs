@@ -105,6 +105,9 @@ pub async fn run(
     }
 }
 
+/// The most rows of each kind the play cache keeps.
+const PLAY_CACHE_ROWS: i64 = 4_096;
+
 async fn daily(db: &Db) {
     forget_history(db).await;
     expire(db).await;
@@ -141,6 +144,9 @@ async fn expire(db: &Db) {
         Ok(0) => {}
         Ok(n) => info!(nzbs = n, "deleted NZBs past their retention"),
         Err(error) => warn!(reason = %error, "could not delete expired NZBs"),
+    }
+    if let Err(error) = db.play_cache_prune(now_ms(), PLAY_CACHE_ROWS).await {
+        warn!(reason = %error, "could not prune the play cache");
     }
 }
 

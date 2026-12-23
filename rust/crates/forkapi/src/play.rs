@@ -81,11 +81,13 @@ use infinidysk_settings::Play as PlaySettings;
 use infinidysk_stream::Report;
 use infinidysk_vfs::{Delivery, Origin, Vfs};
 
+use infinidysk_db::play_cache::Kind as KeptKind;
+
 use crate::failover::DirectLink;
 pub use crate::play_cache::ColdStart;
 use crate::play_cache::{
     Coalescer, ColdStarts, Flights, Found, Inspections, Join, Member, Members, NzbStore, Pins,
-    StoredNzb, await_found,
+    StoredNzb, await_found, decode_geometry, decode_members, encode_geometry, encode_members,
 };
 use crate::search::{self, Search};
 use crate::timeline;
@@ -164,6 +166,8 @@ const VERDICT_REUSE: Duration = Duration::from_mins(10);
 
 /// v1 `OrphanIdleThreshold` for play-driven queue items (seconds).
 const ORPHAN_IDLE_SECS: u64 = 5 * 60;
+/// How often newly measured geometry is written to the database.
+const GEOMETRY_SAVE_EVERY: Duration = Duration::from_secs(30);
 /// SAB priority `Force` (v1 `QueueItem.PriorityOption.Force`).
 const PRIORITY_FORCE: i16 = 2;
 /// SAB post-processing `None` (v1 `QueueItem.PostProcessingOption.None`).
@@ -1641,6 +1645,71 @@ impl Play {
             u64::try_from(least.as_millis()).unwrap_or(u64::MAX),
             Ordering::Relaxed,
         );
+    }
+
+    /// Takes back the geometry an earlier run measured, so the first play after a restart
+    /// starts healed.
+    pub async fn restore_geometry(&self) {
+        let now = Timestamp::now().as_millisecond();
+        let rows = match self.db.play_cache_all(KeptKind::Geometry, now).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                warn!(reason = %error, "could not read the saved geometry");
+                return;
+            }
+        };
+        for row in rows {
+            let Some(geometry) = decode_geometry(&row.value) else {
+                continue;
+            };
+            let left = Duration::from_millis(u64::try_from(row.expires_at - now).unwrap_or(0));
+            self.vfs.geometry().restore(&row.key, geometry, left);
+        }
+    }
+
+    /// Writes the geometry measured since the last call to the database.
+    pub async fn save_geometry(&self) {
+        for (key, geometry, left) in self.vfs.geometry().take_unsaved() {
+            let Some(value) = encode_geometry(geometry) else {
+                continue;
+            };
+            self.keep(KeptKind::Geometry, &key, &value, left).await;
+        }
+    }
+
+    /// The inspection saved under `key` by this or an earlier run, while it is young.
+    async fn kept_inspection(&self, key: &str) -> Option<Members> {
+        let now = Timestamp::now().as_millisecond();
+        let value = self
+            .db
+            .play_cache_get(KeptKind::Inspection, key, now)
+            .await
+            .ok()??;
+        decode_members(&value)
+    }
+
+    /// Restores the saved geometry, then saves new measurements every
+    /// [`GEOMETRY_SAVE_EVERY`] until `cancel`.
+    pub async fn keep_geometry(self: Arc<Self>, cancel: CancellationToken) {
+        self.restore_geometry().await;
+        loop {
+            let stopping = tokio::select! {
+                () = cancel.cancelled() => true,
+                () = tokio::time::sleep(GEOMETRY_SAVE_EVERY) => false,
+            };
+            self.save_geometry().await;
+            if stopping {
+                return;
+            }
+        }
+    }
+
+    async fn keep(&self, kind: KeptKind, key: &str, value: &[u8], ttl: Duration) {
+        let ttl = i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX);
+        let expires_at = Timestamp::now().as_millisecond().saturating_add(ttl);
+        if let Err(error) = self.db.play_cache_put(kind, key, value, expires_at).await {
+            debug!(reason = %error, "could not save a play cache entry");
+        }
     }
 
     /// Sets how long a queued job no player asks for is kept (default 5 minutes). Tests
@@ -4520,6 +4589,17 @@ fn archive_inspect_cap(settings: &PlayView, declared_bytes: u64) -> Duration {
     Duration::from_secs(base.saturating_add(per_gb.saturating_mul(declared_bytes / GB)))
 }
 
+/// The key an inspection is saved under: the NZB's articles and the password that opens
+/// them, so a copy without the password stays locked. Never the URL, which can hold the
+/// indexer's API key.
+fn kept_inspection_key(doc: &nzb::Nzb, title: &str, stream_compressed: bool) -> String {
+    let file_name = search::to_nzb_file_name(title);
+    let password = archive_password(&file_name, doc);
+    let segments = doc.files.iter().flat_map(|file| &file.segments);
+    let ids = segments.map(|s| s.id.as_str()).chain(password);
+    format!("{}|{stream_compressed}", nzb::content_hash_of(ids))
+}
+
 /// The archive password direct play opens encrypted headers and members with: the
 /// `{{password}}` convention in the candidate's NZB file name wins, else the NZB's own
 /// `<head><meta type="password">`. The same precedence the queue's import and inspection
@@ -4574,6 +4654,13 @@ async fn pick_stream_meta(
         );
         return choose_member(&known, episode);
     }
+    // An inspection kept from before a restart.
+    let kept_key = kept_inspection_key(doc, &pv.candidate.title, settings.stream_compressed);
+    let ttl = Duration::from_secs(u64::from(settings.play.geometry_cache_ttl_seconds()));
+    if let Some(known) = state.kept_inspection(&kept_key).await {
+        state.inspections.put(&inspection_key, &known, ttl);
+        return choose_member(&known, episode);
+    }
     let neg_ttl = negative_ttl(settings);
     if state
         .ctx
@@ -4615,7 +4702,8 @@ async fn pick_stream_meta(
                 doc: Arc::clone(doc),
                 stream_compressed: settings.stream_compressed,
                 key: inspection_key,
-                ttl: Duration::from_secs(u64::from(settings.play.geometry_cache_ttl_seconds())),
+                kept_key,
+                ttl,
                 cap: archive_inspect_cap(settings, declared_bytes),
                 declared_bytes,
             };
@@ -4676,6 +4764,8 @@ struct Inspection {
     doc: Arc<nzb::Nzb>,
     stream_compressed: bool,
     key: String,
+    /// The key the result is saved under, to outlive a restart.
+    kept_key: String,
     ttl: Duration,
     cap: Duration,
     declared_bytes: u64,
@@ -4693,6 +4783,7 @@ async fn run_inspection(job: Inspection) -> Found {
         doc,
         stream_compressed,
         key,
+        kept_key,
         ttl,
         cap,
         declared_bytes,
@@ -4800,6 +4891,15 @@ async fn run_inspection(job: Inspection) -> Found {
     );
     let members: Members = Arc::new(members);
     state.inspections.put(&key, &members, ttl);
+    // Written behind: the clicks waiting for this inspection do not wait for the database.
+    if let Some(value) = encode_members(&members) {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            state
+                .keep(KeptKind::Inspection, &kept_key, &value, ttl)
+                .await;
+        });
+    }
     Some(members)
 }
 

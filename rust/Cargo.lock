@@ -2394,6 +2394,7 @@ dependencies = [
  "infinidysk-webdav",
  "jiff 1.1.1",
  "percent-encoding",
+ "postcard",
  "reqwest",
  "serde",
  "serde_json",
