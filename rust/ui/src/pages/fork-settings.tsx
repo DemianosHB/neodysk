@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { appOrigin } from "../base";
 import { Copy, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import type { MessageKey } from "../i18n";
@@ -221,6 +221,9 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
   const [name, setName] = useState("");
   const [editing, setEditing] = useState<Profile | null>(null);
 
+  // The token of the profile being added.
+  const newToken = useRef("");
+
   if (settings.isPending) return <SettingsSection title={title} description={description}><Loading /></SettingsSection>;
   if (!settings.data) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
   const view = settings.data;
@@ -254,11 +257,14 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
 
   const add = () => {
     if (!name.trim()) return;
+    // Kept until the add went through: an earlier save may have been stored although its answer was lost.
     // randomUUID needs a secure context; LAN IPs are not one, so build the token by hand.
-    const token = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+    const token = (newToken.current ||= Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join(""));
     patchList(
       [
-      ...profiles,
+      ...profiles.filter((p) => p.token !== token),
       {
         token,
         name: name.trim(),
@@ -273,7 +279,10 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
         requireAddonConfiguration: false,
       },
       ],
-      () => setName((current) => (current === name ? "" : current)),
+      () => {
+        newToken.current = "";
+        setName((current) => (current === name ? "" : current));
+      },
     );
   };
 

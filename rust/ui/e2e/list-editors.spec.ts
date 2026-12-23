@@ -228,3 +228,45 @@ test("a late profile save leaves the profile opened since", async ({ page }) => 
   await release();
   await expect(sheet).toBeVisible();
 });
+
+/** The first save is stored, but its answer is lost. */
+async function loseFirstAnswer(page: Page) {
+  let lost = false;
+  await page.route("**/api/v1/settings", async (route) => {
+    if (lost || route.request().method() !== "PATCH") return route.fallback();
+    lost = true;
+    await api(page).patch("/api/v1/settings", { data: route.request().postDataJSON() });
+    return route.fulfill({ status: 500, json: { error: "the answer got lost" } });
+  });
+}
+
+test("adding a media server again after a lost answer does not add it twice", async ({ page }) => {
+  await page.goto("/settings/notifications");
+  await expect(page.getByText("den", { exact: true })).toBeVisible();
+  await loseFirstAnswer(page);
+  await page.getByRole("button", { name: msg("media_servers.add") }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel(msg("media_servers.field.name")).fill("attic");
+  await dialog.getByLabel(msg("media_servers.field.url"), { exact: true }).fill("http://127.0.0.1:2");
+  await dialog.getByLabel(msg("media_servers.field.token")).fill("t2");
+  await dialog.getByRole("button", { name: msg("common.save") }).click();
+  await expect(page.getByText("the answer got lost").first()).toBeVisible();
+  await dialog.getByRole("button", { name: msg("common.save") }).click();
+  await expect(dialog).toBeHidden();
+  expect((await serverSettings(page)).notifications.media_servers).toHaveLength(2);
+});
+
+test("adding a profile again after a lost answer does not add it twice", async ({ page }) => {
+  await page.goto("/settings/profiles");
+  await expect(page.getByText("Evening").first()).toBeVisible();
+  await loseFirstAnswer(page);
+  const name = page.getByLabel(msg("settings.profiles.field.profile_name"));
+  const add = page.getByRole("button", { name: msg("settings.profiles.add") });
+  await name.fill("Weekend");
+  await add.click();
+  await expect(page.getByText("the answer got lost").first()).toBeVisible();
+  await add.click();
+  await expect(name).toHaveValue("");
+  const profiles = (await serverSettings(page)).profiles.profiles;
+  expect(profiles.map((p: { name: string }) => p.name)).toEqual(["Evening", "Weekend"]);
+});

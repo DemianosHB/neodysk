@@ -69,10 +69,12 @@ export function MediaServers() {
       toast.error(t("media_servers.error.required"));
       return;
     }
-    if (!isNew && !servers.some((s) => s.id === server.id)) return void toast.error(t("settings.save.gone"));
+    // A new server can be listed already, when an earlier save was stored but its answer was lost.
+    const listed = servers.some((s) => s.id === server.id);
+    if (!isNew && !listed) return void toast.error(t("settings.save.gone"));
     // The answer may come after this dialog was cancelled and another opened.
     const saved = dialog;
-    patch(isNew ? [...servers, server] : servers.map((s) => (s.id === server.id ? server : s)), () => {
+    patch(!listed ? [...servers, server] : servers.map((s) => (s.id === server.id ? server : s)), () => {
       setDialog((current) => (current === saved ? null : current));
       toast.success(t("media_servers.toast.saved"));
     });
