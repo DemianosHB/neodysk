@@ -790,7 +790,7 @@ impl Connection {
         expect: Option<Expect>,
         replied: impl FnOnce(),
     ) -> Result<Body, Error> {
-        self.read_body_for(Workload::Stream, progress, expect, |_| replied())
+        self.read_body_for(Workload::Stream, progress, expect, false, |_| replied())
             .await
     }
 
@@ -802,6 +802,7 @@ impl Connection {
         workload: Workload,
         progress: Option<&Progress>,
         expect: Option<Expect>,
+        needs_size: bool,
         replied: impl FnOnce(Duration),
     ) -> Result<Body, Error> {
         let requested = self.take_pending()?;
@@ -824,7 +825,7 @@ impl Connection {
             code => return Err(self.unexpected(code)),
         }
 
-        let mut framer = BodyFramer::new(workload, expect);
+        let mut framer = BodyFramer::new(workload, expect).needs_size(needs_size);
         let progress_grace = self.progress_grace();
         let trailer_allowance = progress_grace / 2;
         let mut window_wait = Duration::ZERO;
