@@ -316,8 +316,13 @@ pub fn field<T: FromStr>(line: &[u8], key: &[u8]) -> Option<T> {
     raw_field(line, key)?.parse().ok()
 }
 
+/// A hexadecimal CRC-32 of a `=yend` line. Some posters write up to 64 bits (sign-extended or
+/// zero-padded); the low 32 are the CRC, as in SABnzbd. Anything else counts as not posted.
+#[must_use]
 pub fn crc_field(line: &[u8], key: &[u8]) -> Option<u32> {
-    u32::from_str_radix(raw_field(line, key)?, 16).ok()
+    let wide = u64::from_str_radix(raw_field(line, key)?, 16).ok()?;
+    #[allow(clippy::cast_possible_truncation)] // Keeps the low 32 bits.
+    Some(wide as u32)
 }
 
 #[cfg(test)]
@@ -412,6 +417,16 @@ mod tests {
             Some(0xabc)
         );
         assert_eq!(crc_field(b"end size=5 pcrc32=0aBc\r\n", b"crc32"), None);
+        // Up to 16 hex digits, plus leading zeros, keep their low 32 bits, as SABnzbd does.
+        let posted =
+            |value: &str| crc_field(format!("end pcrc32={value}\r\n").as_bytes(), b"pcrc32");
+        assert_eq!(posted("ffffffffdeadbeef"), Some(0xdead_beef));
+        assert_eq!(posted("100000001"), Some(1));
+        assert_eq!(posted("000000000000000000deadbeef"), Some(0xdead_beef));
+        assert_eq!(posted("+deadbeef"), Some(0xdead_beef));
+        assert_eq!(posted(""), None);
+        assert_eq!(posted("0xdeadbeef"), None);
+        assert_eq!(posted("10000000000000000"), None);
     }
 
     #[test]

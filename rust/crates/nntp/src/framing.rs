@@ -386,12 +386,17 @@ impl BodyFramer {
         } else if self.line.starts_with(b"part ") {
             self.part_line();
         } else if self.line.starts_with(b"end") {
-            let key: &[u8] = if self.part.is_some() {
-                b"pcrc32"
+            // `crc32` is of the whole file, so it only counts for an article that is the
+            // whole file: without a part number, or part 1 of 1.
+            let whole_file = self.offset == 0
+                && self.expected as u64 == self.file_size
+                && (self.part.is_none() || (self.part, self.total) == (Some(1), Some(1)));
+            let part_crc = crc_field(&self.line, b"pcrc32");
+            self.posted = if whole_file {
+                part_crc.or_else(|| crc_field(&self.line, b"crc32"))
             } else {
-                b"crc32"
+                part_crc
             };
-            self.posted = crc_field(&self.line, key);
             self.run = 0;
             self.state = State::Drain(Then::Finish);
         }
@@ -826,5 +831,45 @@ mod tests {
         elsewhere.advance(b"=ybegin line=128 size=3 name=x\r\nabc");
         assert!(elsewhere.is_discarding());
         assert!(elsewhere.unsent().is_none());
+    }
+
+    #[test]
+    fn a_wide_crc_and_a_single_part_pcrc32_are_checked() {
+        let data = data();
+        let (good, bad) = (crc32(0, &data), crc32(0, &data) ^ 1);
+        let first_of_two =
+            "=ybegin part=1 total=2 line=128 size=1400 name=x\r\n=ypart begin=1 end=700\r\n";
+        let single = "=ybegin line=128 size=700 name=x\r\n";
+        let one_of_one =
+            "=ybegin part=1 total=1 line=128 size=700 name=x\r\n=ypart begin=1 end=700\r\n";
+        let last_of_two =
+            "=ybegin part=2 total=2 line=128 size=1400 name=x\r\n=ypart begin=701 end=1400\r\n";
+        let slice = "=ybegin line=128 size=1400 name=x\r\n=ypart begin=701 end=1400\r\n";
+        // `(header, trailer, whether the article fails its CRC)`.
+        let cases = [
+            (first_of_two, format!("pcrc32=ffffffff{good:08x}"), false),
+            (first_of_two, format!("pcrc32=ffffffff{bad:08x}"), true),
+            (single, format!("pcrc32={good:08x}"), false),
+            (single, format!("pcrc32={bad:08x}"), true),
+            (one_of_one, format!("part=1 crc32={good:08x}"), false),
+            (one_of_one, format!("part=1 crc32={bad:08x}"), true),
+            // A whole-file `crc32` is never compared against one part.
+            (last_of_two, format!("part=2 crc32={bad:08x}"), false),
+            (slice, format!("crc32={bad:08x}"), false),
+        ];
+        for (head, trailer, mismatch) in cases {
+            let input = article(head, &data, &format!("=yend size=700 {trailer}\r\n"));
+            let outcome = same_however_cut(&input, None);
+            match outcome {
+                Outcome::Done(..) => assert!(!mismatch, "{head}{trailer}"),
+                Outcome::Failed(error) => {
+                    assert!(
+                        mismatch && error.contains("CrcMismatch"),
+                        "{head}{trailer}: {error}"
+                    );
+                }
+                Outcome::Incomplete => panic!("{head}{trailer}: incomplete"),
+            }
+        }
     }
 }
