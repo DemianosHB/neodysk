@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { NumberInput } from "@/components/number-input";
 import { MASK } from "../../settings";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -183,16 +184,14 @@ export function DownloadClientSettings() {
           hint={t("settings.sab_fallback.poll_hint")}
           error={fieldError("sab_fallback.poll_interval_s")}
         >
-          <Input
+          <NumberInput
             id="fallback-poll"
-            type="number"
             className="w-28 tabular-nums"
             min={10}
             max={300}
-            required
             disabled={locked("sab_fallback.poll_interval_s")}
             value={draft.sab_fallback.poll_interval_s}
-            onChange={(e) => patch("sab_fallback", { poll_interval_s: Number(e.target.value) })}
+            onChange={(next) => patch("sab_fallback", { poll_interval_s: next })}
           />
         </Field>
       </SettingsPanel>

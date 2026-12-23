@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BASE_PATH, appOrigin } from "../../base";
 import { useTranslation } from "react-i18next";
 import { CircleAlert, Loader2 } from "lucide-react";
@@ -61,15 +61,31 @@ export function Settings() {
   const base = useRef<Doc | null>(null);
   // The draft the last save sent, so a field error goes once the user edits that field.
   const submitted = useRef<Doc | null>(null);
+  // The same draft, only until the page has taken in how that save ended.
+  const inFlight = useRef<Doc | null>(null);
+  // The draft on the page now, so a finished save knows whether edits followed it.
+  const latest = useRef(draft);
+  useLayoutEffect(() => {
+    latest.current = draft;
+  }, [draft]);
+  const saving = save.isPending;
   useEffect(() => {
-    if (!settings.data) return;
+    // Server data waits while a save runs: only its end tells what the draft is based on.
+    if (!settings.data || saving) return;
     const next = settings.data.settings;
-    // React may run the updater after this effect returns, so it must not read the ref.
+    // React may run the updater after this effect returns, so it must not read the refs.
     const prev = base.current;
-    setDraft((d) => (d && prev ? (rebase(d, prev, next) as Doc) : next));
+    const sent = inFlight.current;
+    setDraft((d) => {
+      if (!d || !prev) return next;
+      // An edit made after the save was sent stays, even one back to the old value.
+      return (sent ? rebase(d, sent, rebase(sent, prev, next)) : rebase(d, prev, next)) as Doc;
+    });
     base.current = next;
-  }, [settings.data]);
-  const dirty = !!draft && !!settings.data && !same(draft, settings.data.settings);
+    inFlight.current = null;
+  }, [settings.data, saving]);
+  // While a save runs, even the old value is a change from what is about to be saved.
+  const dirty = !!draft && !!settings.data && (saving || !same(draft, settings.data.settings));
   // The page stays mounted when the category changes; what belongs to the category left behind goes.
   const { reset: forgetSave } = save;
   const { reset: forgetCheck } = bucketCheck;
@@ -100,9 +116,9 @@ export function Settings() {
   const locked = (path: string) => view.locked.some((l) => l === path || path.startsWith(`${l}.`) || l.startsWith(`${path}.`));
   const patch = <K extends keyof Doc>(key: K, value: Partial<Doc[K]>) =>
     setDraft((d) => (d ? { ...d, [key]: { ...d[key], ...value } } : d));
-  // The server may rewrite what it stores (secrets come back masked), so the saved document replaces the draft.
   const reset = (doc: Doc) => {
     setDraft(doc);
+    inFlight.current = null;
     setRefused(null);
   };
   const saved = view.settings;
@@ -138,20 +154,21 @@ export function Settings() {
   const bucket = bucketGate(view.settings.par2_bucket, view.revision, draft.par2_bucket, tested(bucketCheck));
   const send = () => {
     submitted.current = draft;
+    inFlight.current = draft;
     save.mutate(draft, {
-      onSuccess: (view) => {
-        reset(view.settings);
+      onSuccess: () => {
+        // What was sent is saved, so the effect above replaces it with the server's version (secrets come back
+        // masked) and keeps the edits made since.
+        base.current = draft;
+        setRefused(null);
         // The save moved the revision, so an earlier test no longer counts.
         bucketCheck.reset();
         void client.invalidateQueries({ queryKey: ["par2"] });
         void client.invalidateQueries({ queryKey: ["par2-jobs"] });
-        toast.success(t("settings.save.done"));
+        // The save bar stays for those edits, and the usual corner would cover its buttons.
+        toast.success(t("settings.save.done"), same(latest.current, draft) ? undefined : { position: "top-right" });
       },
-      // A bucket change commits after the settings are saved, so a failure may follow a save that went through.
-      onError: () => {
-        void client.invalidateQueries({ queryKey: ["settings"] });
-        void client.invalidateQueries({ queryKey: ["par2"] });
-      },
+      onError: () => void client.invalidateQueries({ queryKey: ["par2"] }),
     });
   };
   const submit = (event: FormEvent) => {

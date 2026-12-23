@@ -66,8 +66,13 @@ export function useSaveSettings() {
       body(api.PUT("/api/v1/settings", { body: settings })).then((v) => v as SettingsView),
     onSuccess: (view) => {
       client.setQueryData(["settings"], view);
+      // A read that ran beside the save may be older than `view` or newer from elsewhere. Read again.
+      void client.invalidateQueries({ queryKey: ["settings"], exact: true });
       void client.invalidateQueries({ queryKey: ["auth"] });
     },
+    // A bucket change commits after the settings are saved, so a failure may follow a save that went through.
+    // The save stays pending until the settings are read again, so the page knows what it was based on.
+    onError: () => client.invalidateQueries({ queryKey: ["settings"] }),
   });
 }
 
