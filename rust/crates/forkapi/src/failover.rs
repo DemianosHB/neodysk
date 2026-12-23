@@ -17,6 +17,7 @@
 //! a queue or history row (#660). Library streams swap through the queue.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -34,6 +35,10 @@ const FAULT_MIN_SEGMENTS: usize = 2;
 /// How soon a session whose read stays stalled past the window is looked at again
 /// ([`Failover::watch`]).
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// How long a failover that switched nothing waits before the same release is acted on
+/// again: a stream that stays stalled asks every [`POLL_INTERVAL`].
+const RETRY_BACKOFF: Duration = Duration::from_secs(30);
 
 /// A direct-play session that served fewer bytes than this and ended without a seek read
 /// only the head of its release (#646).
@@ -107,6 +112,11 @@ struct ItemState {
     tried: HashSet<String>,
     /// A swap decision is running or done.
     engaged: bool,
+    /// Unix ms before which a failover that switched nothing is not tried again.
+    retry_at: i64,
+    /// The stream played on from a stall before its backup was ready. That is forgiven
+    /// once: a release that stalls again is swapped even if it recovers again.
+    recovered: bool,
     /// In-memory play link of a direct stream; `None` for tree items (looked up in the DB).
     link: Option<DirectLink>,
     /// The item whose failover inbox the open reader listens on: the stream's root. A
@@ -126,6 +136,8 @@ impl ItemState {
             last_fault_at: now,
             tried: HashSet::new(),
             engaged: false,
+            retry_at: 0,
+            recovered: false,
             link: None,
             root: None,
             swapped_to: None,
@@ -139,6 +151,33 @@ pub struct Failover {
     vfs: Arc<Vfs>,
     db: Db,
     items: Mutex<HashMap<ItemId, ItemState>>,
+    retry_backoff_ms: AtomicU64,
+}
+
+/// What made a failover start.
+enum Cause {
+    /// Articles of the release are missing or corrupt everywhere.
+    Fault,
+    /// A read waits too long. With the session, the swap checks it still does before it
+    /// takes the release away.
+    Stall(Option<(Arc<Session>, Duration)>),
+}
+
+impl Cause {
+    /// Whether the stream that stalled is playing on again.
+    fn is_over(&self) -> bool {
+        matches!(self, Self::Stall(Some((session, window)))
+            if session.waiting().is_none_or(|waited| waited < *window))
+    }
+}
+
+/// How a swap attempt ended.
+enum Swap {
+    Switched,
+    /// Nothing to switch to, or nobody to switch.
+    Failed,
+    /// The stall ended before the backup was ready.
+    Recovered,
 }
 
 pub fn build(play: Arc<Play>, vfs: Arc<Vfs>, db: Db) -> Arc<Failover> {
@@ -147,10 +186,20 @@ pub fn build(play: Arc<Play>, vfs: Arc<Vfs>, db: Db) -> Arc<Failover> {
         vfs,
         db,
         items: Mutex::new(HashMap::new()),
+        retry_backoff_ms: AtomicU64::new(RETRY_BACKOFF.as_secs() * 1000),
     })
 }
 
 impl Failover {
+    /// Sets how long a failover that switched nothing waits before a later stall or fault
+    /// of the same release is acted on again (default 30 s). Tests shorten it.
+    pub fn set_retry_backoff(&self, backoff: Duration) {
+        self.retry_backoff_ms.store(
+            u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
     /// Records playback damage for `item`; cheap on the hot path, the decision runs
     /// in a spawned task once enough segments faulted.
     /// Drops state for reads that ended long ago, so the map cannot grow for the process
@@ -176,7 +225,7 @@ impl Failover {
         let state = items.entry(item).or_insert_with(|| ItemState::new(now));
         state.last_fault_at = now;
         state.faults.extend(missing.iter().chain(corrupt).copied());
-        if state.engaged || state.faults.len() < FAULT_MIN_SEGMENTS {
+        if state.engaged || now < state.retry_at || state.faults.len() < FAULT_MIN_SEGMENTS {
             return;
         }
         state.engaged = true;
@@ -268,7 +317,7 @@ impl Failover {
                 // re-armed `engaged` on a release that stalls too.
                 let timer = match (stall_window, session.waiting()) {
                     (Some(window), Some(waited)) if waited >= window => {
-                        this.stall(stream);
+                        this.engage_stall(stream, Some((Arc::clone(&session), window)));
                         Some(POLL_INTERVAL)
                     }
                     (Some(window), Some(waited)) => Some(window.saturating_sub(waited)),
@@ -319,12 +368,16 @@ impl Failover {
     /// without the fault threshold of [`Failover::observe`]. `stream` is the session's root
     /// item; the stall engages on the release the stream currently serves (#382).
     pub fn stall(self: &Arc<Self>, stream: ItemId) {
+        self.engage_stall(stream, None);
+    }
+
+    fn engage_stall(self: &Arc<Self>, stream: ItemId, probe: Option<(Arc<Session>, Duration)>) {
         let current = self.current_item(stream);
         let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
         let state = items
             .entry(current)
             .or_insert_with(|| ItemState::new(now_ms()));
-        if state.engaged {
+        if state.engaged || now_ms() < state.retry_at {
             return;
         }
         state.engaged = true;
@@ -344,7 +397,7 @@ impl Failover {
         }
         drop(items);
         let this = Arc::clone(self);
-        tokio::spawn(async move { this.swap(stream).await });
+        tokio::spawn(async move { this.swap(stream, Cause::Stall(probe)).await });
     }
 
     /// Repair-first gate, then swap to the next candidate mid-stream.
@@ -395,15 +448,39 @@ impl Failover {
             drop(items);
             return;
         }
-        self.swap(item).await;
+        self.swap(item, Cause::Fault).await;
+    }
+
+    /// Runs a swap and releases the release again when nothing was switched, so a later
+    /// stall or fault is acted on.
+    async fn swap(self: &Arc<Self>, stream: ItemId, cause: Cause) {
+        let current = self.current_item(stream);
+        let outcome = self.try_swap(stream, current, &cause).await;
+        let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(state) = items.get_mut(&current) else {
+            return;
+        };
+        match outcome {
+            Swap::Switched => {}
+            Swap::Failed => {
+                state.engaged = false;
+                let backoff = self.retry_backoff_ms.load(Ordering::Relaxed);
+                state.retry_at =
+                    now_ms().saturating_add(i64::try_from(backoff).unwrap_or(i64::MAX));
+            }
+            Swap::Recovered => {
+                state.engaged = false;
+                state.recovered = true;
+            }
+        }
+        drop(items);
     }
 
     /// Commits the next candidate of the stream's play content group and swaps the open
     /// reader to it. `stream` is the session's root item; the swap runs on the release
     /// the stream currently serves and delivers on the root's failover inbox, so a chain
     /// of swaps advances one hop per stall (#382).
-    async fn swap(self: &Arc<Self>, stream: ItemId) {
-        let current = self.current_item(stream);
+    async fn try_swap(self: &Arc<Self>, stream: ItemId, current: ItemId, cause: &Cause) -> Swap {
         let state = self
             .items
             .lock()
@@ -432,10 +509,10 @@ impl Failover {
             )
         } else {
             let Ok(Some(job)) = self.db.item_job(current).await else {
-                return;
+                return Swap::Failed;
             };
             let Ok(Some(link)) = self.db.queue_play_link(job).await else {
-                return;
+                return Swap::Failed;
             };
             (link.content_group_key, link.file_name, None, None)
         };
@@ -453,11 +530,14 @@ impl Failover {
             }),
         };
         let Some(entry) = entry else {
-            return;
+            return Swap::Failed;
         };
         let settings = self.play.view().await;
-        // The dead release must not be picked again, now or on the next click.
-        self.play.ctx.preflight_mark_file_name_broken(&file_name);
+        // A release whose articles are missing must not be picked again, now or on the next
+        // click. A stall is only a slow release: it leaves its advisory mark and no more.
+        if matches!(cause, Cause::Fault) {
+            self.play.ctx.preflight_mark_file_name_broken(&file_name);
+        }
         // The candidate the running stream was started for.
         let current_url = tracked_url.unwrap_or_else(|| {
             entry
@@ -505,8 +585,31 @@ impl Failover {
         };
         let Some((next_id, next_candidate, resolved)) = swapped else {
             tracing::warn!(stream = %stream, item = %current, reason = "no fallback candidate could be committed", "mid-stream release failover gave up");
-            return;
+            return Swap::Failed;
         };
+        // A swap onto another encode ends the open response: the player reconnects with a
+        // byte offset of the old file. The seek indexes that map it to the same time in the
+        // new file are built before the swap, so the pin knows them when the player
+        // returns; without them the swap goes on as before (#742).
+        let plan = match (&direct_link, &resolved) {
+            (Some(direct), Some(resolved)) => play::plan_resume(&self.play, direct, resolved).await,
+            _ => None,
+        };
+        // Resolving and indexing take a while: a stream that plays on again by now keeps
+        // the release it has, unless it has already recovered once before.
+        let forgiven = self
+            .items
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&current)
+            .is_some_and(|state| state.recovered);
+        if cause.is_over() && !forgiven {
+            if resolved.is_some() {
+                self.vfs.drop_adhoc_swap_target(next_id);
+            }
+            tracing::info!(stream = %stream, item = %current, "the stall ended before the backup was ready; keeping the release");
+            return Swap::Recovered;
+        }
         // Record the attempt so a failure of the new release picks the next candidate,
         // and carry the play link, the root and the tried set to the swap target, so a
         // later stall of the new release fails over again along the same stream (#382).
@@ -552,14 +655,6 @@ impl Failover {
             }
             drop(items);
         }
-        // A swap onto another encode ends the open response: the player reconnects with a
-        // byte offset of the old file. The seek indexes that map it to the same time in the
-        // new file are built before the swap, so the pin knows them when the player
-        // returns; without them the swap goes on as before (#742).
-        let plan = match (&direct_link, &resolved) {
-            (Some(direct), Some(resolved)) => play::plan_resume(&self.play, direct, resolved).await,
-            _ => None,
-        };
         let position = self.vfs.read_position(root);
         // The open reader subscribed the root's inbox when the stream was opened; every
         // swap of the chain delivers there.
@@ -595,6 +690,7 @@ impl Failover {
                 );
             }
             tracing::info!(stream = %stream, item = %current, next = %next_id, "switched the running stream to another release");
+            Swap::Switched
         } else {
             self.vfs.drop_adhoc_swap_target(next_id);
             // Nobody is reading the root's inbox: roll the chain back so a later
@@ -606,6 +702,7 @@ impl Failover {
                 state.swapped_to = None;
             }
             drop(items);
+            Swap::Failed
         }
     }
 }

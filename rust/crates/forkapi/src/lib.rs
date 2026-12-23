@@ -137,9 +137,12 @@ pub trait ForkContext: Send + Sync + 'static {
     ) -> BoxFuture<'a, VerifyOutcomeDto>;
 
     /// Preflight verifier's background geometry measurement (pre-healed play, #358/#360).
+    /// `file_key` names the posted file to measure by its content hash; `None` measures the
+    /// file direct play would stream when no episode is asked for.
     fn preflight_measure_geometry<'a>(
         &'a self,
         nzb_bytes: &'a [u8],
+        file_key: Option<&'a str>,
         timeout: Duration,
         ct: &'a CancellationToken,
     ) -> BoxFuture<'a, Option<(String, HealedGeometry)>>;

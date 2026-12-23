@@ -232,7 +232,11 @@ pub(super) async fn convert_counted(
         part.split_after = index + 1 < count;
         parts.push(part);
     }
-    Ok(FileMeta::Multipart(MultipartFile { parts, crypt }))
+    Ok(FileMeta::Multipart(MultipartFile {
+        unverified: None,
+        parts,
+        crypt,
+    }))
 }
 
 #[cfg(test)]

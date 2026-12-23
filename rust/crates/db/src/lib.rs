@@ -36,6 +36,7 @@ pub mod nntp_tokens;
 pub mod notifications;
 pub mod passkeys;
 pub mod play;
+pub mod play_cache;
 pub mod repair;
 pub mod repair_bucket;
 pub mod repair_jobs;

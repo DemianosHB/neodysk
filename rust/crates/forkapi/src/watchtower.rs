@@ -2572,7 +2572,9 @@ impl Watchtower {
         let geometry = Arc::clone(&self.geometry);
         let ct = ct.clone();
         tokio::spawn(async move {
-            if let Some((key, healed)) = ctx.preflight_measure_geometry(&bytes, timeout, &ct).await
+            if let Some((key, healed)) = ctx
+                .preflight_measure_geometry(&bytes, None, timeout, &ct)
+                .await
             {
                 geometry.store(&key, healed);
                 debug!(

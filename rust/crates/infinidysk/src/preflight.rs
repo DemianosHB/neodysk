@@ -190,15 +190,21 @@ impl FastVerifier {
     /// When no provider has a copy where the NZB claims, the provider walk ends in a
     /// quorum's placement, which measures the whole run's uniform geometry in the same
     /// walk (#358, #360). Returns the file's content-hash key and the geometry.
+    /// `file_key` picks the file to measure by its content hash (an episode of a season
+    /// pack); `None` measures the file direct play would stream without one.
     pub async fn measure_geometry(
         &self,
         nzb_bytes: &[u8],
+        file_key: Option<&str>,
         timeout: Duration,
         ct: &CancellationToken,
     ) -> Option<(String, HealedGeometry)> {
         let xml = nzb::decompress(nzb_bytes).ok()?;
         let doc = nzb::parse(&xml).ok()?;
-        let file = infinidysk_forkapi::play::pick_stream_file(&doc)?;
+        let file = match file_key {
+            Some(key) => doc.files.iter().find(|f| f.content_hash() == key)?,
+            None => infinidysk_forkapi::play::pick_stream_file(&doc)?,
+        };
         let first = file.segments.first()?;
         let expect = Expect::exact(0, first.bytes);
         let probe_ct = CancellationToken::new();
@@ -264,26 +270,37 @@ pub fn geometry_key(nzb_bytes: &[u8]) -> Option<String> {
     infinidysk_forkapi::play::pick_stream_file(&doc).map(nzb::File::content_hash)
 }
 
-/// v1 `PickSampleSegments`: largest non-PAR2 data file (else largest file), `n` segments
-/// spread evenly across the part range.
+/// The articles `stat` and `body` verification probes (v1 `PickSampleSegments`):
+/// `sample_count` of them spread evenly over the release's data, the first and the last
+/// included, so a split release is checked across its volumes. The data is every non-PAR2
+/// file of at least a fifth of the largest one, and every archive volume (the last can be
+/// short). A release whose largest file is a video is probed in that file alone: its other
+/// videos are samples or other episodes, which this click does not play.
 fn pick_sample_segments(doc: &nzb::Nzb, sample_count: usize) -> Vec<String> {
+    use infinidysk_queue::names::{self, Kind};
     let is_par2 = |subject: &str| subject.to_ascii_lowercase().contains(".par2");
     let size_of = |f: &nzb::File| -> u64 { f.segments.iter().map(|s| u64::from(s.bytes)).sum() };
-    let data_file = doc
-        .files
-        .iter()
-        .filter(|f| !f.segments.is_empty() && !is_par2(&f.subject))
-        .max_by_key(|f| size_of(f));
-    let any_file = data_file.or_else(|| {
-        doc.files
-            .iter()
-            .filter(|f| !f.segments.is_empty())
-            .max_by_key(|f| size_of(f))
-    });
-    let Some(file) = any_file else {
+    let listed = || doc.files.iter().filter(|f| !f.segments.is_empty());
+    let data = || listed().filter(|f| !is_par2(&f.subject));
+    let Some(largest) = data()
+        .max_by_key(|f| size_of(f))
+        .or_else(|| listed().max_by_key(|f| size_of(f)))
+    else {
         return Vec::new();
     };
-    let segs = &file.segments;
+    let mut files: Vec<&nzb::File> = if names::is_video(largest.name()) {
+        Vec::new()
+    } else {
+        let part_of_the_data = |f: &nzb::File| {
+            size_of(f).saturating_mul(5) >= size_of(largest)
+                || !matches!(names::classify(f.name()), Kind::Plain | Kind::Par2)
+        };
+        data().filter(|f| part_of_the_data(f)).collect()
+    };
+    if files.is_empty() {
+        files.push(largest);
+    }
+    let segs: Vec<&nzb::Segment> = files.iter().flat_map(|f| &f.segments).collect();
     let n = sample_count.min(segs.len());
     if n <= 1 {
         return vec![segs[0].id.clone()];
@@ -1128,6 +1145,48 @@ mod tests {
     }
 
     #[test]
+    fn sample_segments_reach_the_volumes_of_a_split_release() {
+        // Ten volumes, the last one short, next to a small text file.
+        let names: Vec<String> = (1..=10)
+            .map(|n| format!("generic.part{n:02}.rar"))
+            .collect();
+        let mut files = vec![("generic.nfo", vec![1])];
+        for (i, name) in names.iter().enumerate() {
+            files.push((name.as_str(), if i == 9 { vec![10] } else { vec![100; 10] }));
+        }
+        let mut release = doc(files);
+        // Every segment id names its file, so a sample tells which volume it reads.
+        for (f, file) in release.files.iter_mut().enumerate() {
+            for (i, segment) in file.segments.iter_mut().enumerate() {
+                segment.id = format!("{f}-{i}@x");
+            }
+        }
+        let files_of = |samples: &[String]| -> Vec<usize> {
+            samples
+                .iter()
+                .map(|id| id.split('-').next().unwrap().parse().unwrap())
+                .collect()
+        };
+        let three = pick_sample_segments(&release, 3);
+        assert_eq!(three.first().map(String::as_str), Some("1-0@x"));
+        assert_eq!(three.last().map(String::as_str), Some("10-0@x"));
+        assert_eq!(files_of(&three), [1, 5, 10]);
+        let ten = pick_sample_segments(&release, 10);
+        assert_eq!(files_of(&ten), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+        // A pack of plain videos is not spread over episodes the click does not play.
+        let pack = doc(vec![
+            ("generic.series.S01E01.mkv", vec![10; 4]),
+            ("generic.series.S01E02.mkv", vec![10; 5]),
+        ]);
+        assert_eq!(pick_sample_segments(&pack, 3).len(), 3);
+        assert_eq!(
+            pick_sample_segments(&pack, 3).last().map(String::as_str),
+            Some("seg4@x")
+        );
+    }
+
+    #[test]
     fn negative_cache_ttls() {
         let c = CandidateNegativeCache::new();
         assert!(!c.is_failed("u", Duration::from_secs(60)));
@@ -1300,7 +1359,7 @@ mod tests {
         let verifier = FastVerifier::new(loopback_client(&[&a, &b]));
         let ct = CancellationToken::new();
         let (measured_key, geometry) = verifier
-            .measure_geometry(&xml, Duration::from_secs(10), &ct)
+            .measure_geometry(&xml, None, Duration::from_secs(10), &ct)
             .await
             .expect("a quorum of two providers measures the run");
         assert_eq!(measured_key, key);
@@ -1334,7 +1393,77 @@ mod tests {
         let verifier = FastVerifier::new(loopback_client(&[&only]));
         assert!(
             verifier
-                .measure_geometry(&xml, Duration::from_secs(10), &ct)
+                .measure_geometry(&xml, None, Duration::from_secs(10), &ct)
+                .await
+                .is_none()
+        );
+    }
+
+    /// A season pack streams the clicked episode, which need not be the largest file: the
+    /// key names the file to measure.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn measure_geometry_reads_the_file_the_key_names() {
+        use infinidysk_testkit::{LoopbackServer, placed};
+        const ARTICLE: usize = 1000;
+        let posted = |name: &str, parts: usize| {
+            let data = vec![7u8; parts * ARTICLE];
+            data.chunks(ARTICLE)
+                .enumerate()
+                .map(|(i, payload)| {
+                    let id = format!("{name}{i}@t");
+                    placed(&id, i + 1, parts, data.len(), i * ARTICLE, payload)
+                })
+                .collect::<Vec<_>>()
+        };
+        let file = |name: &str, parts: usize| {
+            let segments = (0..parts)
+                .map(|i| {
+                    let number = i + 1;
+                    // The first segment is claimed 4 bytes short of the posted one.
+                    let bytes = if i == 0 { ARTICLE - 4 } else { ARTICLE };
+                    format!("<segment bytes=\"{bytes}\" number=\"{number}\">{name}{i}@t</segment>")
+                })
+                .collect::<Vec<_>>()
+                .concat();
+            format!(
+                "<file poster=\"p\" date=\"0\" subject=\"{name}.mkv yEnc\"><groups><group>a.b</group></groups><segments>{segments}</segments></file>"
+            )
+        };
+        let xml = format!(
+            "<?xml version=\"1.0\"?><nzb>{}{}</nzb>",
+            file("small", 2),
+            file("large", 4)
+        )
+        .into_bytes();
+        let doc = nzb::parse(&xml).unwrap();
+        let wanted = doc.files[0].content_hash();
+        let articles: Vec<_> = posted("small", 2)
+            .into_iter()
+            .chain(posted("large", 4))
+            .collect();
+        let a = LoopbackServer::start(articles.clone()).await.unwrap();
+        let b = LoopbackServer::start(articles).await.unwrap();
+        let verifier = FastVerifier::new(loopback_client(&[&a, &b]));
+
+        let (key, geometry) = verifier
+            .measure_geometry(
+                &xml,
+                Some(&wanted),
+                Duration::from_secs(10),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("the named file is measured");
+        assert_eq!(key, wanted);
+        assert_eq!(geometry.file_size, 2 * ARTICLE as u64);
+        assert!(
+            verifier
+                .measure_geometry(
+                    &xml,
+                    Some("no such file"),
+                    Duration::from_secs(10),
+                    &CancellationToken::new(),
+                )
                 .await
                 .is_none()
         );

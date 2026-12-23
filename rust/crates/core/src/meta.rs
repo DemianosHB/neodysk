@@ -1,4 +1,7 @@
+use std::collections::BTreeSet;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +35,11 @@ impl FileMeta {
     pub const fn encrypted(&self) -> bool {
         matches!(
             self,
-            Self::Multipart(MultipartFile { crypt: Some(_), .. }) | Self::Sliced(_)
+            Self::Multipart(MultipartFile {
+                unverified: None,
+                crypt: Some(_),
+                ..
+            }) | Self::Sliced(_)
         )
     }
 
@@ -146,7 +153,65 @@ pub struct MultipartFile {
     pub parts: Vec<FilePart>,
     /// Set when the parts hold AES ciphertext (blob version 2).
     pub crypt: Option<Crypt>,
+    /// Set by direct play when it derived some volumes instead of reading them. Never
+    /// stored: a library import reads every volume.
+    #[serde(skip)]
+    pub unverified: Option<Arc<Unverified>>,
 }
+
+/// Volumes of a stored RAR5 member that were derived from their neighbour. A reader checks
+/// each against its own headers before it serves a byte of it.
+#[derive(Debug)]
+pub struct Unverified {
+    /// The member's name in the archive headers.
+    pub member: String,
+    /// The derived parts. A part's index is also its volume number.
+    pub parts: Range<usize>,
+    passed: Mutex<BTreeSet<usize>>,
+    failed: AtomicBool,
+}
+
+impl Unverified {
+    #[must_use]
+    pub fn new(member: String, parts: Range<usize>) -> Self {
+        Self {
+            member,
+            parts,
+            passed: Mutex::default(),
+            failed: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether part `index` was derived and no reader has checked it yet.
+    #[must_use]
+    pub fn needs_check(&self, index: usize) -> bool {
+        let passed = self.passed.lock().unwrap_or_else(PoisonError::into_inner);
+        self.parts.contains(&index) && !passed.contains(&index)
+    }
+
+    pub fn pass(&self, index: usize) {
+        let mut passed = self.passed.lock().unwrap_or_else(PoisonError::into_inner);
+        passed.insert(index);
+    }
+
+    /// A volume did not hold what was derived for it: the release must be inspected whole.
+    pub fn fail(&self) {
+        self.failed.store(true, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+}
+
+impl PartialEq for Unverified {
+    fn eq(&self, other: &Self) -> bool {
+        self.member == other.member && self.parts == other.parts
+    }
+}
+
+impl Eq for Unverified {}
 
 impl MultipartFile {
     /// Plaintext size in bytes.
@@ -314,4 +379,18 @@ pub struct Par2Proof {
     pub file_id: [u8; 16],
     pub file_md5: [u8; 16],
     pub md5_16k: [u8; 16],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Unverified;
+
+    #[test]
+    fn a_derived_layout_compares_without_its_check_state() {
+        let checked = Unverified::new("generic.mkv".into(), 1..3);
+        checked.pass(1);
+        checked.fail();
+        assert_eq!(checked, Unverified::new("generic.mkv".into(), 1..3));
+        assert_ne!(checked, Unverified::new("generic.mkv".into(), 1..4));
+    }
 }

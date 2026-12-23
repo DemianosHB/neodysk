@@ -27,6 +27,7 @@ futures-util.workspace = true
 httpdate.workspace = true
 jiff.workspace = true
 percent-encoding.workspace = true
+postcard.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -39,6 +40,7 @@ uuid.workspace = true
 infinidysk-mount.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
 infinidysk-proxy.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread"] }
 tracing-subscriber.workspace = true

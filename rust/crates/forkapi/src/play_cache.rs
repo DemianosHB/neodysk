@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use infinidysk_core::FileMeta;
+use infinidysk_core::{FileMeta, blob};
+use infinidysk_stream::HealedGeometry;
 
 use crate::VerdictDto;
 
@@ -138,9 +139,16 @@ impl<T> Lease<T> {
 
 // --- Archive inspections in flight ---
 
-/// What a finished archive inspection found: the stream and its member name, or `None`
-/// when the release has nothing direct play can stream.
-pub(crate) type Found = Option<Arc<(Arc<FileMeta>, String)>>;
+/// A video direct play can stream out of an inspected release: the stream and its name.
+pub(crate) type Member = (Arc<FileMeta>, String);
+
+/// Every video of an inspected release. Which one a click streams depends on the episode
+/// it asks for, so all of them are kept.
+pub(crate) type Members = Arc<Vec<Member>>;
+
+/// What a finished archive inspection found, or `None` when the release has nothing direct
+/// play can stream.
+pub(crate) type Found = Option<Members>;
 
 type Watch = tokio::sync::watch::Receiver<Option<Found>>;
 
@@ -439,6 +447,61 @@ impl<V: Clone> Pins<V> {
     }
 }
 
+// --- Kept across restarts ---
+
+/// Layout version of the values this build writes to the `play_cache` table. A value of
+/// another version, or one that does not decode, is ignored.
+const KEPT_VERSION: u16 = 1;
+
+fn versioned<T: serde::de::DeserializeOwned>(value: &[u8]) -> Option<T> {
+    let (version, body) = postcard::take_from_bytes::<u16>(value).ok()?;
+    if version != KEPT_VERSION {
+        return None;
+    }
+    postcard::from_bytes(body).ok()
+}
+
+pub(crate) fn encode_geometry(geometry: HealedGeometry) -> Option<Vec<u8>> {
+    let segments = u64::try_from(geometry.segments).ok()?;
+    let body = (geometry.part_len, geometry.file_size, segments);
+    postcard::to_allocvec(&(KEPT_VERSION, body)).ok()
+}
+
+pub(crate) fn decode_geometry(value: &[u8]) -> Option<HealedGeometry> {
+    let (part_len, file_size, segments) = versioned::<(u64, u64, u64)>(value)?;
+    Some(HealedGeometry {
+        part_len,
+        file_size,
+        segments: usize::try_from(segments).ok()?,
+    })
+}
+
+/// The members of an inspection, each name with its metadata blob (which carries its own
+/// version too). `None` for a release too big to be kept at all.
+pub(crate) fn encode_members(members: &[Member]) -> Option<Vec<u8>> {
+    // A derived layout is only as good as the checks its readers run, and those are not
+    // stored (#1217).
+    let derived = members
+        .iter()
+        .any(|(meta, _)| matches!(&**meta, FileMeta::Multipart(f) if f.unverified.is_some()));
+    if derived || weight_of_members(members) > INSPECTION_BYTES {
+        return None;
+    }
+    let items = members
+        .iter()
+        .map(|(meta, name)| Some((name.as_str(), blob::encode_meta(meta).ok()?)))
+        .collect::<Option<Vec<_>>>()?;
+    postcard::to_allocvec(&(KEPT_VERSION, items)).ok()
+}
+
+pub(crate) fn decode_members(value: &[u8]) -> Option<Members> {
+    let members = versioned::<Vec<(String, Vec<u8>)>>(value)?
+        .into_iter()
+        .map(|(name, meta)| Some((Arc::new(blob::decode_meta(&meta).ok()?), name)))
+        .collect::<Option<Vec<Member>>>()?;
+    (!members.is_empty()).then(|| Arc::new(members))
+}
+
 // --- Inspections ---
 
 /// Entries the inspection store holds.
@@ -449,13 +512,13 @@ const INSPECTION_BYTES: u64 = 64_000_000;
 const INSPECTION_SEGMENT_BYTES: u64 = 160;
 
 struct Inspected {
-    stream: Arc<(Arc<FileMeta>, String)>,
+    members: Members,
     weight: u64,
     expires_at: Instant,
     last_used: Instant,
 }
 
-/// The stream an archive inspection found in a release, by NZB URL: the inspection reads
+/// The videos an archive inspection found in a release, by NZB URL: the inspection reads
 /// archive headers over NNTP, so a seek, a HEAD or a failover swap onto a release already
 /// inspected must not repeat it (#662). Bounded by entries and estimated bytes; each entry
 /// lives for the `ttl` it was stored with.
@@ -471,23 +534,37 @@ fn weight_of(meta: &FileMeta) -> u64 {
         .saturating_add(1_024)
 }
 
+/// Whether a reader found a derived volume of `meta` not to hold what was derived for it.
+pub(crate) fn disproved(meta: &FileMeta) -> bool {
+    matches!(meta, FileMeta::Multipart(f) if f.unverified.as_ref().is_some_and(|u| u.failed()))
+}
+
+fn weight_of_members(members: &[Member]) -> u64 {
+    members.iter().fold(0, |total: u64, (meta, _)| {
+        total.saturating_add(weight_of(meta))
+    })
+}
+
 impl Inspections {
-    /// The stream inspected for `key`, if it is still held.
-    pub(crate) fn get(&self, key: &str) -> Option<Arc<(Arc<FileMeta>, String)>> {
+    pub(crate) fn remove(&self, key: &str) {
+        locked(&self.held).remove(key);
+    }
+
+    /// The videos inspected for `key`, if they are still held.
+    pub(crate) fn get(&self, key: &str) -> Option<Members> {
         let now = Instant::now();
         let mut held = locked(&self.held);
         held.retain(|_, e| now < e.expires_at);
         let entry = held.get_mut(key)?;
         entry.last_used = now;
-        let stream = Arc::clone(&entry.stream);
+        let members = Arc::clone(&entry.members);
         drop(held);
-        Some(stream)
+        Some(members)
     }
 
-    /// Keeps `meta` and the member `name` for `ttl`. A stream too big for the bound is
-    /// not kept.
-    pub(crate) fn put(&self, key: &str, meta: &Arc<FileMeta>, name: &str, ttl: Duration) {
-        let weight = weight_of(meta);
+    /// Keeps `members` for `ttl`. A release too big for the bound is not kept.
+    pub(crate) fn put(&self, key: &str, members: &Members, ttl: Duration) {
+        let weight = weight_of_members(members);
         if weight > INSPECTION_BYTES {
             return;
         }
@@ -512,7 +589,7 @@ impl Inspections {
         held.insert(
             key.to_owned(),
             Inspected {
-                stream: Arc::new((Arc::clone(meta), name.to_owned())),
+                members: Arc::clone(members),
                 weight,
                 expires_at: now + ttl,
                 last_used: now,
@@ -852,18 +929,19 @@ mod tests {
             proof: None,
         }));
         let store = Inspections::default();
-        store.put("a", &meta, "a.mkv", Duration::from_secs(60));
+        let members = |name: &str| Arc::new(vec![(Arc::clone(&meta), name.to_owned())]);
+        store.put("a", &members("a.mkv"), Duration::from_secs(60));
         assert_eq!(
-            store.get("a").map(|s| s.1.clone()).as_deref(),
+            store.get("a").map(|found| found[0].1.clone()).as_deref(),
             Some("a.mkv")
         );
-        store.put("gone", &meta, "g.mkv", Duration::ZERO);
+        store.put("gone", &members("g.mkv"), Duration::ZERO);
         assert!(
             store.get("gone").is_none(),
             "an expired entry is not served"
         );
         for i in 0..(INSPECTION_ENTRIES + 5) {
-            store.put(&format!("k{i}"), &meta, "m.mkv", Duration::from_secs(60));
+            store.put(&format!("k{i}"), &members("m.mkv"), Duration::from_secs(60));
         }
         assert!(locked(&store.held).len() <= INSPECTION_ENTRIES);
     }
@@ -975,5 +1053,25 @@ mod cold_start_tests {
         assert_eq!(shown[0].declared_bytes, 20);
         drop(second);
         assert_eq!(starts.snapshot(), Vec::<ColdStart>::new());
+    }
+
+    #[test]
+    fn kept_values_of_another_version_or_damaged_are_ignored() {
+        let geometry = HealedGeometry {
+            part_len: 700,
+            file_size: 6_900,
+            segments: 10,
+        };
+        let mut value = encode_geometry(geometry).unwrap();
+        assert_eq!(decode_geometry(&value), Some(geometry));
+        value[0] = 2;
+        assert_eq!(decode_geometry(&value), None);
+        assert_eq!(decode_geometry(&value[..1]), None);
+        assert!(decode_members(&value).is_none());
+        assert!(decode_members(&[]).is_none());
+        // A member blob this version cannot read drops the whole inspection.
+        let items = vec![("generic.mkv", vec![0xff_u8])];
+        let damaged = postcard::to_allocvec(&(KEPT_VERSION, items)).unwrap();
+        assert!(decode_members(&damaged).is_none());
     }
 }

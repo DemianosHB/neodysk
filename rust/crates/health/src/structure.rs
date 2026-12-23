@@ -518,6 +518,7 @@ mod tests {
             meter: None,
         };
         let mut meta = FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: vec![part(1), part(2)],
             crypt: None,
         });
@@ -567,6 +568,7 @@ mod tests {
         assert_eq!(
             source(&sliced),
             source(&FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: vec![part(3), part(4)],
                 crypt: None,
             })),
@@ -1171,6 +1173,7 @@ mod tests {
         let part = base.file_parts()[0].clone();
         for bad_size in [0, u64::MAX] {
             let multi = FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: vec![part.clone()],
                 crypt: Some(Crypt {
                     key: Key::Aes256([1; 32]),
@@ -1191,6 +1194,7 @@ mod tests {
         // The source is the posted runs alone: the same parts joined as one plain
         // multipart file hash alike, so stored evidence survives a layout upgrade.
         let joined = FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: base.file_parts().into_iter().cloned().collect(),
             crypt: None,
         });

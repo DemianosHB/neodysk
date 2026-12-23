@@ -1060,6 +1060,11 @@ pub async fn serve_with_primary(
     let failover =
         infinidysk_forkapi::failover::build(Arc::clone(&play), Arc::clone(&vfs), db.clone());
     play.set_failover(Arc::clone(&failover));
+    spawn_named("play-geometry", {
+        let play = Arc::clone(&play);
+        let cancel = cancel.clone();
+        async move { play.keep_geometry(cancel).await }
+    });
     // Playback damage, batched per file so a broken stretch costs one blob rewrite.
     spawn_named("playback-damage", {
         let health = Arc::clone(&health);

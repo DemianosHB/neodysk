@@ -1215,3 +1215,170 @@ async fn cycles_pause_while_the_benchmark_gate_is_held() {
     let _ = task.await;
     harness.db.close().await;
 }
+
+/// Warming the preflight cache from a ready wanted item measures the posted geometry of the
+/// winner's file, so the click that follows starts with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn warming_a_ready_item_measures_its_winners_geometry() {
+    use infinidysk::preflight::{
+        CandidateNegativeCache, FastVerifier, Orchestrator, Parts, PreflightCache, SessionRegistry,
+    };
+    use infinidysk_nntp::{Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
+    use infinidysk_testkit::{LoopbackServer, placed};
+
+    const ARTICLE: usize = 1000;
+    const PARTS: usize = 3;
+    let articles: Vec<_> = (0..PARTS)
+        .map(|i| {
+            let id = format!("warm{i}@t");
+            placed(
+                &id,
+                i + 1,
+                PARTS,
+                PARTS * ARTICLE,
+                i * ARTICLE,
+                &[7; ARTICLE],
+            )
+        })
+        .collect();
+    // A quorum of two providers, and an NZB that claims the first segment a little short.
+    let a = LoopbackServer::start(articles.clone()).await.unwrap();
+    let b = LoopbackServer::start(articles).await.unwrap();
+    let provider = |server: &LoopbackServer| {
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 2,
+                pipeline_depth: 1,
+                idle_timeout: Duration::from_secs(5),
+                min_connections: 0,
+            },
+            Downloads::new(4),
+        )
+        .unwrap();
+        Provider {
+            pool,
+            key: server.addr().port().to_string(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }
+    };
+    let nntp = Arc::new(Client::new([provider(&a), provider(&b)]));
+    let segments: String = [996, 1000, 1000]
+        .iter()
+        .enumerate()
+        .map(|(i, bytes)| {
+            format!(
+                "<segment bytes=\"{bytes}\" number=\"{}\">warm{i}@t</segment>",
+                i + 1
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    let nzb = format!(
+        "<?xml version=\"1.0\"?><nzb><file poster=\"p\" date=\"0\" subject=\"warm.mkv yEnc\"><groups><group>a.b</group></groups><segments>{segments}</segments></file></nzb>"
+    )
+    .into_bytes();
+
+    let path = std::env::temp_dir().join(format!(
+        "infinidysk-watchtower-warm-{}.sqlite",
+        uuid::Uuid::new_v4()
+    ));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect");
+    let config = Arc::new(RwLock::new(
+        ConfigStore::load(db.clone(), std::iter::empty::<(String, String)>())
+            .await
+            .expect("config"),
+    ));
+    let auth = Arc::new(
+        Auth::load(db.clone(), Arc::clone(&config))
+            .await
+            .expect("auth"),
+    );
+    let notifier = Arc::new(
+        infinidysk::notifications::Notifier::new(Arc::clone(&config), db.clone())
+            .expect("notifier"),
+    );
+    let service = Arc::new(infinidysk::search::service_from_settings(
+        config.read().await.settings(),
+    ));
+    let coalescer = Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new());
+    let fork_ctx_impl = Arc::new(infinidysk::forkctx::AppForkContext::new(
+        Arc::clone(&config),
+        auth,
+        Arc::clone(&service),
+        Arc::clone(&coalescer),
+        notifier,
+    ));
+    let fork_ctx = fork_ctx_impl.clone() as Arc<dyn infinidysk_forkapi::ForkContext>;
+    let search =
+        infinidysk_forkapi::search::build_with_service(Arc::clone(&fork_ctx), Arc::clone(&service));
+    let warden = infinidysk_forkapi::warden::build(db.clone(), Arc::clone(&fork_ctx));
+    fork_ctx_impl.set_preflight(Orchestrator::new(Parts {
+        config: Arc::clone(&config),
+        cache: Arc::new(PreflightCache::new()),
+        sessions: Arc::new(SessionRegistry::new()),
+        verifier: Arc::new(FastVerifier::new(nntp)),
+        coalescer,
+        warden: Arc::clone(&warden),
+        negative: Arc::new(CandidateNegativeCache::new()),
+        search: Arc::clone(&service),
+    }));
+    let geometry = Arc::new(GeometryCache::new(Duration::from_secs(60)));
+    let watchtower = watchtower::build(
+        fork_ctx,
+        db.clone(),
+        search,
+        Arc::clone(&geometry),
+        warden,
+        BenchmarkGate::new(),
+    )
+    .await;
+
+    let mut ready = item(
+        "movie:tt900",
+        "movie",
+        "tt900",
+        "Title",
+        "ready",
+        &[],
+        1_700_000_000,
+    );
+    ready.shortlist = json!([{
+        "NzbUrl": "https://nzb.invalid/warm",
+        "IndexerName": "idx",
+        "Title": "Title",
+        "Size": 3000,
+        "Verdict": "available"
+    }])
+    .to_string();
+    ready.winner_nzb = Some(nzb.clone());
+    db.insert_wanted(&ready).await.expect("seed item");
+
+    watchtower.try_warm_cache("movie", "tt900").await;
+
+    let key = infinidysk::preflight::geometry_key(&nzb).expect("a streamable file");
+    let measured = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(found) = geometry.get(&key) {
+                break found;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the winner's geometry is measured");
+    assert_eq!(measured.file_size, (PARTS * ARTICLE) as u64);
+    let _ = std::fs::remove_file(path);
+}

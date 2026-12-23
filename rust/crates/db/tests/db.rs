@@ -4380,6 +4380,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
         "ALTER TABLE accounts DROP COLUMN totp_secret; ALTER TABLE accounts DROP COLUMN totp_enabled; \
          ALTER TABLE accounts DROP COLUMN totp_last_step; ALTER TABLE accounts DROP COLUMN totp_recovery; \
          ALTER TABLE accounts DROP COLUMN totp_epoch; \
+         DROP TABLE play_cache; \
          DROP TABLE repair_bucket_history; DROP TABLE arr_link_holds; \
          DROP TABLE repair_bucket_inventory; DROP TABLE repair_bucket_recovery; DROP TABLE repair_bucket_sets; DROP TABLE repair_patch_copies; DROP TABLE repair_bucket; DROP TABLE watchlist_items; DROP TABLE watchlist_sources; DROP TABLE passkeys; DROP TABLE login_devices; DROP TABLE ip_blocks; DROP TABLE addon_tokens; ALTER TABLE watchdog_entries DROP COLUMN client_label; DROP TABLE feed_items; DROP TABLE nntp_tokens; DROP TABLE sab_forward_deletes; DROP TABLE sab_forwards; \
          ALTER TABLE history DROP COLUMN external_id; \
@@ -4521,6 +4522,7 @@ async fn sqlite_storage_round_trips() {
     let url = format!("sqlite:{}", path.display());
     let db = Db::connect(&url).await.expect("connect");
     exercise(&db).await;
+    play_cache(&db).await;
     sab_forwards(&db).await;
     shared_link(&db).await;
     adoption_during_cleanup_keeps_the_item(&db, &url).await;
@@ -4608,6 +4610,7 @@ async fn postgres_storage_round_trips() {
     let url = format!("{base}/{name}");
     let db = Db::connect(&url).await.expect("connect");
     exercise(&db).await;
+    play_cache(&db).await;
     sab_forwards(&db).await;
     shared_link(&db).await;
     adoption_during_cleanup_keeps_the_item(&db, &url).await;
@@ -6194,4 +6197,37 @@ async fn passkeys_are_stored_per_account_and_removing_one_ends_sessions() {
     assert!(db.delete_user("ann").await.expect("delete"));
     assert_eq!(db.passkeys("ann").await.expect("list").len(), 0);
     db.close().await;
+}
+
+/// What the play routes keep across restarts: read back until it expires, and bounded.
+async fn play_cache(db: &Db) {
+    use infinidysk_db::play_cache::Kind;
+    let put = async |kind, key: &str, value: &[u8], expires_at| {
+        db.play_cache_put(kind, key, value, expires_at)
+            .await
+            .expect("put");
+    };
+    put(Kind::Inspection, "a", b"one", 2_000).await;
+    put(Kind::Inspection, "a", b"two", 3_000).await;
+    put(Kind::Inspection, "b", b"old", 1_000).await;
+    put(Kind::Inspection, "c", b"new", 4_000).await;
+    put(Kind::Geometry, "a", b"geo", 5_000).await;
+    let get = async |kind, key: &str| db.play_cache_get(kind, key, 1_500).await.expect("get");
+    assert_eq!(
+        get(Kind::Inspection, "a").await.as_deref(),
+        Some(&b"two"[..])
+    );
+    assert_eq!(get(Kind::Inspection, "b").await, None, "expired");
+    assert_eq!(get(Kind::Geometry, "a").await.as_deref(), Some(&b"geo"[..]));
+    let all = db.play_cache_all(Kind::Geometry, 1_500).await.expect("all");
+    assert_eq!(all.len(), 1);
+    assert_eq!((all[0].key.as_str(), all[0].expires_at), ("a", 5_000));
+    // Expired rows go, and each kind keeps only the rows that live longest.
+    assert_eq!(db.play_cache_prune(1_500, 1).await.expect("prune"), 2);
+    assert_eq!(get(Kind::Inspection, "a").await, None, "over the row limit");
+    assert_eq!(
+        get(Kind::Inspection, "c").await.as_deref(),
+        Some(&b"new"[..])
+    );
+    assert_eq!(get(Kind::Geometry, "a").await.as_deref(), Some(&b"geo"[..]));
 }

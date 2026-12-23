@@ -334,17 +334,17 @@ Needs the `par2-bucket` experiment ([Configuration → Experiments](Configuratio
 | `play.archiveInspectTimeoutSecondsPerGb` | `2` | `INFINIDYSK__PLAY__ARCHIVE_INSPECT_TIMEOUT_SECONDS_PER_GB` | Extra archive inspect time per declared GB of the NZB, default 2, clamp 0..=60. | [Direct play and failover](Direct-play-and-failover) |
 | `play.nzbFetchTimeoutSeconds` | `30` | `INFINIDYSK__PLAY__NZB_FETCH_TIMEOUT_SECONDS` | How long a play click waits for a candidate's NZB from the indexer (proxy hop, redirect and download together), clamp 3–120. Capped at `play.totalBudgetSeconds` minus 5 s, so raise both for very large NZBs. | [Direct play and failover](Direct-play-and-failover) |
 | `play.maxConnectionsPerStream` | `0` | `INFINIDYSK__PLAY__MAX_CONNECTIONS_PER_STREAM` | Connections one playback session (an open file) may use at once, on top of the global provider pool. `0` means unlimited (the old behavior). With a cap of N one stream never uses more than N connections, so other streams keep pool capacity; read-ahead stays inside the cap and a cap of `1` still streams. Applies to files opened after the change. | [Direct play and failover](Direct-play-and-failover) |
-| `play.hedgeDelaySeconds` | `3` | `INFINIDYSK__PLAY__HEDGE_DELAY_SECONDS` | Wait before the next candidate is tried alongside a slow one; clamp 1–30. |  |
+| `play.hedgeDelaySeconds` | `3` | `INFINIDYSK__PLAY__HEDGE_DELAY_SECONDS` | Wait before the next candidate is tried alongside a slow one; a backup that is ready then gives the slow one twice this long before it plays; clamp 1–30. |  |
 | `play.maxCandidates` | `3` | `INFINIDYSK__PLAY__MAX_CANDIDATES` | Candidates tried side by side in one batch; clamp 1–10. |  |
 | `play.maxAttempts` | `10` | `INFINIDYSK__PLAY__MAX_ATTEMPTS` | Candidates one click may try in total; clamp 1–200. |  |
 | `play.preferSubtitles` | On | `INFINIDYSK__PLAY__PREFER_SUBTITLES` | Rank releases with subtitles first. |  |
-| `play.watchdogEnabled` | On | `INFINIDYSK__PLAY__WATCHDOG_ENABLED` | Fallback across candidates, pre-verification and the negative cache; off plays only the first candidate. Stall failover needs it. | [Direct play and failover](Direct-play-and-failover) |
+| `play.watchdogEnabled` | On | `INFINIDYSK__PLAY__WATCHDOG_ENABLED` | Fallback across candidates, pre-verification, the negative cache and preparing the backup of a running stream; off plays only the first candidate. Stall failover needs it. | [Direct play and failover](Direct-play-and-failover) |
 | `play.stallNegativeMarkingEnabled` | Off | `INFINIDYSK__PLAY__STALL_NEGATIVE_MARKING_ENABLED` | Mark a release that stalled, so the next click skips it for `play.stallNegativeMarkingMinutes`. |  |
 | `play.stallNegativeMarkingMinutes` | `15` | `INFINIDYSK__PLAY__STALL_NEGATIVE_MARKING_MINUTES` | How long a stall or abandon mark lasts; clamp 1–1440 minutes. | [Direct play and failover](Direct-play-and-failover) |
 | `play.abandonMarkingEnabled` | On | `INFINIDYSK__PLAY__ABANDON_MARKING_ENABLED` | A player that reads only the head of a direct stream and gives up, twice in a row, marks the release for `stall_negative_marking_minutes`, so the next click serves the next candidate. Default true; the mark is advisory and fails open. | [Direct play and failover](Direct-play-and-failover) |
 | `play.candidateNegativeCacheMinutes` | `5` | `INFINIDYSK__PLAY__CANDIDATE_NEGATIVE_CACHE_MINUTES` | Default 5 min, clamp 1..=1440. | [Direct play and failover](Direct-play-and-failover) |
 | `play.resolutionCacheTtlHours` | `168` | `INFINIDYSK__PLAY__RESOLUTION_CACHE_TTL_HOURS` | Default 168 h, clamp 1..=720. | [Direct play and failover](Direct-play-and-failover) |
-| `play.geometryCacheTtlSeconds` | `3600` | `INFINIDYSK__PLAY__GEOMETRY_CACHE_TTL_SECONDS` | How long a posted geometry a provider quorum measured stays cached per file for direct play, default 3600 s, clamp 60..=86400. | [Direct play and failover](Direct-play-and-failover) |
+| `play.geometryCacheTtlSeconds` | `3600` | `INFINIDYSK__PLAY__GEOMETRY_CACHE_TTL_SECONDS` | How long direct play keeps what it learned about a release, a restart included: the posted geometry a provider quorum measured and the archive inspection. Default 3600 s, clamp 60..=86400. | [Direct play and failover](Direct-play-and-failover) |
 | `play.excludePatterns` | Empty | `INFINIDYSK__PLAY__EXCLUDE_PATTERNS` | V1 `play.exclude-patterns`, fallback `search.exclude-patterns`. |  |
 | `play.baseUrl` | Empty | `INFINIDYSK__PLAY__BASE_URL` | External base URL for addon stream/play URLs, used only when `network.public_url` is empty. Empty by default. | [Features](Features) |
 | `play.emitNzbUrl` | Off | `INFINIDYSK__PLAY__EMIT_NZB_URL` | Also list an `nzbUrl` stream variant per candidate, for clients with a native NNTP engine. Off by default, because such clients need their own provider access and every existing client must keep working unchanged. | [Features](Features) |
@@ -362,7 +362,7 @@ Needs the `par2-bucket` experiment ([Configuration → Experiments](Configuratio
 |---|---|---|---|---|
 | `grab.stallFailoverEnabled` | On | `INFINIDYSK__GRAB__STALL_FAILOVER_ENABLED` | Default true. |  |
 | `grab.stallFailoverWindowSeconds` | `2` | `INFINIDYSK__GRAB__STALL_FAILOVER_WINDOW_SECONDS` | Default 2, clamp 2..=60. |  |
-| `grab.stallFailoverCeilingSeconds` | `5` | `INFINIDYSK__GRAB__STALL_FAILOVER_CEILING_SECONDS` | Default 5, clamp 5..=120. |  |
+| `grab.stallFailoverCeilingSeconds` | `5` | `INFINIDYSK__GRAB__STALL_FAILOVER_CEILING_SECONDS` | How long a play's queued import may run before the next release is tried; clamp 5..=120. |  |
 
 ## `addon`
 

@@ -15,6 +15,7 @@ use futures_util::{StreamExt as _, stream};
 use infinidysk_archive::crypt::{Derived, Encryption, Kdf};
 use infinidysk_archive::{Format, nesting, rar, sevenzip, zip};
 use infinidysk_core::crypt::{BLOCK, Cipher, Crypt};
+use infinidysk_core::episode::{EpisodeTag, episode_tag};
 use infinidysk_core::trace::{self, Causes, Probe, Trace};
 use infinidysk_core::{
     ArchiveFile, BlobId, ByteRange, Codec, FileMeta, FilePart, MultipartFile, NzbFile, Par2Proof,
@@ -30,6 +31,7 @@ use tokio::task::JoinSet;
 use crate::names::{self, Kind};
 use crate::nzb::{self, Nzb};
 
+mod derive;
 mod inspect;
 
 pub use inspect::{
@@ -287,6 +289,10 @@ pub struct Rules {
     /// inspection of a direct play sets `Workload::Stream` so it is not starved by
     /// background work.
     pub workload: Workload,
+    /// Read only the first two and the last volume of a long stored RAR5 set and derive
+    /// the ones between, for a reader to check as it reaches them (#1217). Only for
+    /// direct play, which holds the result in memory.
+    pub derive_volumes: bool,
 }
 
 impl Default for Rules {
@@ -298,6 +304,7 @@ impl Default for Rules {
             owners: HashMap::new(),
             stream_compressed: true,
             workload: Workload::Queue,
+            derive_volumes: false,
         }
     }
 }
@@ -1230,6 +1237,16 @@ pub async fn import(
     omitted: &[Omitted],
 ) -> Result<Imported, Error> {
     let job = &job(client, rules, password, progress, None, source, repair);
+    // Boxed: the reads it holds would size every import's future.
+    if rules.derive_volumes
+        && password.is_none()
+        && let Some(outputs) = Box::pin(derived(job, nzb, release, category, rules)).await
+    {
+        return Ok(Imported::Files {
+            outputs,
+            checks: Vec::new(),
+        });
+    }
     // A read after layout can disprove the listed order even with unique
     // IDs and consecutive numbers. Rebuild any archive members cut from
     // the old layout. Each NZB file can trigger at most one more pass.
@@ -1257,6 +1274,23 @@ pub async fn import(
             "measuring the affected files and planning again"
         );
     }
+}
+
+/// The outputs of a long stored set read at its first volumes only. `None` when anything
+/// about it is wrong, and the whole set is inspected.
+async fn derived(
+    job: &Arc<Job>,
+    nzb: &Nzb,
+    release: &str,
+    category: &str,
+    rules: &Rules,
+) -> Option<Vec<Output>> {
+    let outputs = Box::pin(derive::outputs(job, nzb)).await?;
+    let outputs = name(filter(outputs, job), release, usize::MAX).await;
+    let required = rules.owners.get(&category.to_lowercase());
+    require(&outputs, required.map_or(&[], Vec::as_slice), None).ok()?;
+    ready(job, &outputs).await.ok()?;
+    Some(outputs)
 }
 
 async fn attempt(
@@ -3013,10 +3047,12 @@ async fn member_meta(
             "{name}: encrypted inside an encrypted archive member"
         ))),
         (Some(crypt), true) => Ok(FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: plain,
             crypt: Some(crypt),
         })),
         (None, true) => Ok(FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: plain,
             crypt: None,
         })),
@@ -4448,6 +4484,7 @@ fn split_set(vols: Vec<Volume>, origin: Origin) -> Vec<Output> {
                 Output {
                     path: path_of(&v.name),
                     meta: FileMeta::Multipart(MultipartFile {
+                        unverified: None,
                         parts: v.part(0..v.size(), false).unwrap_or_default(),
                         crypt,
                     }),
@@ -4468,7 +4505,11 @@ fn split_set(vols: Vec<Volume>, origin: Origin) -> Vec<Output> {
     });
     vec![Output {
         path,
-        meta: FileMeta::Multipart(MultipartFile { parts, crypt }),
+        meta: FileMeta::Multipart(MultipartFile {
+            unverified: None,
+            parts,
+            crypt,
+        }),
         origin,
     }]
 }
@@ -5148,6 +5189,20 @@ async fn name(outputs: Vec<Output>, release: &str, limit: usize) -> Vec<Output> 
 /// Names obfuscated videos, and files sharing their stem such as subtitles, after the
 /// nearest folder with a readable name, or the release.
 async fn deobfuscate(outputs: &mut [Output], release: &str) {
+    // A pack's episode tags are all that tells its videos apart, so a folder that holds
+    // more than one episode keeps them, however short the names are.
+    let mut first_tags: HashMap<&[String], EpisodeTag> = HashMap::new();
+    let mut packs: HashSet<&[String]> = HashSet::new();
+    for output in outputs.iter() {
+        tokio::task::consume_budget().await;
+        let (file, dirs) = output.path.split_last().expect("paths are never empty");
+        if names::is_video(file)
+            && let Some(tag) = episode_tag(file)
+            && *first_tags.entry(dirs).or_insert(tag) != tag
+        {
+            packs.insert(dirs);
+        }
+    }
     let mut renames: Vec<(Vec<String>, String, String)> = Vec::new();
     for output in outputs.iter() {
         tokio::task::consume_budget().await;
@@ -5155,7 +5210,10 @@ async fn deobfuscate(outputs: &mut [Output], release: &str) {
         let Some((stem, _)) = file.rsplit_once('.') else {
             continue;
         };
-        if names::is_video(file) && names::is_obfuscated(stem) {
+        if names::is_video(file)
+            && names::is_obfuscated(stem)
+            && !(packs.contains(dirs) && episode_tag(stem).is_some())
+        {
             let name = dirs
                 .iter()
                 .rev()
@@ -5195,6 +5253,19 @@ mod tests {
             }),
             origin: POSTED,
         }
+    }
+
+    #[tokio::test]
+    async fn keeps_the_names_that_tell_the_episodes_of_a_pack_apart() {
+        let mut pack = [output("S01E01.mkv"), output("S01E02.mkv")];
+        deobfuscate(&mut pack, "generic.series.S01").await;
+        let names: Vec<&str> = pack.iter().map(|o| o.path[0].as_str()).collect();
+        assert_eq!(names, ["S01E01.mkv", "S01E02.mkv"]);
+
+        // One video alone takes the release's name, which says more than its tag.
+        let mut single = [output("S01E05.mkv")];
+        deobfuscate(&mut single, "generic.series.S01E05").await;
+        assert_eq!(single[0].path[0], "generic.series.S01E05.mkv");
     }
 
     #[test]
@@ -5322,6 +5393,7 @@ mod tests {
             path: vec![format!("source-{file}.bin")],
             origin: POSTED,
             meta: FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: vec![FilePart {
                     segments: Segments {
                         items: vec![Segment {
@@ -5606,6 +5678,7 @@ mod tests {
         let out = |path: &str| Output {
             path: path.split('/').map(str::to_owned).collect(),
             meta: FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: Vec::new(),
                 crypt: None,
             }),
@@ -5647,6 +5720,7 @@ mod tests {
                 .map(str::to_owned)
                 .to_vec(),
             meta: FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: Vec::new(),
                 crypt: None,
             }),
@@ -5672,6 +5746,7 @@ mod tests {
                 .map(str::to_owned)
                 .to_vec(),
             meta: FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: Vec::new(),
                 crypt: None,
             }),

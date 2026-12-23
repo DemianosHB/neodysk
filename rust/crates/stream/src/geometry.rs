@@ -109,6 +109,8 @@ pub struct GeometryCache {
 struct Entry {
     geometry: HealedGeometry,
     expires_at: Instant,
+    /// Measured here and not handed out by [`GeometryCache::take_unsaved`] yet.
+    unsaved: bool,
 }
 
 impl GeometryCache {
@@ -156,6 +158,33 @@ impl GeometryCache {
 
     pub fn store(&self, key: &str, geometry: HealedGeometry) {
         let ttl = *self.ttl.lock().unwrap_or_else(PoisonError::into_inner);
+        self.insert(key, geometry, ttl, true);
+        self.stats.stores.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Takes back a measurement saved by an earlier run, with the life it has left.
+    /// Anything measured since wins over it.
+    pub fn restore(&self, key: &str, geometry: HealedGeometry, ttl: Duration) {
+        if !self.lock_entries().contains_key(key) {
+            self.insert(key, geometry, ttl, false);
+        }
+    }
+
+    /// The measurements stored since the last call, each with the life it has left.
+    #[must_use]
+    pub fn take_unsaved(&self) -> Vec<(String, HealedGeometry, Duration)> {
+        let now = Instant::now();
+        self.lock_entries()
+            .iter_mut()
+            .filter(|(_, entry)| entry.unsaved && now < entry.expires_at)
+            .map(|(key, entry)| {
+                entry.unsaved = false;
+                (key.clone(), entry.geometry, entry.expires_at - now)
+            })
+            .collect()
+    }
+
+    fn insert(&self, key: &str, geometry: HealedGeometry, ttl: Duration, unsaved: bool) {
         let now = Instant::now();
         let mut entries = self.lock_entries();
         entries.retain(|_, entry| now <= entry.expires_at);
@@ -174,10 +203,9 @@ impl GeometryCache {
             Entry {
                 geometry,
                 expires_at: now + ttl,
+                unsaved,
             },
         );
-        drop(entries);
-        self.stats.stores.fetch_add(1, Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -280,5 +308,30 @@ mod tests {
             "one entry was evicted to fit the cap"
         );
         assert_eq!(cache.get("last"), Some(geometry));
+    }
+
+    #[test]
+    fn hands_out_new_measurements_once_and_takes_saved_ones_back() {
+        let geometry = |file_size| HealedGeometry {
+            part_len: 1000,
+            file_size,
+            segments: 10,
+        };
+        let cache = GeometryCache::new(Duration::from_secs(60));
+        cache.store("new", geometry(10_000));
+        cache.restore("saved", geometry(9_000), Duration::from_secs(30));
+        // A restored entry never replaces what was measured since the start.
+        cache.restore("new", geometry(1), Duration::from_secs(30));
+        assert_eq!(cache.get("new"), Some(geometry(10_000)));
+        assert_eq!(cache.get("saved"), Some(geometry(9_000)));
+
+        let unsaved = cache.take_unsaved();
+        assert_eq!(unsaved.len(), 1);
+        assert_eq!(
+            (unsaved[0].0.as_str(), unsaved[0].1),
+            ("new", geometry(10_000))
+        );
+        assert!(unsaved[0].2 > Duration::from_secs(50));
+        assert_eq!(cache.take_unsaved(), []);
     }
 }

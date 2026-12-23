@@ -966,6 +966,7 @@ mod tests {
         let output = Output {
             path: vec!["Readable Name.txt".to_owned()],
             meta: FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: Vec::new(),
                 crypt: None,
             }),

@@ -2374,6 +2374,7 @@ name = "infinidysk-forkapi"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "flate2",
  "futures-util",
  "httpdate",
  "infinidysk-auth",
@@ -2393,6 +2394,7 @@ dependencies = [
  "infinidysk-webdav",
  "jiff 1.1.1",
  "percent-encoding",
+ "postcard",
  "reqwest",
  "serde",
  "serde_json",
@@ -2708,6 +2710,7 @@ name = "infinidysk-vfs"
 version = "0.0.0"
 dependencies = [
  "flate2",
+ "infinidysk-archive",
  "infinidysk-core",
  "infinidysk-db",
  "infinidysk-nntp",

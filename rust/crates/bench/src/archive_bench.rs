@@ -197,6 +197,7 @@ fn fixture(kind: Kind, plain: &[u8]) -> (Vec<Article>, FileMeta, Vec<u8>) {
         Kind::Plain => {
             let articles = post("plain", "bench.bin", plain, ARTICLE);
             let meta = FileMeta::Multipart(MultipartFile {
+                unverified: None,
                 parts: vec![whole(&articles, plain.len(), 0..plain.len() as u64)],
                 crypt: None,
             });

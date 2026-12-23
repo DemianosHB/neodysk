@@ -105,6 +105,9 @@ pub async fn run(
     }
 }
 
+/// The most rows of each kind the play cache keeps.
+const PLAY_CACHE_ROWS: i64 = 4_096;
+
 async fn daily(db: &Db) {
     forget_history(db).await;
     expire(db).await;
@@ -142,6 +145,9 @@ async fn expire(db: &Db) {
         Ok(n) => info!(nzbs = n, "deleted NZBs past their retention"),
         Err(error) => warn!(reason = %error, "could not delete expired NZBs"),
     }
+    if let Err(error) = db.play_cache_prune(now_ms(), PLAY_CACHE_ROWS).await {
+        warn!(reason = %error, "could not prune the play cache");
+    }
 }
 
 /// When the hourly retry is due; other wakes of the cleanup loop must not push it back.
@@ -170,6 +176,19 @@ impl RetryClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_expiry_the_database_refuses_is_only_logged() {
+        let path = std::env::temp_dir().join(format!(
+            "infinidysk-expire-{}.sqlite",
+            infinidysk_core::ItemId::new()
+        ));
+        let db = Db::connect(&format!("sqlite:{}", path.display()))
+            .await
+            .unwrap();
+        db.close().await;
+        expire(&db).await;
+    }
 
     #[test]
     fn wakes_for_other_work_do_not_postpone_a_retry() {

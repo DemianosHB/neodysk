@@ -121,6 +121,7 @@ pub(crate) const TABLES: &[(&str, Key)] = &[
     // Outbound notification delivery status (migration 0022).
     ("notification_deliveries", Key::One("webhook_id")),
     ("unlinked_files", Key::One("item_id")),
+    ("play_cache", Key::Two("kind", "key")),
 ];
 
 /// Tables a foreign key points at. Their deletes run after every upsert.

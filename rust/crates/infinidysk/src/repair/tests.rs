@@ -1092,6 +1092,7 @@ impl Fixture {
         file.meta_blob = Some(meta);
         file.size = Some(DATA.len() as u64);
         let metadata = blob::encode_meta(&FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: vec![FilePart {
                 segments: Segments {
                     items: vec![Segment {
@@ -3230,6 +3231,7 @@ async fn sliced_repair(repost: bool) {
         let mut only = part(segments(&listed[3..4], 7000, 7000), 21_000, 28_000);
         only.offset = 21_000;
         let raw = blob::encode_meta(&FileMeta::Multipart(MultipartFile {
+            unverified: None,
             parts: vec![only],
             crypt: None,
         }))
@@ -3987,7 +3989,11 @@ fn file_meta_heap_bytes_includes_multipart_and_sliced_container_capacities() {
         segments: parts[0].segments.clone(),
         proof: None,
     }));
-    let multi = FileMeta::Multipart(MultipartFile { parts, crypt: None });
+    let multi = FileMeta::Multipart(MultipartFile {
+        unverified: None,
+        parts,
+        crypt: None,
+    });
     assert_eq!(
         worker::file_meta_heap_bytes(&multi),
         64 * size_of::<FilePart>() + part_inner
