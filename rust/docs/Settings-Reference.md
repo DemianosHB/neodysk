@@ -362,7 +362,7 @@ Needs the `par2-bucket` experiment ([Configuration → Experiments](Configuratio
 |---|---|---|---|---|
 | `grab.stallFailoverEnabled` | On | `INFINIDYSK__GRAB__STALL_FAILOVER_ENABLED` | Default true. |  |
 | `grab.stallFailoverWindowSeconds` | `2` | `INFINIDYSK__GRAB__STALL_FAILOVER_WINDOW_SECONDS` | Default 2, clamp 2..=60. |  |
-| `grab.stallFailoverCeilingSeconds` | `5` | `INFINIDYSK__GRAB__STALL_FAILOVER_CEILING_SECONDS` | Default 5, clamp 5..=120. |  |
+| `grab.stallFailoverCeilingSeconds` | `5` | `INFINIDYSK__GRAB__STALL_FAILOVER_CEILING_SECONDS` | How long a play's queued import may run before the next release is tried; clamp 5..=120. |  |
 
 ## `addon`
 

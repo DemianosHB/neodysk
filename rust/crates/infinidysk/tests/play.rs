@@ -5454,3 +5454,67 @@ async fn a_failed_side_request_queues_nothing_without_the_watchdog() {
         "a probe queued an import"
     );
 }
+
+/// Two releases in queue mode and no queue worker: the first job never starts running.
+async fn waiting_job(budget: &str) -> (Router, Arc<Play>, Db, String, LoopbackServer) {
+    const ARTICLE: usize = 700;
+    let corpus = Corpus::generate(43, 2, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel-w", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__STREAM_MODE", "queue"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", budget),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    let size = i64::try_from(data.len()).unwrap();
+    let tokens = play.search.service.cache().add_group(
+        vec![
+            candidate("<release-w1>", &format!("http://{nzb_addr}/w1.nzb"), size),
+            candidate("<release-w2>", &format!("http://{nzb_addr}/w2.nzb"), size),
+        ],
+        "movie",
+        "tok",
+        "tt557",
+        Timestamp::now(),
+    );
+    let url = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    (app, play, db, url, server)
+}
+
+/// Waiting behind other jobs is no stall: the job stays queued past the failover ceiling
+/// (5 s), and no second release is queued beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_that_waits_in_the_queue_is_not_given_up() {
+    let (app, _play, db, url, _server) = waiting_job("8").await;
+    let r = send(&app, "GET", &url, &[]).await;
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE);
+    let queued = db.queue().await.unwrap();
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    assert!(queued[0].file_name.contains("release-w1"), "{queued:?}");
+}
+
+/// A player that hangs up takes its request with it; the job it queued is still cleaned up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_whose_player_hung_up_is_cleaned_up() {
+    let (app, play, db, url, _server) = waiting_job("30").await;
+    play.set_idle_cleanup(Duration::from_secs(1));
+    let hung_up = tokio::time::timeout(Duration::from_secs(2), send(&app, "GET", &url, &[])).await;
+    assert!(hung_up.is_err(), "the request was dropped while it waited");
+    assert_eq!(db.queue().await.unwrap().len(), 1, "queued while it waited");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !db.queue().await.unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the unattended job is removed");
+}

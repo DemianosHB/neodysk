@@ -163,7 +163,7 @@ const PIN_IDLE_TTL: Duration = Duration::from_hours(4);
 const VERDICT_REUSE: Duration = Duration::from_mins(10);
 
 /// v1 `OrphanIdleThreshold` for play-driven queue items (seconds).
-const ORPHAN_IDLE_SECS: i64 = 5 * 60;
+const ORPHAN_IDLE_SECS: u64 = 5 * 60;
 /// SAB priority `Force` (v1 `QueueItem.PriorityOption.Force`).
 const PRIORITY_FORCE: i16 = 2;
 /// SAB post-processing `None` (v1 `QueueItem.PostProcessingOption.None`).
@@ -238,6 +238,8 @@ pub struct Play {
     pub counters: Arc<PlayCounters>,
     /// Play-owned queue items and when a click last touched them (orphan cleanup).
     last_seen: Mutex<HashMap<JobId, Timestamp>>,
+    /// Seconds a queued job no player asks for is kept ([`ORPHAN_IDLE_SECS`]).
+    idle_cleanup_secs: AtomicU64,
     /// In-flight leader leases per content group (v1 `PlayResolutionCoalescer`, simplified).
     coalescer: Arc<Coalescer<Publication>>,
     /// The NZBs clicks fetched and verified, kept for the followers, the sidecar
@@ -298,6 +300,7 @@ pub fn build(
         watchtower,
         counters,
         last_seen: Mutex::new(HashMap::new()),
+        idle_cleanup_secs: AtomicU64::new(ORPHAN_IDLE_SECS),
         coalescer: Arc::default(),
         nzbs: NzbStore::default(),
         inspections: Inspections::default(),
@@ -1640,6 +1643,13 @@ impl Play {
         );
     }
 
+    /// Sets how long a queued job no player asks for is kept (default 5 minutes). Tests
+    /// shorten it.
+    pub fn set_idle_cleanup(&self, idle: Duration) {
+        self.idle_cleanup_secs
+            .store(idle.as_secs(), Ordering::Relaxed);
+    }
+
     /// Sets how long a request waits for the posted-geometry measurement before it builds
     /// its headers (default [`PLAY_GEOMETRY_WAIT`]). Tests shorten it to answer before a
     /// slow measurement ends (#916).
@@ -2053,8 +2063,10 @@ async fn leader_body(
                 "play direct stream: head read failed (503); falling back to the queue path"
             );
         }
-        let (result, reason, new_nzo) =
-            commit(state, &single, entry, settings, prefix, deadline, &total_ct).await;
+        let (result, reason, new_nzo) = commit(
+            state, &single, entry, settings, prefix, deadline, &total_ct, false,
+        )
+        .await;
         record_attempt(
             state,
             &click_id,
@@ -2074,11 +2086,6 @@ async fn leader_body(
             && let Some(r) = resolved
         {
             *r = new_nzo.map(Published::Queue);
-        }
-        if reason == CommitReason::BudgetTimeout
-            && let Some(id) = new_nzo
-        {
-            schedule_orphan_cleanup(state, id);
         }
         if let Some(response) = result {
             return response;
@@ -2249,6 +2256,8 @@ async fn leader_body(
         }
         saw_any_batch = true;
         attempts_used += pool.len();
+        let more_releases = attempts_used < max_attempts
+            && (queue_index < fallback_queue.len() || !deferred.is_empty());
 
         let outcome = run_batch(
             state,
@@ -2272,6 +2281,7 @@ async fn leader_body(
             prefix,
             &providers,
             req,
+            more_releases,
         )
         .await;
         match outcome {
@@ -2535,6 +2545,7 @@ async fn run_batch(
     prefix: &str,
     providers: &str,
     req: &DirectReq<'_>,
+    more_releases: bool,
 ) -> BatchOutcome {
     for c in pool {
         starts_at.insert(c.nzb_url.clone(), Timestamp::now());
@@ -2679,10 +2690,20 @@ async fn run_batch(
                         );
                         (None, reason, None)
                     }
-                    None => commit(state, &best, entry, settings, prefix, deadline, total_ct).await,
+                    None => {
+                        let another = more_releases || !pending.is_empty() || !ready.is_empty();
+                        commit(
+                            state, &best, entry, settings, prefix, deadline, total_ct, another,
+                        )
+                        .await
+                    }
                 }
             } else {
-                commit(state, &best, entry, settings, prefix, deadline, total_ct).await
+                let another = more_releases || !pending.is_empty() || !ready.is_empty();
+                commit(
+                    state, &best, entry, settings, prefix, deadline, total_ct, another,
+                )
+                .await
             };
             let outcome = if streamed {
                 WatchdogOutcome::Streamed
@@ -2764,9 +2785,6 @@ async fn run_batch(
                     return BatchOutcome::Cancelled(published);
                 }
                 CommitReason::BudgetTimeout => {
-                    if let Some(id) = nzo {
-                        schedule_orphan_cleanup(state, id);
-                    }
                     cancel_remaining_and_record(
                         state,
                         pool,
@@ -3377,6 +3395,38 @@ async fn download_nzb(
     }
 }
 
+/// Whether the play queue fallback drops the job it queued, to try another release: the
+/// job runs and has made no progress for the stall window, or runs longer than the ceiling.
+/// `running` is how long it has run and how long its progress has not moved; a job waiting
+/// behind others is not running. With no other release left, the job stays.
+fn give_up_on_job(
+    another_release: bool,
+    running: Option<(Duration, Duration)>,
+    stall_window: Duration,
+    ceiling: Duration,
+) -> bool {
+    another_release
+        && running.is_some_and(|(total, still)| still >= stall_window || total >= ceiling)
+}
+
+/// A job this click queued must not stay for nobody. Unless the job reached its end, or
+/// the click removes it, dropping this (the budget ran out, or the player hung up and took
+/// the request with it) removes the job once no player has asked for it for a while.
+struct Unattended<'a> {
+    state: &'a Arc<Play>,
+    job: Option<JobId>,
+}
+
+impl Drop for Unattended<'_> {
+    fn drop(&mut self) {
+        if let Some(job) = self.job
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            schedule_orphan_cleanup(self.state, job);
+        }
+    }
+}
+
 /// v1 `CommitAsync`: reuse an existing queue/history item, else enqueue, then poll to completion.
 async fn commit(
     state: &Arc<Play>,
@@ -3386,6 +3436,7 @@ async fn commit(
     prefix: &str,
     deadline: Instant,
     ct: &CancellationToken,
+    another_release: bool,
 ) -> (Option<Response>, CommitReason, Option<JobId>) {
     let c = &pv.candidate;
     let Some(nzb_bytes) = pv.nzb_bytes.clone() else {
@@ -3456,14 +3507,15 @@ async fn commit(
     if newly.is_none() {
         state.touch(nzo);
     }
+    let mut unattended = Unattended { state, job: newly };
 
     let stall_failover =
         settings.stall_failover_enabled && settings.play.watchdog_enabled && newly.is_some();
     let stall_window = Duration::from_secs(u64::from(settings.stall_failover_window_seconds));
     let ceiling = Duration::from_secs(u64::from(settings.stall_failover_ceiling_seconds));
-    let candidate_start = Instant::now();
+    let mut running_since: Option<Instant> = None;
     let mut last_progress: Option<u8> = None;
-    let mut last_progress_at = candidate_start;
+    let mut last_progress_at = Instant::now();
 
     // The budget's own token is cancelled at the deadline: that is a timeout, not a client
     // that hung up.
@@ -3479,6 +3531,7 @@ async fn commit(
             return (None, stopped(), newly);
         }
         if let Ok(Some(h)) = state.db.history_entry(nzo).await {
+            unattended.job = None;
             state.untouch(&nzo);
             if h.status != JobStatus::Completed {
                 debug!(url = %redact::credentials(&c.nzb_url), fail = ?h.fail_message, "play candidate failed in queue");
@@ -3498,17 +3551,18 @@ async fn commit(
                 .find(|(id, _)| *id == nzo)
                 .map(|(_, s)| s.percent);
             let now = Instant::now();
-            match progress {
-                None => last_progress_at = now,
-                Some(p) if last_progress != Some(p) => {
-                    last_progress = Some(p);
-                    last_progress_at = now;
-                }
-                Some(_) => {}
+            if progress.is_some() {
+                running_since.get_or_insert(now);
             }
-            if (progress.is_some() && now.duration_since(last_progress_at) >= stall_window)
-                || now.duration_since(candidate_start) >= ceiling
-            {
+            if progress.is_none() || last_progress != progress {
+                last_progress = progress;
+                last_progress_at = now;
+            }
+            let running = running_since
+                .filter(|_| progress.is_some())
+                .map(|since| (now - since, now - last_progress_at));
+            if give_up_on_job(another_release, running, stall_window, ceiling) {
+                unattended.job = None;
                 return (None, CommitReason::Aborted, newly);
             }
         }
@@ -5248,8 +5302,9 @@ pub(crate) async fn commit_fallback(
         if pv.verdict != Verdict::Available || pv.nzb_bytes.is_none() {
             continue;
         }
+        // A library swap goes on to the next candidate when this one is too slow.
         let (_response, reason, new_nzo) =
-            commit(state, &pv, entry, settings, "", deadline, ct).await;
+            commit(state, &pv, entry, settings, "", deadline, ct, true).await;
         if reason == CommitReason::Completed
             && let Some(nzo) = new_nzo
             && let Some(item) = best_video_of_history(state, nzo, Some(entry)).await
@@ -5695,12 +5750,14 @@ fn all_providers_display(hosts: &[String]) -> String {
 fn schedule_orphan_cleanup(state: &Arc<Play>, nzo: JobId) {
     let state = Arc::clone(state);
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(ORPHAN_IDLE_SECS as u64)).await;
+        let idle = state.idle_cleanup_secs.load(Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_secs(idle)).await;
         let last = state.last_seen.lock().expect("lock").get(&nzo).copied();
         let Some(last) = last else {
             return;
         };
-        if Timestamp::now().as_second() - last.as_second() < ORPHAN_IDLE_SECS {
+        let quiet = Timestamp::now().as_second() - last.as_second();
+        if u64::try_from(quiet).unwrap_or(0) < idle {
             schedule_orphan_cleanup(&state, nzo);
             return;
         }
@@ -5878,6 +5935,25 @@ mod tests {
                 "generic.mkv"
             );
         }
+    }
+
+    #[test]
+    fn a_queued_job_is_given_up_only_while_it_runs_and_another_release_is_left() {
+        use super::give_up_on_job;
+        let window = Duration::from_secs(2);
+        let ceiling = Duration::from_secs(5);
+        let give_up = |left, running: Option<(u64, u64)>| {
+            let running = running.map(|(a, b)| (Duration::from_secs(a), Duration::from_secs(b)));
+            give_up_on_job(left, running, window, ceiling)
+        };
+        assert!(!give_up(true, None), "it waits behind other jobs");
+        assert!(!give_up(true, Some((4, 1))), "it makes progress");
+        assert!(give_up(true, Some((3, 2))), "it stalls");
+        assert!(give_up(true, Some((5, 0))), "it takes too long");
+        assert!(
+            !give_up(false, Some((60, 60))),
+            "nothing else is left to try"
+        );
     }
 
     #[test]
