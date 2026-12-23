@@ -38,7 +38,7 @@ httpdate = "1.0.3"
 infinidysk-fuse = { version = "0.14.0", features = ["tokio-runtime", "unprivileged"] }
 ipnet = "2.12.2"
 jiff = { version = "1.0.1", default-features = false, features = ["serde", "std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-always"] }
-lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std"] }
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std"] }
 md-5 = "0.11.0"
 nix = { version = "0.32.0", default-features = false, features = ["mount", "user"] }
 object_store = { version = "0.14.3", default-features = false, features = ["aws"] }
@@ -47,7 +47,7 @@ percent-encoding = "2.3.2"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
 prost = { version = "0.14.6", default-features = false, features = ["derive", "std"] }
-quick-xml = { version = "0.42.0", features = ["encoding"] }
+quick-xml = { version = "0.43.0", features = ["encoding"] }
 # Read-only RAR extraction; crypto-rust avoids the aws-lc-rs build. The crate's
 # license file is Apache-2.0 plus the UnRAR restriction (allowed in deny.toml).
 unrar-rs = { version = "0.16.10", default-features = false, features = ["crypto-rust"] }
