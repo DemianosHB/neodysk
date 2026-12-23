@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { categories, categoryDescriptions, categoryTitles, groupLabels, groups } from "../src/pages/settings/model.ts";
-import { filterCategories } from "../src/pages/settings/search.ts";
+import { filterCategories, findSettings } from "../src/pages/settings/search.ts";
+import { advancedDefaults, settingsIndex } from "../src/pages/settings/settings-index.ts";
 
 const catalog = (lang: string) => JSON.parse(readFileSync(new URL(`../src/locales/${lang}/translation.json`, import.meta.url), "utf8")) as Record<string, unknown>;
 const lookup = (doc: Record<string, unknown>) => (key: string) => {
@@ -62,4 +63,53 @@ test("search finds categories by German terms, and English still works for a Ger
 test("a search that matches nothing returns an empty list, and spaces alone return all", () => {
   assert.deepEqual(filterCategories("zzzzqq", categories, german), []);
   assert.equal(filterCategories("   ", categories, german).length, 28);
+});
+
+const found = (query: string, t: readonly ((key: string) => string)[] = [en]) => findSettings(query, settingsIndex, t as never);
+const terms = ["password", "theme", "language", "regex", "retention", "umask", "fallback", "category", "symlink", "strm", "plex", "public url", "2fa", "two-factor", "rate limit", "timeout", "cache", "connections"];
+
+test("every everyday term finds a setting or the page it lives on, in every shown language", () => {
+  for (const [name, t] of [["en", [en]], ["de", [de, en]], ["fr", [fr, en]]] as const) {
+    for (const term of terms) assert.ok(found(term, t).length > 0, `${name}: ${term}`);
+  }
+});
+
+test("a config key, accents, a translated label and a synonym match single settings", () => {
+  assert.equal(found("queue.nzb_retention_days")[0]?.anchor, "queue-retention");
+  assert.ok(found("aufbewahrung", [de, en]).some((s) => s.anchor === "queue-retention"));
+  assert.ok(found("retention", [de, en]).some((s) => s.anchor === "queue-retention"));
+  assert.ok(found("dark mode").some((s) => s.elsewhere === "account"));
+  assert.ok(found("reverse proxy").some((s) => s.anchor === "trusted-proxies"));
+  assert.deepEqual(found("zzzzqq"), []);
+  assert.deepEqual(found("  "), []);
+});
+
+test("every indexed setting has its messages in en, de and fr, and an address", () => {
+  for (const s of settingsIndex) {
+    for (const t of [en, de, fr]) {
+      for (const key of [s.label, s.hint]) if (key) assert.ok(t(key));
+      if (s.keywords) assert.ok(s.keywords(t as never));
+    }
+    assert.ok(s.slug || s.elsewhere, s.label);
+  }
+});
+
+test("no hint is only a range", () => {
+  const walk = (value: unknown, path: string): [string, string][] =>
+    typeof value === "string" ? [[path, value]] : Object.entries(value as object).flatMap(([k, v]) => walk(v, `${path}.${k}`));
+  for (const lang of ["en", "de", "fr"]) {
+    const rangeOnly = walk(catalog(lang), lang).filter(([path, text]) => /hint/.test(path) && /^[\d\s.,]+[–-][\d\s.,]+[^.;:]{0,12}(, [^.]{1,25})?\.?$/.test(text));
+    assert.deepEqual(rangeOnly, []);
+  }
+});
+
+test("the advanced defaults the UI compares with are the documented ones", () => {
+  const reference = readFileSync(new URL("../../docs/Settings-Reference.md", import.meta.url), "utf8");
+  for (const [path, value] of Object.entries(advancedDefaults)) {
+    const row = reference.split("\n").find((line) => line.startsWith(`| \`${path}\` |`));
+    assert.ok(row, path);
+    const documented = row.split("|")[2]!.trim().replaceAll("`", "");
+    const expected = value === true ? "On" : value === false ? "Off" : value === "" ? "Empty" : String(value);
+    assert.equal(documented, expected, path);
+  }
 });

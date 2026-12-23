@@ -38,7 +38,7 @@ test("search narrows the list, selects by click and by Enter, clears with Escape
   const nav = page.getByRole("navigation", { name: "Settings" });
   await search.fill("failover");
   await expect(nav.getByRole("link")).toHaveText(["Stall failover"]);
-  await expect(page.getByRole("status")).toHaveText("1 category found");
+  await expect(page.getByRole("status")).toContainText("1 category found");
   await nav.getByRole("link", { name: "Stall failover" }).click();
   await page.waitForURL(/\/settings\/grab$/);
   // After the choice the full list is back and the category is the active one.

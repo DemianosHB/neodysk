@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Field, Locked, SettingsPanel, SettingsSection, Toggle } from "../ui";
+import { AdvancedSettings, Field, Locked, SettingsPanel, SettingsSection, Toggle } from "../ui";
 import { useSettingsForm } from "./settings/form";
+import { advancedDefaults, changedFrom, settingsIndex } from "./settings/settings-index";
 import { NumberInput } from "@/components/number-input";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -9,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 
 /** What the panels below share: the draft of the settings page and the env-lock lookup. */
 function usePanel() {
-  const { draft, patch, view, fieldError } = useSettingsForm();
+  const { draft, patch, view, fieldError, rejected } = useSettingsForm();
   // `locked` paths come from INFINIDYSK__ env vars; match casing-insensitively (snake vs camel).
   const norm = (p: string) => p.replace(/_/g, "").toLowerCase();
   const locked = (path: string) =>
@@ -18,7 +19,16 @@ function usePanel() {
       const p = norm(path);
       return n === p || p.startsWith(`${n}.`) || n.startsWith(`${p}.`);
     });
-  return { draft, patch, locked, fieldError };
+  /** What a closed "Advanced settings" section of `prefix` shows, and when it may not be closed. */
+  const advanced = (prefix: string) => {
+    const paths = Object.keys(advancedDefaults).filter((path) => path.startsWith(prefix));
+    return {
+      anchors: settingsIndex.flatMap((s) => (s.path && s.anchor && paths.includes(s.path) ? [s.anchor] : [])),
+      changed: changedFrom(advancedDefaults, draft, prefix),
+      keepOpen: paths.some((path) => locked(path) || rejected(path)),
+    };
+  };
+  return { draft, patch, locked, fieldError, advanced };
 }
 
 function PanelFrame({ title, description, children }: SectionProps & { children: ReactNode }) {
@@ -146,7 +156,7 @@ export function SearchSettings({ title, description }: SectionProps) {
 /** Preflight settings (`preflight.*`): background verification of candidates. */
 export function PreflightSettings({ title, description }: SectionProps) {
   const { t } = useTranslation();
-  const { draft, patch: patchDraft, locked } = usePanel();
+  const { draft, patch: patchDraft, locked, advanced } = usePanel();
   const p = draft.preflight;
   const patch = (next: Partial<typeof p>) => patchDraft("preflight", next);
   const num =
@@ -154,7 +164,8 @@ export function PreflightSettings({ title, description }: SectionProps) {
     (value: number) =>
       patch({ [key]: value } as Partial<typeof p>);
   return (
-    <PanelFrame title={title} description={description}>
+    <SettingsSection title={title} description={description}>
+      <SettingsPanel>
       <Field
         id="preflight-mode"
         label={<>{t("settings.preflight.mode.label")} <Locked locked={locked("preflight.mode")} /></>}
@@ -170,17 +181,20 @@ export function PreflightSettings({ title, description }: SectionProps) {
           </SelectContent>
         </Select>
       </Field>
-      <Field id="preflight-max-attempts" label={<>{t("settings.preflight.max_attempts.label")} <Locked locked={locked("preflight.maxAttempts")} /></>} hint={t("settings.preflight.max_attempts.hint")}>
+      <Field id="preflight-max-attempts" label={<>{t("settings.preflight.max_attempts.label")} <Locked locked={locked("preflight.maxAttempts")} /></>} hint={t("settings.preflight.max_attempts.hint_v2")}>
         <NumberInput id="preflight-max-attempts" min={1} max={50} className="font-mono" disabled={locked("preflight.maxAttempts")} value={p.maxAttempts} onChange={num("maxAttempts")} />
       </Field>
+      <Field id="preflight-parallel-checks" label={<>{t("settings.preflight.parallel_checks.label")} <Locked locked={locked("preflight.parallelChecks")} /></>} hint={t("settings.preflight.parallel_checks.hint")}>
+        <NumberInput id="preflight-parallel-checks" min={1} max={10} className="font-mono" disabled={locked("preflight.parallelChecks")} value={p.parallelChecks} onChange={num("parallelChecks")} />
+      </Field>
+      </SettingsPanel>
+      <AdvancedSettings {...advanced("preflight.")}>
+        <SettingsPanel>
       <Field id="preflight-ttl" label={<>{t("settings.preflight.ttl.label")} <Locked locked={locked("preflight.ttlSeconds")} /></>} hint={t("settings.preflight.ttl.hint")}>
         <NumberInput id="preflight-ttl" min={10} max={1800} className="font-mono" disabled={locked("preflight.ttlSeconds")} value={p.ttlSeconds} onChange={num("ttlSeconds")} />
       </Field>
       <Field id="preflight-indexer-wait" label={<>{t("settings.preflight.indexer_wait.label")} <Locked locked={locked("preflight.indexerMaxWaitSeconds")} /></>} hint={t("settings.preflight.indexer_wait.hint")}>
         <NumberInput id="preflight-indexer-wait" min={0} max={120} className="font-mono" disabled={locked("preflight.indexerMaxWaitSeconds")} value={p.indexerMaxWaitSeconds} onChange={num("indexerMaxWaitSeconds")} />
-      </Field>
-      <Field id="preflight-parallel-checks" label={<>{t("settings.preflight.parallel_checks.label")} <Locked locked={locked("preflight.parallelChecks")} /></>} hint={t("settings.preflight.parallel_checks.hint")}>
-        <NumberInput id="preflight-parallel-checks" min={1} max={10} className="font-mono" disabled={locked("preflight.parallelChecks")} value={p.parallelChecks} onChange={num("parallelChecks")} />
       </Field>
       <Field id="preflight-stream-wait" label={<>{t("settings.preflight.stream_wait.label")} <Locked locked={locked("preflight.streamWaitMs")} /></>} hint={t("settings.preflight.stream_wait.hint")}>
         <NumberInput id="preflight-stream-wait" min={0} max={5000} className="font-mono" disabled={locked("preflight.streamWaitMs")} value={p.streamWaitMs} onChange={num("streamWaitMs")} />
@@ -188,14 +202,16 @@ export function PreflightSettings({ title, description }: SectionProps) {
       <Field id="preflight-stream-deadline" label={<>{t("settings.preflight.stream_deadline.label")} <Locked locked={locked("preflight.streamDeadlineMs")} /></>} hint={t("settings.preflight.stream_deadline.hint")}>
         <NumberInput id="preflight-stream-deadline" min={1000} max={5500} className="font-mono" disabled={locked("preflight.streamDeadlineMs")} value={p.streamDeadlineMs} onChange={num("streamDeadlineMs")} />
       </Field>
-    </PanelFrame>
+        </SettingsPanel>
+      </AdvancedSettings>
+    </SettingsSection>
   );
 }
 
 /** Playback settings (`play.*`): candidate selection, verification and failover. */
 export function PlaySettings({ title, description }: SectionProps) {
   const { t } = useTranslation();
-  const { draft, patch: patchDraft, locked } = usePanel();
+  const { draft, patch: patchDraft, locked, advanced } = usePanel();
   const p = draft.play;
   const patch = (next: Partial<typeof p>) => patchDraft("play", next);
   const num =
@@ -217,7 +233,8 @@ export function PlaySettings({ title, description }: SectionProps) {
     </Field>
   );
   return (
-    <PanelFrame title={title} description={description}>
+    <SettingsSection title={title} description={description}>
+      <SettingsPanel>
       <Field
         id="play-stream-mode"
         label={<>{t("settings.play.stream_mode.label")} <Locked locked={locked("play.streamMode")} /></>}
@@ -246,10 +263,62 @@ export function PlaySettings({ title, description }: SectionProps) {
         </Select>
       </Field>
       {numField(
+        "play-max-connections",
+        "play.maxConnectionsPerStream",
+        t("settings.play.max_connections_per_stream.label"),
+        t("settings.play.max_connections_per_stream.hint"),
+        "maxConnectionsPerStream",
+        0,
+        1000,
+        p.maxConnectionsPerStream,
+      )}
+      <Toggle id="play-prefer-subtitles" label={<>{t("settings.play.subtitles.label")} <Locked locked={locked("play.preferSubtitles")} /></>} hint={t("settings.play.subtitles.hint")} checked={p.preferSubtitles} disabled={locked("play.preferSubtitles")} onChange={(on) => patch({ preferSubtitles: on })} />
+      <Toggle id="play-watchdog" label={<>{t("settings.play.watchdog.label")} <Locked locked={locked("play.watchdogEnabled")} /></>} hint={t("settings.play.watchdog.hint")} checked={p.watchdogEnabled} disabled={locked("play.watchdogEnabled")} onChange={(on) => patch({ watchdogEnabled: on })} />
+      <Toggle
+        id="play-emit-nzb-url"
+        label={<>{t("settings.play.native_nzb.label")} <Locked locked={locked("play.emitNzbUrl")} /></>}
+        hint={t("settings.play.native_nzb.hint")}
+        checked={p.emitNzbUrl}
+        disabled={locked("play.emitNzbUrl")}
+        onChange={(on) => patch({ emitNzbUrl: on })}
+      />
+      {p.emitNzbUrl ? (
+        <Field
+          id="play-nzb-url-source"
+          label={<>{t("settings.play.nzb_url_source.label")} <Locked locked={locked("play.nzbUrlSource")} /></>}
+          hint={t("settings.play.nzb_url_source.hint")}
+        >
+          <Select value={p.nzbUrlSource} onValueChange={(v) => patch({ nzbUrlSource: v })} disabled={locked("play.nzbUrlSource")}>
+            <SelectTrigger id="play-nzb-url-source"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="server">{t("settings.play.nzb_url_source.server")}</SelectItem>
+              <SelectItem value="indexer">{t("settings.play.nzb_url_source.indexer")}</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+      ) : null}
+      <Field
+        id="play-exclude"
+        label={<>{t("settings.play.exclude.label")} <Locked locked={locked("play.excludePatterns")} /></>}
+        hint={t("settings.play.exclude.hint")}
+      >
+        <Textarea
+          id="play-exclude"
+          className="font-mono min-h-24"
+          placeholder={"/\\b(cam|web)-?rip\\b/i"}
+          disabled={locked("play.excludePatterns")}
+          value={p.excludePatterns}
+          onChange={(e) => patch({ excludePatterns: e.target.value })}
+        />
+      </Field>
+      </SettingsPanel>
+      <AdvancedSettings {...advanced("play.")}>
+        <SettingsPanel>
+      {numField(
         "play-verify-samples",
         "play.verifySampleCount",
         t("settings.play.samples.label"),
-        t("settings.play.samples.hint"),
+        t("settings.play.samples.hint_v2"),
         "verifySampleCount",
         1,
         10,
@@ -259,7 +328,7 @@ export function PlaySettings({ title, description }: SectionProps) {
         "play-budget",
         "play.totalBudgetSeconds",
         t("settings.play.budget.label"),
-        t("settings.play.budget.hint"),
+        t("settings.play.budget.hint_v2"),
         "totalBudgetSeconds",
         3,
         180,
@@ -306,37 +375,25 @@ export function PlaySettings({ title, description }: SectionProps) {
         p.hedgeDelaySeconds,
       )}
       {numField(
-        "play-max-connections",
-        "play.maxConnectionsPerStream",
-        t("settings.play.max_connections_per_stream.label"),
-        t("settings.play.max_connections_per_stream.hint"),
-        "maxConnectionsPerStream",
-        0,
-        1000,
-        p.maxConnectionsPerStream,
-      )}
-      {numField(
         "play-max-candidates",
         "play.maxCandidates",
         t("settings.play.max_candidates.label"),
-        t("settings.play.max_candidates.hint"),
+        t("settings.play.max_candidates.hint_v2"),
         "maxCandidates",
         1,
-        200,
+        10,
         p.maxCandidates,
       )}
       {numField(
         "play-max-attempts",
         "play.maxAttempts",
         t("settings.play.max_attempts.label"),
-        t("settings.play.max_attempts.hint"),
+        t("settings.play.max_attempts.hint_v2"),
         "maxAttempts",
         1,
-        10,
+        200,
         p.maxAttempts,
       )}
-      <Toggle id="play-prefer-subtitles" label={<>{t("settings.play.subtitles.label")} <Locked locked={locked("play.preferSubtitles")} /></>} hint={t("settings.play.subtitles.hint")} checked={p.preferSubtitles} disabled={locked("play.preferSubtitles")} onChange={(on) => patch({ preferSubtitles: on })} />
-      <Toggle id="play-watchdog" label={<>{t("settings.play.watchdog.label")} <Locked locked={locked("play.watchdogEnabled")} /></>} hint={t("settings.play.watchdog.hint")} checked={p.watchdogEnabled} disabled={locked("play.watchdogEnabled")} onChange={(on) => patch({ watchdogEnabled: on })} />
       <Toggle
         id="play-stall-marking"
         label={<>{t("settings.play.stall_marking.label")} <Locked locked={locked("play.stallNegativeMarkingEnabled")} /></>}
@@ -357,7 +414,7 @@ export function PlaySettings({ title, description }: SectionProps) {
         "play-stall-minutes",
         "play.stallNegativeMarkingMinutes",
         t("settings.play.stall_marking_lifetime.label"),
-        t("settings.play.stall_marking_lifetime.hint"),
+        t("settings.play.stall_marking_lifetime.hint_v2"),
         "stallNegativeMarkingMinutes",
         1,
         1440,
@@ -367,7 +424,7 @@ export function PlaySettings({ title, description }: SectionProps) {
         "play-neg-cache",
         "play.candidateNegativeCacheMinutes",
         t("settings.play.negative_cache.label"),
-        t("settings.play.negative_cache.hint"),
+        t("settings.play.negative_cache.hint_v2"),
         "candidateNegativeCacheMinutes",
         1,
         1440,
@@ -377,50 +434,15 @@ export function PlaySettings({ title, description }: SectionProps) {
         "play-res-cache",
         "play.resolutionCacheTtlHours",
         t("settings.play.resolution_cache.label"),
-        t("settings.play.resolution_cache.hint"),
+        t("settings.play.resolution_cache.hint_v2"),
         "resolutionCacheTtlHours",
         1,
         720,
         p.resolutionCacheTtlHours,
       )}
-      <Toggle
-        id="play-emit-nzb-url"
-        label={<>{t("settings.play.native_nzb.label")} <Locked locked={locked("play.emitNzbUrl")} /></>}
-        hint={t("settings.play.native_nzb.hint")}
-        checked={p.emitNzbUrl}
-        disabled={locked("play.emitNzbUrl")}
-        onChange={(on) => patch({ emitNzbUrl: on })}
-      />
-      {p.emitNzbUrl ? (
-        <Field
-          id="play-nzb-url-source"
-          label={<>{t("settings.play.nzb_url_source.label")} <Locked locked={locked("play.nzbUrlSource")} /></>}
-          hint={t("settings.play.nzb_url_source.hint")}
-        >
-          <Select value={p.nzbUrlSource} onValueChange={(v) => patch({ nzbUrlSource: v })} disabled={locked("play.nzbUrlSource")}>
-            <SelectTrigger id="play-nzb-url-source"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="server">{t("settings.play.nzb_url_source.server")}</SelectItem>
-              <SelectItem value="indexer">{t("settings.play.nzb_url_source.indexer")}</SelectItem>
-            </SelectContent>
-          </Select>
-        </Field>
-      ) : null}
-      <Field
-        id="play-exclude"
-        label={<>{t("settings.play.exclude.label")} <Locked locked={locked("play.excludePatterns")} /></>}
-        hint={t("settings.play.exclude.hint")}
-      >
-        <Textarea
-          id="play-exclude"
-          className="font-mono min-h-24"
-          placeholder={"/\\b(cam|web)-?rip\\b/i"}
-          disabled={locked("play.excludePatterns")}
-          value={p.excludePatterns}
-          onChange={(e) => patch({ excludePatterns: e.target.value })}
-        />
-      </Field>
-    </PanelFrame>
+        </SettingsPanel>
+      </AdvancedSettings>
+    </SettingsSection>
   );
 }
 

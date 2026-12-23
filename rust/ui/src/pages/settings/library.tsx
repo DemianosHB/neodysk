@@ -43,7 +43,7 @@ export function LibrarySettings() {
   const { category, draft, fieldError, label, locked, patch, previewChange, saved } = useSettingsForm();
   return (
     <Section category={category}>
-      <div className="space-y-1.5">
+      <div id="import-strategy" className="space-y-1.5">
         <Label>{label(t("settings.library.strategy.label"), "imports.strategy")}</Label>
         <div className="grid gap-2 sm:grid-cols-3">
           {strategies.map(({ value, title, blurb, switchTo }) =>
@@ -95,20 +95,22 @@ export function LibrarySettings() {
           </Alert>
         )}
       <SettingsPanel title={t("settings.library.dirs.panel")}>
-        <Field
-          label={label(t("settings.library.dirs.label"), "imports.library_dirs", {
-            about: t("settings.library.dirs.about"),
-            text: t("settings.library.dirs.tip"),
-          })}
-          hint={t("settings.library.dirs.hint")}
-          error={fieldError("imports.library_dirs")}
-        >
-          <LibraryDirs
-            value={draft.imports.library_dirs}
-            locked={locked("imports.library_dirs")}
-            onChange={(library_dirs) => patch("imports", { library_dirs })}
-          />
-        </Field>
+        <div id="library-dirs">
+          <Field
+            label={label(t("settings.library.dirs.label"), "imports.library_dirs", {
+              about: t("settings.library.dirs.about"),
+              text: t("settings.library.dirs.tip"),
+            })}
+            hint={t("settings.library.dirs.hint")}
+            error={fieldError("imports.library_dirs")}
+          >
+            <LibraryDirs
+              value={draft.imports.library_dirs}
+              locked={locked("imports.library_dirs")}
+              onChange={(library_dirs) => patch("imports", { library_dirs })}
+            />
+          </Field>
+        </div>
       </SettingsPanel>
       <SettingsPanel title={t("settings.library.season_packs.panel")}>
         <Toggle

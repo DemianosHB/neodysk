@@ -54,7 +54,8 @@ for (const { slug, id, typed, section, key, stored } of cases) {
       }
       await route.continue();
     });
-    await page.goto(`/settings/${slug}`);
+    // The hash opens "Advanced settings" when the field is behind it, also after a reload.
+    await page.goto(`/settings/${slug}#${id}`);
     await type(page, id, typed);
     await expect(page.locator(`#${id}`)).toHaveValue(typed);
     expect(saves, "nothing is saved before Save changes").toBe(0);
@@ -83,7 +84,7 @@ test("a value outside the limits is refused instead of changed", async ({ page }
     ["warden", "warden-quorum", "warden", "quorum"],
   ] as const) {
     const before = (await serverSettings(page))[section][key];
-    await page.goto(`/settings/${slug}`);
+    await page.goto(`/settings/${slug}#${id}`);
     await type(page, id, "0");
     await saveButton(page).click();
     await expect(page.locator(`#${id}`)).toHaveJSProperty("validity.valid", false);
@@ -104,7 +105,7 @@ test("a cleared number stays empty and is not saved as 0", async ({ page }) => {
     ["tls", "tls-port", "tls", "https_port"],
   ] as const) {
     const before = (await serverSettings(page))[section][key];
-    await page.goto(`/settings/${slug}`);
+    await page.goto(`/settings/${slug}#${id}`);
     const field = page.locator(`#${id}`);
     await field.click();
     await field.press("ControlOrMeta+a");

@@ -149,3 +149,9 @@
     cursor: pointer;
   }
 }
+
+/* The field a settings search or link jumped to, marked for a moment. */
+[data-highlight] {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}

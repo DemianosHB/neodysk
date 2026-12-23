@@ -71,22 +71,24 @@ export function ImportsSettings() {
           checked={draft.queue.verify_article_offsets}
           onChange={(verify_article_offsets) => patch("queue", { verify_article_offsets })}
         />
-        <Field
-          label={label(t("settings.imports.blocklist"), "queue.extra_blocklist")}
-          hint={<Trans i18nKey="settings.imports.blocklist_hint" components={{ code: <code /> }} />}
-        >
-          <TextList
-            value={draft.queue.extra_blocklist}
-            locked={locked("queue.extra_blocklist")}
-            onChange={(extra_blocklist) => patch("queue", { extra_blocklist })}
-            item={(n) => t("settings.imports.blocklist_item", { index: n })}
-            remove={(n) => t("settings.imports.blocklist_remove", { index: n })}
-            add={t("settings.imports.blocklist_add")}
-            // A filename pattern is the same in every language. i18next-instrument-ignore-next-line
-            placeholder="*.txt"
-            empty={t("settings.imports.blocklist_empty")}
-          />
-        </Field>
+        <div id="queue-blocklist">
+          <Field
+            label={label(t("settings.imports.blocklist"), "queue.extra_blocklist")}
+            hint={<Trans i18nKey="settings.imports.blocklist_hint" components={{ code: <code /> }} />}
+          >
+            <TextList
+              value={draft.queue.extra_blocklist}
+              locked={locked("queue.extra_blocklist")}
+              onChange={(extra_blocklist) => patch("queue", { extra_blocklist })}
+              item={(n) => t("settings.imports.blocklist_item", { index: n })}
+              remove={(n) => t("settings.imports.blocklist_remove", { index: n })}
+              add={t("settings.imports.blocklist_add")}
+              // A filename pattern is the same in every language. i18next-instrument-ignore-next-line
+              placeholder="*.txt"
+              empty={t("settings.imports.blocklist_empty")}
+            />
+          </Field>
+        </div>
         <Field
           id="queue-retention"
           layout="row"

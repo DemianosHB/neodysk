@@ -1,5 +1,6 @@
-import { type ComponentProps, type ReactNode, type Ref, useEffect, useId, useState } from "react";
+import { type ComponentProps, type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
+import { useLocation } from "react-router";
 import { ChevronLeft, ChevronRight, CircleAlert, Ellipsis, Info, Loader2, Plus, Trash2 } from "lucide-react";
 import { RadioGroup } from "radix-ui";
 import { cn } from "@/lib/utils";
@@ -382,21 +383,46 @@ export function SettingsPanel({ title, children }: { title?: string; children: R
 export function AdvancedSettings({
   open,
   onOpenChange,
+  anchors,
+  changed = 0,
+  keepOpen = false,
   children,
 }: {
   /** Controlled, for a form that opens it to show a field it refuses. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** The ids of the fields inside, so a link to one of them opens the section. */
+  anchors?: readonly string[];
+  /** How many of the fields inside are not at their default, shown while the section is closed. */
+  changed?: number;
+  /** A field inside is locked or refused, so it must not be hidden. */
+  keepOpen?: boolean;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
+  const { hash, key } = useLocation();
+  const linked = anchors?.includes(hash.slice(1)) ?? false;
+  const [own, setOwn] = useState(linked);
+  // Following a link to a field inside opens the section again, even after it was closed.
+  useEffect(() => {
+    if (linked) setOwn(true);
+  }, [linked, key]);
+  const shown = keepOpen || (open ?? own);
+  const content = useRef<HTMLDivElement>(null);
+  // Closing unmounts the fields, and with them the browser's refusal of a value out of bounds, so such a field stays.
+  const change = (next: boolean) => {
+    if (next || !content.current?.querySelector(":invalid")) (onOpenChange ?? setOwn)(next);
+  };
   return (
-    <Collapsible open={open} onOpenChange={onOpenChange} className="group/advanced space-y-4">
+    <Collapsible open={shown} onOpenChange={change} className="group/advanced space-y-4">
       <CollapsibleTrigger className="text-muted-foreground hover:text-foreground relative flex items-center gap-1 rounded-sm text-xs font-medium tracking-wide uppercase after:absolute after:-inset-x-2 after:-inset-y-3">
         <ChevronRight className="size-3.5 transition-transform group-data-[state=open]/advanced:rotate-90" />
         {t("common.advanced_settings")}
+        {!shown && changed > 0 && <span className="normal-case">· {t("common.advanced_changed", { count: changed })}</span>}
       </CollapsibleTrigger>
-      <CollapsibleContent className="space-y-4">{children}</CollapsibleContent>
+      <CollapsibleContent ref={content} className="space-y-4">
+        {children}
+      </CollapsibleContent>
     </Collapsible>
   );
 }

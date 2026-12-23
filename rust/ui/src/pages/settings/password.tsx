@@ -40,7 +40,7 @@ export function Password() {
     );
   }
   return (
-    <div className="flex items-start justify-between gap-4">
+    <div id="password-change" className="flex items-start justify-between gap-4">
       <div>
         <p className="text-sm font-medium">{t("settings.access.password.label")}</p>
         <p className="text-muted-foreground mt-1 text-xs">{t("settings.access.password.hint")}</p>

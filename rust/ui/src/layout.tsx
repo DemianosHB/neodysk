@@ -50,6 +50,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { api, body } from "./api/client";
 import { authKey, useAuth, Wordmark } from "./auth";
 import { num, rate } from "./format";
+import { onAccountMenu } from "./lib/account-menu";
 import { browserLanguage, languages, type MessageKey, setLanguage, storedLanguage } from "./i18n";
 import { LibraryBanner } from "./library";
 import { liveRefresh } from "./live";
@@ -297,6 +298,19 @@ function Account() {
   const browserTag = storedLanguage() ? browserLanguage() : (i18n.resolvedLanguage ?? "en");
   const browserLanguageName = languages.find((l) => l.tag === browserTag)?.name ?? "English";
   const theme = useTheme();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  // Only the menu on screen answers: the wide sidebar, or the one inside the opened phone menu.
+  useEffect(
+    () =>
+      onAccountMenu(() => {
+        if (!trigger.current || trigger.current.offsetParent === null) return false;
+        // After the click that asked has finished, or the menu takes it as a click outside and closes again.
+        window.setTimeout(() => setMenuOpen(true));
+        return true;
+      }),
+    [],
+  );
   const logout = async () => {
     await api.POST("/api/v1/auth/logout");
     await client.invalidateQueries();
@@ -304,9 +318,10 @@ function Account() {
   return (
     // Not modal: a modal menu marks the rest of the page `aria-hidden` while its links stay focusable (axe
     // `aria-hidden-focus`). Escape and a click outside still close it, and focus returns to the button.
-    <DropdownMenu modal={false}>
+    <DropdownMenu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
       <DropdownMenuTrigger asChild>
         <button
+          ref={trigger}
           type="button"
           // The visible name alone ("Authentication off") does not say the theme and language are in here.
           // A user name is not a message, so it may go into one; each sign-in state gets a whole message.
@@ -515,6 +530,15 @@ export function Layout() {
   const menuLabel = open ? t("layout.menu.close") : t("layout.menu.open");
   const menuButton = useRef<HTMLButtonElement>(null);
   useLiveUpdates();
+  // On a narrow screen the account menu is inside the phone menu, which opens first.
+  useEffect(
+    () =>
+      onAccountMenu(() => {
+        if (menuButton.current && menuButton.current.offsetParent !== null) setOpenAt(location.key);
+        return false;
+      }),
+    [location.key],
+  );
   // Escape closes the menu and returns focus to its button. A menu or tooltip open inside it closes first: Radix
   // marks the Escape it handled as default-prevented.
   useEffect(() => {

@@ -55,7 +55,7 @@ export function TwoFactor() {
   if (auth.data?.method !== "password") return null;
   const refresh = () => void client.invalidateQueries({ queryKey: ["auth"] });
   return (
-    <div className="flex items-start justify-between gap-4">
+    <div id="two-factor" className="flex items-start justify-between gap-4">
       <div>
         <p className="text-sm font-medium">{t("settings.access.totp.label")}</p>
         <p className="text-muted-foreground mt-1 text-xs">
