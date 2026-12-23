@@ -6,8 +6,10 @@
 #
 # and open http://<host>:3000 right away: the first-run wizard creates the admin account.
 # Until an admin exists, anyone who reaches the port can create one, and "3000:3000" below
-# publishes it on every network interface of this host. On a host others can reach, use
-# "127.0.0.1:3000:3000" until the account exists.
+# publishes it on every network interface of this host. On a server others can reach, start
+# with "127.0.0.1:3000:3000" instead, run `ssh -L 3000:127.0.0.1:3000 <host>` on your own
+# computer and open http://localhost:3000 there. Once the account exists, change it back to
+# "3000:3000" and run `docker compose up -d` again.
 #
 # The image tag defaults to `latest`, which every release moves. Pin a release with
 # NEODYSK_TAG instead — the current version is in rust/version.txt:
