@@ -561,12 +561,17 @@ impl ForkContext for AppForkContext {
     fn preflight_measure_geometry<'a>(
         &'a self,
         nzb_bytes: &'a [u8],
+        file_key: Option<&'a str>,
         timeout: Duration,
         ct: &'a CancellationToken,
     ) -> BoxFuture<'a, Option<(String, HealedGeometry)>> {
         Box::pin(async move {
             match self.preflight_handle() {
-                Some(p) => p.verifier.measure_geometry(nzb_bytes, timeout, ct).await,
+                Some(p) => {
+                    p.verifier
+                        .measure_geometry(nzb_bytes, file_key, timeout, ct)
+                        .await
+                }
                 None => None,
             }
         })

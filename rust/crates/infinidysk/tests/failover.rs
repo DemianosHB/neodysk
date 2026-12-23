@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -1677,4 +1677,268 @@ async fn a_reconnect_without_validator_at_the_stop_continues_once() {
     assert_eq!(reply.body, s.data_b[s.resume_at..]);
     let again = get(&s.app, &s.uri, &[("range", &range)]).await;
     assert_eq!(again.body, s.data_b[s.position..]);
+}
+
+// --- Stall failover: marks, recovery and retries ---
+
+fn marked_data(seed: usize, articles: usize) -> Vec<u8> {
+    let mut data: Vec<u8> = (0..articles * ARTICLE)
+        .map(|i| u8::try_from(i % 241 + seed).unwrap())
+        .collect();
+    data[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+    data
+}
+
+/// Serves each NZB after its own delay and records what was asked for.
+async fn delayed_nzb_server(
+    bodies: Vec<(String, Vec<u8>, Duration)>,
+) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&log);
+    let bodies = Arc::new(bodies);
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let (bodies, seen) = (Arc::clone(&bodies), Arc::clone(&seen));
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut chunk).await {
+                        Ok(n) if n > 0 => request.extend_from_slice(&chunk[..n]),
+                        _ => return,
+                    }
+                }
+                let target = String::from_utf8_lossy(&request)
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_owned();
+                seen.lock().unwrap().push(target.clone());
+                let (status, body) = match bodies.iter().find(|(p, ..)| *p == target) {
+                    Some((_, body, delay)) => {
+                        tokio::time::sleep(*delay).await;
+                        ("200 OK", body.clone())
+                    }
+                    None => ("404 Not Found", Vec::new()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\ncontent-type: application/x-nzb\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&body).await;
+            });
+        }
+    });
+    (addr, log)
+}
+
+/// A release A that streams, and optionally a backup titled `title_b`.
+struct Pair {
+    play: Arc<Play>,
+    vfs: Arc<Vfs>,
+    failover: Arc<failover::Failover>,
+    tokens: Vec<String>,
+    addr: SocketAddr,
+    asked: Arc<Mutex<Vec<String>>>,
+    articles: Vec<Article>,
+    data: Vec<u8>,
+    _server: LoopbackServer,
+}
+
+impl Pair {
+    /// `b` is the backup's title, its article count and, when its NZB exists, how long the
+    /// indexer takes to deliver it.
+    async fn new(
+        b: Option<(&str, usize, Option<Duration>)>,
+        prepare: impl Fn(&LoopbackServer, &[Article]),
+    ) -> Self {
+        let data = marked_data(1, 40);
+        let data_b = marked_data(5, b.map_or(1, |(_, n, _)| n));
+        let articles = post("a", "rel-a", &data, ARTICLE);
+        let articles_b = post("b", "rel-b", &data_b, ARTICLE);
+        let server = LoopbackServer::start(articles.iter().chain(&articles_b).cloned())
+            .await
+            .unwrap();
+        prepare(&server, &articles);
+        let mut routes = vec![(
+            "/a.nzb".to_owned(),
+            nzb_xml_exact(&articles, data.len(), "a.mkv"),
+            Duration::ZERO,
+        )];
+        if let Some((_, _, Some(delay))) = b {
+            let nzb = nzb_xml_exact(&articles_b, data_b.len(), "b.mkv");
+            routes.push(("/b.nzb".to_owned(), nzb, delay));
+        }
+        let (addr, asked) = delayed_nzb_server(routes).await;
+        let path = std::env::temp_dir().join(format!(
+            "infinidysk-failover-stall-{}.sqlite",
+            ItemId::new()
+        ));
+        let db = Db::connect(&format!("sqlite:{}", path.display()))
+            .await
+            .unwrap();
+        let (play, vfs, failover, _queue, _preflight) =
+            build(db, client(&server), format!("http://{addr}")).await;
+        let mut releases = vec![candidate(
+            "Release A 2026 1080p",
+            &format!("http://{addr}/a.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )];
+        if let Some((title, ..)) = b {
+            releases.push(candidate(
+                title,
+                &format!("http://{addr}/b.nzb"),
+                i64::try_from(data_b.len()).unwrap(),
+            ));
+        }
+        let tokens = play.search.service.cache().add_group(
+            releases,
+            "movie",
+            "tok",
+            "tt0000001",
+            Timestamp::now(),
+        );
+        Self {
+            play,
+            vfs,
+            failover,
+            tokens,
+            addr,
+            asked,
+            articles,
+            data,
+            _server: server,
+        }
+    }
+
+    /// Opens A as a direct stream, the way `stream_direct` does.
+    fn open(&self) -> (infinidysk_vfs::Handle, ItemId) {
+        let meta = FileMeta::Nzb(NzbFile {
+            segments: segments(&self.articles, self.data.len()),
+            proof: None,
+        });
+        let origin = Origin {
+            delivery: Delivery::Play,
+            client: "test".into(),
+            player: None,
+        };
+        let handle = self
+            .vfs
+            .open_adhoc(&Arc::new(meta), "a.mkv", origin, None, None)
+            .unwrap();
+        let item = handle.session().unwrap().item;
+        self.failover.track(
+            item,
+            failover::DirectLink {
+                content_group_key: "movie:tt0000001".into(),
+                file_name: infinidysk_forkapi::search::to_nzb_file_name("Release A 2026 1080p"),
+                nzb_url: format!("http://{}/a.nzb", self.addr),
+                click_id: "click".into(),
+                content_type: "movie".into(),
+                requested_title: "<release-name>".into(),
+                profile_token: "tok".into(),
+                nzb_token: self.tokens[0].clone(),
+                direct: true,
+            },
+        );
+        (handle, item)
+    }
+
+    fn backup_fetches(&self) -> usize {
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|target| *target == "/b.nzb")
+            .count()
+    }
+}
+
+/// The same release title on another indexer is another posting of the same size: it can
+/// take the stalled stream over, so a stall does not rule it out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stall_swaps_to_a_same_named_posting() {
+    let pair = Pair::new(
+        Some(("Release A 2026 1080p", 40, Some(Duration::ZERO))),
+        |_, _| {},
+    )
+    .await;
+    let (_handle, item) = pair.open();
+    let mut inbox = pair.vfs.failover_inbox(item);
+    pair.failover.stall(item);
+    assert!(
+        next_swap(&mut inbox, Duration::from_secs(10))
+            .await
+            .is_some()
+    );
+}
+
+/// Stall marks are advisory and off by default, so one stall does not bar the only release
+/// of a title from the next click.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_stall_does_not_bar_the_release_from_the_next_click() {
+    let pair = Pair::new(None, |_, _| {}).await;
+    let app = play::router(Arc::clone(&pair.play));
+    {
+        let (_handle, item) = pair.open();
+        pair.failover.stall(item);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let fresh = pair.play.search.service.cache().add_group(
+        vec![candidate(
+            "Release A 2026 1080p",
+            &format!("http://{}/a.nzb", pair.addr),
+            i64::try_from(pair.data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt0000001",
+        Timestamp::now(),
+    );
+    let reply = get(&app, &format!("/api/search/tok/play/{}.mkv", fresh[0]), &[]).await;
+    assert_eq!(reply.code, StatusCode::OK);
+}
+
+/// The stream hangs, the backup takes a while to resolve and the stream plays on before it
+/// is ready: the swap is dropped, and the response is not cut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_that_recovered_from_a_stall_keeps_its_release() {
+    let pair = Pair::new(
+        Some(("Release B 2026 1080p", 30, Some(Duration::from_secs(6)))),
+        |server, articles| {
+            server.stall_article(&articles[4].message_id, 1000, Duration::from_secs(4));
+        },
+    )
+    .await;
+    let (mut handle, item) = pair.open();
+    let session = handle.session().unwrap().clone();
+    pair.failover
+        .watch(session, item, Some(Duration::from_secs(2)), None);
+    let mut article = vec![0; ARTICLE];
+    for (n, want) in pair.data.chunks(ARTICLE).enumerate() {
+        handle
+            .read_exact(&mut article)
+            .await
+            .unwrap_or_else(|error| panic!("cut at article {n}: {error}"));
+        assert_eq!(article, want);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(pair.backup_fetches() > 0, "the stall started a failover");
+}
+
+/// A failover that found nothing does not give up on the stream for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failover_that_found_no_release_is_tried_again_later() {
+    // The backup is listed, but its NZB cannot be fetched.
+    let pair = Pair::new(Some(("Release B 2026 1080p", 40, None)), |_, _| {}).await;
+    pair.failover.set_retry_backoff(Duration::from_millis(100));
+    let (_handle, item) = pair.open();
+    for _ in 0..3 {
+        pair.failover.stall(item);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert!(pair.backup_fetches() > 1, "{}", pair.backup_fetches());
 }

@@ -138,9 +138,16 @@ impl<T> Lease<T> {
 
 // --- Archive inspections in flight ---
 
-/// What a finished archive inspection found: the stream and its member name, or `None`
-/// when the release has nothing direct play can stream.
-pub(crate) type Found = Option<Arc<(Arc<FileMeta>, String)>>;
+/// A video direct play can stream out of an inspected release: the stream and its name.
+pub(crate) type Member = (Arc<FileMeta>, String);
+
+/// Every video of an inspected release. Which one a click streams depends on the episode
+/// it asks for, so all of them are kept.
+pub(crate) type Members = Arc<Vec<Member>>;
+
+/// What a finished archive inspection found, or `None` when the release has nothing direct
+/// play can stream.
+pub(crate) type Found = Option<Members>;
 
 type Watch = tokio::sync::watch::Receiver<Option<Found>>;
 
@@ -449,13 +456,13 @@ const INSPECTION_BYTES: u64 = 64_000_000;
 const INSPECTION_SEGMENT_BYTES: u64 = 160;
 
 struct Inspected {
-    stream: Arc<(Arc<FileMeta>, String)>,
+    members: Members,
     weight: u64,
     expires_at: Instant,
     last_used: Instant,
 }
 
-/// The stream an archive inspection found in a release, by NZB URL: the inspection reads
+/// The videos an archive inspection found in a release, by NZB URL: the inspection reads
 /// archive headers over NNTP, so a seek, a HEAD or a failover swap onto a release already
 /// inspected must not repeat it (#662). Bounded by entries and estimated bytes; each entry
 /// lives for the `ttl` it was stored with.
@@ -472,22 +479,23 @@ fn weight_of(meta: &FileMeta) -> u64 {
 }
 
 impl Inspections {
-    /// The stream inspected for `key`, if it is still held.
-    pub(crate) fn get(&self, key: &str) -> Option<Arc<(Arc<FileMeta>, String)>> {
+    /// The videos inspected for `key`, if they are still held.
+    pub(crate) fn get(&self, key: &str) -> Option<Members> {
         let now = Instant::now();
         let mut held = locked(&self.held);
         held.retain(|_, e| now < e.expires_at);
         let entry = held.get_mut(key)?;
         entry.last_used = now;
-        let stream = Arc::clone(&entry.stream);
+        let members = Arc::clone(&entry.members);
         drop(held);
-        Some(stream)
+        Some(members)
     }
 
-    /// Keeps `meta` and the member `name` for `ttl`. A stream too big for the bound is
-    /// not kept.
-    pub(crate) fn put(&self, key: &str, meta: &Arc<FileMeta>, name: &str, ttl: Duration) {
-        let weight = weight_of(meta);
+    /// Keeps `members` for `ttl`. A release too big for the bound is not kept.
+    pub(crate) fn put(&self, key: &str, members: &Members, ttl: Duration) {
+        let weight = members.iter().fold(0, |total: u64, (meta, _)| {
+            total.saturating_add(weight_of(meta))
+        });
         if weight > INSPECTION_BYTES {
             return;
         }
@@ -512,7 +520,7 @@ impl Inspections {
         held.insert(
             key.to_owned(),
             Inspected {
-                stream: Arc::new((Arc::clone(meta), name.to_owned())),
+                members: Arc::clone(members),
                 weight,
                 expires_at: now + ttl,
                 last_used: now,
@@ -852,18 +860,19 @@ mod tests {
             proof: None,
         }));
         let store = Inspections::default();
-        store.put("a", &meta, "a.mkv", Duration::from_secs(60));
+        let members = |name: &str| Arc::new(vec![(Arc::clone(&meta), name.to_owned())]);
+        store.put("a", &members("a.mkv"), Duration::from_secs(60));
         assert_eq!(
-            store.get("a").map(|s| s.1.clone()).as_deref(),
+            store.get("a").map(|found| found[0].1.clone()).as_deref(),
             Some("a.mkv")
         );
-        store.put("gone", &meta, "g.mkv", Duration::ZERO);
+        store.put("gone", &members("g.mkv"), Duration::ZERO);
         assert!(
             store.get("gone").is_none(),
             "an expired entry is not served"
         );
         for i in 0..(INSPECTION_ENTRIES + 5) {
-            store.put(&format!("k{i}"), &meta, "m.mkv", Duration::from_secs(60));
+            store.put(&format!("k{i}"), &members("m.mkv"), Duration::from_secs(60));
         }
         assert!(locked(&store.held).len() <= INSPECTION_ENTRIES);
     }

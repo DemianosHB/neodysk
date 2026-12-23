@@ -190,15 +190,21 @@ impl FastVerifier {
     /// When no provider has a copy where the NZB claims, the provider walk ends in a
     /// quorum's placement, which measures the whole run's uniform geometry in the same
     /// walk (#358, #360). Returns the file's content-hash key and the geometry.
+    /// `file_key` picks the file to measure by its content hash (an episode of a season
+    /// pack); `None` measures the file direct play would stream without one.
     pub async fn measure_geometry(
         &self,
         nzb_bytes: &[u8],
+        file_key: Option<&str>,
         timeout: Duration,
         ct: &CancellationToken,
     ) -> Option<(String, HealedGeometry)> {
         let xml = nzb::decompress(nzb_bytes).ok()?;
         let doc = nzb::parse(&xml).ok()?;
-        let file = infinidysk_forkapi::play::pick_stream_file(&doc)?;
+        let file = match file_key {
+            Some(key) => doc.files.iter().find(|f| f.content_hash() == key)?,
+            None => infinidysk_forkapi::play::pick_stream_file(&doc)?,
+        };
         let first = file.segments.first()?;
         let expect = Expect::exact(0, first.bytes);
         let probe_ct = CancellationToken::new();
@@ -1300,7 +1306,7 @@ mod tests {
         let verifier = FastVerifier::new(loopback_client(&[&a, &b]));
         let ct = CancellationToken::new();
         let (measured_key, geometry) = verifier
-            .measure_geometry(&xml, Duration::from_secs(10), &ct)
+            .measure_geometry(&xml, None, Duration::from_secs(10), &ct)
             .await
             .expect("a quorum of two providers measures the run");
         assert_eq!(measured_key, key);
@@ -1334,7 +1340,77 @@ mod tests {
         let verifier = FastVerifier::new(loopback_client(&[&only]));
         assert!(
             verifier
-                .measure_geometry(&xml, Duration::from_secs(10), &ct)
+                .measure_geometry(&xml, None, Duration::from_secs(10), &ct)
+                .await
+                .is_none()
+        );
+    }
+
+    /// A season pack streams the clicked episode, which need not be the largest file: the
+    /// key names the file to measure.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn measure_geometry_reads_the_file_the_key_names() {
+        use infinidysk_testkit::{LoopbackServer, placed};
+        const ARTICLE: usize = 1000;
+        let posted = |name: &str, parts: usize| {
+            let data = vec![7u8; parts * ARTICLE];
+            data.chunks(ARTICLE)
+                .enumerate()
+                .map(|(i, payload)| {
+                    let id = format!("{name}{i}@t");
+                    placed(&id, i + 1, parts, data.len(), i * ARTICLE, payload)
+                })
+                .collect::<Vec<_>>()
+        };
+        let file = |name: &str, parts: usize| {
+            let segments = (0..parts)
+                .map(|i| {
+                    let number = i + 1;
+                    // The first segment is claimed 4 bytes short of the posted one.
+                    let bytes = if i == 0 { ARTICLE - 4 } else { ARTICLE };
+                    format!("<segment bytes=\"{bytes}\" number=\"{number}\">{name}{i}@t</segment>")
+                })
+                .collect::<Vec<_>>()
+                .concat();
+            format!(
+                "<file poster=\"p\" date=\"0\" subject=\"{name}.mkv yEnc\"><groups><group>a.b</group></groups><segments>{segments}</segments></file>"
+            )
+        };
+        let xml = format!(
+            "<?xml version=\"1.0\"?><nzb>{}{}</nzb>",
+            file("small", 2),
+            file("large", 4)
+        )
+        .into_bytes();
+        let doc = nzb::parse(&xml).unwrap();
+        let wanted = doc.files[0].content_hash();
+        let articles: Vec<_> = posted("small", 2)
+            .into_iter()
+            .chain(posted("large", 4))
+            .collect();
+        let a = LoopbackServer::start(articles.clone()).await.unwrap();
+        let b = LoopbackServer::start(articles).await.unwrap();
+        let verifier = FastVerifier::new(loopback_client(&[&a, &b]));
+
+        let (key, geometry) = verifier
+            .measure_geometry(
+                &xml,
+                Some(&wanted),
+                Duration::from_secs(10),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("the named file is measured");
+        assert_eq!(key, wanted);
+        assert_eq!(geometry.file_size, 2 * ARTICLE as u64);
+        assert!(
+            verifier
+                .measure_geometry(
+                    &xml,
+                    Some("no such file"),
+                    Duration::from_secs(10),
+                    &CancellationToken::new(),
+                )
                 .await
                 .is_none()
         );

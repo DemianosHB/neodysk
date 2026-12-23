@@ -84,8 +84,8 @@ use infinidysk_vfs::{Delivery, Origin, Vfs};
 use crate::failover::DirectLink;
 pub use crate::play_cache::ColdStart;
 use crate::play_cache::{
-    Coalescer, ColdStarts, Flights, Found, Inspections, Join, NzbStore, Pins, StoredNzb,
-    await_found,
+    Coalescer, ColdStarts, Flights, Found, Inspections, Join, Member, Members, NzbStore, Pins,
+    StoredNzb, await_found,
 };
 use crate::search::{self, Search};
 use crate::timeline;
@@ -478,6 +478,7 @@ async fn stream(
         .map(|n| n.to_lowercase())
         .collect();
     let base_url = search::public_base_url(&headers, &uri, configured_base_url(&settings));
+    let episode = requested_episode(&result.r#type, &id);
     let streams: Vec<StreamItem> = result
         .candidates
         .iter()
@@ -492,6 +493,7 @@ async fn stream(
                 &ready,
                 &settings.play,
                 &state,
+                episode,
             )
         })
         .collect();
@@ -868,6 +870,7 @@ fn create_streams(
     ready: &HashSet<String>,
     play: &PlaySettings,
     state: &Play,
+    episode: Option<Episode>,
 ) -> Vec<StreamItem> {
     let ty = r#type;
     let indexer = if c
@@ -897,13 +900,13 @@ fn create_streams(
     let nzb_details = hit
         .as_ref()
         .and_then(|h| h.nzb_bytes.as_deref())
-        .and_then(|bytes| nzb_stream_details(bytes));
+        .and_then(|bytes| nzb_stream_details(bytes, episode));
     let file_idx = nzb_details.as_ref().map(|d| d.file_index);
     let par2 = nzb_details.as_ref().map(|d| d.par2);
     let base = base_url.trim_end_matches('/');
     let publish_date = release_date(c).map(|t| t.to_string());
     let (video_size, video_hash) =
-        stream_video_size(state, nzb_details.as_ref(), &c.nzb_url, c.size);
+        stream_video_size(state, nzb_details.as_ref(), &c.nzb_url, c.size, episode);
     let hints = |binge_group: String, service: Option<&'static str>| StreamBehaviorHints {
         filename: search::sanitize_file_name(&c.title),
         video_size,
@@ -1681,6 +1684,7 @@ impl Play {
                 drop(measuring);
                 let ctx = Arc::clone(&self.ctx);
                 let bytes = nzb_bytes.to_vec();
+                let file_key = key.clone();
                 // The wait below must not cancel the measurement, so it gets its own
                 // token; only a shutdown-sized timeout bounds it.
                 let own = CancellationToken::new();
@@ -1688,7 +1692,7 @@ impl Play {
                     // Ends the verifier's token watcher once the measurement is over.
                     let _stop = own.clone().drop_guard();
                     if let Some((measured, healed)) = ctx
-                        .preflight_measure_geometry(&bytes, SEGMENT_TIMEOUT, &own)
+                        .preflight_measure_geometry(&bytes, Some(&file_key), SEGMENT_TIMEOUT, &own)
                         .await
                     {
                         debug!(
@@ -2034,6 +2038,13 @@ async fn leader_body(
                 if let Some(r) = resolved {
                     *r = Some(published_stream(&single));
                 }
+                return response;
+            }
+            if failed_side_request(&response) {
+                info!(
+                    url = %redact::credentials(&primary.nzb_url),
+                    "play direct stream: a short mid-file read failed; answering this request only"
+                );
                 return response;
             }
             // An unservable head is not a stream: fall through to the queue commit, as the
@@ -2492,6 +2503,17 @@ fn spawn_waiting(
     }
 }
 
+/// What a backup that is ready keeps of the budget to open its stream.
+const HEDGE_OPEN_RESERVE: Duration = Duration::from_secs(5);
+
+/// When a batch stops waiting for a better ranked release and plays the backup that became
+/// ready at `ready_at`: after twice the hedge delay, and early enough to open the stream
+/// before the budget ends.
+fn hedge_settle_by(ready_at: Instant, hedge_delay: Duration, deadline: Instant) -> Instant {
+    let latest = deadline.checked_sub(HEDGE_OPEN_RESERVE).unwrap_or(deadline);
+    (ready_at + hedge_delay.saturating_mul(2)).min(latest)
+}
+
 /// v1 `RunBatchAsync`: hedged pre-verify, then commit the best-ranked verified candidate.
 #[expect(clippy::too_many_arguments, reason = "v1 RunBatchAsync shape")]
 #[allow(
@@ -2545,6 +2567,9 @@ async fn run_batch(
 
     let mut ready: BTreeMap<i32, PreVerifyResult> = BTreeMap::new();
     let mut spawned: HashSet<usize> = HashSet::from([0]);
+    // Set once a release verified available is ready: from then on a better ranked one has
+    // only until this moment.
+    let mut settle_by: Option<Instant> = None;
 
     // Hedge: if the primary has not passed by `hedge_delay`, fire the backups.
     if pool.len() > 1 {
@@ -2583,8 +2608,18 @@ async fn run_batch(
                 providers,
             );
         }
+        // A last resort (a verify that timed out) starts no grace period.
+        if settle_by.is_none() && ready.keys().next().is_some_and(|k| *k < FALLBACK_RANK_BASE) {
+            settle_by = Some(hedge_settle_by(Instant::now(), hedge_delay, deadline));
+        }
         if !ready.is_empty()
-            && !better_ranked_in_flight(&pending, pool, rank_index, &ready, deadline)
+            && !better_ranked_in_flight(
+                &pending,
+                pool,
+                rank_index,
+                &ready,
+                settle_by.unwrap_or(deadline),
+            )
         {
             // Among the head verdict tier, prefer a candidate that carries subtitles.
             let head_verdict = ready.values().next().map(|r| r.verdict);
@@ -2783,8 +2818,12 @@ async fn run_batch(
             prefer_subtitles,
             settings,
         );
+        let settle_in = settle_by
+            .filter(|_| !ready.is_empty())
+            .map(|at| at.saturating_duration_since(Instant::now()));
         tokio::select! {
             () = batch_ct.cancelled() => break,
+            () = tokio::time::sleep(settle_in.unwrap_or_default()), if settle_in.is_some() => {}
             r = rx.recv() => match r {
                 Some((i, res)) => {
                     pending.remove(&i);
@@ -3436,9 +3475,18 @@ async fn commit(
     let mut last_progress: Option<u8> = None;
     let mut last_progress_at = candidate_start;
 
+    // The budget's own token is cancelled at the deadline: that is a timeout, not a client
+    // that hung up.
+    let stopped = || {
+        if Instant::now() >= deadline {
+            CommitReason::BudgetTimeout
+        } else {
+            CommitReason::Cancelled
+        }
+    };
     while Instant::now() < deadline {
         if ct.is_cancelled() {
-            return (None, CommitReason::Cancelled, newly);
+            return (None, stopped(), newly);
         }
         if let Ok(Some(h)) = state.db.history_entry(nzo).await {
             state.untouch(&nzo);
@@ -3476,7 +3524,7 @@ async fn commit(
         }
         state.touch(nzo);
         tokio::select! {
-            () = ct.cancelled() => return (None, CommitReason::Cancelled, newly),
+            () = ct.cancelled() => return (None, stopped(), newly),
             () = tokio::time::sleep(POLL_INTERVAL) => {}
         }
     }
@@ -3798,14 +3846,14 @@ async fn resolve_stream(
     // geometry a provider quorum measured for those segments before heals this
     // ephemeral adhoc item at once, and the member's own measurement reaches every
     // later stream of the same volumes (#358, #360, #384).
-    // The file `pick_stream_file` names is the one streamed only when `meta` reads its
-    // segments: a small sample beside a stored archive member is picked by it, but the
-    // member is what plays, and the sample's hash must not key the member's geometry.
-    let plain = pick_stream_file(&doc).filter(|file| {
-        matches!(&*meta, FileMeta::Nzb(nzb_file)
-            if nzb_file.segments.items.first().map(|s| s.id.as_str())
-                == file.segments.first().map(|s| s.id.as_str()))
-    });
+    // The plain file `meta` reads, if it reads one. A stored archive member must not be keyed
+    // by the hash of a sample or of another episode posted beside it.
+    let plain = match &*meta {
+        FileMeta::Nzb(nzb_file) => nzb_file.segments.items.first().and_then(|first| {
+            plain_videos(&doc).find(|f| f.segments.first().is_some_and(|s| s.id == first.id))
+        }),
+        _ => None,
+    };
     let measure_key = plain.map(nzb::File::content_hash);
     let geometry_key = measure_key
         .clone()
@@ -4449,13 +4497,16 @@ async fn pick_stream_meta(
     deadline: Instant,
     total_ct: &CancellationToken,
 ) -> Option<(Arc<FileMeta>, String)> {
-    let plain = pick_stream_file(doc);
-    // A small video next to an archive is the packed release's sample, not the release:
-    // inspect the archive and let the bigger of the two play.
-    let packed_sample = plain.is_some_and(|file| {
-        packed_release(doc) && small_part_of(file.bytes(), nzb_declared_bytes(doc))
+    let episode = requested_episode(&entry.r#type, &entry.id);
+    let plain = pick_stream_file_for(doc, episode);
+    // A small video next to an archive is the packed release's sample, not the release, and
+    // one tagged with another episode leaves the clicked one in the archive: inspect it.
+    let in_archive = plain.is_some_and(|file| {
+        packed_release(doc)
+            && (small_part_of(file.bytes(), nzb_declared_bytes(doc))
+                || episode.is_some_and(|e| names_another_episode(file.name(), e)))
     });
-    if let Some(file) = plain.filter(|_| !packed_sample) {
+    if let Some(file) = plain.filter(|_| !in_archive) {
         let name = file.name().to_owned();
         debug!(
             url = %redact::credentials(&pv.candidate.nzb_url),
@@ -4474,10 +4525,10 @@ async fn pick_stream_meta(
     if let Some(known) = state.inspections.get(&inspection_key) {
         debug!(
             url = %redact::credentials(&pv.candidate.nzb_url),
-            member = %known.1,
+            videos = known.len(),
             "play direct stream: reusing the archive inspection of this release"
         );
-        return Some((Arc::clone(&known.0), known.1.clone()));
+        return choose_member(&known, episode);
     }
     let neg_ttl = negative_ttl(settings);
     if state
@@ -4569,8 +4620,7 @@ async fn pick_stream_meta(
         );
         return None;
     };
-    let found = found?;
-    Some((Arc::clone(&found.0), found.1.clone()))
+    choose_member(&found?, episode)
 }
 
 /// What the inspection task needs, owned: it outlives the request that started it.
@@ -4680,11 +4730,12 @@ async fn run_inspection(job: Inspection) -> Found {
             return None;
         }
     };
-    let Some(best) = outputs
+    let mut members: Vec<Member> = outputs
         .iter()
         .filter(|o| o.path.last().is_some_and(|n| is_video_file(n)))
-        .max_by_key(|o| o.meta.size())
-    else {
+        .filter_map(|o| Some((Arc::new(o.meta.clone()), o.path.last()?.clone())))
+        .collect();
+    if members.is_empty() {
         debug!(
             url = %redact::credentials(&url),
             outputs = %outputs.len(),
@@ -4692,37 +4743,20 @@ async fn run_inspection(job: Inspection) -> Found {
         );
         state.ctx.preflight_mark_uninspectable(&url);
         return None;
-    };
-    let Some(name) = best.path.last().cloned() else {
-        debug!(
-            url = %redact::credentials(&url),
-            "play direct stream: video member has no name; falling back to queue path"
-        );
-        return None;
-    };
-    // The plain file that made this inspection worth running still wins when it is the
-    // bigger one: the archive held extras, not the release.
-    if let Some(file) = pick_stream_file(&doc).filter(|file| file.bytes() >= best.meta.size()) {
-        let name = file.name().to_owned();
-        debug!(
-            url = %redact::credentials(&url),
-            file = %name,
-            bytes = file.bytes(),
-            "play direct stream: the plain video is the release; streaming it instead of the archive member"
-        );
-        let meta = Arc::new(nzb_file_meta(file));
-        state.inspections.put(&key, &meta, &name, ttl);
-        return Some(Arc::new((meta, name)));
     }
+    // A video posted beside the archive can be the release (the archive held extras) or
+    // another episode of it, so it competes with the members.
+    members.extend(
+        plain_videos(&doc).map(|file| (Arc::new(nzb_file_meta(file)), file.name().to_owned())),
+    );
     debug!(
         url = %redact::credentials(&url),
-        member = %name,
-        bytes = best.meta.size(),
-        "play direct stream: streaming stored video member of inspected archive"
+        videos = members.len(),
+        "play direct stream: streaming from the inspected archive set"
     );
-    let meta = Arc::new(best.meta.clone());
-    state.inspections.put(&key, &meta, &name, ttl);
-    Some(Arc::new((meta, name)))
+    let members: Members = Arc::new(members);
+    state.inspections.put(&key, &members, ttl);
+    Some(members)
 }
 
 /// The content hash of the segments a streamed archive member reads: the ids covering
@@ -4757,27 +4791,87 @@ fn nzb_file_meta(file: &nzb::File) -> FileMeta {
     })
 }
 
-/// The file to stream from an NZB: the largest video-named file, skipping PAR2 sets and a
-/// sample of a bigger video in the same NZB. `None` when there is none, so archive-packed
-/// releases go to archive inspection.
-///
-/// The library selection has these filters already ([`is_probably_decoy`],
-/// [`is_sample_file`], [`select_best_video`]); direct play picked by size alone, so a
-/// sample next to the episode could win. A release that holds nothing but a sample still
-/// plays it: the queue path would deliver the same file.
-pub fn pick_stream_file(doc: &nzb::Nzb) -> Option<&nzb::File> {
-    let videos: Vec<&nzb::File> = doc
-        .files
+/// The episode a series click asks for, as season and episode number.
+type Episode = (i32, i32);
+
+/// The episode of a series content id (`{id}:{season}:{episode}`), if it names one.
+fn requested_episode(r#type: &str, id: &str) -> Option<Episode> {
+    match parse_season_episode(r#type, id) {
+        (Some(season), Some(episode)) => Some((season, episode)),
+        _ => None,
+    }
+}
+
+/// Whether the episode tag of a file name covers `episode`.
+fn names_episode(name: &str, (season, episode): Episode) -> bool {
+    infinidysk_profiles::filename::parse_episode(Some(name)).is_some_and(|tag| {
+        tag.season == season
+            && tag
+                .episode
+                .is_some_and(|first| (first..=tag.episode_end.unwrap_or(first)).contains(&episode))
+    })
+}
+
+/// Whether a file name is tagged, and with another episode than `episode`.
+fn names_another_episode(name: &str, episode: Episode) -> bool {
+    infinidysk_profiles::filename::parse_episode(Some(name)).is_some()
+        && !names_episode(name, episode)
+}
+
+/// The index of the video direct play streams out of `videos` (name and size): the
+/// requested episode when a file names it, else the largest; a sample or decoy only when
+/// there is nothing else. The library's [`select_best_video`] chooses the same way.
+fn choose_video(videos: &[(&str, u64)], episode: Option<Episode>) -> Option<usize> {
+    let largest = videos.iter().map(|(_, size)| *size).max()?;
+    let mut pool: Vec<usize> = (0..videos.len())
+        .filter(|&i| {
+            let (name, size) = videos[i];
+            !is_probably_decoy(name) && !is_sample_file(name, size, largest)
+        })
+        .collect();
+    if pool.is_empty() {
+        pool = (0..videos.len()).collect();
+    }
+    let biggest_of = |wanted: &dyn Fn(usize) -> bool| {
+        pool.iter()
+            .copied()
+            .filter(|&i| wanted(i))
+            .max_by_key(|&i| videos[i].1)
+    };
+    episode
+        .and_then(|episode| biggest_of(&|i| names_episode(videos[i].0, episode)))
+        .or_else(|| biggest_of(&|_| true))
+}
+
+/// The video of an inspected release a click for `episode` streams.
+fn choose_member(members: &[Member], episode: Option<Episode>) -> Option<Member> {
+    let videos: Vec<(&str, u64)> = members
+        .iter()
+        .map(|(meta, name)| (name.as_str(), meta.size()))
+        .collect();
+    choose_video(&videos, episode).map(|i| members[i].clone())
+}
+
+/// The video-named files of an NZB that can stream as they are: PAR2 sets left out.
+fn plain_videos(doc: &nzb::Nzb) -> impl Iterator<Item = &nzb::File> {
+    doc.files
         .iter()
         .filter(|f| !f.segments.is_empty() && !is_par2_file(f) && is_video_file(f.name()))
-        .collect();
-    let largest = videos.iter().map(|f| f.bytes()).max()?;
-    videos
-        .iter()
-        .copied()
-        .filter(|f| !is_probably_decoy(f.name()) && !is_sample_file(f.name(), f.bytes(), largest))
-        .max_by_key(|f| f.bytes())
-        .or_else(|| videos.iter().copied().max_by_key(|f| f.bytes()))
+}
+
+/// The file to stream from an NZB when no episode is asked for: the largest video-named
+/// file, skipping PAR2 sets and a sample of a bigger video in the same NZB. `None` when
+/// there is none, so archive-packed releases go to archive inspection. A release that holds
+/// nothing but a sample still plays it: the queue path would deliver the same file.
+pub fn pick_stream_file(doc: &nzb::Nzb) -> Option<&nzb::File> {
+    pick_stream_file_for(doc, None)
+}
+
+/// [`pick_stream_file`] for a click on `episode`: a season pack streams that episode.
+fn pick_stream_file_for(doc: &nzb::Nzb, episode: Option<Episode>) -> Option<&nzb::File> {
+    let files: Vec<&nzb::File> = plain_videos(doc).collect();
+    let videos: Vec<(&str, u64)> = files.iter().map(|f| (f.name(), f.bytes())).collect();
+    choose_video(&videos, episode).map(|i| files[i])
 }
 
 /// Whether an NZB carries an archive set (RAR, 7z, zip or a raw split), so the release's
@@ -4854,10 +4948,11 @@ fn stream_video_size(
     details: Option<&NzbStreamDetails>,
     nzb_url: &str,
     release_size: i64,
+    episode: Option<Episode>,
 ) -> (i64, Option<String>) {
     let Some(file) = details.and_then(|d| d.file.as_ref()) else {
         return (
-            inspected_member_size(state, nzb_url).unwrap_or_else(|| release_size.max(0)),
+            inspected_member_size(state, nzb_url, episode).unwrap_or_else(|| release_size.max(0)),
             None,
         );
     };
@@ -4880,18 +4975,19 @@ fn stream_video_size(
 /// the archive headers, far closer to the file than the release with its volumes' overhead
 /// and PAR2 files (#941). No provider is asked. The inspection is keyed by the
 /// `stream_compressed` setting too; either mode's member has the same streamed length.
-fn inspected_member_size(state: &Play, nzb_url: &str) -> Option<i64> {
+fn inspected_member_size(state: &Play, nzb_url: &str, episode: Option<Episode>) -> Option<i64> {
     [true, false].into_iter().find_map(|compressed| {
         let known = state.inspections.get(&format!("{nzb_url}|{compressed}"))?;
-        i64::try_from(known.0.size()).ok().filter(|size| *size > 0)
+        let (meta, _) = choose_member(&known, episode)?;
+        i64::try_from(meta.size()).ok().filter(|size| *size > 0)
     })
 }
 
 /// The details above from a cached NZB; `None` when the NZB does not parse or has no
 /// streamable video file.
-fn nzb_stream_details(nzb_bytes: &[u8]) -> Option<NzbStreamDetails> {
+fn nzb_stream_details(nzb_bytes: &[u8], episode: Option<Episode>) -> Option<NzbStreamDetails> {
     let doc = nzb::parse(nzb_bytes).ok()?;
-    let picked = pick_stream_file(&doc)?;
+    let picked = pick_stream_file_for(&doc, episode)?;
     let idx = doc.files.iter().position(|f| std::ptr::eq(f, picked))?;
     Some(NzbStreamDetails {
         file_index: u32::try_from(idx).ok()?,
@@ -5107,6 +5203,20 @@ fn prefer_byte_compatible(queue: Vec<Candidate>, current_size: i64) -> Vec<Candi
 /// two to count as one file, in permille.
 const SAME_SIZE_PERMILLE: i64 = 5;
 
+/// The job file names of the releases a stream has read: the current one and those tried.
+fn used_release_names(
+    entry: &Entry,
+    current_nzb_url: &str,
+    tried: &HashSet<String>,
+) -> HashSet<String> {
+    entry
+        .candidates
+        .iter()
+        .filter(|c| c.nzb_url == current_nzb_url || tried.contains(&c.nzb_url))
+        .map(|c| search::to_nzb_file_name(&c.title))
+        .collect()
+}
+
 /// Commits the first not-yet-tried, not negative-marked fallback candidate of `entry`
 /// after `current_nzb_url` and returns its job, best video item and the candidate itself
 /// (so the failover can chain `tried` to it, #382). Used by the mid-stream release
@@ -5121,7 +5231,13 @@ pub(crate) async fn commit_fallback(
     ct: &CancellationToken,
 ) -> Option<(JobId, Item, Candidate)> {
     let play = &settings.play;
+    // `commit` reuses a job by its file name, so a candidate named like a release this
+    // stream already read would swap back to that release.
+    let read = used_release_names(entry, current_nzb_url, tried);
     for c in fallback_candidates(state, entry, current_nzb_url, tried, settings).await {
+        if read.contains(&search::to_nzb_file_name(&c.title)) {
+            continue;
+        }
         let pv = pre_verify(
             state,
             &c,
@@ -5748,6 +5864,53 @@ mod tests {
         assert_eq!(
             pick_stream_file(&doc).map(nzb::File::name),
             Some("a.episode.1080p.mkv")
+        );
+    }
+
+    #[test]
+    fn the_clicked_episode_wins_over_a_bigger_one() {
+        fn pick<'a>(videos: &[(&'a str, u64)], episode: Option<Episode>) -> Option<&'a str> {
+            choose_video(videos, episode).map(|i| videos[i].0)
+        }
+        let pack = [
+            ("x.S01E01.mkv", 5),
+            ("x.S01E02.mkv", 9),
+            ("x.S01E03-E04.mkv", 7),
+            ("x.S01E01-sample.mkv", 1),
+        ];
+        assert_eq!(pick(&pack, Some((1, 1))), Some("x.S01E01.mkv"));
+        assert_eq!(pick(&pack, Some((1, 4))), Some("x.S01E03-E04.mkv"));
+        // No episode asked for, or none of the files names it: the largest, as before.
+        assert_eq!(pick(&pack, None), Some("x.S01E02.mkv"));
+        assert_eq!(pick(&pack, Some((2, 1))), Some("x.S01E02.mkv"));
+        assert_eq!(
+            pick(&[("obfuscated.mkv", 3)], Some((1, 1))),
+            Some("obfuscated.mkv")
+        );
+        assert_eq!(pick(&[], Some((1, 1))), None);
+        assert!(names_another_episode("x.S01E02.mkv", (1, 1)));
+        assert!(!names_another_episode("obfuscated.mkv", (1, 1)));
+        assert_eq!(requested_episode("series", "tt1:2:3"), Some((2, 3)));
+        assert_eq!(requested_episode("movie", "tt1"), None);
+    }
+
+    #[test]
+    fn a_library_swap_skips_releases_named_like_one_it_already_read() {
+        let entry = entry(
+            vec![
+                candidate("Release A", 1, "a"),
+                candidate("Release B", 1, "b"),
+                candidate("Release A", 1, "a2"),
+            ],
+            0,
+        );
+        let read = used_release_names(&entry, "b", &HashSet::from(["a".to_owned()]));
+        assert_eq!(
+            read,
+            HashSet::from([
+                search::to_nzb_file_name("Release A"),
+                search::to_nzb_file_name("Release B"),
+            ])
         );
     }
 

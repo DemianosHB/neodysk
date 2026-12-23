@@ -2765,18 +2765,15 @@ async fn play_queue_mode_enqueues_instead_of_streaming() {
     )
     .await;
     // Queue mode: the NZB is enqueued and the request waits for completion, so with no
-    // queue worker running it ends in the 503 retry instead of streaming bytes.
-    // Queue mode never streams bytes from the play URL: no video content type, empty
-    // body (the budget expiry answers 503 or an empty 200, depending on the race) —
-    // and the NZB was enqueued into the queue instead.
-    assert_ne!(r.code, StatusCode::FOUND, "must not redirect to /view");
+    // queue worker running it ends in the 503 retry instead of streaming bytes, and the
+    // NZB was enqueued into the queue instead.
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE);
     let content_type = r
         .headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
     assert!(!content_type.starts_with("video/"), "{content_type}");
-    assert!(r.body.is_empty(), "queue mode must not stream a body");
     let queued = db.queue().await.unwrap();
     assert!(!queued.is_empty(), "queue mode must enqueue the NZB");
 }
@@ -3381,8 +3378,7 @@ async fn play_streams_an_encrypted_header_archive_unlocked_by_nzb_metadata() {
         &[],
     )
     .await;
-    assert_ne!(r.code, StatusCode::FOUND, "must not redirect to /view");
-    assert!(r.body.is_empty(), "{}", r.text());
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
     assert!(
         server.body_commands() > inspected,
         "the archive was inspected without a password"
@@ -3608,12 +3604,10 @@ async fn repeat_clicks_on_an_unstreamable_archive_skip_re_inspection() {
     };
 
     // The first click inspects the archive, finds no video member and falls back to the
-    // queue path: the budget expiry answers 503 or an empty 200, depending on the race,
-    // and the NZB is enqueued. Its inspection verdict is negative-cached for repeat
+    // queue path: the budget expiry answers 503, and the NZB is enqueued. Its inspection verdict is negative-cached for repeat
     // clicks.
     let r = click().await;
-    assert_ne!(r.code, StatusCode::FOUND, "must not redirect to /view");
-    assert!(r.body.is_empty(), "{}", r.text());
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
     let content_type = r
         .headers
         .get(header::CONTENT_TYPE)
@@ -3637,7 +3631,6 @@ async fn repeat_clicks_on_an_unstreamable_archive_skip_re_inspection() {
     // re-inspection and answers from the queue fallback, same as the first.
     let r = click().await;
     assert_eq!(r.code, first_code, "the second click answers the same way");
-    assert!(r.body.is_empty(), "{}", r.text());
     assert_eq!(
         server.body_commands(),
         inspected,
@@ -5114,4 +5107,350 @@ async fn a_cancellation_during_the_nzb_download_marks_nothing() {
     assert!(!negative.is_failed(&url, Duration::from_hours(24)));
     let warden = infinidysk_forkapi::ForkContext::warden(play.ctx.as_ref()).unwrap();
     assert!(!warden.is_dead_anywhere(fingerprint.as_deref()).await);
+}
+
+// --- Direct play: episode choice, hedge, budget and side requests ---
+
+/// An NZB of two episodes as plain files, with the second one the larger.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_season_pack_streams_the_episode_that_was_clicked() {
+    const ARTICLE: usize = 700;
+    let first = Corpus::generate(201, 6, ARTICLE).data;
+    let second = Corpus::generate(202, 9, ARTICLE).data;
+    let p1 = post("e1", "generic.series.S01E01.mkv", &first, ARTICLE);
+    let p2 = post("e2", "generic.series.S01E02.mkv", &second, ARTICLE);
+    let server = LoopbackServer::start(p1.iter().chain(&p2).cloned())
+        .await
+        .unwrap();
+    let xml = nzb_xml_multi(&[
+        (
+            "&quot;generic.series.S01E01.mkv&quot; yEnc",
+            &p1,
+            ARTICLE,
+            first.len(),
+        ),
+        (
+            "&quot;generic.series.S01E02.mkv&quot; yEnc",
+            &p2,
+            ARTICLE,
+            second.len(),
+        ),
+    ]);
+    let (addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    for (content_id, want) in [("tt700:1:1", &first), ("tt700:1:2", &second)] {
+        let tokens = play.search.service.cache().add_group(
+            vec![candidate(
+                "generic.series.S01.1080p",
+                &format!("http://{addr}/p.nzb"),
+                20_000,
+            )],
+            "series",
+            "tok",
+            content_id,
+            Timestamp::now(),
+        );
+        let r = send(
+            &app,
+            "GET",
+            &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+            &[],
+        )
+        .await;
+        assert_eq!(r.code, StatusCode::OK, "{content_id}");
+        assert!(r.body == *want, "{content_id}: another episode streamed");
+    }
+}
+
+/// Both episodes are stored members of one archive. Each click streams its own episode, and
+/// the second one reuses the inspection of the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_packed_season_streams_the_clicked_episode_and_is_inspected_once() {
+    const ARTICLE: usize = 700;
+    let member = |seed: u64, articles: usize| {
+        let mut data = vec![0x1A, 0x45, 0xDF, 0xA3];
+        data.extend(Corpus::generate(seed, articles, ARTICLE).data);
+        data
+    };
+    let first = member(203, 6);
+    let second = member(204, 9);
+    let chunk = |name, data: &'static [u8]| RarChunk {
+        name,
+        total: u64::try_from(data.len()).unwrap(),
+        data,
+        split_before: false,
+        split_after: false,
+    };
+    let volume = rar5_volume(
+        0,
+        true,
+        &[
+            chunk("generic.series.S01E01.mkv", first.clone().leak()),
+            chunk("generic.series.S01E02.mkv", second.clone().leak()),
+        ],
+    );
+    let posted = post("pack", "pack.rar", &volume, ARTICLE);
+    let server = LoopbackServer::start(posted.clone()).await.unwrap();
+    let xml = nzb_xml("pack.rar yEnc", &posted, ARTICLE, volume.len());
+    let (addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let mut body_commands = Vec::new();
+    for (content_id, want) in [("tt701:1:1", &first), ("tt701:1:2", &second)] {
+        let tokens = play.search.service.cache().add_group(
+            vec![candidate(
+                "generic.series.S01.1080p",
+                &format!("http://{addr}/p.nzb"),
+                20_000,
+            )],
+            "series",
+            "tok",
+            content_id,
+            Timestamp::now(),
+        );
+        let url = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+        // A `HEAD` resolves the release without opening a stream.
+        let head = send(&app, "HEAD", &url, &[]).await;
+        assert_eq!(head.code, StatusCode::OK, "{content_id}");
+        assert_eq!(
+            head.headers[header::CONTENT_LENGTH],
+            want.len().to_string().as_str(),
+            "{content_id}: another episode was picked"
+        );
+        body_commands.push(server.body_commands());
+        let r = send(&app, "GET", &url, &[]).await;
+        assert!(r.body == *want, "{content_id}: another episode streamed");
+    }
+    assert!(
+        body_commands[1] - body_commands[0] < volume.len() / ARTICLE,
+        "the second click read the release again: {body_commands:?}"
+    );
+}
+
+/// A provider client with enough connections for a stalled read and its backup.
+fn wide_client(server: &LoopbackServer) -> Arc<Client> {
+    let endpoint = Endpoint::new(
+        "127.0.0.1",
+        server.addr().port(),
+        TlsMode::Plain,
+        None,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let pool = Pool::new(
+        endpoint,
+        PoolConfig {
+            max_connections: 24,
+            pipeline_depth: 1,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        },
+        Downloads::new(64),
+    )
+    .unwrap();
+    Arc::new(Client::new([Provider {
+        pool,
+        key: String::new(),
+        name: String::new(),
+        priority: 0,
+        backbone: None,
+    }]))
+}
+
+/// Two releases: the clicked one is slow (its NZB, or its verification), the backup is
+/// ready at once. Returns the answer, how long it took and whether it was the backup.
+async fn slow_primary(
+    nzb_delay: Duration,
+    stall_body: bool,
+    hedge: &str,
+    budget: &str,
+) -> (StatusCode, Duration, bool) {
+    const ARTICLE: usize = 700;
+    let a = Corpus::generate(211, 4, ARTICLE).data;
+    let b = Corpus::generate(212, 4, ARTICLE).data;
+    let pa = post("ha", "a.mkv", &a, ARTICLE);
+    let pb = post("hb", "b.mkv", &b, ARTICLE);
+    let server = LoopbackServer::start(pa.iter().chain(&pb).cloned())
+        .await
+        .unwrap();
+    if stall_body {
+        for article in &pa {
+            server.stall_article(&article.message_id, 50, Duration::from_secs(120));
+        }
+    }
+    let (sa, _l) = slow_routed_http_server(
+        vec![("/a.nzb", nzb_xml("a.mkv yEnc", &pa, ARTICLE, a.len()))],
+        nzb_delay,
+    )
+    .await;
+    let (sb, _l2) = slow_routed_http_server(
+        vec![("/b.nzb", nzb_xml("b.mkv yEnc", &pb, ARTICLE, b.len()))],
+        Duration::ZERO,
+    )
+    .await;
+    let (app, play, _db, _c, _n) = build_app_with_verifier(
+        &format!("http://{sa}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__HEDGE_DELAY_SECONDS", hedge),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", budget),
+            (
+                "INFINIDYSK__PLAY__VERIFY_MODE",
+                if stall_body { "body" } else { "none" },
+            ),
+        ],
+        wide_client(&server),
+        wide_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![
+            candidate(
+                "<lead-release>",
+                &format!("http://{sa}/a.nzb"),
+                i64::try_from(a.len()).unwrap(),
+            ),
+            candidate(
+                "<backup>",
+                &format!("http://{sb}/b.nzb"),
+                i64::try_from(b.len()).unwrap(),
+            ),
+        ],
+        "movie",
+        "tok",
+        "tt702",
+        Timestamp::now(),
+    );
+    let started = std::time::Instant::now();
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    std::mem::forget(server);
+    (r.code, started.elapsed(), r.body == b)
+}
+
+/// A backup that is ready waits only a short while for the better ranked release.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_backup_is_served_without_waiting_out_a_slow_primary() {
+    let (code, took, backup) = slow_primary(Duration::from_secs(60), false, "1", "20").await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(backup, "the ready backup streams");
+    assert!(
+        took < Duration::from_secs(8),
+        "it waited for the primary: {took:?}"
+    );
+}
+
+/// The better ranked release never settles: the ready backup is served before the budget
+/// runs out instead of being dropped with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_backup_is_served_before_the_budget_runs_out() {
+    let (code, took, backup) = slow_primary(Duration::ZERO, true, "3", "7").await;
+    assert_eq!(code, StatusCode::OK, "after {took:?}");
+    assert!(backup, "the ready backup streams");
+}
+
+/// The budget ends while the click waits for its queue job. That is a retryable 503, not an
+/// empty 200 the player cannot tell from a finished file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_budget_that_ends_in_the_queue_wait_answers_503() {
+    const ARTICLE: usize = 700;
+    let data = Corpus::generate(221, 2, ARTICLE).data;
+    let posted = post("q", "q.mkv", &data, ARTICLE);
+    let xml = nzb_xml("q.mkv yEnc", &posted, ARTICLE, data.len());
+    let (addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    // The job is never worked, so the wait always lasts to the end of the budget.
+    let (app, play, _db) = build_app(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__STREAM_MODE", "queue"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", "3"),
+        ],
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate("<queued>", &format!("http://{addr}/q.nzb"), 1400)],
+        "movie",
+        "tok",
+        "tt703",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(r.headers.contains_key(header::RETRY_AFTER));
+}
+
+/// With the watchdog off, a failed short read in the middle of the file answers only its
+/// own request too: it starts no queue import.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_side_request_queues_nothing_without_the_watchdog() {
+    const ARTICLE: usize = 700;
+    let data = Corpus::generate(50, 30, ARTICLE).data;
+    let posted = post("rel50", "release.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(posted.clone()).await.unwrap();
+    let xml = nzb_xml("release.mkv yEnc", &posted, ARTICLE, data.len());
+    let (addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, db) = build_app_with_client(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", "6"),
+            ("INFINIDYSK__PLAY__WATCHDOG_ENABLED", "false"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    play.set_head_read_min(Duration::ZERO);
+    server.lose_article(&posted[15].message_id, 1);
+    play.vfs.set_gap_tolerance(true);
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release>",
+            &format!("http://{addr}/s.nzb"),
+            21_000,
+        )],
+        "movie",
+        "tok",
+        "tt704",
+        Timestamp::now(),
+    );
+    let range = format!("bytes={}-{}", 15 * ARTICLE + 10, 15 * ARTICLE + 109);
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[("range", range.as_str())],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        db.queue().await.unwrap().len(),
+        0,
+        "a probe queued an import"
+    );
 }

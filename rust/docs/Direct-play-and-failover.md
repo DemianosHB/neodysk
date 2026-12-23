@@ -9,11 +9,20 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
   release's NZB names, so a player that sniffs by extension picks the right demuxer. A `HEAD` probe is
   answered from the NZB alone: no read is opened, no stall watch is armed and no segment is fetched.
 - **Stall failover:** a stalled read swaps the running stream to the next candidate of the content group mid-stream; a swapped-to release that stalls too fails over again — one hop per stall, for as long as the stream runs. The swap of a direct stream is itself direct: the next candidate is verified and its file is handed to the open reader from memory, so nothing is queued, imported or listed in the history, and the swap waits for a verification, not for an import (#660). `play.total_budget_seconds` (default 30) bounds the click's resolution work, not the watch: a stream that plays for an hour is watched for an hour.
+  - A stall that ends before the backup is ready keeps the release, so a short hiccup does not cut the response. A release that stalls a second time is swapped even if it recovers again.
+  - A failover that found no release to switch to is tried again 30 seconds later, as long as the stream keeps stalling.
+  - A stall is only a slow release. It leaves the advisory stall mark (`play.stall_negative_marking_enabled`, default off) and nothing else: the next click may play it again, and a release with the same title from another indexer can take the running stream over. Missing or corrupt articles still rule the release out by its title.
 - The video inside a release is chosen the way the library chooses it: a sample next to the
   episode does not become the stream, and when an NZB holds both a small video and the packed
   release, the archive's member plays when it is the bigger one.
+- **A season pack streams the episode you clicked**, whether its episodes are plain files or
+  members of an archive. The episode is read from the file names (`S01E02`, `1x02`, ranges
+  included); when no file names it, the largest video plays. The inspection of a packed pack is
+  kept for all its episodes, so the next episode does not read the archive again.
 - A head of filler is not a stream: when the release's first segment is zero-filled at every provider, the play URL answers a retryable `503` with `Retry-After` instead of handing the player a poisoned container header, and the batch fires the next verified candidate — including the ones the hedge had not reached yet.
 - **Hedged batches start the backups whenever the primary cannot play the click.** A batch starts only the best-ranked release and holds the others back for `play.hedge_delay_seconds`. If that release ends before the delay with nothing to play (its NZB could not be fetched, every article is missing, or it verified but its stream or queue commit failed), the held-back releases start at once instead of waiting for a timer that no longer matters. A release that verifies and streams starts no backup at all. A release counts as an attempt only after it has really been started.
+- **A ready backup does not wait for a slow primary.** A better ranked release gets twice `play.hedge_delay_seconds` more once a backup is verified; after that the backup plays. The wait also ends 5 seconds before the click's budget, so the backup can still open its stream.
+- A click whose budget ends while it waits for its queue job answers a retryable `503` with `Retry-After`, never an empty `200`.
 - The head read has a deadline of its own: if no provider delivers the first byte by the end of the click's `play.total_budget_seconds` (and at least 5 s after the read started), the play URL answers the same retryable `503` as for an unreadable head, so the batch moves on to the next candidate instead of leaving the player waiting.
 - A streamed release's **sidecar subtitles** are listed by the addon's `subtitles` resource: read from the
   NZB the click verified and served through the play route itself (`…/play/{nzbToken}/<name>.srt`), so a
