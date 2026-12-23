@@ -380,3 +380,17 @@ pub struct Par2Proof {
     pub file_md5: [u8; 16],
     pub md5_16k: [u8; 16],
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Unverified;
+
+    #[test]
+    fn a_derived_layout_compares_without_its_check_state() {
+        let checked = Unverified::new("generic.mkv".into(), 1..3);
+        checked.pass(1);
+        checked.fail();
+        assert_eq!(checked, Unverified::new("generic.mkv".into(), 1..3));
+        assert_ne!(checked, Unverified::new("generic.mkv".into(), 1..4));
+    }
+}

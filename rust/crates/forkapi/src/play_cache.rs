@@ -1069,5 +1069,9 @@ mod cold_start_tests {
         assert_eq!(decode_geometry(&value[..1]), None);
         assert!(decode_members(&value).is_none());
         assert!(decode_members(&[]).is_none());
+        // A member blob this version cannot read drops the whole inspection.
+        let items = vec![("generic.mkv", vec![0xff_u8])];
+        let damaged = postcard::to_allocvec(&(KEPT_VERSION, items)).unwrap();
+        assert!(decode_members(&damaged).is_none());
     }
 }

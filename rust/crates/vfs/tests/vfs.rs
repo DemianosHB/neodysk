@@ -1454,3 +1454,93 @@ async fn fuse_repair_reload_preserves_whole_article_reads() {
     assert_eq!(rest, corpus.data[ARTICLE..]);
     drop(handle);
 }
+
+async fn read_unpublished(meta: &FileMeta, client: &Arc<Client>) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut reader = infinidysk_vfs::open_with_client(meta, client).unwrap();
+    reader.read_to_end(&mut out).await?;
+    Ok(out)
+}
+
+/// A derived volume (#1217) is served only if its own headers hold what was derived. A
+/// volume that does not condemns the layout; a fetch that fails says nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_derived_volume_that_does_not_check_out_is_not_served() {
+    use infinidysk_core::Unverified;
+
+    const SIZE: usize = 8 * 1024;
+    let corpus = Corpus::generate(31, 1, SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let client_for = |port: u16| {
+        let downloads = Downloads::new(4);
+        let config = PoolConfig {
+            max_connections: 2,
+            pipeline_depth: 2,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        };
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            port,
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        Arc::new(Client::new([Provider {
+            pool: Pool::new(endpoint, config, downloads).unwrap(),
+            key: "primary".into(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }]))
+    };
+    let layout = |id: &str| {
+        let unverified = Arc::new(Unverified::new("generic.mkv".into(), 0..1));
+        let part = FilePart {
+            segments: Segments {
+                items: vec![Segment {
+                    id: id.to_owned(),
+                    size: u32::try_from(SIZE).unwrap(),
+                    fallbacks: Vec::new(),
+                }],
+                sizes_trusted: true,
+                ..Segments::default()
+            },
+            offset: 0,
+            data: ByteRange { start: 0, end: 100 },
+            split_after: false,
+            proof: None,
+        };
+        let meta = FileMeta::Multipart(MultipartFile {
+            parts: vec![part],
+            crypt: None,
+            unverified: Some(Arc::clone(&unverified)),
+        });
+        (meta, unverified)
+    };
+    let client = client_for(server.addr().port());
+
+    // An article that is not a RAR volume, and one no provider has.
+    for id in [corpus.articles[0].message_id.as_str(), "gone@x"] {
+        let (meta, unverified) = layout(id);
+        assert!(read_unpublished(&meta, &client).await.is_err(), "{id}");
+        assert!(unverified.failed(), "{id}");
+        assert!(
+            read_unpublished(&meta, &client).await.is_err(),
+            "{id} again"
+        );
+    }
+
+    // Nothing listens here: the volume may well be right.
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let (meta, unverified) = layout(&corpus.articles[0].message_id);
+    assert!(read_unpublished(&meta, &client_for(closed)).await.is_err());
+    assert!(!unverified.failed());
+    assert!(unverified.needs_check(0));
+}

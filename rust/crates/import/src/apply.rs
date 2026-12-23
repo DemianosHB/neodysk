@@ -2357,6 +2357,83 @@ mod tests {
         });
     }
 
+    /// A C# 202 RAR blob: one volume of 200 bytes with recorded ranges, holding 100
+    /// bytes of the file from byte 10.
+    fn rar_blob(blobs: &Path) -> String {
+        fn obj(members: &[Vec<u8>]) -> Vec<u8> {
+            let mut out = vec![u8::try_from(members.len()).unwrap()];
+            out.extend(members.iter().map(|m| u8::try_from(m.len()).unwrap()));
+            out.extend(members.iter().flatten());
+            out
+        }
+        fn list(items: &[Vec<u8>]) -> Vec<u8> {
+            let mut out = i32::try_from(items.len()).unwrap().to_le_bytes().to_vec();
+            out.extend(items.iter().flatten());
+            out
+        }
+        let segment: Vec<u8> = [(!3i32).to_le_bytes(), 3i32.to_le_bytes()]
+            .concat()
+            .into_iter()
+            .chain(*b"a@b")
+            .collect();
+        let range = obj(&[0i64.to_le_bytes().to_vec(), 200i64.to_le_bytes().to_vec()]);
+        let part = obj(&[
+            list(&[segment]),
+            200i64.to_le_bytes().to_vec(),
+            10i64.to_le_bytes().to_vec(),
+            100i64.to_le_bytes().to_vec(),
+            list(&[range]),
+        ]);
+        let root = obj(&[Uuid::now_v7().to_bytes_le().to_vec(), list(&[part])]);
+        let id = Uuid::now_v7().to_string();
+        let path = blob_path(blobs, &id).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, zstd::encode_all(root.as_slice(), 1).unwrap()).unwrap();
+        id
+    }
+
+    #[test]
+    fn a_csharp_rar_file_converts_from_its_recorded_ranges() {
+        let blobs = tmp();
+        let row = FileRow {
+            id: Uuid::now_v7().to_string(),
+            parent: Uuid::now_v7().to_string(),
+            name: "f.mkv".into(),
+            path: "/content/c/j/f.mkv".into(),
+            sub_type: 202,
+            size: Some(100),
+            meta: Some(rar_blob(&blobs)),
+            nzb: None,
+            created: 0,
+            release_date: None,
+            last_check: None,
+            next_check: None,
+            repair_pending: false,
+        };
+        let client = Client::new(Vec::<infinidysk_nntp::Provider>::new());
+        let mut sizer = Sizer {
+            client: &client,
+            part: None,
+            volumes: Vec::new(),
+            fetched: 0,
+            provider_errors: 0,
+        };
+        let (meta, damaged) = rt().block_on(convert(&row, &blobs, &mut sizer)).unwrap();
+        assert!(!damaged);
+        assert_eq!(meta.size(), 100);
+        let FileMeta::Multipart(file) = meta else {
+            panic!("not a multipart file")
+        };
+        assert_eq!(
+            file.parts[0].data,
+            ByteRange {
+                start: 10,
+                end: 110
+            }
+        );
+        assert!(file.unverified.is_none());
+    }
+
     #[test]
     fn unknown_csharp_size_takes_the_computed_size() {
         let blobs = tmp();

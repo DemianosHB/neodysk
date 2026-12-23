@@ -177,6 +177,19 @@ impl RetryClock {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn an_expiry_the_database_refuses_is_only_logged() {
+        let path = std::env::temp_dir().join(format!(
+            "infinidysk-expire-{}.sqlite",
+            infinidysk_core::ItemId::new()
+        ));
+        let db = Db::connect(&format!("sqlite:{}", path.display()))
+            .await
+            .unwrap();
+        db.close().await;
+        expire(&db).await;
+    }
+
     #[test]
     fn wakes_for_other_work_do_not_postpone_a_retry() {
         let start = Instant::now();
