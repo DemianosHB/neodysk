@@ -221,8 +221,19 @@ fn leading_link(text: &str) -> Option<(&str, &str, &str)> {
         }
         depth == 0
     })?;
-    let (url, after) = text[end + 1..].strip_prefix('(')?.split_once(')')?;
-    Some((&text[1..end], url, after))
+    // The destination ends at the `)` that closes its opening one, so a URL may hold pairs.
+    let tail = text[end + 1..].strip_prefix('(')?;
+    let mut depth = 0_usize;
+    let (close, _) = tail.match_indices(['(', ')']).find(|&(_, paren)| {
+        let closes = paren == ")" && depth == 0;
+        if paren == "(" {
+            depth += 1;
+        } else {
+            depth = depth.saturating_sub(1);
+        }
+        closes
+    })?;
+    Some((&text[1..end], &tail[..close], &tail[close + 1..]))
 }
 
 /// Only web links reach the UI's `href`s.
@@ -279,6 +290,12 @@ mod tests {
     fn an_https_link_around_brackets_keeps_the_inner_labels() {
         let line = "[![badge](https://example.com/badge.svg)](https://example.com) passes";
         assert_eq!(parse_change(line).text, "!badge passes");
+    }
+
+    #[test]
+    fn a_parenthesized_url_keeps_only_its_label() {
+        let change = parse_change("see [x](https://example.com/a_(b)) now");
+        assert_eq!(change.text, "see x now");
     }
 
     #[test]
