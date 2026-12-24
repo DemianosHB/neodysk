@@ -1544,7 +1544,13 @@
       "confirm": {
         "downloads": "Les téléchargements listés qui sont encore éligibles sont supprimés de neodysk avec leur historique et ne peuvent pas être récupérés.",
         "files": "Les fichiers supprimés ne peuvent pas être récupérés.",
-        "links": "Chaque lien listé est supprimé, et les Arr qui le listent cherchent à nouveau son média."
+        "links": "Chaque lien listé est supprimé, et les Arr qui le listent cherchent à nouveau son média.",
+        "title_downloads_one": "Supprimer {{count, number}} téléchargement ?",
+        "title_downloads_other": "Supprimer {{count, number}} téléchargements ?",
+        "title_files_one": "Supprimer {{count, number}} fichier ?",
+        "title_files_other": "Supprimer {{count, number}} fichiers ?",
+        "title_links_one": "Supprimer {{count, number}} lien ?",
+        "title_links_other": "Supprimer {{count, number}} liens ?"
       }
     },
     "review": {
@@ -2379,6 +2385,7 @@
         "reconnect": "Reconnexion requise",
         "unavailable": "Indisponible",
         "unbound": "Non connecté",
+        "unknown": "<state>{{state}}</state>",
         "uploading": "Envois actifs"
       },
       "bucket_only": "Uniquement dans un bucket",
@@ -2387,6 +2394,7 @@
       "bucket_only_articles_other": "{{count, number}} articles réparés {{from_sources}}",
       "detail": {
         "detaching": "Une déconnexion remet les réparations sur le disque. Les envois restent en pause jusqu'à sa fin.",
+        "experiment_off": "L'expérience de stockage S3 des réparations PAR2 est désactivée : les réparations conservées uniquement dans le bucket sont illisibles. Activez-la dans <link>Paramètres → Expérimentations</link> et redémarrez.",
         "mismatch": "Les paramètres enregistrés pointent vers un autre bucket que celui auquel ce serveur est lié. Rien n'est lu ni écrit tant qu'ils ne correspondent pas à nouveau.",
         "needs_write_test": "La lecture fonctionne. Testez la connexion et enregistrez les paramètres du bucket pour reprendre les envois.",
         "off": "L'accès au bucket est désactivé dans les paramètres. Les références enregistrées sont conservées pour sa réactivation.",
@@ -2432,6 +2440,7 @@
         "tls_name": "Le certificat du stockage ne correspond pas au nom d'hôte. Avec l'adressage « virtual-hosted », le nom commence par le bucket ; essayez l'adressage « path-style ».",
         "tls_untrusted": "Le certificat du stockage n'est pas approuvé. Utilisez un certificat d'une autorité publique ou ajoutez son autorité aux certificats de confiance du système.",
         "too_large": "L'objet du bucket est plus grand que prévu.",
+        "unknown": "Le service de stockage a signalé un problème : <code>{{problem}}</code>",
         "unreachable": "Impossible de se connecter au point d'accès du stockage. Vérifiez l'adresse, le port et un éventuel pare-feu.",
         "unsupported": "Le service de stockage ne prend pas en charge cette requête."
       },
@@ -4659,6 +4668,7 @@
         "rekeyed": "Un nouvel ID de clé d'accès exige de saisir à nouveau sa clé d'accès secrète."
       },
       "keys_hint": "La clé doit pouvoir lire et écrire des objets sous le préfixe. Elle n'a besoin d'aucune permission pour lister, supprimer ou créer des buckets.",
+      "not_running": "L'expérience de stockage S3 des réparations PAR2 n'est pas en cours d'exécution. Activez-la dans <link>Paramètres → Expérimentations</link> et redémarrez pour utiliser le bucket.",
       "off": {
         "bucket_only_one": "{{count, number}} article réparé n'est conservé que dans le bucket. neodysk ne peut pas le lire tant que le stockage dans le bucket est désactivé. Rien n'est supprimé dans le bucket.",
         "bucket_only_many": "{{count, number}} articles réparés ne sont conservés que dans le bucket. neodysk ne peut pas les lire tant que le stockage dans le bucket est désactivé. Rien n'est supprimé dans le bucket.",
@@ -4726,6 +4736,8 @@
         "failed": "Échec de la connexion · {{time}}",
         "hint": "Écrit deux petits objets sous probe/ et les relit. N'enregistre rien.",
         "ignored": "Le service ignore les écritures « create-only ». neodysk lit chaque objet avant de l'écrire, ce qui n'est sûr que si ce préfixe n'a qu'un seul écrivain.",
+        "left_one": "Le test a laissé {{count, number}} objet sous <code>probe/</code>. neodysk ne le supprime jamais ; une règle de cycle de vie qui expire uniquement <code>probe/</code> le supprime.",
+        "left_other": "Le test a laissé {{count, number}} objets sous <code>probe/</code>. neodysk ne les supprime jamais ; une règle de cycle de vie qui expire uniquement <code>probe/</code> les supprime.",
         "needed": "Testez la connexion au bucket avec ces paramètres avant d'enregistrer.",
         "passed": "La connexion fonctionne · {{time}}",
         "rejected": "Le service refuse les écritures « create-only ». neodysk lit chaque objet avant de l'écrire, ce qui n'est sûr que si ce préfixe n'a qu'un seul écrivain.",

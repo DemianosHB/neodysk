@@ -1,6 +1,7 @@
 // `browserLanguage()` reads only `navigator.languages`; the module's init also touches
 // `localStorage`, so both are stubbed before the import.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import i18next from "i18next";
 
@@ -86,4 +87,22 @@ test("Polish plural: one, few and many", async () => {
   assert.equal(t("files_open", { count: 1 }), "1 plik otwarty");
   assert.equal(t("files_open", { count: 2 }), "2 pliki otwarte");
   assert.equal(t("files_open", { count: 5 }), "5 plików otwartych");
+});
+
+// `i18next-cli extract` writes a key's own ID as its value when the code gives no text, and the check
+// stays quiet: the screen would then show the ID.
+test("no catalog shows a message ID instead of a text", () => {
+  const ids: string[] = [];
+  const walk = (node: object, prefix: string, tag: string) => {
+    for (const [name, value] of Object.entries(node)) {
+      const key = prefix + name;
+      if (typeof value === "object") walk(value as object, key + ".", tag);
+      else if (value === key || value === key.replace(/_(zero|one|two|few|many|other)$/, "")) ids.push(`${tag}: ${key}`);
+    }
+  };
+  for (const tag of ["en", "de", "fr"]) {
+    const file = new URL(`../src/locales/${tag}/translation.json`, import.meta.url);
+    walk(JSON.parse(readFileSync(file, "utf8")) as object, "", tag);
+  }
+  assert.deepEqual(ids, []);
 });

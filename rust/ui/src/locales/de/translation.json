@@ -1,4 +1,24 @@
 {
+  "addon_configure": {
+    "all_indexers": "Alle aktivierten Indexer",
+    "copied": "Addon-URL kopiert",
+    "copy_failed": "Die Addon-URL konnte nicht kopiert werden",
+    "copy_manifest": "Addon-URL kopieren",
+    "description": "Wähle das Suchprofil, mit dem dieses Addon sucht",
+    "empty": "Noch keine Suchprofile. Füge eines unter Einstellungen → Profile hinzu.",
+    "failed": "Die Profile konnten nicht geladen werden",
+    "indexers": "Indexer: {{indexers}}",
+    "legend": "Suchprofil",
+    "loading": "Profile werden geladen …",
+    "own_profile": "Eigenes Profil dieses Addons",
+    "save": "Auswahl speichern",
+    "saved": "Auswahl gespeichert",
+    "saved_hint": "Stremio sucht ab jetzt mit diesem Profil",
+    "saving": "Auswahl wird gespeichert …",
+    "tab": "Addon konfigurieren",
+    "title": "Addon konfigurieren",
+    "unnamed": "Unbenanntes Profil"
+  },
   "arr": {
     "add": "Arr-Instanz hinzufügen",
     "binding": {
@@ -1466,7 +1486,13 @@
       "confirm": {
         "downloads": "Aufgelistete Downloads, die noch infrage kommen, werden samt Verlauf aus neodysk gelöscht und lassen sich nicht zurückholen.",
         "files": "Gelöschte Dateien lassen sich nicht zurückholen.",
-        "links": "Jeder aufgelistete Link wird entfernt, und die Arrs, die ihn listen, suchen sein Medium neu."
+        "links": "Jeder aufgelistete Link wird entfernt, und die Arrs, die ihn listen, suchen sein Medium neu.",
+        "title_downloads_one": "{{count, number}} Download entfernen?",
+        "title_downloads_other": "{{count, number}} Downloads entfernen?",
+        "title_files_one": "{{count, number}} Datei löschen?",
+        "title_files_other": "{{count, number}} Dateien löschen?",
+        "title_links_one": "{{count, number}} Link entfernen?",
+        "title_links_other": "{{count, number}} Links entfernen?"
       }
     },
     "review": {
@@ -2228,6 +2254,7 @@
         "reconnect": "Neu verbinden nötig",
         "unavailable": "Nicht verfügbar",
         "unbound": "Nicht verbunden",
+        "unknown": "<state>{{state}}</state>",
         "uploading": "Uploads an"
       },
       "bucket_only": "Nur in einem Bucket",
@@ -2235,6 +2262,7 @@
       "bucket_only_articles_other": "{{count, number}} reparierte Artikel {{from_sources}}",
       "detail": {
         "detaching": "Ein Trennen holt Reparaturen zurück auf die Platte. Uploads bleiben pausiert, bis es endet.",
+        "experiment_off": "Das Experiment für PAR2-Reparaturen im S3-Speicher ist aus, daher können Reparaturen, die nur im Bucket liegen, nicht gelesen werden. Schalte es unter <link>Einstellungen → Experimente</link> ein und starte neu.",
         "mismatch": "Die gespeicherten Einstellungen zeigen auf einen anderen Bucket als den, an den dieser Server gebunden ist. Es wird nichts gelesen oder geschrieben, bis sie wieder passen.",
         "needs_write_test": "Lesen funktioniert. Teste die Verbindung und speichere die Bucket-Einstellungen, um Uploads fortzusetzen.",
         "off": "Der Bucket-Zugriff ist in den Einstellungen aus. Die gespeicherten Verweise bleiben für den Fall, dass er wieder eingeschaltet wird.",
@@ -2278,6 +2306,7 @@
         "tls_name": "Das Zertifikat des Speichers passt nicht zum Hostnamen. Bei Virtual-Hosted-Adressierung beginnt der Name mit dem Bucket; versuche Path-Style-Adressierung.",
         "tls_untrusted": "Dem Zertifikat des Speichers wird nicht vertraut. Nutze ein Zertifikat einer öffentlichen Stelle oder füge deren CA zu den vertrauenswürdigen Zertifikaten des Systems hinzu.",
         "too_large": "Das Objekt im Bucket ist größer als erwartet.",
+        "unknown": "Der Speicherdienst hat ein Problem gemeldet: <code>{{problem}}</code>",
         "unreachable": "Verbindung zum Speicher-Endpunkt nicht möglich. Prüfe Adresse, Port und eine Firewall.",
         "unsupported": "Der Speicherdienst unterstützt diese Anfrage nicht."
       },
@@ -4551,6 +4580,7 @@
         "rekeyed": "Eine neue Zugriffsschlüssel-ID braucht ihren geheimen Zugriffsschlüssel erneut."
       },
       "keys_hint": "Der Schlüssel muss Objekte unter dem Präfix lesen und schreiben können. Er braucht keine Berechtigung zum Auflisten, Löschen oder Erstellen von Buckets.",
+      "not_running": "Das Experiment für PAR2-Reparaturen im S3-Speicher läuft nicht. Schalte es unter <link>Einstellungen → Experimente</link> ein und starte neu, um den Bucket zu nutzen.",
       "off": {
         "bucket_only_one": "{{count, number}} reparierter Artikel liegt nur im Bucket. neodysk kann ihn nicht lesen, solange der Bucket-Speicher aus ist. Im Bucket wird nichts gelöscht.",
         "bucket_only_other": "{{count, number}} reparierte Artikel liegen nur im Bucket. neodysk kann sie nicht lesen, solange der Bucket-Speicher aus ist. Im Bucket wird nichts gelöscht.",
@@ -4615,6 +4645,8 @@
         "failed": "Verbindung fehlgeschlagen · {{time}}",
         "hint": "Schreibt zwei kleine Objekte unter probe/ und liest sie zurück. Speichert nichts.",
         "ignored": "Der Dienst ignoriert Create-only-Schreibvorgänge. neodysk liest jedes Objekt vor dem Schreiben, was nur sicher ist, solange dieses Präfix einen Schreiber hat.",
+        "left_one": "Der Test hat {{count, number}} Objekt unter <code>probe/</code> hinterlassen. neodysk löscht es nie; eine Lifecycle-Regel, die nur <code>probe/</code> ablaufen lässt, entfernt es.",
+        "left_other": "Der Test hat {{count, number}} Objekte unter <code>probe/</code> hinterlassen. neodysk löscht sie nie; eine Lifecycle-Regel, die nur <code>probe/</code> ablaufen lässt, entfernt sie.",
         "needed": "Teste die Bucket-Verbindung mit diesen Einstellungen, bevor du speicherst.",
         "passed": "Verbindung funktioniert · {{time}}",
         "rejected": "Der Dienst lehnt Create-only-Schreibvorgänge ab. neodysk liest jedes Objekt vor dem Schreiben, was nur sicher ist, solange dieses Präfix einen Schreiber hat.",
