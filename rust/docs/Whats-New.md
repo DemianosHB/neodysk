@@ -11,7 +11,7 @@ Every release on the [`rust` branch](https://github.com/DemianosHB/neodysk/tree/
 ## Inside the app
 
 - The **System page** in the neodysk UI shows the running version (image tag) and serves the release notes via `/api/v1/release-notes`.
-- The release notes render their issue and commit references as links; a release-please `, closes [#N](…)` tail joins those links instead of showing up as raw Markdown (#1039).
+- The release notes render their issue and commit references as links; a release-please `, closes [#N](…)` or `, refs [#N](…)` tail joins those links, and a link inside a change’s text shows just its label, instead of raw Markdown (#1039, #1238).
 - Measured figures vs the 1.x baselines, with the version they were taken on: [Performance](Performance).
 
 ## Versioning

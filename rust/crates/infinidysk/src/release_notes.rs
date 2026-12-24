@@ -122,44 +122,55 @@ fn push(releases: &mut [Release], change: Option<String>) {
     }
 }
 
-/// `**scope:** text ([#41](url)) ([abc1234](url)), closes [#40](url) [#39](url)`.
+/// `**scope:** text ([#41](url)) ([abc1234](url)) ([@app](url)[bot]), closes [#40](url)`.
 fn parse_change(line: &str) -> ReleaseChange {
     let (scope, rest) = match line.strip_prefix("**").and_then(|l| l.split_once(":**")) {
         Some((scope, rest)) => (Some(scope.to_owned()), rest),
         None => (None, line),
     };
-    let (mut rest, closes) = split_closes(rest);
+    let (mut rest, footers) = split_footers(rest);
     let mut links = Vec::new();
-    while let Some(head) = rest.strip_suffix("))")
+    while let Some(head) = rest.strip_suffix(')')
+        && let (head, bot) = head
+            .strip_suffix("[bot]")
+            .map_or((head, ""), |head| (head, "[bot]"))
+        && let Some(head) = head.strip_suffix(')')
         && let Some((head, link)) = head.rsplit_once(" ([")
         && let Some((label, url)) = link.split_once("](")
         && let Some(url) = https(url)
     {
         links.push(ReleaseLink {
-            label: label.to_owned(),
+            label: format!("{label}{bot}"),
             url,
         });
         rest = head;
     }
     links.reverse();
-    links.extend(closes);
+    links.extend(footers);
     ReleaseChange {
         scope,
-        text: rest.trim().to_owned(),
+        text: unlink(rest.trim()),
         links,
     }
 }
 
-/// Splits release-please's `, closes [#40](url) [#39](url)` tail off a change. The tail stays
-/// in the text when any part of it is not an `https` link.
-fn split_closes(line: &str) -> (&str, Vec<ReleaseLink>) {
-    line.rsplit_once(", closes ")
-        .and_then(|(head, tail)| Some((head, closes_links(tail)?)))
-        .unwrap_or((line, Vec::new()))
+/// Splits release-please's `, closes [#40](url)` and `, refs [#39](url)` tails off a change.
+/// A tail stays in the text when any part of it is not an `https` link.
+fn split_footers(mut line: &str) -> (&str, Vec<ReleaseLink>) {
+    let mut links = Vec::new();
+    while let Some((head, found)) = line.rmatch_indices(", ").find_map(|(at, comma)| {
+        let (word, tail) = line[at + comma.len()..].split_once(' ')?;
+        let footer = word.bytes().all(|b| b.is_ascii_lowercase());
+        Some((&line[..at], footer.then(|| footer_links(tail))??))
+    }) {
+        links.splice(0..0, found);
+        line = head;
+    }
+    (line, links)
 }
 
 /// `[#40](url) [#39](url)`; `None` when anything else is in the list.
-fn closes_links(mut tail: &str) -> Option<Vec<ReleaseLink>> {
+fn footer_links(mut tail: &str) -> Option<Vec<ReleaseLink>> {
     let mut links = Vec::new();
     tail = tail.trim();
     while !tail.is_empty() {
@@ -176,6 +187,55 @@ fn closes_links(mut tail: &str) -> Option<Vec<ReleaseLink>> {
     (!links.is_empty()).then_some(links)
 }
 
+/// Leaves only the label of each `https` link inside a change's text; others stay as written.
+fn unlink(mut text: &str) -> String {
+    let mut plain = String::new();
+    while let Some(open) = text.find('[') {
+        let (before, link) = text.split_at(open);
+        plain.push_str(before);
+        if let Some((label, url, after)) = leading_link(link) {
+            if https(url).is_some() {
+                plain.push_str(&unlink(label));
+            } else {
+                plain.push_str(&link[..link.len() - after.len()]);
+            }
+            text = after;
+        } else {
+            plain.push('[');
+            text = &link[1..];
+        }
+    }
+    plain.push_str(text);
+    plain
+}
+
+/// Label, URL and remainder of the `[label](url)` that `text` starts with. The label may hold
+/// brackets of its own, as a linked badge does.
+fn leading_link(text: &str) -> Option<(&str, &str, &str)> {
+    let mut depth = 0_usize;
+    let (end, _) = text.match_indices(['[', ']']).find(|&(_, bracket)| {
+        if bracket == "[" {
+            depth += 1;
+        } else {
+            depth -= 1;
+        }
+        depth == 0
+    })?;
+    // The destination ends at the `)` that closes its opening one, so a URL may hold pairs.
+    let tail = text[end + 1..].strip_prefix('(')?;
+    let mut depth = 0_usize;
+    let (close, _) = tail.match_indices(['(', ')']).find(|&(_, paren)| {
+        let closes = paren == ")" && depth == 0;
+        if paren == "(" {
+            depth += 1;
+        } else {
+            depth = depth.saturating_sub(1);
+        }
+        closes
+    })?;
+    Some((&text[1..end], &tail[..close], &tail[close + 1..]))
+}
+
 /// Only web links reach the UI's `href`s.
 fn https(url: &str) -> Option<String> {
     url.starts_with("https://").then(|| url.to_owned())
@@ -188,12 +248,74 @@ mod tests {
     #[test]
     fn a_closes_tail_with_plain_text_stays_in_the_text() {
         let line = "fix it, closes [plain text] [#40](https://example.com/issues/40)";
-        let (text, links) = split_closes(line);
+        let (text, links) = split_footers(line);
         assert_eq!(text, line);
         assert_eq!(links, Vec::new());
-        let (text, links) = split_closes("fix it, closes [#40](https://example.com/issues/40)");
+        let (text, links) = split_footers("fix it, closes [#40](https://example.com/issues/40)");
         assert_eq!(text, "fix it");
         assert_eq!(links.len(), 1);
+    }
+
+    #[test]
+    fn any_lowercase_footer_word_splits_off_the_end() {
+        let change = parse_change(
+            "keep it ([abc1234](https://example.com/c/abc1234)), closes [#40](https://example.com/i/40), refs [#39](https://example.com/i/39)",
+        );
+        assert_eq!(change.text, "keep it");
+        assert_eq!(labels(&change), ["abc1234", "#40", "#39"]);
+    }
+
+    #[test]
+    fn an_author_link_keeps_its_bot_suffix() {
+        let change = parse_change(
+            "bump a crate ([abc1234](https://example.com/c/abc1234)) ([@dependabot](https://example.com/apps/dependabot)[bot])",
+        );
+        assert_eq!(change.text, "bump a crate");
+        assert_eq!(labels(&change), ["abc1234", "@dependabot[bot]"]);
+        assert_eq!(change.links[1].url, "https://example.com/apps/dependabot");
+    }
+
+    #[test]
+    fn a_link_in_the_subject_keeps_only_its_label() {
+        let change = parse_change(
+            "broken since [#7](https://example.com/i/7) (see [a [b]](https://example.com/b)) ([abc1234](https://example.com/c/abc1234))",
+        );
+        assert_eq!(change.text, "broken since #7 (see a [b])");
+        assert_eq!(labels(&change), ["abc1234"]);
+        let change = parse_change("[x] then [y](https://example.com/y), and ü");
+        assert_eq!(change.text, "[x] then y, and ü");
+    }
+
+    #[test]
+    fn an_https_link_around_brackets_keeps_the_inner_labels() {
+        let line = "[![badge](https://example.com/badge.svg)](https://example.com) passes";
+        assert_eq!(parse_change(line).text, "!badge passes");
+    }
+
+    #[test]
+    fn a_parenthesized_url_keeps_only_its_label() {
+        let change = parse_change("see [x](https://example.com/a_(b)) now");
+        assert_eq!(change.text, "see x now");
+    }
+
+    #[test]
+    fn non_https_links_stay_as_written() {
+        for line in [
+            "see [x](http://example.com) now",
+            "tail, refs [#1](http://example.com/i/1)",
+            "by someone ([@app](javascript:alert(1))[bot])",
+            "open [bracket and [y](",
+            "a [![badge](https://example.com/badge.svg)](http://example.com) badge",
+            "[see [x](https://example.com/x)](mailto:someone)",
+        ] {
+            let change = parse_change(line);
+            assert_eq!(change.text, line);
+            assert_eq!(change.links, Vec::new());
+        }
+    }
+
+    fn labels(change: &ReleaseChange) -> Vec<&str> {
+        change.links.iter().map(|l| l.label.as_str()).collect()
     }
 
     #[test]
@@ -341,11 +463,13 @@ directory first.
             .collect();
         assert_eq!(changes.len(), bullets);
         assert!(changes.iter().all(|c| !c.text.is_empty()));
-        // The fork's changelog keeps mid-text links such as `(upstream [#N](url))`, so the
-        // invariant is narrower than upstream's: no text keeps a release-please closes tail.
         assert!(
             changes.iter().all(|c| !c.text.contains(", closes [#")),
             "a change text keeps a closes tail"
+        );
+        assert!(
+            changes.iter().all(|c| !c.text.contains("](https://")),
+            "a change text keeps a raw link"
         );
         assert!(
             releases
