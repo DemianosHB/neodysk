@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, body, HttpError, type Schemas } from "./api/client";
 import i18n from "./i18n";
@@ -107,6 +108,96 @@ export function usePatchSettings() {
 
 /** The server sends this in place of stored secrets. */
 export const MASK = "********";
+
+/** An editor's session: the entry it opened on. A new object is a new session. */
+export type Opened<T> = { entry: T; isNew: boolean };
+
+/** Fields the editor saves as secrets, which the server only ever sends back masked. */
+const SECRETS = ["password", "api_key"];
+
+const plain = (v: unknown): string =>
+  JSON.stringify(v ?? null, (_, x: unknown) =>
+    x && typeof x === "object" && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x).filter(([, v]) => v != null).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : x,
+  );
+
+/**
+ * Keeps an open editor from overwriting what it has not seen. `stored` is the entry the server holds now; `ignore`
+ * names a field the editor does not edit. The editor is `stale` once its entry changed or was removed elsewhere.
+ * A saved secret reads as `MASK`, so a replaced one cannot be seen: `send` refuses a newly typed secret once when
+ * the settings changed since the editor opened. `send` is asked before each save and records what goes out, so a
+ * save that was stored but whose answer got lost is not taken for someone else's change.
+ */
+export function useOpenedEntry<T extends object>({
+  opened,
+  stored,
+  revision,
+  saving,
+  ignore,
+}: {
+  opened: Opened<T> | null;
+  stored: T | undefined;
+  revision: string;
+  saving: boolean;
+  ignore?: keyof T & string;
+}) {
+  const start = () => ({
+    opened,
+    base: opened && !opened.isNew ? opened.entry : undefined,
+    seen: revision,
+    sent: undefined as T | undefined,
+    saving: false,
+    stale: null as "changed" | "removed" | null,
+    refused: null as string | null,
+  });
+  const [state, setState] = useState(start);
+  const bare = (entry: T) => plain(ignore ? { ...entry, [ignore]: null } : entry);
+  // The stored entry is what was sent, with secrets masked.
+  const isSent = (entry: T, sent: T) =>
+    bare(entry) ===
+    bare(
+      Object.fromEntries(
+        Object.entries(sent).map(([k, v]) => [k, v && SECRETS.includes(k) && entry[k as keyof T] === MASK ? MASK : v]),
+      ) as T,
+    );
+
+  let next = state.opened === opened ? state : start();
+  if (opened && saving) {
+    if (next.sent && !next.saving) next = { ...next, saving: true };
+  } else if (opened) {
+    // The save ended: whatever it changed, the user has been told about.
+    if (next.saving) next = { ...next, saving: false, seen: revision };
+    if (!next.stale) {
+      const { base, sent } = next;
+      if (stored && sent && isSent(stored, sent)) {
+        if (!base || bare(base) !== bare(stored)) next = { ...next, base: stored };
+      } else if (base ? !stored || bare(base) !== bare(stored) : stored !== undefined) {
+        next = { ...next, stale: stored ? "changed" : "removed", refused: null };
+      }
+    }
+  }
+  if (next !== state) setState(next);
+
+  return {
+    stale: next.stale,
+    /** The secret field whose save was just refused. */
+    refused: next.refused,
+    send: (draft: T): boolean => {
+      if (next.stale) return false;
+      const typed = SECRETS.find((k) => {
+        const value = draft[k as keyof T];
+        return !!value && value !== MASK && value !== next.base?.[k as keyof T];
+      });
+      if (next.base && typed && revision !== next.seen) {
+        setState({ ...next, seen: revision, refused: typed });
+        return false;
+      }
+      setState({ ...next, sent: draft, refused: null });
+      return true;
+    },
+  };
+}
 
 /** Keeps password managers from filling or saving API keys. */
 export const notAPassword = {

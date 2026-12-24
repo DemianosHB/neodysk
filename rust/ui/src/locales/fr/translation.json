@@ -565,6 +565,12 @@
       "reveal": "Afficher l’URL"
     }
   },
+  "editor": {
+    "changed": "Cette entrée a été modifiée ailleurs. Fermez l’éditeur et rouvrez-le.",
+    "key_refused": "Les réglages ont changé pendant que cet éditeur était ouvert, la clé API n’a donc pas été enregistrée. Enregistrez à nouveau pour remplacer celle en place.",
+    "password_refused": "Les réglages ont changé pendant que cet éditeur était ouvert, le mot de passe n’a donc pas été enregistré. Enregistrez à nouveau pour remplacer celui en place.",
+    "removed": "Cette entrée a été supprimée ailleurs. Fermez l’éditeur et vérifiez la liste."
+  },
   "explorer": {
     "action": {
       "details": "Détails",

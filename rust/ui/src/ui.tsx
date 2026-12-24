@@ -286,6 +286,8 @@ export function EditorSheet({
   notice,
   submit,
   readOnly,
+  busy,
+  locked,
   onSubmit,
   onClose,
   children,
@@ -301,40 +303,78 @@ export function EditorSheet({
   submit: string;
   /** Shows the form without a submit button, for values set by the environment. */
   readOnly?: boolean;
+  /** A save is running: the fields are disabled, so nothing typed now is lost when the editor closes. */
+  busy?: boolean;
+  /** Why the draft can no longer be saved. The fields lock and only Close remains. */
+  locked?: string | null;
   onSubmit: () => void;
   onClose: () => void;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
   const guard = useDiscardGuard(dirty, onClose);
+  const form = useRef<HTMLFormElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  const focused = useRef<HTMLElement | null>(null);
+  // A control that is disabled drops its focus. Give it back afterwards, or move to Close when the editor locks.
+  useEffect(() => {
+    if (!open) focused.current = null;
+    else if (locked) close.current?.focus();
+    else if (!busy) {
+      const last = focused.current;
+      const active = document.activeElement;
+      // Lost: on the page, the sheet around the form or a disabled control. Elsewhere, the user moved it.
+      if (!last || (active && !active.contains(form.current) && !active.matches(":disabled"))) return;
+      (last.isConnected && !last.matches(":disabled") ? last : close.current)?.focus();
+    }
+  }, [open, busy, locked]);
   return (
     <>
       <Sheet open={open} onOpenChange={(next) => !next && guard.requestClose()}>
         <SheetContent className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
           <form
+            ref={form}
             className="flex min-h-0 flex-1 flex-col"
+            onFocus={(e) => {
+              focused.current = e.target;
+            }}
             onSubmit={(e) => {
               e.preventDefault();
-              onSubmit();
+              if (!busy && !locked) onSubmit();
             }}
           >
             <SheetHeader className="border-b pr-12">
               <SheetTitle>{title}</SheetTitle>
               {description && <SheetDescription>{description}</SheetDescription>}
             </SheetHeader>
-            <div className="flex-1 space-y-6 overflow-y-auto p-4">{children}</div>
-            {error ? (
+            <div className="flex-1 overflow-y-auto p-4">
+              <fieldset disabled={busy || !!locked} className="min-w-0 space-y-6">
+                {children}
+              </fieldset>
+            </div>
+            {locked ? (
+              <div className="border-t p-4">
+                <Alert>
+                  <Info />
+                  <AlertDescription>{locked}</AlertDescription>
+                </Alert>
+              </div>
+            ) : error ? (
               <div className="border-t p-4">
                 <Failure error={error} />
               </div>
             ) : (
-              notice && <div className="border-t p-4">{notice}</div>
+              notice && (
+                <fieldset disabled={busy} className="min-w-0 border-t p-4">
+                  {notice}
+                </fieldset>
+              )
             )}
             <SheetFooter className="flex-row justify-end border-t">
-              <Button type="button" variant="outline" onClick={guard.requestClose}>
-                {readOnly ? t("common.close") : t("common.cancel")}
+              <Button ref={close} type="button" variant="outline" onClick={guard.requestClose}>
+                {readOnly || locked ? t("common.close") : t("common.cancel")}
               </Button>
-              {!readOnly && (
+              {!readOnly && !locked && (
                 <Button disabled={saving}>
                   {saving && <Loader2 className="animate-spin" />}
                   {submit}
