@@ -1062,17 +1062,36 @@ async fn plan(
             .and_then(|p| repairs.remove(&(p.set_id?, p.file_id, p.file_length)))
             .unwrap_or_default();
         let recovered = recovered.remove(&i);
-        // Only a proven file takes repairs, and its description is what proves it.
+        // Only a checked file takes repairs, and a PAR2 description is what checks it. A
+        // first article below 16 KiB, or one changed since the repair, binds no proof;
+        // the posted size then picks the description.
         let repaired = !repairs.is_empty() || ids.iter().any(|id| job.rebuilt.contains(id));
-        let described = proof.as_ref().filter(|_| repaired).and_then(|p| {
-            par2.iter().find_map(|(set, size, f)| {
-                ((*set, f.id, f.length) == (p.set_id, p.file_id, p.file_length))
-                    .then(|| Some(((*set)?, *size, f.clone())))
-                    .flatten()
-            })
+        let length = first.as_ref().map(|b| b.file_size);
+        let sized: Vec<_> = par2
+            .iter()
+            .filter(|(set, _, f)| set.is_some() && Some(f.length) == length)
+            .collect();
+        let found = match &proof {
+            Some(p) => par2
+                .iter()
+                .find(|(set, _, f)| (*set, f.id, f.length) == (p.set_id, p.file_id, p.file_length)),
+            None => match sized[..] {
+                [only] => Some(only),
+                _ => sized.iter().copied().find(|(_, _, f)| f.name == name),
+            },
+        };
+        let described = found
+            .filter(|_| repaired)
+            .and_then(|(set, size, f)| Some(((*set)?, *size, f.clone())));
+        let unchecked = recovered.is_none()
+            && repaired
+            && described.is_none()
+            && (par2.is_empty() || sized.len() > 1);
+        // A repaired video or archive that fails the check is no sidecar to drop.
+        let wanted_file = described.as_ref().is_some_and(|(.., f)| {
+            media::kind(&f.name).is_some() || names::classify(&f.name) != Kind::Plain
         });
-        let unchecked = recovered.is_none() && repaired && described.is_none();
-        if unchecked {
+        if unchecked || wanted_file {
             unproven.insert(i);
         }
         async move {
@@ -1094,9 +1113,11 @@ async fn plan(
                 let header = first.data.clone();
                 let described = (set, size, &file);
                 let (bodies, head) = (Vec::new(), (header, 0));
-                return verified(&job, &name, &ids, first, head, bodies, described, &repairs)
-                    .await
-                    .map(|(volume, _)| volume);
+                let (mut volume, _) =
+                    verified(&job, &name, &ids, first, head, bodies, described, &repairs).await?;
+                // A proof already gave the input the description's name.
+                volume.name = name;
+                return Ok(volume);
             }
             layout(
                 &job,

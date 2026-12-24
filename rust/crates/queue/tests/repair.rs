@@ -4933,6 +4933,20 @@ async fn a_lost_repair_behind_a_changed_article_fails_the_import() {
     .await;
 }
 
+/// A changed first article hides the file from its description; it is still checked.
+#[tokio::test]
+async fn a_first_article_changed_since_a_listed_repair_is_not_published() {
+    repair_duplicate(
+        Duplicate::Listed,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::ChangedFirst,
+    )
+    .await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fault {
     None,
@@ -4944,6 +4958,8 @@ enum Fault {
     Undescribed,
     /// [`Self::Changed`], and the stored repair file is gone.
     LostAndChanged,
+    /// [`Self::Changed`], in the article that starts the file.
+    ChangedFirst,
 }
 
 #[tokio::test]
@@ -5123,11 +5139,15 @@ async fn repair_duplicate(
     // For `Fault::Changed`: the providers as they are, with one article's bytes replaced.
     let altered = matches!(
         fault,
-        Fault::Changed | Fault::Undescribed | Fault::LostAndChanged
+        Fault::Changed | Fault::Undescribed | Fault::LostAndChanged | Fault::ChangedFirst
     )
     .then(|| {
         let mut bytes = posted.clone();
-        let changed = (gap + 1) % (length / size);
+        let changed = if fault == Fault::ChangedFirst {
+            0
+        } else {
+            (gap + 1) % (length / size)
+        };
         bytes[changed * size + 7] ^= 1;
         let article = post("a", name, &bytes, size).swap_remove(changed);
         let mut altered = served.clone();
