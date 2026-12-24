@@ -4905,6 +4905,34 @@ async fn an_article_changed_since_a_listed_articles_repair_is_not_published() {
     .await;
 }
 
+/// Without the PAR2 descriptions nothing can prove a repaired file, so it is not published.
+#[tokio::test]
+async fn a_listed_repair_without_readable_descriptions_is_not_published() {
+    repair_duplicate(
+        Duplicate::Listed,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::Undescribed,
+    )
+    .await;
+}
+
+/// A lost repair is no reason to retry when the providers' copy is the wrong one.
+#[tokio::test]
+async fn a_lost_repair_behind_a_changed_article_fails_the_import() {
+    repair_duplicate(
+        Duplicate::Repeated,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::LostAndChanged,
+    )
+    .await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fault {
     None,
@@ -4912,6 +4940,10 @@ enum Fault {
     Lost,
     /// A surviving article holds other bytes than the repair was computed from.
     Changed,
+    /// [`Self::Changed`], and the PAR2 files are gone too.
+    Undescribed,
+    /// [`Self::Changed`], and the stored repair file is gone.
+    LostAndChanged,
 }
 
 #[tokio::test]
@@ -5089,13 +5121,19 @@ async fn repair_duplicate(
     };
     served.extend(other.iter().chain(&copies).cloned());
     // For `Fault::Changed`: the providers as they are, with one article's bytes replaced.
-    let altered = (fault == Fault::Changed).then(|| {
+    let altered = matches!(
+        fault,
+        Fault::Changed | Fault::Undescribed | Fault::LostAndChanged
+    )
+    .then(|| {
         let mut bytes = posted.clone();
         let changed = (gap + 1) % (length / size);
         bytes[changed * size + 7] ^= 1;
         let article = post("a", name, &bytes, size).swap_remove(changed);
         let mut altered = served.clone();
-        altered.extend(index.iter().chain(&rows).cloned());
+        if fault != Fault::Undescribed {
+            altered.extend(index.iter().chain(&rows).cloned());
+        }
         for held in altered
             .iter_mut()
             .filter(|a| a.message_id == article.message_id)
@@ -5288,6 +5326,10 @@ async fn repair_duplicate(
         // The same message ID now holds other bytes, with a valid checksum of their own.
         let server = LoopbackServer::start(altered).await.unwrap();
         let pool = client(&server);
+        lost.store(
+            fault == Fault::LostAndChanged,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         install(&pool, &db, store.clone());
         let queue = Queue::new(db.clone(), pool);
         queue.enable_par2();

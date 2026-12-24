@@ -1035,6 +1035,8 @@ async fn plan(
             + downstream,
     );
     let remeasure = job.conflicts().remeasure.clone();
+    // Files holding a repair that no PAR2 description can prove.
+    let mut unproven = HashSet::new();
     let layouts = join_all(wanted.iter().map(|&i| {
         let job = Arc::clone(job);
         let input = &inputs[i];
@@ -1069,9 +1071,16 @@ async fn plan(
                     .flatten()
             })
         });
+        let unchecked = recovered.is_none() && repaired && described.is_none();
+        if unchecked {
+            unproven.insert(i);
+        }
         async move {
             if let Some(result) = recovered {
                 return result;
+            }
+            if unchecked {
+                return Err(lacks(&name));
             }
             let Some(first) = first else {
                 // The first listed segment may be a later part: the NZB, not the
@@ -1117,7 +1126,9 @@ async fn plan(
             }
             // A sidecar may go missing; media files and archive volumes fail the release.
             Err(error @ Error::Missing(_))
-                if inputs[i].kind == Kind::Plain && media::kind(&inputs[i].name).is_none() =>
+                if inputs[i].kind == Kind::Plain
+                    && media::kind(&inputs[i].name).is_none()
+                    && !unproven.contains(&i) =>
             {
                 tracing::warn!(file = %inputs[i].name, reason = %error, "dropping file");
                 // Keep the cause for repair and for an inner NZB whose
