@@ -1558,12 +1558,12 @@
         "downloads": "Listed downloads that still qualify are deleted from neodysk with their history and cannot be brought back.",
         "files": "Deleted files cannot be brought back.",
         "links": "Each listed link is removed, and the Arrs that list it search for its media again.",
-        "title_downloads_one": "maintenance.report.confirm.title_downloads",
-        "title_downloads_other": "maintenance.report.confirm.title_downloads",
-        "title_files_one": "maintenance.report.confirm.title_files",
-        "title_files_other": "maintenance.report.confirm.title_files",
-        "title_links_one": "maintenance.report.confirm.title_links",
-        "title_links_other": "maintenance.report.confirm.title_links"
+        "title_downloads_one": "Remove {{count, number}} download?",
+        "title_downloads_other": "Remove {{count, number}} downloads?",
+        "title_files_one": "Delete {{count, number}} file?",
+        "title_files_other": "Delete {{count, number}} files?",
+        "title_links_one": "Remove {{count, number}} link?",
+        "title_links_other": "Remove {{count, number}} links?"
       },
       "dismiss": "Dismiss report",
       "loading": "Loading the report…",
@@ -2253,7 +2253,7 @@
         "reconnect": "Reconnect needed",
         "unavailable": "Unavailable",
         "unbound": "Not connected",
-        "unknown": "par2.bucket.access.unknown",
+        "unknown": "<state>{{state}}</state>",
         "uploading": "Uploads on"
       },
       "bucket_only": "Only in a bucket",
@@ -2261,7 +2261,7 @@
       "bucket_only_articles_other": "{{count, number}} repaired articles {{from_sources}}",
       "detail": {
         "detaching": "A detach is bringing repairs back to disk. Uploads stay paused until it ends.",
-        "experiment_off": "par2.bucket.detail.experiment_off",
+        "experiment_off": "The S3 storage experiment for PAR2 repairs is off, so repairs kept only in the bucket cannot be read. Turn it on under <link>Settings → Experiments</link> and restart.",
         "mismatch": "The saved settings point to another bucket than the one this server is bound to. Nothing is read or written until they point back.",
         "needs_write_test": "Reads work. Test the connection and save the bucket settings to resume uploads.",
         "off": "Bucket access is off in the settings. The saved references stay for when it is turned on again.",
@@ -2305,7 +2305,7 @@
         "tls_name": "The storage certificate does not match the host name. With virtual-hosted addressing the name starts with the bucket; try path-style addressing.",
         "tls_untrusted": "The storage certificate is not trusted. Use a certificate from a public authority, or add its CA to the system’s trusted certificates.",
         "too_large": "The object in the bucket is larger than expected.",
-        "unknown": "par2.bucket.problem.unknown",
+        "unknown": "The storage service reported a problem: <code>{{problem}}</code>",
         "unreachable": "Cannot connect to the storage endpoint. Check the address, the port and any firewall.",
         "unsupported": "The storage service does not support this request."
       },
@@ -4133,7 +4133,7 @@
         "rekeyed": "A new access key ID needs its secret access key entered again."
       },
       "keys_hint": "The key needs to read and write objects below the prefix. It needs no permission to list, delete or create buckets.",
-      "not_running": "settings.par2_bucket.not_running",
+      "not_running": "The S3 storage experiment for PAR2 repairs is not running. Turn it on under <link>Settings → Experiments</link> and restart to use the bucket.",
       "off": {
         "bucket_only_one": "{{count, number}} repaired article is kept only in the bucket. neodysk cannot read it while bucket storage is off. Nothing in the bucket is deleted.",
         "bucket_only_other": "{{count, number}} repaired articles are kept only in the bucket. neodysk cannot read them while bucket storage is off. Nothing in the bucket is deleted.",
@@ -4198,8 +4198,8 @@
         "failed": "Connection failed · {{time}}",
         "hint": "Writes two small objects under probe/ and reads them back. Saves nothing.",
         "ignored": "The service ignores create-only writes. neodysk reads each object before writing it, which is safe only while this prefix has one writer.",
-        "left_one": "settings.par2_bucket.test.left",
-        "left_other": "settings.par2_bucket.test.left",
+        "left_one": "The test left {{count, number}} object under <code>probe/</code>. neodysk never deletes it; a lifecycle rule that expires only <code>probe/</code> removes it.",
+        "left_other": "The test left {{count, number}} objects under <code>probe/</code>. neodysk never deletes them; a lifecycle rule that expires only <code>probe/</code> removes them.",
         "needed": "Test the bucket connection with these settings before you save.",
         "passed": "Connection works · {{time}}",
         "rejected": "The service refuses create-only writes. neodysk reads each object before writing it, which is safe only while this prefix has one writer.",
