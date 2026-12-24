@@ -16,10 +16,17 @@ use infinidysk_mount::{Config, run};
 use infinidysk_nntp::{Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
 use infinidysk_stream::Budget;
 use infinidysk_testkit::{LoopbackServer, post};
-use infinidysk_vfs::{Tracing, Vfs};
+use infinidysk_vfs::{Publication, Tracing, Vfs};
 use tokio_util::sync::CancellationToken;
 
 const ARTICLE: usize = 4096;
+
+/// A publication that holds `item`'s writers. Blocking the fence selects it without
+/// a repair that names its NZB.
+fn hold(rt: &tokio::runtime::Handle, vfs: &Vfs, item: ItemId) -> Publication {
+    rt.block_on(vfs.read_fence(item).write()).block();
+    vfs.begin_publication(BlobId::new(), &[]).unwrap()
+}
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs /dev/fuse and root for cross-UID checks"]
@@ -210,29 +217,40 @@ async fn reads_the_tree_through_the_kernel() {
         let meta = std::fs::metadata(&path).unwrap();
         assert_eq!(meta.len(), data.len() as u64);
         assert_eq!(std::os::unix::fs::MetadataExt::uid(&meta), 1234);
-        // No bytes of this inode have been read. A READ admitted after the writer
-        // must reply before invalidation, which can wait for outstanding READs.
+        // No bytes of this inode have been read. A READ that meets a publication waits
+        // for it, and the refresh after the writers leave must not deadlock with it.
         let uncached = std::fs::File::open(&path).unwrap();
-        let fence = read_vfs.read_fence(file.id);
-        let mut writers = [rt.block_on(fence.write())];
-        let publication = invalidator.prepare(&mut writers).unwrap();
+        rt.block_on(invalidator.flush(&[file.id].into())).unwrap();
+        let publication = hold(&rt, &read_vfs, file.id);
+        let mut writers = rt.block_on(publication.writers());
+        let mut plan = invalidator.prepare(&mut writers).unwrap();
+        plan.block();
         let (sent, received) = std::sync::mpsc::channel();
         let reading = std::thread::spawn(move || {
-            let result = std::os::unix::fs::FileExt::read_at(&uncached, &mut [0; 1], 0);
-            sent.send(result).unwrap();
+            let mut byte = [0; 1];
+            let result = std::os::unix::fs::FileExt::read_at(&uncached, &mut byte, 0);
+            sent.send(result.map(|_| byte)).unwrap();
         });
-        let reply = received.recv_timeout(Duration::from_secs(2));
+        assert!(
+            received.recv_timeout(Duration::from_millis(500)).is_err(),
+            "the READ waits for the publication"
+        );
+        let refresh = plan
+            .finish(&publication, &CancellationToken::new())
+            .unwrap();
+        drop(writers);
         rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), publication.apply())
+            tokio::time::timeout(Duration::from_secs(2), refresh)
                 .await
                 .expect("publication cannot deadlock a READ")
                 .unwrap();
         });
-        drop(writers);
-        let error = reply
-            .expect("uncached READ must finish while the writer is held")
-            .unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(nix::libc::EIO));
+        drop(publication);
+        let byte = received
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the waiting READ is answered")
+            .unwrap();
+        assert_eq!(byte, data[..1]);
         reading.join().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), data, "whole file");
         let mut f = std::fs::File::open(&path).unwrap();
@@ -333,13 +351,18 @@ async fn reads_the_tree_through_the_kernel() {
         let mut bytes = vec![0; data.len()];
         std::os::unix::fs::FileExt::read_exact_at(&alias, &mut bytes, 0).unwrap();
         assert_eq!(bytes, data);
-        let fence = read_vfs.read_fence(file.id);
         for enabled in [true, false] {
-            let mut writers = [rt.block_on(fence.write())];
-            let publication = invalidator.prepare(&mut writers).unwrap();
+            let publication = hold(&rt, &read_vfs, file.id);
+            let mut writers = rt.block_on(publication.writers());
+            let mut plan = invalidator.prepare(&mut writers).unwrap();
+            plan.block();
             repaired.store(enabled, Ordering::SeqCst);
-            rt.block_on(publication.apply()).unwrap();
+            let refresh = plan
+                .finish(&publication, &CancellationToken::new())
+                .unwrap();
             drop(writers);
+            rt.block_on(refresh).unwrap();
+            drop(publication);
             let expected: Vec<_> = data
                 .iter()
                 .map(|byte| if enabled { byte ^ 0x80 } else { *byte })

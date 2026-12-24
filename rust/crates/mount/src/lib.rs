@@ -885,8 +885,10 @@ impl<R: AsyncRead + AsyncSeek + Unpin> OpenFile<R> {
         size: u32,
         arrived: Instant,
     ) -> std::io::Result<ReplyData> {
+        // Waits out a repair publication. No kernel notification is sent while its
+        // writers hold the item, so the wait cannot deadlock with the page cache.
         let lease = match &self.fence {
-            Some(fence) => Some(fence.try_read()?),
+            Some(fence) => Some(fence.read().await?),
             None => None,
         };
         let listed = self
@@ -2086,17 +2088,18 @@ mod tests {
             read_failures: AtomicU64::new(0),
         };
         let file = open(fence.clone());
+        // A read that meets a publication waits for it instead of failing.
         let writing = fence.write().await;
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(20),
-                file.read(1, 0, 10, Instant::now())
-            )
-            .await
-            .unwrap()
-            .is_err()
-        );
-        drop(writing);
+        {
+            let mut waiting = pin!(file.read(1, 0, 10, Instant::now()));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), &mut waiting)
+                    .await
+                    .is_err()
+            );
+            drop(writing);
+            drop(waiting.await.unwrap());
+        }
         let reply = file.read(2, 0, 10, Instant::now()).await.unwrap();
         let clone = reply.data.clone();
         let slice = clone.slice(1..5);
