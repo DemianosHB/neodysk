@@ -149,7 +149,7 @@ components:
   button-secondary: { backgroundColor: "{colors.secondary}", textColor: "{colors.secondary-foreground}", typography: "{typography.button}", rounded: "{rounded.lg}", height: 32px }
   button-ghost: { textColor: "{colors.foreground}", typography: "{typography.button}", rounded: "{rounded.lg}" }
   button-ghost-hover: { backgroundColor: "{colors.muted}", textColor: "{colors.foreground}" }
-  button-destructive: { textColor: "{colors.destructive}", typography: "{typography.button}", rounded: "{rounded.lg}", height: 32px }
+  button-destructive: { backgroundColor: "{colors.destructive}", textColor: "{colors.background}", typography: "{typography.button}", rounded: "{rounded.lg}", height: 32px }
   button-link: { textColor: "{colors.primary}", typography: "{typography.button}" }
   button-sm: { typography: "{typography.button-sm}", rounded: "{rounded.lg}", height: 28px, padding: 0 10px }
   button-icon-sm: { rounded: "{rounded.lg}", size: 28px }
@@ -262,7 +262,7 @@ The palette is the one already implemented in the app; keep it. It comes from th
 | Text | `foreground` | Primary text |
 | Secondary text | `muted-foreground` | Descriptions, hints, metadata, table heads, placeholders, inactive nav, icons |
 | Divider | `border` | Every 1px divider (`border`, `border-b`, `divide-y` default to it) |
-| Control outline | `input` | Inputs, selects, tag inputs, outline toggles, switch off-track |
+| Control outline | `muted-foreground/80`, `input` | `muted-foreground/80` (3:1): inputs, textareas, selects, tag inputs, checkboxes. `input`: outline toggles and the switch off-track, which carry their contrast elsewhere |
 | Accent | `primary` | Main action, links, selection, in-progress state, health checks series |
 | Focus | `ring` | Focus rings (`border-ring` with `ring-ring/50`; the base `outline-ring`) |
 | Status | `success`, `warning`, `destructive`; `success-text`, `warning-text` | Healthy or completed; degraded or needs a look; failed, blocking or destructive. The `-text` pair is for status-colored text |
@@ -325,6 +325,8 @@ Backbone lanes in the provider priority editor (`pages/providers.tsx`): `oklch(0
 Rescue reasons in Stats (`pages/stats.tsx`): one color per reason on every window (`not_found` warning, `timeout` destructive, `corrupt` chart-imports, `network` primary, any other muted); the sort order only orders the legend. Provider miss counts are neutral: they include health checks, which miss by design.
 
 The logs list (`pages/system.tsx`) sets one timestamp width for all rows, the longest in characters, so the level and message columns line up.
+
+The read-ahead chart on a trace page shows the whole recording in at most 96 equal time spans (`lib/samples.ts`): solid is the fewest segments ready, faint reaches the most ready or downloading, a span with nothing ready is `destructive`, and a pause is left empty (a dashed edge marks one shorter than a span). Below it a slider with previous and next buttons reaches every sample and shows its exact values as text, so nothing depends on hover.
 
 - Stall and backbone colors are the same in both themes. On light cards several sit below 3:1, so they never carry meaning alone: each comes with a label or legend.
 
@@ -400,7 +402,7 @@ Fonts: **Geist Variable** for UI text and **Geist Mono Variable** for technical 
 - Minimum 12px (`text-xs`). Smaller arbitrary sizes (`text-[11px]`, `text-[0.65rem]`) only inside fixed-size chips (counters, avatar initials) and dense monospace visualizations such as trace timelines.
 - Technical values in `font-mono`; inputs that hold them get `className="font-mono"`.
 - `tabular-nums` wherever values update live or line up in columns; right-align them in tables.
-- Long values: `truncate` names in tables and expose the full value on hover and focus; `break-words` or `break-all` for paths and error text; `text-pretty` for multi-line descriptions.
+- Long values: `truncate` names in tables and expose the full value on hover and focus; `break-words` or `break-all` for paths and error text; `text-pretty` for multi-line descriptions. Labels, label rows and control groups wrap (`flex-wrap`); nothing is cut off at 320px in German.
 
 ## Layout
 
@@ -548,7 +550,7 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 | `outline` | `default` | The workhorse: other page actions, toolbar buttons, Cancel, Discard |
 | `ghost` | `text` | Row and panel icon actions, tertiary actions, menu triggers |
 | `secondary` | — | A toolbar toggle that is on (Filters open) |
-| `destructive` | `danger` | The confirm button of a destructive dialog; triggers stay `ghost` or `outline` |
+| `destructive` | `danger` | The confirm button of a destructive dialog, filled `destructive` with a `background` label (4.5:1 in both themes); triggers stay `ghost` or `outline`. `link` buttons reach 6px above and below their text, so a one-line link is still a touch target |
 | `link` | `link` | Inline actions in running text |
 
 | Size | Height | Use |
@@ -571,7 +573,7 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 
 ### Text inputs and selects
 
-- `Input`: 32px, `rounded-lg`, `border-input`, transparent in light and `bg-input/30` in dark; 16px text below `md` so iOS doesn't zoom, 14px above. Focus `border-ring ring-3 ring-ring/50`; `aria-invalid` turns border and ring destructive.
+- `Input`: 32px, `rounded-lg`, `border-muted-foreground/80` (3:1 on the page and on cards), transparent in light and `bg-input/30` in dark; 16px text below `md` so iOS doesn't zoom, 14px above. Focus `border-ring ring-3 ring-ring/50`; `aria-invalid` turns border and ring destructive.
 - `Select`: same height and outline; the list is a `popover`; long lists group with `SelectGroup` and `SelectLabel`; filter selects start with an "Any …" option.
 - Search: `Search` icon inside on the left (`absolute left-2.5 size-4 text-muted-foreground`), input `pl-8`, a short placeholder naming the target ("Search file names", "Filter"), and an `aria-label` when there is no visible label.
 - Placeholders show an example value (`news.example.com`, `/media/tv`, `172.18.0.0/16`), never the label or an instruction.
@@ -590,8 +592,8 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 | A few free-form tokens | `TagInput` chips |
 
 - Segmented control (Supabase Toggle Group › Segmented): never empty (ignore deselection), filters get an explicit "All", `aria-label` names the axis. One look app-wide: `variant="outline"`, selected item `bg-primary/15 text-primary`. Swapping whole panels is navigation or tabs; persisted settings use a switch or option cards.
-- Option cards: `bg-card rounded-lg border p-3 text-left`, title `font-medium`, blurb `text-xs text-muted-foreground`, selected `border-primary ring-1 ring-primary`, hover `bg-accent/60`. One Tab stop with arrow keys between options (Accessibility).
-- `Switch`: the off track (`input`) is 1.4:1 on a light card, so the off thumb carries the 3:1: `muted-foreground` in light, `foreground` in dark. `Slider`: a `muted` track with an inset `ring-muted-foreground/80` (3:1 on cards in both themes) that the `primary` range covers.
+- Option cards: `bg-card rounded-lg border p-3 text-left`, title `font-medium`, blurb `text-xs text-muted-foreground`, selected `border-primary ring-1 ring-primary`, hover `bg-accent/60`. One Tab stop with arrow keys between options (Accessibility). A focused card shows the 3px focus ring also when it is selected.
+- `Switch`: the off track (`input`) is 1.4:1 on a light card, so the off thumb carries the 3:1: `muted-foreground` in light, `foreground` in dark. `Slider`: a `muted` track with an inset `ring-muted-foreground/80` (3:1 on cards in both themes) that the `primary` range covers. A slider whose value is not the number it shows (stops, percentages, a sample) passes the formatted text as `aria-valuetext`.
 
 ### Panels and cards
 
@@ -653,7 +655,7 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 - `Loading` (three `h-9` skeleton bars, `aria-busy`) for a first load. Shape skeletons like what they replace (rows, tiles, chart height) so nothing jumps when data lands (Supabase Empty States: mind layout shift): Overview renders its cards with titles, tile-grid skeletons and a plot-height skeleton.
 - Refetches keep the previous data on screen (`placeholderData: keepPreviousData`) and may dim it (`opacity-80`); never swap back to a skeleton.
 - Spinners (`Loader2 animate-spin`) only in buttons and inline status, never full page.
-- Progress: an `h-1.5 rounded-full bg-muted` track with a `bg-primary` fill, `role="progressbar"` with `aria-valuenow`, and the numbers as text beside it.
+- Progress: an `h-1.5 rounded-full bg-muted` track with a `bg-primary` fill, `role="progressbar"` with a name (`aria-labelledby` its heading, or `aria-label`) and `aria-valuenow`, and the numbers as text beside it.
 - Unknown totals and upgrade finalization omit the percentage and `aria-valuenow`; a one-third-width fill uses `motion-safe:animate-pulse` to show activity and stays still with reduced motion. A completed counted stage shows “Finishing…” instead of estimating time remaining.
 
 ### Icons
@@ -1046,7 +1048,7 @@ Before shipping: every interactive element is keyboard-focusable; unavailable ac
 
 - 4.5:1 for text; 3:1 for large text, icons, control borders, focus rings and chart marks (Colors › Contrast).
 - Sizes in rem; the layout holds at 200% zoom; no fixed-height boxes that clip text.
-- Motion stays short (the primitives' 100ms fades and zooms); wrap anything larger in `motion-safe:`. Spinners only for pending work.
+- Motion stays short (the primitives' 100ms fades and zooms); wrap anything larger in `motion-safe:`. Spinners only for pending work. Sheets appear and close without animation under reduced motion.
 
 **Touch targets**
 

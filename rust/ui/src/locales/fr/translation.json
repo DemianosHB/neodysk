@@ -5313,8 +5313,12 @@
     },
     "samples": {
       "bar": "{{at}} : {{ready, number}} prêts, {{in_flight, number}} en téléchargement sur une fenêtre de {{window, number}} segments, {{idle, number}} connexions inactives sur {{connections, number}}, {{permits, number}} permis libres, budget libre {{budget}}",
-      "description_one": "Segments prêts avant le lecteur (plein) et encore en téléchargement (estompé), échantillonnés chaque seconde. Minimum de prêts : {{ready, number}} à {{at}}, avec {{count, number}} permis et {{budget}} de budget libres.",
-      "description_other": "Segments prêts avant le lecteur (plein) et encore en téléchargement (estompé), échantillonnés chaque seconde. Minimum de prêts : {{ready, number}} à {{at}}, avec {{count, number}} permis et {{budget}} de budget libres.",
+      "interval": "De {{from}} à {{to}} : au moins {{ready, number}} prêts, au plus {{held, number}} prêts ou en téléchargement",
+      "next": "Échantillon suivant",
+      "previous": "Échantillon précédent",
+      "slider": "Échantillon",
+      "summary_one": "Chaque colonne couvre une période de l’enregistrement : le minimum de segments prêts avant le lecteur (plein) et le maximum de segments prêts ou en téléchargement (estompé). Minimum de prêts : {{ready, number}} à {{at}}, avec {{count, number}} permis et {{budget}} de budget libres.",
+      "summary_other": "Chaque colonne couvre une période de l’enregistrement : le minimum de segments prêts avant le lecteur (plein) et le maximum de segments prêts ou en téléchargement (estompé). Minimum de prêts : {{ready, number}} à {{at}}, avec {{count, number}} permis et {{budget}} de budget libres.",
       "title": "Lecture anticipée"
     },
     "segments": {

@@ -1246,7 +1246,7 @@ export function Explorer() {
           />
         </div>
         {/* Grouped so phones get one row for filtering and one for viewing instead of a ragged wrap. */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Select value={health} onValueChange={reset(setHealth)}>
             <SelectTrigger className="w-36" aria-label={t("explorer.filter.health")}>
               <SelectValue />
@@ -1265,7 +1265,7 @@ export function Explorer() {
             {t("explorer.filter.button")}
           </Button>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <ToggleGroup
             type="single"
             variant="outline"

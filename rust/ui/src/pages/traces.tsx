@@ -8,8 +8,10 @@ import { api, body, type Schemas } from "../api/client";
 import { ago, bytes, fixed, mbps, nanos, num, pct, stamp, time } from "../format";
 import type { MessageKey } from "../i18n";
 import { deliveryLabel } from "../lib/delivery";
+import { columns } from "../lib/samples";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { Slider } from "@/components/ui/slider";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Empty, Failure, IconButton, InfoTip, Loading, PageHeader, Panel, Status } from "../ui";
@@ -697,35 +699,76 @@ type Sample = Extract<TraceEvent, { type: "sample" }>;
 /** Read-ahead state once a second: how far ahead the read was and what was free. */
 function Samples({ samples }: { samples: Sample[] }) {
   const { t } = useTranslation();
-  const peak = Math.max(1, ...samples.map((x) => x.in_flight + x.ready));
+  const [selected, setSelected] = useState(0);
+  const spans = useMemo(() => columns(samples), [samples]);
+  const peak = Math.max(1, ...spans.map((c) => c.peak ?? 0));
   const low = samples.reduce((a, b) => (b.ready < a.ready ? b : a));
+  const at = Math.min(selected, samples.length - 1);
+  const x = samples[at]!;
+  const detail = t("traces.samples.bar", {
+    at: nanos(x.at_ns),
+    ready: x.ready,
+    in_flight: x.in_flight,
+    window: x.window,
+    idle: x.idle_connections,
+    connections: x.connections,
+    permits: x.permits_free,
+    budget: bytes(x.budget_free),
+  });
   return (
     <section className="mb-6">
       <h2 className="mb-1 font-medium">{t("traces.samples.title")}</h2>
       <p className="text-muted-foreground mb-3 text-xs">
-        {t("traces.samples.description", { ready: low.ready, at: nanos(low.at_ns), count: low.permits_free, budget: bytes(low.budget_free) })}
+        {t("traces.samples.summary", { ready: low.ready, at: nanos(low.at_ns), count: low.permits_free, budget: bytes(low.budget_free) })}
       </p>
-      <div className="bg-card flex h-16 items-end gap-px overflow-hidden rounded-lg border p-1">
-        {samples.map((x) => (
-          <div
-            key={x.at_ns}
-            className="flex min-w-px flex-1 flex-col justify-end"
-            title={t("traces.samples.bar", {
-              at: nanos(x.at_ns),
-              ready: x.ready,
-              in_flight: x.in_flight,
-              window: x.window,
-              idle: x.idle_connections,
-              connections: x.connections,
-              permits: x.permits_free,
-              budget: bytes(x.budget_free),
-            })}
-          >
-            <div className="bg-primary/30" style={{ height: `${(x.in_flight / peak) * 100}%` }} />
-            <div className={cn(x.ready === 0 ? "bg-destructive" : "bg-primary")} style={{ height: `${Math.max(x.ready === 0 ? 4 : 0, (x.ready / peak) * 100)}%` }} />
-          </div>
-        ))}
+      {/* The chart is a picture of what the slider below reads out sample by sample. */}
+      <div className="bg-card flex h-16 items-end overflow-hidden rounded-lg border p-1" aria-hidden>
+        {spans.map((c, i) => {
+          if (c.first === undefined) return <div key={i} data-sample-column="gap" className="h-full min-w-0 flex-1" />;
+          const empty = c.low === 0;
+          return (
+            <div
+              key={i}
+              data-sample-column={empty ? "empty-buffer" : "read"}
+              className={cn(
+                "flex h-full min-w-0 flex-1 cursor-pointer flex-col justify-end",
+                c.paused && "border-muted-foreground border-l border-dashed",
+                at >= c.first && at <= c.last! && "bg-accent",
+              )}
+              title={t("traces.samples.interval", {
+                from: nanos(samples[c.first]!.at_ns),
+                to: nanos(samples[c.last!]!.at_ns),
+                ready: c.low,
+                held: c.peak,
+              })}
+              onClick={() => setSelected(c.first!)}
+            >
+              <div className="bg-primary/30" style={{ height: `${((c.peak! - c.low!) / peak) * 100}%` }} />
+              <div className={cn(empty ? "bg-destructive" : "bg-primary")} style={{ height: empty ? "4px" : `${(c.low! / peak) * 100}%` }} />
+            </div>
+          );
+        })}
       </div>
+      <div className="mt-2 flex items-center gap-3">
+        <IconButton variant="outline" size="icon" label={t("traces.samples.previous")} disabled={at === 0} onClick={() => setSelected(at - 1)}>
+          <ChevronLeft />
+        </IconButton>
+        <Slider
+          aria-label={t("traces.samples.slider")}
+          aria-valuetext={detail}
+          min={0}
+          max={samples.length - 1}
+          step={1}
+          value={[at]}
+          onValueChange={([i]) => setSelected(i!)}
+        />
+        <IconButton variant="outline" size="icon" label={t("traces.samples.next")} disabled={at === samples.length - 1} onClick={() => setSelected(at + 1)}>
+          <ChevronRight />
+        </IconButton>
+      </div>
+      <p className="mt-2 text-xs tabular-nums" data-testid="sample-detail">
+        {detail}
+      </p>
     </section>
   );
 }

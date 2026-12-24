@@ -448,7 +448,7 @@ function Resources({ live }: { live?: Schemas["LiveView"] }) {
   return (
     <>
       <Card icon={Cpu}>
-        <div className="flex items-baseline justify-between gap-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
           <span className="font-medium">{t("system.resources.cpu")}</span>
           <span className="text-muted-foreground tabular-nums">
             {t("system.resources.cores", {
@@ -469,7 +469,7 @@ function Resources({ live }: { live?: Schemas["LiveView"] }) {
         </div>
       </Card>
       <Card icon={MemoryStick}>
-        <div className="flex items-baseline justify-between gap-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
           <span className="font-medium">{t("system.resources.memory")}</span>
           <span className="text-muted-foreground tabular-nums">
             {r.memory_limited
@@ -552,7 +552,7 @@ function DiskCache({ cache: c }: { cache: Schemas["DiskCacheStatus"] }) {
   const evictions = h % 24 ? t("system.disk.evictions_hint_hours", { count: h }) : t("system.disk.evictions_hint_days", { count: h / 24 });
   return (
     <Card icon={Database}>
-      <div className="flex items-baseline justify-between gap-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
         <span className="flex min-w-0 items-baseline gap-3">
           <span className="shrink-0 font-medium">{t("system.disk.title")}</span>
           {dir}

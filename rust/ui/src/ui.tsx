@@ -571,6 +571,8 @@ export function OptionCards<T extends string>({
           className={cn(
             choiceCard,
             "hover:bg-accent/60 data-[state=checked]:border-primary data-[state=checked]:ring-primary data-[state=checked]:hover:bg-card data-[state=checked]:ring-1",
+            // The selected card keeps the wider focus ring, which its own 1px ring would otherwise replace.
+            "data-[state=checked]:focus-visible:ring-ring/50 data-[state=checked]:focus-visible:ring-3",
           )}
         >
           <span className="flex items-center gap-1.5 font-medium">{o.title}</span>
