@@ -591,6 +591,16 @@ impl Db {
             .collect()
     }
 
+    /// One committed repair of `source`, an omitted article first, to try whether the
+    /// stored repairs can be read at all.
+    pub async fn sample_patch(&self, source: &Source) -> Result<Option<Patch>, Error> {
+        let row: Option<Row> = on!(self, pool => sqlx::query_as(concat!(columns!(), active!(),
+            "ORDER BY CASE WHEN p.message_id IS NULL THEN 0 ELSE 1 END, p.start_byte LIMIT $3"))
+            .bind(source.nzb.0).bind(source.generation).bind(1_i64)
+            .fetch_optional(pool).await?);
+        row.as_ref().map(decode).transpose()
+    }
+
     /// Exact omitted article only, never a global empty-message-ID lookup or an overlap.
     pub async fn omitted_patch(&self, key: &Omitted) -> Result<Option<Patch>, Error> {
         if key.generation < 0

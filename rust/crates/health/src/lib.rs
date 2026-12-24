@@ -20,6 +20,7 @@ use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use infinidysk_arr as arr;
 use infinidysk_core::{BlobId, FileMeta, ItemId, JobId, blob, gate::BenchmarkGate, media};
+use infinidysk_db::repair_jobs::RERUN_MS;
 use infinidysk_db::{
     Blocklisted, CheckVerdict, Db, Defect, Finish, FirstCheck, Guarded, HealthCheck,
     HealthMetadata, HealthResult, HealthState, HealthStatus, Item, MediaProbe, ProbeAttempt,
@@ -1163,6 +1164,11 @@ impl Health {
             return self.budget_spent(item, status).await;
         }
         let lookup = self.released(writing, self.owner(item)).await?;
+        // A PAR2 repair that succeeded since the loss was found makes the verdict stale:
+        // look again before asking anything of the Arr, whatever the lookup said.
+        if self.repaired_since(item, status).await? {
+            return self.check_again(item, status).await;
+        }
         // The owner lookup can take a while, and PAR2 above may have been the first choice.
         if !matches!(lookup, Lookup::Unowned(_) | Lookup::Unrepairable(_))
             && let Some(until) = self.playback_retry(item, status)
@@ -1185,6 +1191,15 @@ impl Health {
             _ if exhausted => return self.budget_spent(item, status).await,
             Lookup::Unowned(_) | Lookup::Unrepairable(_) if self.try_par2(item, status).await? => {
                 return Ok(());
+            }
+            // Deleting would throw away what a repair could still bring back, also
+            // after PAR2 was turned off.
+            Lookup::Unowned(reason)
+                if settings.unowned_action == UnownedAction::Delete
+                    && self.db.had_par2_repair(item.id).await? =>
+            {
+                let reason = format!("{reason}; kept because it had a PAR2 repair");
+                return self.give_up(item, status, &reason).await;
             }
             Lookup::Unowned(reason) => {
                 return match settings.unowned_action {
@@ -1516,6 +1531,32 @@ impl Health {
         self.give_up(item, status, BUDGET_SPENT).await
     }
 
+    /// Sends a `repairing` file back to be checked.
+    async fn check_again(&self, item: &Item, status: HealthStatus) -> Result<(), Error> {
+        let next = HealthStatus {
+            state: HealthState::Unchecked,
+            next_check: Some(now_ms()),
+            ..status
+        };
+        let finish = Finish::default();
+        self.finish(item, &next, status.recheck, Recheck::User, finish)
+            .await?;
+        Ok(())
+    }
+
+    /// Whether a PAR2 repair succeeded after the loss of `item` was found, with no
+    /// replacement asked for by the user or already under way.
+    async fn repaired_since(&self, item: &Item, status: HealthStatus) -> Result<bool, Error> {
+        if status.manual_repair || status.hidden_until.is_some() || status.blocklisted.is_some() {
+            return Ok(false);
+        }
+        let owner = infinidysk_db::repair::Owner::Item(item.id);
+        let repaired = self.db.par2_result(owner, false).await?.is_some_and(|job| {
+            matches!(job.state, 2 | 3) && status.last_check.unwrap_or(0) <= job.updated_at
+        });
+        Ok(repaired && !self.db.owes_fallback_search(item.id).await?)
+    }
+
     /// Whether the PAR2 fallback scheduled another step for the file.
     async fn try_par2(&self, item: &Item, status: HealthStatus) -> Result<bool, Error> {
         if !self.par2 {
@@ -1530,17 +1571,23 @@ impl Health {
                 if matches!(job.state, 2 | 3 | 5 | 6)
                     && status.last_check.unwrap_or(0) <= job.updated_at =>
             {
-                let next = HealthStatus {
-                    state: HealthState::Unchecked,
-                    next_check: Some(now),
-                    ..status
-                };
-                let finish = Finish::default();
-                self.finish(item, &next, status.recheck, Recheck::User, finish)
-                    .await?;
+                self.check_again(item, status).await?;
                 return Ok(true);
             }
             // A loss confirmed after a success is new damage; failures and cancels stand.
+            // It waits, unless the user asked, so a repair cannot run over and over.
+            Some(job)
+                if matches!(job.state, 2 | 3)
+                    && !status.manual_repair
+                    && now < job.updated_at.saturating_add(RERUN_MS) =>
+            {
+                let next = HealthStatus {
+                    next_check: Some(job.updated_at.saturating_add(RERUN_MS)),
+                    ..status
+                };
+                self.wait(item, &next, status.recheck).await?;
+                return Ok(true);
+            }
             Some(job) if matches!(job.state, 2 | 3) => {
                 match self.db.retry_par2(job.claim(), now).await {
                     Ok(_) | Err(infinidysk_db::Error::RepairQueueFull) => true,

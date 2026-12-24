@@ -31,7 +31,7 @@ Yes — create one account per person and give each the right role ([Accounts an
 The file streams from Usenet in real time. Give it a moment to ramp up; a read trace (System page → **Read traces**) shows exactly where a stream stalled if problems persist ([Troubleshooting](Troubleshooting)).
 
 **A file shows as damaged/missing. What happens?**
-Scheduled health checks detect it and ask the Arr for a replacement. With the PAR2 repair experiment on (**Settings → System → Experiments**, off by default) neodysk repairs the file itself when no replacement is found. A broken file that no Arr imported is deleted by default; how to keep it instead: [Broken files no Arr can replace](Everyday-Usage#broken-files-no-arr-can-replace). You can also trigger a full **Scan library** on the Library health page.
+Scheduled health checks detect it and ask the Arr for a replacement. With the PAR2 repair experiment on (**Settings → System → Experiments**, off by default) neodysk repairs the file itself when no replacement is found. A broken file that no Arr imported is deleted by default (unless it ever had a PAR2 repair); how to keep it instead: [Broken files no Arr can replace](Everyday-Usage#broken-files-no-arr-can-replace). You can also trigger a full **Scan library** on the Library health page.
 
 **Can I watch something outside my home network?**
 Yes, safely via VPN or HTTPS (the built-in [HTTPS](HTTPS-and-Certificates) or a reverse proxy) — see [Remote access](Remote-Access). Never expose port 3000 with plain HTTP.

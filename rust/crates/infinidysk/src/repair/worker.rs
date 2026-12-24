@@ -96,6 +96,8 @@ pub(super) enum Outcome {
     /// The saved articles or file metadata changed during verification.
     /// The check runs again at once and does not count.
     Restarted,
+    /// The repair's own files changed under it; the attempt counts.
+    FilesChanged,
     /// A previous publication still holds an item or the last refresh slot.
     RefreshBusy,
     /// Repair storage blocks the attempt; it does not count and retries after the wait.
@@ -115,6 +117,8 @@ pub(super) struct Finish {
     /// Return the claimed attempt.
     pub(super) yielded: bool,
 }
+
+const CHANGED: &str = "Saved articles or file metadata changed. Checking again.";
 
 impl Outcome {
     pub(super) fn finish(self, attempts: i32, now: i64) -> Option<Finish> {
@@ -145,11 +149,13 @@ impl Outcome {
                 0,
             ),
             Self::Interrupted => (4, "interrupted; retrying".to_owned(), Some(now), 0),
-            Self::Restarted => (
-                4,
-                "Saved articles or file metadata changed. Checking again.".to_owned(),
-                Some(now),
-                0,
+            Self::Restarted => (4, CHANGED.to_owned(), Some(now), 0),
+            Self::FilesChanged if attempts < ATTEMPTS => (4, CHANGED.to_owned(), Some(now), 0),
+            Self::FilesChanged => (
+                5,
+                format!("Retry limit reached: {CHANGED}"),
+                None,
+                EXHAUSTED,
             ),
             Self::RefreshBusy => (
                 4,
@@ -753,6 +759,11 @@ impl Repairs {
         cancel: &CancellationToken,
         progress: &Progress,
     ) -> Result<Outcome> {
+        // Claims a dead process left open keep their attempts, so only they get this far.
+        anyhow::ensure!(
+            job.attempts <= ATTEMPTS,
+            "infinidysk stopped before the attempt could finish"
+        );
         if job.verify_only {
             return self.check(health, job, cancel, progress).await;
         }
@@ -790,6 +801,11 @@ impl Repairs {
         if self.still_short(job, progress.store_bytes).await {
             return Err(Blocked::Uploads.into());
         }
+        // A repair that cannot save its result would download for nothing.
+        let repairs = Arc::clone(self);
+        tokio::task::spawn_blocking(move || repairs.store(u64::MAX).map(drop))
+            .await?
+            .map_err(|_| Blocked::Storage)?;
         let raw = self
             .db
             .repair_blob(source.nzb(), 16_000_000)
@@ -1001,7 +1017,7 @@ impl Repairs {
         drop((reader, nzb, article_hashes));
         limits.memory_bytes = limits.memory_bytes.saturating_add(released);
         if self.db.repair_source(owner).await?.as_ref() != Some(&source) {
-            return Ok(Outcome::Restarted);
+            return Ok(Outcome::FilesChanged);
         }
         if context.metadata.is_some() {
             anyhow::ensure!(
@@ -1122,9 +1138,9 @@ impl Repairs {
                 .publish_files(source.clone(), receipts, updates, cancel)
                 .await?;
             if !published {
-                // No part of the batch committed. A fresh claim must capture
-                // the new file generations without spending a repair attempt.
-                return Ok(Outcome::Restarted);
+                // No part of the batch committed. A fresh claim captures the new file
+                // generations; this one read the release, so it counts.
+                return Ok(Outcome::FilesChanged);
             }
             progress.published.store(true, Ordering::Relaxed);
         } else if let Err(error) = self.db.wake_par2(source.nzb(), now_ms()).await {
