@@ -616,7 +616,12 @@ impl Articles for Job {
             self.progress.request();
             let body = async {
                 if let Some(data) = cached {
-                    let repair = self.client.repaired(id, None).await?;
+                    let repair = match self.client.repaired(id, None).await {
+                        // The cached copy came from a provider, which the damaged file
+                        // cannot overrule.
+                        Err(infinidysk_nntp::Error::DamagedRepair(_)) => None,
+                        other => other?,
+                    };
                     return Ok(repair
                         .filter(|b| expect.is_none_or(|e| e.admits_body(b)))
                         .map_or(data, |b| b.data));
@@ -2502,7 +2507,8 @@ async fn recovered_first(
 /// The committed PAR2 repair of an article the NZB omits.
 async fn patch(job: &Job, name: &str, key: &Omitted) -> Result<Bytes, Error> {
     job.omitted(key).await.map_err(|error| match error {
-        infinidysk_nntp::Error::NotFound => lacks(name),
+        // A lost or corrupt repair file never comes back, and no provider has the range.
+        infinidysk_nntp::Error::NotFound | infinidysk_nntp::Error::DamagedRepair(_) => lacks(name),
         error => Error::Retry(error),
     })
 }

@@ -4833,26 +4833,32 @@ async fn a_repeated_or_reposted_part_leaves_only_the_real_gap() {
 
 #[tokio::test]
 async fn repaired_omission_survives_queue_retry_and_reopening_the_file() {
-    repair_duplicate(Duplicate::Repeated, None, 20_000, 100_000, 40_000).await;
+    repair_duplicate(Duplicate::Repeated, None, 20_000, 100_000, 40_000, false).await;
     // A short tail listed twice understates the protected length on retry.
-    repair_duplicate(Duplicate::Repeated, None, 20_000, 92_000, 40_000).await;
-    repair_duplicate(Duplicate::Repeated, None, 8_000, 100_000, 40_000).await;
+    repair_duplicate(Duplicate::Repeated, None, 20_000, 92_000, 40_000, false).await;
+    repair_duplicate(Duplicate::Repeated, None, 8_000, 100_000, 40_000, false).await;
+}
+
+/// The import's own finished repair is gone and no provider lists the range.
+#[tokio::test]
+async fn an_import_whose_omitted_repair_is_lost_fails() {
+    repair_duplicate(Duplicate::Repeated, None, 20_000, 100_000, 40_000, true).await;
 }
 
 #[tokio::test]
 async fn an_omitted_first_article_supplies_the_header_on_retry() {
-    repair_duplicate(Duplicate::Repeated, None, 20_000, 100_000, 0).await;
-    repair_duplicate(Duplicate::Repeated, Some(0), 8_000, 100_000, 0).await;
+    repair_duplicate(Duplicate::Repeated, None, 20_000, 100_000, 0, false).await;
+    repair_duplicate(Duplicate::Repeated, Some(0), 8_000, 100_000, 0, false).await;
 }
 
 #[tokio::test]
 async fn a_repaired_repost_refreshes_the_stored_layout_and_survives_restart() {
-    repair_duplicate(Duplicate::Repost, None, 20_000, 100_000, 40_000).await;
+    repair_duplicate(Duplicate::Repost, None, 20_000, 100_000, 40_000, false).await;
 }
 
 #[tokio::test]
 async fn offset_verification_waits_for_repair_before_publishing_a_repost() {
-    repair_duplicate(Duplicate::VerifiedRepost, None, 20_000, 100_000, 40_000).await;
+    repair_duplicate(Duplicate::VerifiedRepost, None, 20_000, 100_000, 40_000, false).await;
 }
 
 #[path = "support/sevenzip.rs"]
@@ -4860,11 +4866,11 @@ mod archive_fixture;
 
 #[tokio::test]
 async fn a_stored_member_reads_across_the_repaired_omission() {
-    repair_duplicate(Duplicate::Repeated, Some(0), 20_000, 100_000, 40_000).await;
-    repair_duplicate(Duplicate::Repost, Some(0), 20_000, 100_000, 40_000).await;
+    repair_duplicate(Duplicate::Repeated, Some(0), 20_000, 100_000, 40_000, false).await;
+    repair_duplicate(Duplicate::Repost, Some(0), 20_000, 100_000, 40_000, false).await;
     // Reading the signature of the second member exposes the repost at
     // import. Repair must belong to the queue before any item exists.
-    repair_duplicate(Duplicate::Repost, Some(20_000), 20_000, 100_000, 40_000).await;
+    repair_duplicate(Duplicate::Repost, Some(20_000), 20_000, 100_000, 40_000, false).await;
 }
 
 #[derive(PartialEq, Eq)]
@@ -4881,6 +4887,7 @@ async fn repair_duplicate(
     size: usize,
     length: usize,
     offset: usize,
+    lose: bool,
 ) {
     use infinidysk_core::{ItemId, blob};
     use infinidysk_db::{Db, JobStatus, repair::Owner};
@@ -4977,14 +4984,21 @@ async fn repair_duplicate(
     let url = format!("sqlite:{}", root.join("data.sqlite").display());
     let db = Db::connect(&url).await.unwrap();
     let store = Store::open(&root.join("store"), 1_000_000).unwrap();
+    // Stands for a repair file that was deleted or damaged on disk.
+    let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let install = |client: &Client, db: &Db, store: Store| {
         let db = db.clone();
+        let lost = Arc::clone(&lost);
         client.set_repairs(Box::new(move |key| {
             let RepairKey::Omitted(key) = key else {
                 return None;
             };
             let (db, store, key) = (db.clone(), store.clone(), *key);
+            let lost = lost.load(std::sync::atomic::Ordering::Relaxed);
             Some(Box::pin(async move {
+                if lost {
+                    return Err(infinidysk_nntp::Error::DamagedRepair(0));
+                }
                 Ok(db
                     .omitted_patch(&key)
                     .await
@@ -5118,8 +5132,14 @@ async fn repair_duplicate(
     )
     .await
     .unwrap();
+    lost.store(lose, std::sync::atomic::Ordering::Relaxed);
     if !after_import {
         assert!(queue.process_next().await);
+    }
+    if lose {
+        let history = db.history_entry(id).await.unwrap().unwrap();
+        assert_eq!(history.status, JobStatus::Failed, "not queued again");
+        return;
     }
     let history = db.history_entry(id).await.unwrap().unwrap();
     assert_eq!(
@@ -5418,5 +5438,69 @@ async fn a_repost_cannot_cover_conflicting_bytes_or_insufficient_parity() {
                 "too few rows never start a reconstruction"
             );
         }
+    }
+}
+
+/// A stored repair of one article that is damaged on disk counts as no repair: the
+/// providers decide, and an import without any copy fails instead of retrying forever.
+#[tokio::test]
+async fn a_damaged_stored_repair_leaves_the_answer_to_the_providers() {
+    use infinidysk_db::{Db, JobStatus};
+    use infinidysk_queue::{Queue, Submission};
+
+    let mut bytes = data(100_000);
+    bytes[..4].copy_from_slice(&[0x1a, 0x45, 0xdf, 0xa3]);
+    let parts = post("damaged", "clip.mkv", &bytes, 20_000);
+    let listing = parts.clone();
+    let mut xml = document_xml(&[("clip.mkv", &listing)]);
+    for article in &listing {
+        xml = xml.replacen(
+            "bytes=\"1\"",
+            &format!("bytes=\"{}\"", article.wire.len()),
+            1,
+        );
+    }
+    // The first article is read, a middle one only checked for.
+    for (broken, served) in [(0, true), (0, false), (2, true), (2, false)] {
+        let mut articles = parts.clone();
+        if !served {
+            articles.remove(broken);
+        }
+        let server = LoopbackServer::start(articles).await.unwrap();
+        let pool = client(&server);
+        let id = parts[broken].message_id.clone();
+        pool.set_repairs(Box::new(move |key| {
+            let infinidysk_nntp::RepairKey::Article(asked) = key else {
+                return None;
+            };
+            (asked == id).then(|| {
+                Box::pin(async { Err(infinidysk_nntp::Error::DamagedRepair(0)) })
+                    as infinidysk_nntp::ArticleFuture<'_, Option<infinidysk_nntp::Body>>
+            })
+        }));
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let queue = Queue::new(db.clone(), pool);
+        queue.update_rules(|rules| rules.check_percent = 100);
+        let job = queue
+            .enqueue(
+                &Submission {
+                    file_name: "input.nzb",
+                    category: "tv",
+                    priority: 0,
+                    post_processing: 0,
+                    indexer_name: None,
+                },
+                xml.as_bytes(),
+            )
+            .await
+            .unwrap();
+        assert!(queue.process_next().await);
+        let history = db.history_entry(job).await.unwrap().map(|h| h.status);
+        let expected = if served {
+            JobStatus::Completed
+        } else {
+            JobStatus::Failed
+        };
+        assert_eq!(history, Some(expected), "article {broken}, served {served}");
     }
 }
