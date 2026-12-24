@@ -207,6 +207,31 @@ impl Publisher {
                 Err(error) => return Err(error.into()),
             }
         };
+        // Drop the kernel's old pages while reads continue; the writers below close the
+        // files only for the commit. Item writes stay open while the kernel answers.
+        #[cfg(target_os = "linux")]
+        let paused = if let Some(mount) = &self.mount {
+            drop(paused);
+            let items = publication.items().collect();
+            tokio::select! {
+                flushed = mount.flush(&items) => if let Err(error) = flushed {
+                    tracing::warn!(reason = %error, "could not drop cached pages before a repair");
+                },
+                () = stopped.cancelled() => return Err(refused()),
+            }
+            let paused = tokio::select! {
+                paused = self.repairs.db.pause_writes() => paused,
+                () = stopped.cancelled() => return Err(refused()),
+            };
+            if let Some(settlement) = &self.settlement
+                && self.repairs.db.par2_cancelled(settlement.claim).await?
+            {
+                return Err(refused());
+            }
+            paused
+        } else {
+            paused
+        };
         let mut writers = tokio::select! {
             writers = publication.writers() => writers,
             () = stopped.cancelled() => return Err(refused()),
@@ -216,24 +241,14 @@ impl Publisher {
         if let Some(mount) = &self.mount
             && let Some(mut native) = mount.capture(&mut writers)?
         {
-            let blocked = tokio::select! {
-                result = native.block() => result,
-                () = stopped.cancelled() => {
-                    native.abort();
-                    return Err(refused());
-                }
-            };
-            if let Err(error) = blocked {
-                native.abort();
-                return Err(error).context("repair publication could not close delivery");
-            }
+            native.block();
             // The last point that may refuse. From here on the caller observes the result.
             if stopped.is_cancelled() {
                 native.abort();
                 return Err(refused());
             }
             let committed = commit.await;
-            // Writes resume once SQL settles; delivery stays fenced until invalidation.
+            // Writes resume once SQL settles.
             drop(paused);
             if matches!(committed, Ok(false)) {
                 native.abort();
@@ -242,6 +257,8 @@ impl Publisher {
             // A SQL error can leave the outcome uncertain. Reconcile those
             // writes too, independent of a caller cancelling after COMMIT.
             let refresh = native.finish(&publication, &self.shutdown);
+            // Waiting reads continue with the repaired bytes.
+            drop(writers);
             // COMMIT announced the result before this refresh was pending.
             if refresh.is_ok() && self.settlement.is_some() {
                 self.repairs.db.notify(infinidysk_db::Change::Health);

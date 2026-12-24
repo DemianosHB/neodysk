@@ -722,10 +722,16 @@ impl RetiredWrites<'_> {
         invalidation: impl std::future::Future<Output = io::Result<()>>,
     ) -> io::Result<()> {
         invalidation.await?;
+        self.acknowledge();
+        Ok(())
+    }
+
+    /// Reopen delivery of the retired items. For a publication whose kernel pages are
+    /// dropped after the writers leave, so that reads can continue meanwhile.
+    pub fn acknowledge(self) {
         for writer in self.writers.iter_mut() {
             writer.acknowledge();
         }
-        Ok(())
     }
 }
 
