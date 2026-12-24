@@ -45,7 +45,7 @@ import {
 } from "react";
 import { api, body, type Schemas } from "../api/client";
 import type { MessageKey } from "../i18n";
-import { type Settings, useCatalog, useSaveSettings, useSettings } from "../settings";
+import { type Opened, type Settings, useCatalog, useSaveSettings, useSettings } from "../settings";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -127,7 +127,7 @@ export function Providers({ title, description }: { title: string; description: 
   const settings = useSettings();
   const catalog = useCatalog();
   const save = useSaveSettings();
-  const [editing, setEditing] = useState<Provider | null>(null);
+  const [editing, setEditing] = useState<Opened<Provider> | null>(null);
   const tests = useProviderTests();
   const job = tests.data?.job;
   const [testing, setTesting] = useState<TestTarget | null>(null);
@@ -165,7 +165,8 @@ export function Providers({ title, description }: { title: string; description: 
     useSensor(KeyboardSensor),
   );
 
-  if (!settings.data || catalog.isPending || catalog.isError)
+  // Only a first read that failed replaces the list: an open editor keeps its draft through a later one.
+  if (!settings.data || !catalog.data)
     return (
       <SettingsSection title={title} description={description}>
         {settings.isError ? <Failure error={settings.error} /> : catalog.isError ? <Failure error={catalog.error} /> : <Loading />}
@@ -183,12 +184,11 @@ export function Providers({ title, description }: { title: string; description: 
     catalog.data.backbones.map((b, i, all) => [b.id, `oklch(0.66 0.15 ${Math.round(20 + (i * 360) / all.length)})`]),
   );
   const lanes = lanesOf(levels.flat(), colors);
-  const existing = editing !== null && providers.some((p) => p.id === editing.id);
   const busy = active(job?.state);
   const speeds = tests.data?.speeds ?? {};
   const add = () => {
     save.reset();
-    setEditing(blankProvider(levels.length));
+    setEditing({ entry: blankProvider(levels.length), isNew: true });
   };
 
   const store = (next: Provider[], after?: () => void, settled?: () => void) => {
@@ -277,7 +277,11 @@ export function Providers({ title, description }: { title: string; description: 
     },
   };
   const onSave = (provider: Provider) => {
-    const next = existing ? providers.map((p) => (p.id === provider.id ? provider : p)) : [...providers, provider];
+    const current = providers.find((p) => p.id === provider.id);
+    // The priority is the list's: a move made while the editor was open stays, and a new provider gets a last level.
+    const next = current
+      ? providers.map((p) => (p === current ? { ...provider, priority: current.priority } : p))
+      : [...providers, { ...provider, priority: Math.max(-1, ...providers.map((p) => p.priority)) + 1 }];
     store(next, () => setEditing(null));
   };
 
@@ -405,7 +409,7 @@ export function Providers({ title, description }: { title: string; description: 
                           disabled={locked}
                           onClick={() => {
                             save.reset();
-                            setEditing(p);
+                            setEditing({ entry: p, isNew: false });
                           }}
                         >
                           <Pencil />
@@ -495,10 +499,11 @@ export function Providers({ title, description }: { title: string; description: 
       )}
 
       <ProviderSheet
-        provider={editing}
-        existing={existing}
+        opened={editing}
+        stored={view.settings.providers.find((p) => p.id === editing?.entry.id)}
+        revision={view.revision}
         catalog={catalog.data}
-        error={editing ? save.error : null}
+        error={editing ? (save.error ?? settings.error) : null}
         saving={save.isPending}
         onSave={onSave}
         onClose={() => setEditing(null)}

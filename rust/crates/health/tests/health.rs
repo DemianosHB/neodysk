@@ -4857,3 +4857,117 @@ async fn a_playback_report_of_a_shifted_run_queues_one_repair_during_confirmatio
     }
     assert!(calls.0.lock().unwrap().is_empty());
 }
+
+/// A repair of `item` that ended in `state` at `at`.
+async fn par2_ended(db: &Db, item: &Item, state: i16, at: i64) {
+    let owner = infinidysk_db::repair::Owner::Item(item.id);
+    db.request_par2(owner, false, 1).await.unwrap().unwrap();
+    let claim = db.claim_par2(1).await.unwrap().unwrap().claim();
+    db.finish_par2(claim, state, "", 0, 0, at, None, 0)
+        .await
+        .unwrap();
+}
+
+/// Marks `item` as a confirmed loss found at `checked`, due for its repair step.
+async fn broken_since(db: &Db, item: &Item, checked: i64) {
+    let (_, mut status) = db.health(item.id).await.unwrap().unwrap();
+    status.state = HealthState::Repairing;
+    status.last_check = Some(checked);
+    status.next_check = Some(0);
+    db.set_health(item.id, &status, Recheck::None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_unowned_file_whose_release_had_a_par2_repair_is_kept() {
+    for (par2, ended) in [(true, 5), (true, 6), (false, 5), (false, 3)] {
+        let (articles, len) = mkv("kept-after-repair");
+        let server = LoopbackServer::start(articles.clone()).await.unwrap();
+        let (db, item, _) = import(&server, &articles, len).await;
+        par2_ended(&db, &item, ended, 2).await;
+        broken_since(&db, &item, infinidysk_db::now_ms()).await;
+        let (_arr_tx, arr) = watch::channel(Vec::new());
+        let (_settings_tx, settings) = watch::channel(Settings::default());
+        let health = Health::new(db.clone(), client(&server), arr, settings).unwrap();
+        let health = if par2 { health.with_par2() } else { health };
+        assert!(health.step().await.unwrap());
+        let (_, status) = db
+            .health(item.id)
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("deleted with par2 {par2}, job state {ended}"));
+        assert_eq!(status.state, HealthState::ActionNeeded, "{par2} {ended}");
+    }
+}
+
+#[tokio::test]
+async fn a_repair_that_succeeds_after_the_loss_is_checked_before_the_arr_is_asked() {
+    for (state, asked_for) in [(2, false), (3, false), (2, true)] {
+        let (articles, len) = mkv("repaired-first");
+        let server = LoopbackServer::start(articles.clone()).await.unwrap();
+        let (db, item, _) = import(&server, &articles, len).await;
+        broken_since(&db, &item, 5).await;
+        par2_ended(&db, &item, state, 10).await;
+        if asked_for {
+            // As the Health page's "Repair" button does.
+            assert!(
+                db.request_repair(item.id, infinidysk_db::now_ms())
+                    .await
+                    .unwrap()
+            );
+        }
+        let (log, arr) = fake_sonarr().await;
+        let (_settings_tx, settings) = watch::channel(Settings::default());
+        let health = Health::new(db.clone(), client(&server), arr, settings)
+            .unwrap()
+            .with_par2()
+            .with_arr_wait(Duration::ZERO);
+        assert!(health.step().await.unwrap());
+        // A repair the user asked for goes on to the Arr, which hides the file.
+        let expected = if asked_for {
+            HealthState::Hidden
+        } else {
+            HealthState::Unchecked
+        };
+        assert_eq!(
+            db.health(item.id).await.unwrap().unwrap().1.state,
+            expected,
+            "state {state}"
+        );
+        if !asked_for {
+            let requests = log.0.lock().unwrap().clone();
+            assert!(
+                !requests.iter().any(|r| r.starts_with("POST")),
+                "{requests:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn new_damage_soon_after_a_par2_success_waits_six_hours() {
+    let (mut articles, len) = mkv("repaired-recently");
+    let full = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (db, item, _) = import(&full, &articles, len).await;
+    let finished = infinidysk_db::now_ms();
+    par2_ended(&db, &item, 3, finished).await;
+    broken_since(&db, &item, finished + 1).await;
+    articles.pop().unwrap();
+    let partial = LoopbackServer::start(articles).await.unwrap();
+    let (_arr_tx, arr) = watch::channel(Vec::new());
+    let (_settings_tx, settings) = watch::channel(Settings::default());
+    let health = Health::new(db.clone(), client(&partial), arr, settings)
+        .unwrap()
+        .with_par2();
+    assert!(health.step().await.unwrap());
+    let job = db
+        .par2_result(infinidysk_db::repair::Owner::Item(item.id), false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.state, 3, "not queued again");
+    let (_, status) = db.health(item.id).await.unwrap().unwrap();
+    assert_eq!(status.state, HealthState::Repairing);
+    assert_eq!(status.next_check, Some(finished + 6 * 3_600_000));
+}

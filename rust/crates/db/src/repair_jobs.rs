@@ -160,6 +160,10 @@ pub(crate) const WAKE_ITEMS: &str = "UPDATE items SET next_health_check = $2, \
      repair_request = repair_request + CASE WHEN health_state IN (0, 1, 2, 3, 6) \
      THEN 1 ELSE 0 END WHERE nzb_blob = $1 AND kind <> 1";
 
+/// A successful repair of a library file runs again for new damage at most this often, so
+/// a file that keeps breaking cannot download its release over and over.
+pub const RERUN_MS: i64 = 6 * 3_600_000;
+
 /// Runs first in a PostgreSQL transaction that wakes imports; see `wake_imports!`.
 const READ_COMMITTED: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
 
@@ -653,7 +657,7 @@ impl Db {
                 let retry: Option<i64> = sqlx::query_scalar(concat!(
                     "SELECT claim_generation FROM repair_jobs WHERE id = $1 AND (",
                     stale_coverage!(), " OR (state IN (2, 3) AND updated_at < $2))"))
-                    .bind(id).bind(check.map(|c| c.started)).fetch_optional(&mut *tx).await?;
+                    .bind(id).bind(check.map(|c| c.started.min(now.saturating_sub(RERUN_MS)))).fetch_optional(&mut *tx).await?;
                 let Some(generation) = retry else {
                     // A pending health-check repair becomes a streaming one when playback
                     // reports damage for the same release.
@@ -692,7 +696,8 @@ impl Db {
     /// anything can claim or read jobs. Only an open claim has `started_at`, so running it
     /// again changes nothing.
     ///
-    /// An interrupted job is due now, without the attempt it spent. A cancelled one stays
+    /// An interrupted job is due now. It keeps the attempt it spent: a normal stop already
+    /// returned it, so an open claim means the process died. A cancelled one stays
     /// cancelled. Both keep their counters. Earlier versions deferred interrupted jobs (4)
     /// with the claim still open. Work counts up to the last saved update, except that a
     /// cancel may have set that time long after the work stopped, so it adds none.
@@ -700,7 +705,6 @@ impl Db {
         on!(self, pool => sqlx::query(
             "UPDATE repair_jobs SET state = CASE WHEN state = 6 THEN 6 ELSE 4 END, \
              claim_generation = claim_generation + 1, \
-             attempts = CASE WHEN state <> 6 AND attempts > 0 THEN attempts - 1 ELSE attempts END, \
              next_at = CASE WHEN state = 6 THEN next_at ELSE $1 END, \
              reason = CASE WHEN state = 6 THEN reason ELSE 'Interrupted when infinidysk stopped.' END, \
              duration_ms = duration_ms + CASE WHEN state = 6 OR started_at IS NULL OR started_at > updated_at THEN 0 ELSE updated_at - started_at END, \
@@ -804,6 +808,14 @@ impl Db {
             " FROM repair_jobs WHERE nzb_blob = $1 AND generation = $2 AND verify_only = $3 AND NOT (", stale_coverage!(), ")"))
             .bind(source.nzb().0).bind(source.generation()).bind(verify).fetch_optional(pool).await?),
         )
+    }
+
+    /// Whether a PAR2 repair was ever asked for the release of `item`, however it ended.
+    pub async fn had_par2_repair(&self, item: ItemId) -> Result<bool, Error> {
+        Ok(on!(self, pool => sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM repair_jobs j JOIN items i ON i.nzb_blob = j.nzb_blob \
+             WHERE i.id = $1 AND j.verify_only = FALSE)")
+            .bind(item.0).fetch_one(pool).await?))
     }
 
     pub async fn par2_owner(&self, nzb: BlobId) -> Result<Option<Owner>, Error> {

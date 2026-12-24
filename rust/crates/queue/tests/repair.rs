@@ -5115,10 +5115,13 @@ async fn repair_duplicate(
     let store = Store::open(&root.join("store"), 1_000_000).unwrap();
     // Stands for a repair file that was deleted or damaged on disk.
     let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Stands for repair storage that cannot be read for a while.
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let known = Arc::new(std::sync::OnceLock::new());
     let install = |client: &Client, db: &Db, store: Store| {
         let db = db.clone();
         let lost = Arc::clone(&lost);
+        let down = Arc::clone(&down);
         let known = Arc::clone(&known);
         client.set_repairs(Box::new(move |key| {
             let key = match key {
@@ -5134,7 +5137,11 @@ async fn repair_duplicate(
             };
             let (db, store, key) = (db.clone(), store.clone(), *key);
             let lost = lost.load(std::sync::atomic::Ordering::Relaxed);
+            let down = down.load(std::sync::atomic::Ordering::Relaxed);
             Some(Box::pin(async move {
+                if down {
+                    return Err(infinidysk_nntp::Error::RepairUnavailable);
+                }
                 if lost {
                     return Err(infinidysk_nntp::Error::DamagedRepair(0));
                 }
@@ -5295,6 +5302,14 @@ async fn repair_duplicate(
     }
     lost.store(fault == Fault::Lost, std::sync::atomic::Ordering::Relaxed);
     if !after_import {
+        // Unreadable repairs hold the import before it downloads the release again.
+        down.store(true, std::sync::atomic::Ordering::Relaxed);
+        let before = server.body_commands();
+        assert!(queue.process_next().await);
+        assert!(db.history_entry(id).await.unwrap().is_none());
+        assert_eq!(server.body_commands(), before, "nothing downloaded");
+        down.store(false, std::sync::atomic::Ordering::Relaxed);
+        db.retry_job(id, 0, "test").await.unwrap();
         assert!(queue.process_next().await);
     }
     if fault == Fault::Lost {

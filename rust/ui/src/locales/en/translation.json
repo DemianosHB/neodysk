@@ -558,6 +558,12 @@
       "test": "Test connection"
     }
   },
+  "editor": {
+    "changed": "This entry was changed elsewhere. Close the editor and open it again.",
+    "key_refused": "The settings changed while this editor was open, so the API key was not saved. Save again to replace the stored one.",
+    "password_refused": "The settings changed while this editor was open, so the password was not saved. Save again to replace the stored one.",
+    "removed": "This entry was removed elsewhere. Close the editor and check the list."
+  },
   "explorer": {
     "action": {
       "details": "Details",
@@ -5237,8 +5243,12 @@
     },
     "samples": {
       "bar": "{{at}}: {{ready, number}} ready, {{in_flight, number}} downloading of a {{window, number}}-segment window, {{idle, number}} of {{connections, number}} connections idle, {{permits, number}} permits free, {{budget}} budget free",
-      "description_one": "Segments ready ahead of the reader (solid) and still downloading (faint), sampled each second. Fewest ready: {{ready, number}} at {{at}}, with {{count, number}} permit and {{budget}} budget free.",
-      "description_other": "Segments ready ahead of the reader (solid) and still downloading (faint), sampled each second. Fewest ready: {{ready, number}} at {{at}}, with {{count, number}} permits and {{budget}} budget free.",
+      "interval": "{{from}} to {{to}}: at least {{ready, number}} ready, at most {{held, number}} ready or downloading",
+      "next": "Next sample",
+      "previous": "Previous sample",
+      "slider": "Sample",
+      "summary_one": "Each column covers a span of the recording: the fewest segments ready ahead of the reader (solid) and the most ready or downloading (faint). Fewest ready: {{ready, number}} at {{at}}, with {{count, number}} permit and {{budget}} budget free.",
+      "summary_other": "Each column covers a span of the recording: the fewest segments ready ahead of the reader (solid) and the most ready or downloading (faint). Fewest ready: {{ready, number}} at {{at}}, with {{count, number}} permits and {{budget}} budget free.",
       "title": "Read-ahead"
     },
     "segments": {
