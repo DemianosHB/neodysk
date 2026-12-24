@@ -17,7 +17,7 @@ infinidysk-nntp = { path = "../crates/nntp" }
 infinidysk-nntpd = { path = "../crates/nntpd" }
 infinidysk-par2 = { path = "../crates/par2" }
 infinidysk-queue = { path = "../crates/queue" }
-simd-yenc = "0.1.0"
+simd-yenc = "0.2.1"
 
 [[bin]]
 name = "archive_headers"
