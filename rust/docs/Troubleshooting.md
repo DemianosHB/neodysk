@@ -59,7 +59,7 @@ The job's status on the Queue page carries the reason of the last attempt. Typic
 
 ### Playback stalls
 
-Check a read trace (System page → **Read traces**) for where the read stalled, the provider priority levels, and the read-ahead/PAR2 experiment settings. Two numbers there separate a slow article from a provider splitting its bandwidth: **Body throughput** is each article's own speed (bytes over the time from the reply to the last byte, however many seconds that took), **Bodies at once** is the most articles one provider delivered at the same time. A low body throughput with a single body at once is a slow provider or article; a moderate one with several bodies at once means the connections shared one provider's bandwidth. Health checks get damaged files replaced over time through **Repair via Arr**; PAR2 repair comes after that, and only with its [experiment](Configuration#experiments) on.
+Check a read trace (System page → **Read traces**) for where the read stalled, the provider priority levels, and the read-ahead and PAR2 repair settings. Two numbers there separate a slow article from a provider splitting its bandwidth: **Body throughput** is each article's own speed (bytes over the time from the reply to the last byte, however many seconds that took), **Bodies at once** is the most articles one provider delivered at the same time. A low body throughput with a single body at once is a slow provider or article; a moderate one with several bodies at once means the connections shared one provider's bandwidth. Health checks get damaged files replaced over time through **Repair via Arr**; PAR2 repair comes after that, and only with [it turned on](Configuration#par2-repair).
 
 The **Read-ahead** chart on the trace page covers the whole recording: each column shows the fewest segments ready in that stretch and the most ready or downloading, a red mark means nothing was ready, and empty space is a pause. Use the slider or the previous and next buttons under it to read the exact values of every sample.
 
@@ -151,7 +151,7 @@ A replacement an Arr has already accepted keeps its place when playback reports 
 
 ### "wrong archive password, or the encrypted header is damaged"
 
-RAR4 and 7z have no password check, so damaged encrypted headers look exactly like a wrong password. With the PAR2 repair experiment on and recovery files in the post, neodysk lets PAR2 check the posted bytes before it gives up; a repaired release is imported as usual. If PAR2 finds nothing wrong, or cannot be used, check the password in the NZB name (`{{password}}`) or in the NZB's metadata. An NZB that was packed inside another download is not repaired this way.
+RAR4 and 7z have no password check, so damaged encrypted headers look exactly like a wrong password. With [PAR2 repair](Configuration#par2-repair) on and recovery files in the post, neodysk lets PAR2 check the posted bytes before it gives up; a repaired release is imported as usual. If PAR2 finds nothing wrong, or cannot be used, check the password in the NZB name (`{{password}}`) or in the NZB's metadata. An NZB that was packed inside another download is not repaired this way.
 
 ## Provider speed tests and tuning
 

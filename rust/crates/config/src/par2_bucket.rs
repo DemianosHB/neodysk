@@ -81,7 +81,7 @@ pub struct Destination {
 
 impl Par2Bucket {
     /// Whether recovery data is saved: only while the bucket is on. Collection also needs
-    /// the `par2-repair` experiment; the bucket session combines both.
+    /// PAR2 repair; the bucket session combines both.
     pub const fn saves_recovery(&self) -> bool {
         self.enabled && self.save_recovery
     }

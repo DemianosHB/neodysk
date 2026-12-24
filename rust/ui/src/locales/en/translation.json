@@ -2382,7 +2382,7 @@
       "without_set_one": "{{count, number}} posted files this file reads name no PAR2 set",
       "without_set_other": "{{count, number}} posted files this file reads name no PAR2 set"
     },
-    "enable_hint": "Enable PAR2 repair in <link>Settings → Experiments</link> and restart first.",
+    "enable_hint": "Enable PAR2 repair in <link>Settings → Health monitoring</link> and restart first.",
     "jobs": {
       "cancel": "Cancel job",
       "current": "Current job",
@@ -3805,6 +3805,8 @@
       "media_about": "About analyze media automatically",
       "media_hint": "Lists codecs, resolution and audio tracks once a file passes its first check.",
       "media_tip": "ffprobe reads each container once, only while nothing is streaming or importing. The Docker image includes ffprobe.",
+      "par2_repair": "PAR2 repair",
+      "par2_repair_hint": "Repairs damaged files with their PAR2 recovery data when no replacement is found, and repairs degraded files before they fail. Repairs are stored on disk, up to 4 GB; one repair runs at a time and can read up to 100 GB from your providers. A file that was ever repaired is never deleted. Applies after a restart.",
       "repair": "Repair",
       "routine": "Routine checks",
       "routine_hint": "Checks every file on a schedule that slows as it ages. Re-checks you start and problems found during playback are handled either way.",

@@ -181,7 +181,7 @@ export function BucketSettings({
   const state = status?.connection;
   // Unknown until the status loads; the test itself then answers.
   const running = state?.state !== "disabled";
-  const repairOn = view.settings.experiments.includes("par2-repair") || view.env_experiments.includes("par2-repair");
+  const repairOn = view.settings.health.par2_repair;
   const fieldLocked = (field: keyof Bucket) => locked(`${PATH}.${field}`);
 
   const envKey = fieldLocked("access_key_id") || fieldLocked("secret_access_key");

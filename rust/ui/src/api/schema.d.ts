@@ -4717,6 +4717,12 @@ export interface components {
              */
             media_probe: boolean;
             /**
+             * @description Repair damaged files with their PAR2 recovery data when no replacement is found.
+             *     Applies after a restart.
+             * @default false
+             */
+            par2_repair: boolean;
+            /**
              * @description What happens to a broken file not imported by an Arr.
              * @default delete
              */
@@ -7320,7 +7326,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a29fd6-2e28-76e4-9cce-df394f03dfea
+             * @default 01a2a912-772e-744f-b00f-2ff666d18447
              */
             id: string;
             /**
@@ -8773,6 +8779,7 @@ export interface components {
              *       "enabled": true,
              *       "import_check_percent": 5,
              *       "media_probe": true,
+             *       "par2_repair": false,
              *       "unowned_action": "delete"
              *     }
              */

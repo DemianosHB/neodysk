@@ -17,7 +17,7 @@ media server (Plex, Jellyfin, …) ◀──reads the virtual folder──┘
 - **No waiting.** Playback can start while the file is still "downloading" in the background — it never actually lands on disk.
 - **No disk space for media.** Your library can be far larger than your server's storage, because only small bookkeeping data is stored (see [System requirements](System-Requirements)).
 - **One container.** A single Docker container provides the web UI, the download-client API and the file share. No extra tools to install.
-- **Self-healing library.** Health checks find damaged files and ask your Arr app for a replacement automatically. PAR2 repair is available as an experiment, off by default (see [Features](Features)).
+- **Self-healing library.** Health checks find damaged files and ask your Arr app for a replacement automatically. PAR2 repair can be turned on, off by default (see [Features](Features)).
 
 ## What you need
 
