@@ -742,6 +742,14 @@ The signature control of the Providers settings (`AGENTS.md`: cascade routing is
 - Enter submits; the primary button is last in the footer; a submission error renders inside the dialog above the footer.
 - Dirty dismissal (Supabase): Escape, overlay click, the close button and Cancel all pass one guard. A clean form closes; a dirty one asks "Discard changes?" with "Keep editing" and "Discard changes". Cancel never discards silently.
 
+**Editors and changes made elsewhere** (the provider and Arr editors; `useOpenedEntry` in `ui/src/settings.ts`)
+
+- An editor remembers the entry it opened on. When that entry is changed or removed elsewhere, the fields lock, a message says why and only `Close` remains; the draft is never saved over the other change. Changes to other settings keep the draft. The provider priority belongs to the list: a move made elsewhere neither locks the editor nor is undone by it, and a new provider gets its own last level.
+- Saved passwords and API keys come back masked, so a replaced one cannot be seen. When settings changed while the editor was open, a newly typed one is refused once; saving again replaces the stored one.
+- Add stays add and edit stays edit while a save runs. A refused add keeps the form and can be sent again.
+- Fields are disabled during a save and the login check before it (`EditorSheet` `busy`). Focus returns to the control that had it, or moves to `Close` when the editor locks.
+- A failed settings refresh keeps the editor and its draft; the error shows inside the editor.
+
 **Repeated values** (Supabase field arrays)
 
 - One value per row (`TextList`): an input per row with a ghost `Trash2` button (`aria-label="Remove path 2"`), an outline "Add …" button with `Plus` below, and a muted line when the list is empty.

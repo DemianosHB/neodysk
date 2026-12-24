@@ -483,6 +483,12 @@
       "reveal": "URL anzeigen"
     }
   },
+  "editor": {
+    "changed": "Dieser Eintrag wurde an anderer Stelle geändert. Schließe den Editor und öffne ihn erneut.",
+    "key_refused": "Die Einstellungen haben sich geändert, während dieser Editor offen war. Der API-Schlüssel wurde deshalb nicht gespeichert. Speichere erneut, um den hinterlegten zu ersetzen.",
+    "password_refused": "Die Einstellungen haben sich geändert, während dieser Editor offen war. Das Passwort wurde deshalb nicht gespeichert. Speichere erneut, um das hinterlegte zu ersetzen.",
+    "removed": "Dieser Eintrag wurde an anderer Stelle entfernt. Schließe den Editor und prüfe die Liste."
+  },
   "explorer": {
     "action": {
       "details": "Details",

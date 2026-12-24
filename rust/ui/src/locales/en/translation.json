@@ -558,6 +558,12 @@
       "test": "Test connection"
     }
   },
+  "editor": {
+    "changed": "This entry was changed elsewhere. Close the editor and open it again.",
+    "key_refused": "The settings changed while this editor was open, so the API key was not saved. Save again to replace the stored one.",
+    "password_refused": "The settings changed while this editor was open, so the password was not saved. Save again to replace the stored one.",
+    "removed": "This entry was removed elsewhere. Close the editor and check the list."
+  },
   "explorer": {
     "action": {
       "details": "Details",

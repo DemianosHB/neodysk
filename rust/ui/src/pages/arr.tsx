@@ -4,7 +4,7 @@ import { Trans, useTranslation } from "react-i18next";
 import { CircleAlert, Info, Loader2, Pencil, Plug, PlugZap, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
 import { api, body, type Schemas } from "../api/client";
 import { ago } from "../format";
-import { MASK, notAPassword, useSaveSettings, useSettings, uuid } from "../settings";
+import { MASK, notAPassword, type Opened, useOpenedEntry, useSaveSettings, useSettings, uuid } from "../settings";
 import { AddDownloadClient } from "../components/arr-download-client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -45,7 +45,7 @@ export function ArrInstances({ title, description }: { title: string; descriptio
   const { t } = useTranslation();
   const settings = useSettings();
   const save = useSaveSettings();
-  const [editing, setEditing] = useState<Arr | null>(null);
+  const [editing, setEditing] = useState<Opened<Arr> | null>(null);
   const status = useQuery({
     queryKey: ["arr-status"],
     queryFn: () => body(api.GET("/api/v1/arr/status")),
@@ -62,12 +62,12 @@ export function ArrInstances({ title, description }: { title: string; descriptio
   const view = settings.data;
   const locked = view.locked.some((l) => l === "arr_instances" || l.startsWith("arr_instances."));
   const arr = view.settings.arr_instances;
-  const existing = editing !== null && arr.some((a) => a.id === editing.id);
+  const stored = arr.find((a) => a.id === editing?.entry.id);
   const store = (next: Arr[], after?: () => void) =>
     save.mutate({ settings: { ...view.settings, arr_instances: next }, revision: view.revision }, { onSuccess: after });
   const add = () => {
     save.reset();
-    setEditing({ id: uuid(), name: "", profile: "sonarr", url: "", api_key: "", enabled: true });
+    setEditing({ entry: { id: uuid(), name: "", profile: "sonarr", url: "", api_key: "", enabled: true }, isNew: true });
   };
   const addButton = (variant: "default" | "outline") => (
     <Button variant={variant} disabled={locked} onClick={add}>
@@ -107,7 +107,7 @@ export function ArrInstances({ title, description }: { title: string; descriptio
                   label={t(locked ? "arr.view" : "arr.edit", { name: a.name })}
                   onClick={() => {
                     save.reset();
-                    setEditing(a);
+                    setEditing({ entry: a, isNew: false });
                   }}
                 >
                   <Pencil />
@@ -128,13 +128,14 @@ export function ArrInstances({ title, description }: { title: string; descriptio
         </ul>
       )}
       <ArrSheet
-        arr={editing}
-        existing={existing}
+        opened={editing}
+        stored={stored}
+        revision={view.revision}
         locked={locked}
-        status={status?.instances.find((s) => s.id === editing?.id)}
-        error={editing ? save.error : null}
+        status={status?.instances.find((s) => s.id === editing?.entry.id)}
+        error={editing ? (save.error ?? settings.error) : null}
         saving={save.isPending}
-        onSave={(a) => store(existing ? arr.map((x) => (x.id === a.id ? a : x)) : [...arr, a], () => setEditing(null))}
+        onSave={(a) => store(stored ? arr.map((x) => (x.id === a.id ? a : x)) : [...arr, a], () => setEditing(null))}
         onClose={() => setEditing(null)}
       />
     </SettingsSection>
@@ -203,8 +204,9 @@ function Retry({ size }: { size: "xs" | "sm" }) {
 
 /** Add, edit or (when locked) view one Arr instance. */
 function ArrSheet({
-  arr,
-  existing,
+  opened,
+  stored,
+  revision,
   locked,
   status,
   error,
@@ -212,8 +214,10 @@ function ArrSheet({
   onSave,
   onClose,
 }: {
-  arr: Arr | null;
-  existing: boolean;
+  opened: Opened<Arr> | null;
+  /** The entry as the server holds it now. */
+  stored: Arr | undefined;
+  revision: string;
   locked: boolean;
   status?: ArrStatus;
   error: Error | null;
@@ -222,10 +226,12 @@ function ArrSheet({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const arr = opened?.entry ?? null;
+  const entry = useOpenedEntry({ opened, stored, revision, saving });
   const [draft, setDraft] = useState<Arr | null>(arr);
-  useEffect(() => setDraft(arr), [arr]);
+  useEffect(() => setDraft(opened?.entry ?? null), [opened]);
   const set = (patch: Partial<Arr>) => setDraft((d) => (d ? { ...d, ...patch } : d));
-  const isNew = arr !== null && !existing;
+  const isNew = !!opened?.isNew;
 
   return (
     <EditorSheet
@@ -234,10 +240,14 @@ function ArrSheet({
       description={t(locked ? "arr.sheet.description_locked" : "arr.sheet.description")}
       dirty={JSON.stringify(draft) !== JSON.stringify(arr)}
       saving={saving}
-      error={error}
+      busy={saving}
+      locked={
+        entry.stale === "changed" ? t("editor.changed") : entry.stale === "removed" ? t("editor.removed") : null
+      }
+      error={entry.refused ? new Error(t("editor.key_refused")) : error}
       submit={t(isNew ? "arr.sheet.submit_add" : "common.save_changes")}
       readOnly={locked}
-      onSubmit={() => draft && !locked && onSave(draft)}
+      onSubmit={() => draft && !locked && entry.send(draft) && onSave(draft)}
       onClose={onClose}
     >
       {draft && (
@@ -280,7 +290,7 @@ function ArrSheet({
                 placeholder={draft.api_key === MASK ? "••••••••" : undefined}
                 required={draft.api_key !== MASK}
                 value={draft.api_key === MASK ? "" : draft.api_key}
-                onChange={(e) => set({ api_key: e.target.value || (existing && arr?.api_key === MASK ? MASK : "") })}
+                onChange={(e) => set({ api_key: e.target.value || (!isNew && arr?.api_key === MASK ? MASK : "") })}
               />
             </Field>
             <Toggle
@@ -292,7 +302,7 @@ function ArrSheet({
             />
           </fieldset>
           <ArrTest key={`${draft.profile}|${draft.url}|${draft.api_key}`} arr={draft} />
-          {existing && draft.enabled !== false && status && (
+          {!isNew && draft.enabled !== false && status && (
             <FieldGroup title={t("arr.sheet.discovered")}>
               <Discovered status={status} arr={draft} />
             </FieldGroup>

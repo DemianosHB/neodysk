@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Trans, useTranslation } from "react-i18next";
 import { CircleAlert, Loader2, PlugZap } from "lucide-react";
 import { api, body, type Schemas } from "../api/client";
-import { MASK, uuid } from "../settings";
+import { MASK, type Opened, useOpenedEntry, uuid } from "../settings";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -42,16 +42,19 @@ export function blankProvider(priority: number): Provider {
 
 /** Add or edit one provider. Catalog providers take hostname, port and backbone from the profile. */
 export function ProviderSheet({
-  provider,
-  existing,
+  opened,
+  stored,
+  revision,
   catalog,
   error,
   saving,
   onSave,
   onClose,
 }: {
-  provider: Provider | null;
-  existing: boolean;
+  opened: Opened<Provider> | null;
+  /** The entry as the server holds it now. */
+  stored: Provider | undefined;
+  revision: string;
   catalog: Catalog;
   error: Error | null;
   saving: boolean;
@@ -59,6 +62,10 @@ export function ProviderSheet({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const provider = opened?.entry ?? null;
+  const existing = !!opened && !opened.isNew;
+  // Moves happen in the list, so a new priority does not make this editor stale.
+  const entry = useOpenedEntry({ opened, stored, revision, saving, ignore: "priority" });
   const [draft, setDraft] = useState<Provider | null>(provider);
   const check = useMutation({ mutationFn: (p: Provider) => body(api.POST("/api/v1/providers/check", { body: p })) });
   const [blocked, setBlocked] = useState<string | null>(null);
@@ -68,25 +75,34 @@ export function ProviderSheet({
   const [unpicked, setUnpicked] = useState(false);
   const { reset } = check;
   useEffect(() => {
-    setDraft(provider);
+    setDraft(opened?.entry ?? null);
     setBlocked(null);
-    setPicked(existing);
+    setPicked(!!opened && !opened.isNew);
     setUnpicked(false);
     reset();
-  }, [provider, existing, reset]);
+  }, [opened, reset]);
 
   const set = (patch: Partial<Provider>) => setDraft((d) => (d ? { ...d, ...patch } : d));
   const profile = catalog.profiles.find((p) => p.id === draft?.profile);
   const server = profile?.servers.find((s) => s.hostname === draft?.hostname);
   const backbone = profile ? server?.backbone : draft?.backbone;
   const backboneName = catalog.backbones.find((b) => b.id === backbone)?.name;
-  const isNew = provider !== null && !existing;
+  const isNew = !!opened?.isNew;
   const dirty = JSON.stringify(draft) !== JSON.stringify(provider);
 
   // A result for other login fields is stale.
   const current = draft && check.variables && loginOf(check.variables) === loginOf(draft) ? check : null;
   const failed = current?.error?.message ?? current?.data?.error;
   const showBlocked = !!draft && !!failed && blocked === loginOf(draft);
+  // The login check before a save, not one the Test connection button started.
+  const checking = check.isPending && blocked !== null;
+
+  // A save that follows the login check must see the settings as they are then.
+  const save = (next: Provider) => entry.send(next) && onSave(next);
+  const latest = useRef(save);
+  useLayoutEffect(() => {
+    latest.current = save;
+  });
 
   const submit = () => {
     if (!draft) return;
@@ -97,9 +113,9 @@ export function ProviderSheet({
     }
     const changed = isNew || !provider || loginOf(draft) !== loginOf(provider);
     const verified = current?.isSuccess && !current.data.error;
-    if (!draft.enabled || !changed || verified) return onSave(draft);
+    if (!draft.enabled || !changed || verified) return void save(draft);
     setBlocked(loginOf(draft));
-    check.mutate(draft, { onSuccess: (r) => !r.error && onSave(draft) });
+    check.mutate(draft, { onSuccess: (r) => !r.error && latest.current(draft) });
   };
 
   return (
@@ -115,7 +131,11 @@ export function ProviderSheet({
       }
       dirty={dirty}
       saving={saving || check.isPending}
-      error={error}
+      busy={saving || checking}
+      locked={
+        entry.stale === "changed" ? t("editor.changed") : entry.stale === "removed" ? t("editor.removed") : null
+      }
+      error={entry.refused ? new Error(t("editor.password_refused")) : error}
       notice={
         showBlocked && (
           <Alert variant="destructive">
@@ -129,7 +149,7 @@ export function ProviderSheet({
                 />
               </p>
               <TechnicalDetail text={current?.data?.detail} />
-              <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => draft && onSave(draft)}>
+              <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => draft && save(draft)}>
                 {isNew ? t("providers.sheet.add_anyway") : t("providers.sheet.save_anyway")}
               </Button>
             </AlertDescription>
