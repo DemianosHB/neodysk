@@ -57,7 +57,7 @@ test("removing an indexer or a profile asks first", async ({ page }) => {
 test("a webhook that could not be saved stays in the dialog with its error", async ({ page }) => {
   await setUp(page);
   await page.route("**/api/v1/settings", (route) =>
-    route.request().method() === "PUT" ? route.fulfill({ status: 500, json: { error: "disk full" } }) : route.continue(),
+    route.request().method() === "PATCH" ? route.fulfill({ status: 500, json: { error: "disk full" } }) : route.continue(),
   );
   await page.goto("/settings/notifications");
   await page.getByRole("button", { name: msg("notifications.add") }).click();
@@ -78,7 +78,7 @@ test("a webhook draft cannot change while its save is on the way", async ({ page
     release = resolve;
   });
   await page.route("**/api/v1/settings", async (route) => {
-    if (route.request().method() === "PUT") await held;
+    if (route.request().method() === "PATCH") await held;
     await route.fallback();
   });
   await page.goto("/settings/notifications");

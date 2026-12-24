@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { appOrigin } from "../base";
 import { Copy, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import type { MessageKey } from "../i18n";
@@ -221,14 +221,21 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
   const [name, setName] = useState("");
   const [editing, setEditing] = useState<Profile | null>(null);
 
+  // The token of the profile being added.
+  const newToken = useRef("");
+
   if (settings.isPending) return <SettingsSection title={title} description={description}><Loading /></SettingsSection>;
   if (!settings.data) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
   const view = settings.data;
   const cfg = view.settings.profiles;
   const profiles = cfg.profiles;
 
-  const patchList = (next: Profile[]) =>
-    save.mutate({ ...view.settings, profiles: { profiles: next as typeof cfg.profiles } }, { onError: (e) => toast.error((e as Error).message) });
+  // A refused save keeps what was typed, so the sheet and the name field only clear once it went through.
+  const patchList = (next: Profile[], onSuccess?: () => void) =>
+    save.mutate(
+      { settings: { ...view.settings, profiles: { profiles: next as typeof cfg.profiles } }, revision: view.revision },
+      { onSuccess, onError: (e) => toast.error((e as Error).message) },
+    );
 
   /** What stops working with profile `p`, the `i`th in the list. */
   const removalEffects = (p: Profile, i: number) => {
@@ -250,10 +257,14 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
 
   const add = () => {
     if (!name.trim()) return;
+    // Kept until the add went through: an earlier save may have been stored although its answer was lost.
     // randomUUID needs a secure context; LAN IPs are not one, so build the token by hand.
-    const token = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
-    patchList([
-      ...profiles,
+    const token = (newToken.current ||= Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join(""));
+    patchList(
+      [
+      ...profiles.filter((p) => p.token !== token),
       {
         token,
         name: name.trim(),
@@ -267,8 +278,12 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
         tvFallbackMinResults: 3,
         requireAddonConfiguration: false,
       },
-    ]);
-    setName("");
+      ],
+      () => {
+        newToken.current = "";
+        setName((current) => (current === name ? "" : current));
+      },
+    );
   };
 
   return (
@@ -376,8 +391,12 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
           indexers={view.settings.indexers.indexers.map((ix) => ({ name: ix.name, enabled: ix.enabled }))}
           saving={save.isPending}
           onSave={(next) => {
-            patchList(profiles.map((x) => (x.token === editing.token ? next : x)));
-            setEditing(null);
+            if (!profiles.some((x) => x.token === editing.token)) return void toast.error(t("settings.save.gone"));
+            patchList(
+              profiles.map((x) => (x.token === editing.token ? next : x)),
+              // The answer may come after this sheet was closed and another profile opened.
+              () => setEditing((current) => (current === editing ? null : current)),
+            );
           }}
           onClose={() => setEditing(null)}
         />

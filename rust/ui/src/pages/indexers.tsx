@@ -75,8 +75,9 @@ export function IndexersPanel({ title, description }: { title: string; descripti
   const { t } = useTranslation();
   const settings = useSettings();
   const save = useSaveSettings();
-  // The row being edited, `"new"` for the add form, null when closed.
-  const [editing, setEditing] = useState<number | "new" | null>(null);
+  // The indexer being edited as it was opened; its row is found by name, because rows move when others change.
+  // `"new"` for the add form, null when closed.
+  const [editing, setEditing] = useState<Indexer | "new" | null>(null);
 
   if (settings.isPending) return <SettingsSection title={title} description={description}><Loading /></SettingsSection>;
   if (!settings.data) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
@@ -90,9 +91,14 @@ export function IndexersPanel({ title, description }: { title: string; descripti
 
   const write = (next: Indexer[], profiles = doc.profiles, onSuccess?: () => void) =>
     save.mutate(
-      { ...view.settings, indexers: { ...cfg, indexers: next }, profiles } as unknown as typeof view.settings,
+      {
+        settings: { ...view.settings, indexers: { ...cfg, indexers: next }, profiles } as unknown as typeof view.settings,
+        revision: view.revision,
+      },
       { onSuccess, onError: onSuccess ? undefined : (e) => toast.error((e as Error).message) },
     );
+
+  const row = editing === null || editing === "new" ? -1 : indexers.findIndex((x) => x.name === editing.name);
 
   const close = () => {
     setEditing(null);
@@ -100,7 +106,8 @@ export function IndexersPanel({ title, description }: { title: string; descripti
   };
 
   const store = (next: Indexer) => {
-    const previous = typeof editing === "number" ? indexers[editing] : undefined;
+    if (editing !== "new" && row < 0) return void toast.error(t("settings.save.gone"));
+    const previous = indexers[row];
     // Profiles refer to indexers by name, so a rename goes into them in the same save.
     const profiles =
       previous && previous.name !== next.name
@@ -111,7 +118,7 @@ export function IndexersPanel({ title, description }: { title: string; descripti
             })),
           }
         : doc.profiles;
-    const list = previous ? indexers.map((x, i) => (i === editing ? next : x)) : [...indexers, next];
+    const list = previous ? indexers.map((x, i) => (i === row ? next : x)) : [...indexers, next];
     write(list, profiles, close);
   };
 
@@ -163,6 +170,7 @@ export function IndexersPanel({ title, description }: { title: string; descripti
                     <TableCell>
                       <Switch
                         checked={ix.enabled}
+                        disabled={save.isPending}
                         aria-label={t("settings.indexers.enable", { name: ix.name })}
                         onCheckedChange={(on) => write(indexers.map((x, j) => (j === i ? { ...x, enabled: on } : x)))}
                       />
@@ -187,7 +195,7 @@ export function IndexersPanel({ title, description }: { title: string; descripti
                       <div className="flex justify-end gap-2">
                         <IconButton
                           label={managed ? t("settings.indexers.view", { name: ix.name }) : t("settings.indexers.edit", { name: ix.name })}
-                          onClick={() => setEditing(i)}
+                          onClick={() => setEditing(ix)}
                         >
                           {managed ? <Info /> : <Pencil />}
                         </IconButton>
@@ -223,8 +231,8 @@ export function IndexersPanel({ title, description }: { title: string; descripti
       </div>
       {editing !== null && (
         <IndexerSheet
-          indexer={editing === "new" ? null : (indexers[editing] ?? null)}
-          taken={indexers.filter((_, i) => i !== editing).map((x) => x.name.trim().toLowerCase())}
+          indexer={editing === "new" ? null : (indexers[row] ?? editing)}
+          taken={indexers.filter((_, i) => i !== row).map((x) => x.name.trim().toLowerCase())}
           saving={save.isPending}
           error={save.error}
           onSave={store}

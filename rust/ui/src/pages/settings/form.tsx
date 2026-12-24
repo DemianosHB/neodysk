@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, body, type Schemas } from "../../api/client";
 import type { useAuth } from "../../auth";
 import type { PreviewRequest } from "../../library";
-import type { Settings as Doc, useSaveDraft, useSettings } from "../../settings";
+import type { Settings as Doc, useSaveSettings, useSettings } from "../../settings";
 import type { BucketGate } from "../../par2-bucket";
 import type { useBucketCheck } from "../par2-bucket";
 import type { Category } from "./model";
@@ -45,7 +45,7 @@ export interface SettingsForm {
   passwordOffRefusal: string | undefined;
   oidc: (v: Partial<Schemas["Oidc"]>) => void;
   callback: string;
-  save: ReturnType<typeof useSaveDraft>;
+  save: ReturnType<typeof useSaveSettings>;
   reset: (doc: Doc) => void;
   setDraft: Dispatch<SetStateAction<Doc | null>>;
   submit: (event: React.FormEvent) => void;

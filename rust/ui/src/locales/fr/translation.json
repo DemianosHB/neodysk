@@ -4417,6 +4417,8 @@
       "save": "Enregistrer les modifications",
       "saving": "Enregistrement des modifications…",
       "stale": "Les paramètres ont changé entre-temps. Vos modifications sont conservées : enregistrez à nouveau.",
+      "stale_list": "Les paramètres ont changé entre-temps. Vérifiez la liste, puis réessayez.",
+      "gone": "Cette entrée a été supprimée ou renommée ailleurs. Fermez l’éditeur et vérifiez la liste.",
       "unsaved": "Vous avez des modifications non enregistrées."
     },
     "search": {

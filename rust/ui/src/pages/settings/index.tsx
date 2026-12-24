@@ -9,7 +9,7 @@ import { useAuth } from "../../auth";
 import { useQueryClient } from "@tanstack/react-query";
 import { bucketGate, bucketShown } from "../../par2-bucket";
 import { bucketOffMessage, tested, useBucketCheck, useBucketEstimate } from "../par2-bucket";
-import { type Settings as Doc, type SettingsView, useSaveDraft, useSettings } from "../../settings";
+import { type Settings as Doc, type SettingsView, useSaveSettings, useSettings } from "../../settings";
 import { PreviewDialog, previewKind, type PreviewRequest } from "../../library";
 import { DatabasePanel } from "../../database";
 import { AddonAccess } from "../addon-access";
@@ -46,7 +46,7 @@ export function Settings() {
   const { category: slug } = useParams();
   const category = categories.find((c) => c.slug === slug);
   const settings = useSettings();
-  const save = useSaveDraft();
+  const save = useSaveSettings();
   const client = useQueryClient();
   const bucketCheck = useBucketCheck();
   const bucketTest = useRef<HTMLButtonElement>(null);

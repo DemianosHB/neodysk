@@ -956,7 +956,10 @@ function ApplyRecommendation({ run }: { run: Run }) {
         ? { ...p, port: recommended.port, tls: recommended.tls, max_connections: recommended.connections }
         : p,
     );
-    save.mutate({ ...settings.data.settings, providers });
+    save.mutate(
+      { settings: { ...settings.data.settings, providers }, revision: settings.data.revision },
+      { onError: (e) => toast.error((e as Error).message) },
+    );
   };
   return (
     <div className="space-y-1.5">
