@@ -567,11 +567,11 @@ fn the_retired_idle_trim_experiment_no_longer_loads() {
 
     // Saved settings may still name the experiment we retired; it is dropped, not an error.
     let settings: Settings =
-        serde_json::from_str(r#"{"experiments":["idle-memory-trim","par2-repair"]}"#)
+        serde_json::from_str(r#"{"experiments":["idle-memory-trim","weight-large"]}"#)
             .expect("old settings load");
     let saved = serde_json::to_vec(&settings).expect("save");
     let reloaded: Settings = serde_json::from_slice(&saved).expect("reload");
-    assert_eq!(reloaded.experiments, vec!["par2-repair".to_owned()]);
+    assert_eq!(reloaded.experiments, vec!["weight-large".to_owned()]);
 }
 
 #[test]
@@ -1892,5 +1892,79 @@ async fn saved_bucket_keys_never_go_to_another_destination() {
     db.close().await;
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
+/// PAR2 repair used to be an experiment; whoever had it on keeps it, in the health section.
+#[tokio::test]
+async fn the_par2_experiment_becomes_the_health_setting() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = Db::connect("sqlite::memory:").await.expect("db");
+    db.write_config(&[("experiments", r#"["weight-large","par2-repair"]"#)], &[])
+        .await
+        .expect("an earlier version's choice");
+    let mut store = ConfigStore::load(db.clone(), []).await.expect("load");
+    assert!(store.settings().health.par2_repair);
+    assert_eq!(store.settings().experiments, ["weight-large"]);
+    let reloaded = ConfigStore::load(db.clone(), []).await.expect("reload");
+    assert!(reloaded.settings().health.par2_repair);
+
+    // It can be turned off again, and stays off.
+    let mut off = store.settings().masked();
+    off.health.par2_repair = false;
+    store.save(off).await.expect("save");
+    let reloaded = ConfigStore::load(db.clone(), []).await.expect("reload");
+    assert!(!reloaded.settings().health.par2_repair);
+    db.close().await;
+}
+
+/// The process runs the old variable whatever the new one says; the switch must not differ.
+#[tokio::test]
+async fn the_old_par2_variable_outweighs_the_new_one_while_it_is_set() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = Db::connect("sqlite::memory:").await.expect("db");
+    let env = [
+        ("INFINIDYSK_EXPERIMENTS", "par2-repair"),
+        ("INFINIDYSK__HEALTH__PAR2_REPAIR", "false"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()));
+    let store = ConfigStore::load(db.clone(), env).await.expect("load");
+    assert!(store.settings().health.par2_repair);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn a_par2_experiment_variable_keeps_repair_on_and_locks_it() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    for (name, value) in [
+        ("INFINIDYSK_EXPERIMENTS", "weight-large,par2-repair"),
+        ("INFINIDYSK__EXPERIMENTS", r#"["par2-repair"]"#),
+    ] {
+        let db = Db::connect("sqlite::memory:").await.expect("db");
+        let env = [
+            (name.to_owned(), value.to_owned()),
+            (
+                "INFINIDYSK__HEALTH".to_owned(),
+                r#"{"enabled":false}"#.to_owned(),
+            ),
+        ];
+        let mut store = ConfigStore::load(db.clone(), env).await.expect("load");
+        assert!(store.settings().health.par2_repair, "{name}");
+        assert!(store.locked().any(|path| path == "health"));
+
+        let mut next = store.settings().masked();
+        next.health.par2_repair = false;
+        let error = store.save(next).await.expect_err("locked");
+        assert!(matches!(error, Error::Locked(_)), "{error}");
+        store
+            .save(store.settings().masked())
+            .await
+            .expect("another save works");
+        let without = ConfigStore::load(db.clone(), []).await.expect("reload");
+        assert!(
+            !without.settings().health.par2_repair,
+            "the variable's choice is not stored"
+        );
+        db.close().await;
     }
 }

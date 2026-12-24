@@ -2164,7 +2164,7 @@
       "sync_undo": "infinidysk konnte nicht auf dem Datenträger bestätigen, dass die Datenbank für das Rückgängigmachen der Wiederherstellung unter <code>{{path}}</code> weg ist, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
       "title": "Die Reparatur-Bereinigung ist pausiert"
     },
-    "enable_hint": "Aktiviere zuerst die PAR2-Reparatur unter <link>Einstellungen → Experimente</link> und starte neu.",
+    "enable_hint": "Aktiviere zuerst die PAR2-Reparatur unter <link>Einstellungen → Integritätsüberwachung</link> und starte neu.",
     "jobs": {
       "cancel": "Aufgabe abbrechen",
       "current": "Aktuelle Aufgabe",
@@ -3751,6 +3751,8 @@
       "media_about": "Info zu „Medien automatisch analysieren“",
       "media_hint": "Zeigt Codecs, Auflösung und Tonspuren, sobald eine Datei ihre erste Prüfung bestanden hat.",
       "media_tip": "ffprobe liest jeden Container einmal, und nur, während kein Stream und kein Import läuft. Das Docker-Image enthält ffprobe.",
+      "par2_repair": "PAR2-Reparatur",
+      "par2_repair_hint": "Repariert beschädigte Dateien mit ihren PAR2-Wiederherstellungsdaten, wenn kein Ersatz gefunden wird, und repariert beeinträchtigte Dateien, bevor sie ausfallen. Reparaturen werden auf der Festplatte gespeichert, bis zu 4 GB; es läuft immer nur eine Reparatur, die bis zu 100 GB von den Providern lesen kann. Eine Datei, die je repariert wurde, wird nie gelöscht. Wirkt nach einem Neustart.",
       "repair": "Reparatur",
       "routine": "Regelmäßige Prüfungen",
       "routine_hint": "Prüft jede Datei regelmäßig, mit zunehmendem Alter seltener. Von dir gestartete erneute Prüfungen und bei der Wiedergabe gefundene Probleme werden in jedem Fall bearbeitet.",

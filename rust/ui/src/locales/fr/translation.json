@@ -2286,7 +2286,7 @@
       "sync_undo": "infinidysk n'a pas pu confirmer sur le disque que la base conservée pour annuler la restauration à l'emplacement <code>{{path}}</code> a disparu ; les fichiers de réparation inutilisés sont donc conservés pour protéger un retour en arrière.",
       "title": "Le nettoyage des réparations est suspendu"
     },
-    "enable_hint": "Activez la réparation PAR2 dans <link>Paramètres → Expérimentations</link> et redémarrez d'abord.",
+    "enable_hint": "Activez d’abord la réparation PAR2 dans <link>Paramètres → Surveillance d'intégrité</link>, puis redémarrez.",
     "jobs": {
       "cancel": "Annuler la tâche",
       "current": "Tâche en cours",
@@ -3839,6 +3839,8 @@
       "media_about": "À propos d'analyser automatiquement les médias",
       "media_hint": "Liste codecs, résolution et pistes audio une fois qu'un fichier a passé sa première vérification.",
       "media_tip": "ffprobe lit chaque conteneur une fois, uniquement quand rien ne streame ni n'importe. L'image Docker inclut ffprobe.",
+      "par2_repair": "Réparation PAR2",
+      "par2_repair_hint": "Répare les fichiers endommagés à partir de leurs données de récupération PAR2 quand aucun remplacement n’est trouvé, et répare les fichiers dégradés avant qu’ils ne deviennent illisibles. Les réparations sont enregistrées sur le disque, jusqu’à 4 Go ; une seule réparation s’exécute à la fois et peut lire jusqu’à 100 Go chez vos fournisseurs. Un fichier réparé au moins une fois n’est jamais supprimé. Prend effet après un redémarrage.",
       "repair": "Réparation",
       "routine": "Vérifications de routine",
       "routine_hint": "Vérifie chaque fichier selon un planning qui ralentit avec l'âge. Les revérifications que vous lancez et les problèmes trouvés pendant la lecture sont traités dans tous les cas.",

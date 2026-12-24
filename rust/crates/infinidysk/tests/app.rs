@@ -1218,7 +1218,7 @@ async fn serves_every_api_on_one_port_and_applies_settings_live() {
     };
     let mut remote = settings.clone();
     let mut trim = settings.clone();
-    trim["experiments"] = json!(["par2-repair"]);
+    trim["health"]["par2_repair"] = true.into();
     assert_eq!(restart_required(&trim).await, true);
     assert_eq!(restart_required(&settings).await, false);
     remote["rclone_rc"] = json!({ "enabled": false, "url": format!("http://{rc}/") });

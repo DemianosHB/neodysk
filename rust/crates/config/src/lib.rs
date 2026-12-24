@@ -1249,12 +1249,11 @@ pub struct Experiment {
     pub description: &'static str,
 }
 
-pub const EXPERIMENTS: [Experiment; 4] = [
-    Experiment {
-        name: "par2-repair",
-        title: "Repair original articles with PAR2",
-        description: "Repairs damaged files with their PAR2 recovery data when Arr replacement cannot, and checks degraded files before they fail. Repairs are stored on disk. Kernel and throughput validation is still pending; back up your config before enabling.",
-    },
+/// The former experiment's name: still the switch the process runs on, and what earlier
+/// versions saved or read from `INFINIDYSK_EXPERIMENTS`.
+pub const PAR2_REPAIR: &str = "par2-repair";
+
+pub const EXPERIMENTS: [Experiment; 3] = [
     Experiment {
         name: "par2-bucket",
         title: "Keep PAR2 repairs in S3-compatible storage",
@@ -2053,6 +2052,9 @@ pub struct Health {
     pub unowned_action: UnownedAction,
     /// Analyze each good media file with ffprobe, when it is installed, and again as it ages.
     pub media_probe: bool,
+    /// Repair damaged files with their PAR2 recovery data when no replacement is found.
+    /// Applies after a restart.
+    pub par2_repair: bool,
 }
 
 impl Default for Health {
@@ -2065,6 +2067,7 @@ impl Default for Health {
             degraded_tolerance: true,
             unowned_action: UnownedAction::Delete,
             media_probe: true,
+            par2_repair: false,
         }
     }
 }
@@ -3971,9 +3974,19 @@ impl ConfigStore {
         vars: impl IntoIterator<Item = (String, String)>,
         default_cache_dir: String,
     ) -> Result<Self, Error> {
+        let vars: Vec<(String, String)> = vars.into_iter().collect();
+        let legacy_par2 = par2_experiment_variable(&vars);
         let mut env = parse_overrides(vars)?;
+        if let Some(variable) = legacy_par2 {
+            tracing::warn!(
+                "{variable} names the former par2-repair experiment; PAR2 repair stays on \
+                 while it does. Set INFINIDYSK__HEALTH__PAR2_REPAIR=true instead"
+            );
+            keep_par2_repair_on(&mut env);
+        }
 
-        let stored = Self::stored_sections(&db).await?;
+        let mut stored = Self::stored_sections(&db).await?;
+        Self::migrate_par2_repair(&db, &mut stored).await?;
         let settings = effective(&stored, &env, &default_cache_dir)?;
         if let Some(old) = stored.get(DECYPHARR_MIXED_MOUNT) {
             check_mixed_mount(old.as_str().unwrap_or_default(), &settings.mount.dir).await?;
@@ -3995,6 +4008,37 @@ impl ConfigStore {
             changed: Arc::new(tokio::sync::Notify::new()),
             revision: Uuid::new_v4(),
         })
+    }
+
+    /// Moves an earlier version's `par2-repair` experiment to `health.par2_repair`, once.
+    async fn migrate_par2_repair(db: &Db, stored: &mut Map<String, Value>) -> Result<(), Error> {
+        let Some(Value::Array(names)) = stored.get_mut("experiments") else {
+            return Ok(());
+        };
+        let before = names.len();
+        names.retain(|name| name.as_str() != Some(PAR2_REPAIR));
+        if names.len() == before {
+            return Ok(());
+        }
+        let experiments = Value::Array(names.clone()).to_string();
+        let health = stored
+            .entry("health")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(health) = health {
+            health
+                .entry("par2_repair")
+                .or_insert_with(|| Value::Bool(true));
+        }
+        let health = health.to_string();
+        db.write_config(
+            &[
+                ("experiments", experiments.as_str()),
+                ("health", health.as_str()),
+            ],
+            &[],
+        )
+        .await?;
+        Ok(())
     }
 
     async fn stored_sections(db: &Db) -> Result<Map<String, Value>, Error> {
@@ -4442,6 +4486,39 @@ fn effective(
     check_rc_url_override(stored, env, &settings.rclone_rc)?;
     check_bucket_override(stored, env, &settings.par2_bucket)?;
     Ok(settings)
+}
+
+const PAR2_REPAIR_PATH: [&str; 2] = ["health", "par2_repair"];
+
+/// The variable that still switches the former experiment on, if one does.
+fn par2_experiment_variable(vars: &[(String, String)]) -> Option<&'static str> {
+    let names = |value: &str| {
+        value
+            .split([',', '[', ']', '"'])
+            .any(|name| name.trim() == PAR2_REPAIR)
+    };
+    ["INFINIDYSK_EXPERIMENTS", "INFINIDYSK__EXPERIMENTS"]
+        .into_iter()
+        .find(|variable| vars.iter().any(|(k, v)| k == variable && names(v)))
+}
+
+/// Locks `health.par2_repair` on. A variable for the whole section takes the key itself,
+/// since a save cannot tell two overrides of one section apart.
+fn keep_par2_repair_on(env: &mut Vec<Override>) {
+    let [section, key] = PAR2_REPAIR_PATH;
+    if let Some(Value::Object(object)) = env
+        .iter_mut()
+        .find(|o| o.path == [section])
+        .map(|o| &mut o.value)
+    {
+        object.insert(key.to_owned(), Value::Bool(true));
+        return;
+    }
+    env.retain(|o| o.path != PAR2_REPAIR_PATH);
+    env.push(Override {
+        path: PAR2_REPAIR_PATH.map(str::to_owned).to_vec(),
+        value: Value::Bool(true),
+    });
 }
 
 const RC_URL: [&str; 2] = ["rclone_rc", "url"];

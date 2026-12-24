@@ -100,6 +100,14 @@ export function HealthSettings() {
           checked={draft.health.degraded_tolerance}
           onChange={(degraded_tolerance) => patch("health", { degraded_tolerance })}
         />
+        <Toggle
+          id="health-par2-repair"
+          label={label(t("settings.health.par2_repair"), "health.par2_repair")}
+          hint={t("settings.health.par2_repair_hint")}
+          disabled={locked("health.par2_repair")}
+          checked={draft.health.par2_repair}
+          onChange={(par2_repair) => patch("health", { par2_repair })}
+        />
       </SettingsPanel>
       {bucketShown(view) && (
         <BucketSettings

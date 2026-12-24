@@ -36,7 +36,7 @@ This repository is the **DemianosHB fork** of [infinidysk/infinidysk](https://gi
 - **No download.** The library streams straight from your Usenet providers, so it takes no disk space.
 - **One container.** A single Rust binary with a built-in FUSE mount. There is no rclone sidecar.
 - **Drop-in SABnzbd replacement.** Arr apps add it as a SABnzbd download client. No plugin is needed.
-- **Files stay playable.** Health checks find damaged files over time and ask the Arr for a replacement. PAR2 repair is an experiment, off by default.
+- **Files stay playable.** Health checks find damaged files over time and ask the Arr for a replacement. PAR2 repair can be turned on; it is off by default.
 - **Playback first.** Throughput and prefetch have priority over memory usage.
 - **Problems you can fix from the UI.** A failure shows one clear reason and a next step, and a read trace shows where playback stalled.
 
@@ -79,7 +79,7 @@ On top of the upstream 2.x base (vendored from upstream `main` at `89db517`), th
 - **Watchtower, Preflight and Warden:** a wanted list with automatic grabs, background verification and a shared dead-release list
 - **Watchlists and requests:** titles on a Trakt, MDBList or Plex watchlist and approved Overseerr/Jellyseerr requests are searched and prepared or queued, without an Arr app
 - **Library:** subtitles served next to the video on the mount, season packs handed off episode by episode, pin to disk, a manual library scan, archived NZB uploads, an NZB preview
-- **Network and repair:** SOCKS5 outbound proxy with a bypass list, and read-ahead PAR2 repair while streaming (off by default: needs the PAR2 repair experiment and `repair.readahead_enabled`)
+- **Network and repair:** SOCKS5 outbound proxy with a bypass list, and read-ahead PAR2 repair while streaming (off by default: needs PAR2 repair on and `repair.readahead_enabled`)
 - **Fixes:** STRM handoff permissions with a configurable umask, and smaller v1 parity items
 
 The full comparison table, with the crate behind each row: [wiki: Fork vs upstream](https://github.com/DemianosHB/neodysk/wiki/Fork-vs-Upstream). Every feature in detail: [Features](https://github.com/DemianosHB/neodysk/wiki/Features). Port status per v1 feature: [rust/PORTING.md](rust/PORTING.md).

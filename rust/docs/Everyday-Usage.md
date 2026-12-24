@@ -46,7 +46,7 @@ The menu groups the pages by task: **Operate** (Overview, Queue, Explorer, Searc
 
 ## Broken files no Arr can replace
 
-When a health check finds a file broken, neodysk asks the Arr that imported it for a replacement. Some files have no such Arr: NZBs you added by hand, and downloads of an Arr you no longer have configured. **On a new install such a file is deleted once it is confirmed broken**; the health history keeps an entry with the reason. With the `par2-repair` [experiment](Configuration#experiments) on, a repair is tried first. A file whose release ever had a PAR2 repair is never deleted this way: it moves to **Needs action** instead.
+When a health check finds a file broken, neodysk asks the Arr that imported it for a replacement. Some files have no such Arr: NZBs you added by hand, and downloads of an Arr you no longer have configured. **On a new install such a file is deleted once it is confirmed broken**; the health history keeps an entry with the reason. With [PAR2 repair](Configuration#par2-repair) on, a repair is tried first. A file whose release ever had a PAR2 repair is never deleted this way: it moves to **Needs action** instead.
 
 To keep these files and decide yourself, set **Settings → Automation → Health monitoring → Broken files not imported by an Arr** to **Keep them in Needs action** (`health.unowned_action`). An import from 1.x, altmount or Decypharr sets it to keep already. An open file, or one read in the last 15 minutes, is never deleted.
 

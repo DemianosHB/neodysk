@@ -366,7 +366,11 @@ pub async fn serve_with_primary(
         .context("storing generated secrets")?;
     crate::maintenance::schedule_dead_links(&db, &mut store).await;
     let settings = store.settings().clone();
-    infinidysk_core::enable_experiments(&settings.experiments);
+    let mut switched_on = settings.experiments.clone();
+    if settings.health.par2_repair {
+        switched_on.push(config::PAR2_REPAIR.to_owned());
+    }
+    infinidysk_core::enable_experiments(&switched_on);
     let tuning = effective_tuning(&settings.performance, &default_cache_dir);
     crate::metrics::warn_memory_budget(&settings.performance);
     // Before any task can read or claim these jobs, also when repairs are off.
@@ -800,6 +804,7 @@ pub async fn serve_with_primary(
         tuning,
         default_cache_dir,
         experiments: settings.experiments.clone(),
+        par2_repair: settings.health.par2_repair,
         rclone_rc: settings.rclone_rc.clone(),
         handoff: Arc::clone(&handoff),
         tls: tls.clone(),
@@ -1738,6 +1743,7 @@ pub struct Live {
     /// The disk cache folder when none is saved: `cache` in the config folder.
     default_cache_dir: String,
     experiments: Vec<String>,
+    par2_repair: bool,
     /// The rclone RC client is built at startup.
     rclone_rc: config::RcloneRc,
     handoff: Arc<crate::handoff::Writer>,
@@ -1885,6 +1891,7 @@ impl Live {
             || tuning.fuse_max_readahead_kb != self.tuning.fuse_max_readahead_kb
             || tuning.fuse_max_background != self.tuning.fuse_max_background
             || settings.experiments != self.experiments
+            || settings.health.par2_repair != self.par2_repair
             || (settings.tls.https_enabled, settings.tls.https_port) != self.https
             || settings.nntp_listener != self.nntp_listener
             || ((settings.rclone_rc.enabled || self.rclone_rc.enabled)
