@@ -114,7 +114,6 @@ async fn read(job: &Arc<Job>, file: &nzb::File) -> Result<Scanned, Error> {
         (None, None),
         (file.gap, false),
         true,
-        &[],
     )
     .await?;
     scan_rar(job, volume, None).await

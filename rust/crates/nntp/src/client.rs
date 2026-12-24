@@ -1227,12 +1227,14 @@ impl Client {
             Ok(None) => None,
             Err(error) => Some(error),
         };
-        // A damaged local repair must not hide a provider's copy; report it if none has one.
-        let health = tag.workload == Workload::Health;
+        // A damaged local repair must not hide a provider's copy. Playback reports the
+        // damage if none has one; imports and health checks take the providers' answer,
+        // because a lost repair file never comes back.
+        let playback = tag.workload == Workload::Stream;
         self.provider_body_tagged(message_id, tag)
             .await
             .map_err(|error| match local {
-                Some(Error::DamagedRepair(_)) if health => error,
+                Some(Error::DamagedRepair(_)) if !playback => error,
                 other => other.unwrap_or(error),
             })
     }
@@ -1262,7 +1264,7 @@ impl Client {
     ) -> Result<(), Error> {
         match self.repaired(message_id, None).await {
             Ok(Some(_)) => return Ok(()),
-            Err(Error::DamagedRepair(_)) if workload == Workload::Health => {}
+            Err(Error::DamagedRepair(_)) if workload != Workload::Stream => {}
             // A storage outage is no verdict: a provider may still answer, and its miss
             // must not stand in for the repair that could not be read.
             Err(Error::RepairUnavailable) => {

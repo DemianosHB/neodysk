@@ -4833,26 +4833,179 @@ async fn a_repeated_or_reposted_part_leaves_only_the_real_gap() {
 
 #[tokio::test]
 async fn repaired_omission_survives_queue_retry_and_reopening_the_file() {
-    repair_duplicate(Duplicate::Repeated, None, 20_000, 100_000, 40_000).await;
+    repair_duplicate(
+        Duplicate::Repeated,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::None,
+    )
+    .await;
     // A short tail listed twice understates the protected length on retry.
-    repair_duplicate(Duplicate::Repeated, None, 20_000, 92_000, 40_000).await;
-    repair_duplicate(Duplicate::Repeated, None, 8_000, 100_000, 40_000).await;
+    repair_duplicate(
+        Duplicate::Repeated,
+        None,
+        20_000,
+        92_000,
+        40_000,
+        Fault::None,
+    )
+    .await;
+    repair_duplicate(
+        Duplicate::Repeated,
+        None,
+        8_000,
+        100_000,
+        40_000,
+        Fault::None,
+    )
+    .await;
+}
+
+/// The import's own finished repair is gone and no provider lists the range.
+#[tokio::test]
+async fn an_import_whose_omitted_repair_is_lost_fails() {
+    repair_duplicate(
+        Duplicate::Repeated,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::Lost,
+    )
+    .await;
+}
+
+/// The retry proves every byte, not only the rebuilt part.
+#[tokio::test]
+async fn an_article_changed_since_its_repair_is_not_published() {
+    repair_duplicate(
+        Duplicate::Repeated,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::Changed,
+    )
+    .await;
+}
+
+/// The same proof for a repair of an article the NZB does list.
+#[tokio::test]
+async fn an_article_changed_since_a_listed_articles_repair_is_not_published() {
+    repair_duplicate(
+        Duplicate::Listed,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::Changed,
+    )
+    .await;
+}
+
+/// Without the PAR2 descriptions nothing can prove a repaired file, so it is not published.
+#[tokio::test]
+async fn a_listed_repair_without_readable_descriptions_is_not_published() {
+    repair_duplicate(
+        Duplicate::Listed,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::Undescribed,
+    )
+    .await;
+}
+
+/// A lost repair is no reason to retry when the providers' copy is the wrong one.
+#[tokio::test]
+async fn a_lost_repair_behind_a_changed_article_fails_the_import() {
+    repair_duplicate(
+        Duplicate::Repeated,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::LostAndChanged,
+    )
+    .await;
+}
+
+/// A changed first article hides the file from its description; it is still checked.
+#[tokio::test]
+async fn a_first_article_changed_since_a_listed_repair_is_not_published() {
+    repair_duplicate(
+        Duplicate::Listed,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::ChangedFirst,
+    )
+    .await;
+}
+
+/// Nor is one whose repair covers an article the NZB omits.
+#[tokio::test]
+async fn an_omitted_repair_without_readable_descriptions_is_not_published() {
+    repair_duplicate(
+        Duplicate::Repeated,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::Undescribed,
+    )
+    .await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    /// The stored repair file is gone.
+    Lost,
+    /// A surviving article holds other bytes than the repair was computed from.
+    Changed,
+    /// [`Self::Changed`], and the PAR2 files are gone too.
+    Undescribed,
+    /// [`Self::Changed`], and the stored repair file is gone.
+    LostAndChanged,
+    /// [`Self::Changed`], in the article that starts the file.
+    ChangedFirst,
 }
 
 #[tokio::test]
 async fn an_omitted_first_article_supplies_the_header_on_retry() {
-    repair_duplicate(Duplicate::Repeated, None, 20_000, 100_000, 0).await;
-    repair_duplicate(Duplicate::Repeated, Some(0), 8_000, 100_000, 0).await;
+    repair_duplicate(Duplicate::Repeated, None, 20_000, 100_000, 0, Fault::None).await;
+    repair_duplicate(Duplicate::Repeated, Some(0), 8_000, 100_000, 0, Fault::None).await;
 }
 
 #[tokio::test]
 async fn a_repaired_repost_refreshes_the_stored_layout_and_survives_restart() {
-    repair_duplicate(Duplicate::Repost, None, 20_000, 100_000, 40_000).await;
+    repair_duplicate(
+        Duplicate::Repost,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::None,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn offset_verification_waits_for_repair_before_publishing_a_repost() {
-    repair_duplicate(Duplicate::VerifiedRepost, None, 20_000, 100_000, 40_000).await;
+    repair_duplicate(
+        Duplicate::VerifiedRepost,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::None,
+    )
+    .await;
 }
 
 #[path = "support/sevenzip.rs"]
@@ -4860,11 +5013,35 @@ mod archive_fixture;
 
 #[tokio::test]
 async fn a_stored_member_reads_across_the_repaired_omission() {
-    repair_duplicate(Duplicate::Repeated, Some(0), 20_000, 100_000, 40_000).await;
-    repair_duplicate(Duplicate::Repost, Some(0), 20_000, 100_000, 40_000).await;
+    repair_duplicate(
+        Duplicate::Repeated,
+        Some(0),
+        20_000,
+        100_000,
+        40_000,
+        Fault::None,
+    )
+    .await;
+    repair_duplicate(
+        Duplicate::Repost,
+        Some(0),
+        20_000,
+        100_000,
+        40_000,
+        Fault::None,
+    )
+    .await;
     // Reading the signature of the second member exposes the repost at
     // import. Repair must belong to the queue before any item exists.
-    repair_duplicate(Duplicate::Repost, Some(20_000), 20_000, 100_000, 40_000).await;
+    repair_duplicate(
+        Duplicate::Repost,
+        Some(20_000),
+        20_000,
+        100_000,
+        40_000,
+        Fault::None,
+    )
+    .await;
 }
 
 #[derive(PartialEq, Eq)]
@@ -4872,6 +5049,8 @@ enum Duplicate {
     Repeated,
     Repost,
     VerifiedRepost,
+    /// The NZB lists every article; the provider lacks one.
+    Listed,
 }
 
 #[allow(clippy::unwrap_used)] // Test setup and assertions shared by the delivery cases.
@@ -4881,6 +5060,7 @@ async fn repair_duplicate(
     size: usize,
     length: usize,
     offset: usize,
+    fault: Fault,
 ) {
     use infinidysk_core::{ItemId, blob};
     use infinidysk_db::{Db, JobStatus, repair::Owner};
@@ -4915,9 +5095,11 @@ async fn repair_duplicate(
     let parts = post("a", name, &posted, size);
     let mut listing = parts.clone();
     let gap = offset / size;
-    listing.remove(gap);
     let duplicate = gap.min(1);
-    listing.insert(duplicate, parts.last().unwrap().clone());
+    if listing_kind != Duplicate::Listed {
+        listing.remove(gap);
+        listing.insert(duplicate, parts.last().unwrap().clone());
+    }
     // Copies of the header and the second part under other IDs.
     let copies: Vec<_> = if offset == 0 {
         [("head@test", &parts[0]), ("copy@test", &parts[1])]
@@ -4935,7 +5117,7 @@ async fn repair_duplicate(
         .enumerate()
         .filter_map(|(i, a)| (i != gap).then_some(a))
         .collect::<Vec<_>>();
-    if listing_kind != Duplicate::Repeated {
+    if !matches!(listing_kind, Duplicate::Repeated | Duplicate::Listed) {
         "extra@test".clone_into(&mut listing[duplicate].message_id);
         served.push(listing[duplicate].clone());
     }
@@ -4968,6 +5150,32 @@ async fn repair_duplicate(
         Vec::new()
     };
     served.extend(other.iter().chain(&copies).cloned());
+    // For `Fault::Changed`: the providers as they are, with one article's bytes replaced.
+    let altered = matches!(
+        fault,
+        Fault::Changed | Fault::Undescribed | Fault::LostAndChanged | Fault::ChangedFirst
+    )
+    .then(|| {
+        let mut bytes = posted.clone();
+        let changed = if fault == Fault::ChangedFirst {
+            0
+        } else {
+            (gap + 1) % (length / size)
+        };
+        bytes[changed * size + 7] ^= 1;
+        let article = post("a", name, &bytes, size).swap_remove(changed);
+        let mut altered = served.clone();
+        if fault != Fault::Undescribed {
+            altered.extend(index.iter().chain(&rows).cloned());
+        }
+        for held in altered
+            .iter_mut()
+            .filter(|a| a.message_id == article.message_id)
+        {
+            held.wire.clone_from(&article.wire);
+        }
+        altered
+    });
     let server = LoopbackServer::start(served.into_iter().chain(index).chain(rows))
         .await
         .unwrap();
@@ -4977,20 +5185,37 @@ async fn repair_duplicate(
     let url = format!("sqlite:{}", root.join("data.sqlite").display());
     let db = Db::connect(&url).await.unwrap();
     let store = Store::open(&root.join("store"), 1_000_000).unwrap();
+    // Stands for a repair file that was deleted or damaged on disk.
+    let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Stands for repair storage that cannot be read for a while.
     let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let known = Arc::new(std::sync::OnceLock::new());
     let install = |client: &Client, db: &Db, store: Store| {
         let db = db.clone();
+        let lost = Arc::clone(&lost);
         let down = Arc::clone(&down);
+        let known = Arc::clone(&known);
         client.set_repairs(Box::new(move |key| {
-            let RepairKey::Omitted(key) = key else {
-                return None;
+            let key = match key {
+                RepairKey::Omitted(key) => key,
+                RepairKey::Article(id) => {
+                    let source = known.get().cloned()?;
+                    let (db, store, id) = (db.clone(), store.clone(), id.to_owned());
+                    return Some(Box::pin(async move {
+                        let patch = db.article_patch(&source, &id).await.unwrap();
+                        Ok(patch.map(|patch| store.read(&patch).unwrap()))
+                    }));
+                }
             };
             let (db, store, key) = (db.clone(), store.clone(), *key);
+            let lost = lost.load(std::sync::atomic::Ordering::Relaxed);
             let down = down.load(std::sync::atomic::Ordering::Relaxed);
             Some(Box::pin(async move {
                 if down {
                     return Err(infinidysk_nntp::Error::RepairUnavailable);
+                }
+                if lost {
+                    return Err(infinidysk_nntp::Error::DamagedRepair(0));
                 }
                 Ok(db
                     .omitted_patch(&key)
@@ -5050,6 +5275,8 @@ async fn repair_duplicate(
         .unwrap()
         .unwrap();
     let source = db.repair_source(owner).await.unwrap().unwrap();
+    let listed = listing_kind == Duplicate::Listed;
+    assert!(known.set(source.clone()).is_ok());
     let nzb = Arc::new(nzb::parse(xml.as_bytes()).unwrap());
     let cancel = CancellationToken::new();
     let (reader, remaining, _) = repair::discover(&pool, &nzb, limits(), &cancel)
@@ -5074,7 +5301,7 @@ async fn repair_duplicate(
     let [(patch, payload)] = &result.patches[..] else {
         panic!("only the omitted part needs repair")
     };
-    assert!(patch.source.message_id.is_none());
+    assert_eq!(patch.source.message_id.is_none(), !listed);
     assert!(payload == &posted[offset..offset + size]);
     let receipt = store.write(patch, payload, || false).unwrap();
     assert_eq!(db.omitted_ranges(&source).await.unwrap(), []);
@@ -5099,9 +5326,13 @@ async fn repair_duplicate(
         .unwrap()
     );
     let ranges = db.omitted_ranges(&source).await.unwrap();
-    assert_eq!(ranges.len(), 1);
-    assert_eq!(ranges[0].range, patch.source.range);
-    assert_eq!(ranges[0].generation, source.generation());
+    if listed {
+        assert_eq!(ranges, []);
+    } else {
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0].range, patch.source.range);
+        assert_eq!(ranges[0].generation, source.generation());
+    }
     if offset == 0 {
         check_header_retry(
             &pool,
@@ -5125,6 +5356,27 @@ async fn repair_duplicate(
     )
     .await
     .unwrap();
+    if let Some(altered) = altered {
+        // The same message ID now holds other bytes, with a valid checksum of their own.
+        let server = LoopbackServer::start(altered).await.unwrap();
+        let pool = client(&server);
+        lost.store(
+            fault == Fault::LostAndChanged,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        install(&pool, &db, store.clone());
+        let queue = Queue::new(db.clone(), pool);
+        queue.enable_par2();
+        assert!(queue.process_next().await);
+        let history = db.history_entry(id).await.unwrap().unwrap();
+        assert_eq!(
+            history.status,
+            JobStatus::Failed,
+            "unchecked bytes published"
+        );
+        return;
+    }
+    lost.store(fault == Fault::Lost, std::sync::atomic::Ordering::Relaxed);
     if !after_import {
         // Unreadable repairs hold the import before it downloads the release again.
         down.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -5135,6 +5387,11 @@ async fn repair_duplicate(
         down.store(false, std::sync::atomic::Ordering::Relaxed);
         db.retry_job(id, 0, "test").await.unwrap();
         assert!(queue.process_next().await);
+    }
+    if fault == Fault::Lost {
+        let history = db.history_entry(id).await.unwrap().unwrap();
+        assert_eq!(history.status, JobStatus::Failed, "not queued again");
+        return;
     }
     let history = db.history_entry(id).await.unwrap().unwrap();
     assert_eq!(
@@ -5186,6 +5443,7 @@ async fn check_header_retry(
             Some((key.nzb, generation)),
             true,
             &[key],
+            std::collections::HashSet::new(),
         )
         .await
     };
@@ -5433,5 +5691,69 @@ async fn a_repost_cannot_cover_conflicting_bytes_or_insufficient_parity() {
                 "too few rows never start a reconstruction"
             );
         }
+    }
+}
+
+/// A stored repair of one article that is damaged on disk counts as no repair: the
+/// providers decide, and an import without any copy fails instead of retrying forever.
+#[tokio::test]
+async fn a_damaged_stored_repair_leaves_the_answer_to_the_providers() {
+    use infinidysk_db::{Db, JobStatus};
+    use infinidysk_queue::{Queue, Submission};
+
+    let mut bytes = data(100_000);
+    bytes[..4].copy_from_slice(&[0x1a, 0x45, 0xdf, 0xa3]);
+    let parts = post("damaged", "clip.mkv", &bytes, 20_000);
+    let listing = parts.clone();
+    let mut xml = document_xml(&[("clip.mkv", &listing)]);
+    for article in &listing {
+        xml = xml.replacen(
+            "bytes=\"1\"",
+            &format!("bytes=\"{}\"", article.wire.len()),
+            1,
+        );
+    }
+    // The first article is read, a middle one only checked for.
+    for (broken, served) in [(0, true), (0, false), (2, true), (2, false)] {
+        let mut articles = parts.clone();
+        if !served {
+            articles.remove(broken);
+        }
+        let server = LoopbackServer::start(articles).await.unwrap();
+        let pool = client(&server);
+        let id = parts[broken].message_id.clone();
+        pool.set_repairs(Box::new(move |key| {
+            let infinidysk_nntp::RepairKey::Article(asked) = key else {
+                return None;
+            };
+            (asked == id).then(|| {
+                Box::pin(async { Err(infinidysk_nntp::Error::DamagedRepair(0)) })
+                    as infinidysk_nntp::ArticleFuture<'_, Option<infinidysk_nntp::Body>>
+            })
+        }));
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let queue = Queue::new(db.clone(), pool);
+        queue.update_rules(|rules| rules.check_percent = 100);
+        let job = queue
+            .enqueue(
+                &Submission {
+                    file_name: "input.nzb",
+                    category: "tv",
+                    priority: 0,
+                    post_processing: 0,
+                    indexer_name: None,
+                },
+                xml.as_bytes(),
+            )
+            .await
+            .unwrap();
+        assert!(queue.process_next().await);
+        let history = db.history_entry(job).await.unwrap().map(|h| h.status);
+        let expected = if served {
+            JobStatus::Completed
+        } else {
+            JobStatus::Failed
+        };
+        assert_eq!(history, Some(expected), "article {broken}, served {served}");
     }
 }

@@ -1,5 +1,7 @@
 //! Committed references to immutable repair files. File durability belongs to the caller.
 
+use std::collections::HashSet;
+
 use infinidysk_core::{
     BlobId, ByteRange, ItemId, JobId,
     repair::{Omitted, Patch},
@@ -589,6 +591,16 @@ impl Db {
                 })
             })
             .collect()
+    }
+
+    /// The listed articles of `source` that a stored repair rebuilds.
+    pub async fn patched_articles(&self, source: &Source) -> Result<HashSet<String>, Error> {
+        let ids: Vec<String> = on!(self, pool => sqlx::query_scalar(concat!("SELECT p.message_id", active!(),
+            "AND p.message_id IS NOT NULL LIMIT $3"))
+            .bind(source.nzb.0).bind(source.generation)
+            .bind(i64::try_from(MAX_PATCHES).expect("patch limit fits i64"))
+            .fetch_all(pool).await?);
+        Ok(ids.into_iter().collect())
     }
 
     /// One committed repair of `source`, an omitted article first, to try whether the
