@@ -601,8 +601,9 @@ async fn durable_requests(db: &mut Db, url: &str) {
         *db = Db::connect(url).await.unwrap();
         db.resume_par2(start).await.unwrap();
     }
-    // Failed attempts stay spent and the time spent stopped is not work.
-    for (claimed, verify, attempts, duration) in [(&job, false, 2, 3), (&checking, true, 1, 2)] {
+    // Every attempt stays spent, the open one too: a crash is not a free retry. The time
+    // spent stopped is not work.
+    for (claimed, verify, attempts, duration) in [(&job, false, 3, 3), (&checking, true, 2, 2)] {
         let settled = saved(db, verify).await;
         assert_eq!(
             (settled.state, settled.attempts, settled.next_at),
@@ -645,12 +646,12 @@ async fn durable_requests(db: &mut Db, url: &str) {
     let settled = saved(db, false).await;
     assert_eq!(
         (settled.state, settled.attempts, settled.next_at),
-        (4, 2, 9_001)
+        (4, 4, 9_001)
     );
     assert_eq!((settled.started_at, settled.duration_ms), (None, 3));
     assert_eq!(settled.claim_generation, job.claim_generation + 1);
     let cancelled = saved(db, true).await;
-    assert_eq!((cancelled.state, cancelled.attempts), (6, 2));
+    assert_eq!((cancelled.state, cancelled.attempts), (6, 3));
     assert_eq!((cancelled.updated_at, cancelled.next_at), (9_000, 1_001));
     assert_eq!((cancelled.started_at, cancelled.duration_ms), (None, 2));
     assert_eq!(cancelled.claim_generation, checking.claim_generation + 1);
@@ -1775,5 +1776,38 @@ async fn wake_races(db: &Db, raw: &sqlx::PgPool, name: &str) {
         let job = entry(db, id).await.unwrap();
         assert!(job.paused);
         assert_eq!(job.retry_at, None, "woken while paused");
+    }
+}
+
+#[tokio::test]
+async fn a_later_check_repeats_a_successful_repair_only_after_six_hours() {
+    const SIX_HOURS: i64 = 6 * 3_600_000;
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let root = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+    let mut item = Item::child(&root, "again.bin", ItemKind::NzbFile).unwrap();
+    let (nzb, meta) = (BlobId::new(), BlobId::new());
+    item.nzb_blob = Some(nzb);
+    item.meta_blob = Some(meta);
+    db.insert(&[item.clone()], &[(nzb, b"nzb"), (meta, b"meta")])
+        .await
+        .unwrap();
+    let owner = Owner::Item(item.id);
+    db.request_par2(owner, false, 10).await.unwrap().unwrap();
+    let claim = db.claim_par2(10).await.unwrap().unwrap().claim();
+    db.finish_par2(claim, 3, "repaired", 0, 0, 1_000, None, 0)
+        .await
+        .unwrap();
+    for (started, state) in [(1_000 + SIX_HOURS, 3), (1_001 + SIX_HOURS, 0)] {
+        let check = infinidysk_db::repair_jobs::DegradedCheck {
+            started,
+            repair_request: db.health(item.id).await.unwrap().unwrap().1.repair_request,
+            metadata: db.item_meta_generation(item.id).await.unwrap().unwrap(),
+        };
+        db.queue_repair(owner, started, Some(check), false)
+            .await
+            .unwrap()
+            .unwrap();
+        let job = db.par2_result(owner, false).await.unwrap().unwrap();
+        assert_eq!(job.state, state, "a check at {started}");
     }
 }

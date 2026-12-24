@@ -4977,14 +4977,21 @@ async fn repair_duplicate(
     let url = format!("sqlite:{}", root.join("data.sqlite").display());
     let db = Db::connect(&url).await.unwrap();
     let store = Store::open(&root.join("store"), 1_000_000).unwrap();
+    // Stands for repair storage that cannot be read for a while.
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let install = |client: &Client, db: &Db, store: Store| {
         let db = db.clone();
+        let down = Arc::clone(&down);
         client.set_repairs(Box::new(move |key| {
             let RepairKey::Omitted(key) = key else {
                 return None;
             };
             let (db, store, key) = (db.clone(), store.clone(), *key);
+            let down = down.load(std::sync::atomic::Ordering::Relaxed);
             Some(Box::pin(async move {
+                if down {
+                    return Err(infinidysk_nntp::Error::RepairUnavailable);
+                }
                 Ok(db
                     .omitted_patch(&key)
                     .await
@@ -5119,6 +5126,14 @@ async fn repair_duplicate(
     .await
     .unwrap();
     if !after_import {
+        // Unreadable repairs hold the import before it downloads the release again.
+        down.store(true, std::sync::atomic::Ordering::Relaxed);
+        let before = server.body_commands();
+        assert!(queue.process_next().await);
+        assert!(db.history_entry(id).await.unwrap().is_none());
+        assert_eq!(server.body_commands(), before, "nothing downloaded");
+        down.store(false, std::sync::atomic::Ordering::Relaxed);
+        db.retry_job(id, 0, "test").await.unwrap();
         assert!(queue.process_next().await);
     }
     let history = db.history_entry(id).await.unwrap().unwrap();

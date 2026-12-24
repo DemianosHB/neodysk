@@ -819,6 +819,17 @@ impl Db {
             .await?))
     }
 
+    /// Whether any Arr still owes `item` the search of a started fallback
+    /// ([`Self::pending_fallback`]).
+    pub async fn owes_fallback_search(&self, item: ItemId) -> Result<bool, Error> {
+        let sql = "SELECT EXISTS(SELECT 1 FROM replacement_attempts \
+                   WHERE item_id = $1 AND fallback_pending IS NOT NULL)";
+        Ok(on!(self, pool => sqlx::query_scalar(sql)
+            .bind(item.0)
+            .fetch_one(pool)
+            .await?))
+    }
+
     /// The attempt to replace `item` through Arr `instance` that still waits for the Arr's
     /// grab ([`Self::begin_waiting_replacement`]), if one does: its repair stopped before
     /// the wait ended (a search that outlasted it, a restart), so no import links it yet.

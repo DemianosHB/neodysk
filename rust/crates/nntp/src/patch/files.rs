@@ -73,23 +73,23 @@ pub(super) fn scan(dir: &File, recover: bool) -> Result<u64, Error> {
     let mut used = 0u64;
     for entry in entries.iter() {
         let entry = entry?;
-        let name = entry
-            .file_name()
-            .to_str()
-            .map_err(|_| Error::Integrity("unexpected store entry"))?;
-        if matches!(name, "." | ".." | ".lock") {
+        // Only our own two names are ours; anything else in the folder is left alone
+        // and does not count against the capacity.
+        let Ok(name) = entry.file_name().to_str() else {
             continue;
-        }
+        };
         let suffix = if Path::new(name).extension() == Some(std::ffi::OsStr::new("part")) {
             ".part"
         } else {
             ".patch"
         };
-        let id = name
+        let Some(id) = name
             .strip_suffix(suffix)
             .and_then(|id| id.parse::<PatchId>().ok())
             .filter(|id| format!("{id}{suffix}") == name)
-            .ok_or(Error::Integrity("unexpected store entry"))?;
+        else {
+            continue;
+        };
         let metadata = fstatat(dir, name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
         if SFlag::from_bits_truncate(metadata.st_mode) != SFlag::S_IFREG {
             return Err(Error::Integrity("store entry is not a regular file"));
@@ -131,19 +131,16 @@ pub(super) fn prune<G>(
     for entry in entries.iter() {
         check(cancelled)?;
         let entry = entry?;
-        let name = entry
-            .file_name()
-            .to_str()
-            .map_err(|_| Error::Integrity("unexpected store entry"))?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
         let Some(id) = name
             .strip_suffix(".patch")
             .and_then(|id| id.parse::<PatchId>().ok())
+            .filter(|id| format!("{id}.patch") == name)
         else {
             continue;
         };
-        if format!("{id}.patch") != name {
-            return Err(Error::Integrity("unexpected store entry"));
-        }
         if let Some(_guard) = remove(id)? {
             unlinkat(dir, name, UnlinkatFlags::NoRemoveDir)?;
             removed += 1;

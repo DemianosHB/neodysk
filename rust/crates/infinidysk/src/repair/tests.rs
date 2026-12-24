@@ -1391,6 +1391,50 @@ async fn publication_refresh_blocks_manual_repair_but_preserves_result_and_verif
 }
 
 #[tokio::test]
+async fn a_repair_that_kept_crashing_stops_at_the_limit_without_reading() {
+    use tokio::sync::watch;
+    let f = Fixture::new().await;
+    let (repairs, vfs, _reader) = delivery(&f).await;
+    let client = Arc::new(Client::new([]));
+    let (_arr_tx, arr) = watch::channel(vec![]);
+    let (_health_tx, settings) = watch::channel(infinidysk_health::Settings::default());
+    let health = Arc::new(
+        infinidysk_health::Health::new(f.db.clone(), client.clone(), arr, settings).unwrap(),
+    );
+    let publisher = Publisher::new(repairs.clone(), vfs).unwrap();
+    let item =
+        f.db.item_by_path("/content/source.bin")
+            .await
+            .unwrap()
+            .unwrap();
+    let owner = Owner::Item(item.id);
+    f.db.request_par2(owner, false, 1).await.unwrap().unwrap();
+    // Three starts each found the claim of a process that died.
+    for now in 1..=3 {
+        f.db.claim_par2(now).await.unwrap().unwrap();
+        f.db.resume_par2(now).await.unwrap();
+    }
+    let job = f.db.claim_par2(4).await.unwrap().unwrap();
+    repairs
+        .attempt(
+            &client,
+            &publisher,
+            &health,
+            &job,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+    let saved = f.db.par2_result(owner, false).await.unwrap().unwrap();
+    assert_eq!(
+        (saved.state, saved.outcome),
+        (5, infinidysk_db::repair_jobs::EXHAUSTED),
+        "{saved:?}"
+    );
+    assert!(saved.reason.starts_with("Retry limit reached"), "{saved:?}");
+    f.close().await;
+}
+
+#[tokio::test]
 async fn publication_conflict_defers_and_refunds_even_the_last_attempt() {
     use tokio::sync::watch;
     let f = Fixture::new().await;
@@ -2136,6 +2180,16 @@ fn failed_attempts_retry_after_the_cooldown_then_stop() {
         .finish(1, now)
         .unwrap();
     assert_eq!((unavailable.state, unavailable.outcome), (5, 0));
+    // A file that changed under the attempt is not a free retry.
+    for attempts in [1, 2] {
+        let again = Outcome::FilesChanged.finish(attempts, now).unwrap();
+        assert_eq!(
+            (again.state, again.retry, again.yielded),
+            (4, Some(now), false)
+        );
+    }
+    let spent = Outcome::FilesChanged.finish(3, now).unwrap();
+    assert_eq!((spent.state, spent.outcome), (5, EXHAUSTED));
     for outcome in [Outcome::Yielded, Outcome::Interrupted, Outcome::Restarted] {
         let resumed = outcome.finish(1, now).unwrap();
         assert_eq!((resumed.state, resumed.retry), (4, Some(now)));
@@ -3309,7 +3363,7 @@ async fn sliced_repair(repost: bool) {
             .attempt(&client, &publisher, &health, &job, &cancel)
             .await;
         let stale = f.db.par2_result(owner, false).await.unwrap().unwrap();
-        assert_eq!((stale.state, stale.attempts), (4, 0), "{}", stale.reason);
+        assert_eq!((stale.state, stale.attempts), (4, 1), "{}", stale.reason);
         assert_eq!(f.db.repair_files(None).await.unwrap(), []);
         job = f.db.claim_par2(stale.next_at).await.unwrap().unwrap();
         assert_eq!(job.id, stale.id);
@@ -3318,7 +3372,13 @@ async fn sliced_repair(repost: bool) {
         .attempt(&client, &publisher, &health, &job, &cancel)
         .await;
     let saved = f.db.par2_result(owner, false).await.unwrap().unwrap();
-    assert_eq!((saved.state, saved.attempts), (3, 1), "{}", saved.reason);
+    let attempts = if repost { 2 } else { 1 };
+    assert_eq!(
+        (saved.state, saved.attempts),
+        (3, attempts),
+        "{}",
+        saved.reason
+    );
     let FileMeta::Sliced(file) =
         blob::decode_meta(&f.db.blob(meta_id).await.unwrap().unwrap()).unwrap()
     else {
@@ -4565,5 +4625,47 @@ async fn worker_size_case(parity_bytes: u32, verify_only: bool, queued: bool) {
     drop(publisher);
     drop(repairs);
     drop(client);
+    f.close().await;
+}
+
+#[tokio::test]
+async fn a_repair_waits_for_an_unusable_repair_folder_before_reading_providers() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use tokio::sync::watch;
+    let f = Fixture::new().await;
+    let (repairs, vfs, _reader) = delivery(&f).await;
+    let dir = f.root.join("repairs");
+    std::fs::create_dir_all(&dir).unwrap();
+    // The store refuses a folder another user may write to.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let client = Arc::new(Client::new([]));
+    let (_arr_tx, arr) = watch::channel(vec![]);
+    let (_health_tx, settings) = watch::channel(infinidysk_health::Settings::default());
+    let health = Arc::new(
+        infinidysk_health::Health::new(f.db.clone(), client.clone(), arr, settings).unwrap(),
+    );
+    let publisher = Publisher::new(repairs.clone(), vfs).unwrap();
+    let item =
+        f.db.item_by_path("/content/source.bin")
+            .await
+            .unwrap()
+            .unwrap();
+    let owner = Owner::Item(item.id);
+    f.db.request_par2(owner, false, 1).await.unwrap().unwrap();
+    let job = f.db.claim_par2(1).await.unwrap().unwrap();
+    repairs
+        .attempt(
+            &client,
+            &publisher,
+            &health,
+            &job,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+    let saved = f.db.par2_result(owner, false).await.unwrap().unwrap();
+    assert_eq!(
+        (saved.state, saved.attempts, saved.reason.as_str()),
+        (4, 0, "Waiting for repair storage; retrying later.")
+    );
     f.close().await;
 }

@@ -528,3 +528,26 @@ fn integrity_reads_keep_eviction_order_and_a_store_with_room_evicts_nothing() {
     drop(store);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn files_of_other_programs_in_the_store_are_left_alone() {
+    let root = directory();
+    let path = root.join("repairs");
+    drop(Store::open(&path, 1_000_000).unwrap());
+    let foreign = [".DS_Store", "notes.txt", "other.patch", "other.part"];
+    for name in foreign {
+        fs::write(path.join(name), vec![0; 5_000]).unwrap();
+    }
+    fs::create_dir(path.join("lost+found")).unwrap();
+    let data = b"only this repaired article";
+    let patch = descriptor(data);
+    let store = Store::open(&path, 10_000).unwrap();
+    drop(store.write(&patch, data, || false).unwrap());
+    assert!(store.used_bytes().unwrap() < 5_000, "only repairs count");
+    assert_eq!(store.read(&patch).unwrap().data.as_ref(), data);
+    for name in foreign {
+        assert_eq!(fs::read(path.join(name)).unwrap().len(), 5_000);
+    }
+    assert!(path.join("lost+found").is_dir());
+    fs::remove_dir_all(root).unwrap();
+}

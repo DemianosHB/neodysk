@@ -1516,6 +1516,26 @@ impl Queue {
         } else {
             Vec::new()
         };
+        // An import cannot finish without its repairs, so try one before it downloads the
+        // release again.
+        if let Some(source) = &source
+            && let Some(patch) = self.db.sample_patch(source).await?
+        {
+            let read = tokio::select! {
+                biased;
+                () = removed.cancelled() => return Ok(Outcome::Removed),
+                () = self.stalled(job.id, progress) => return Ok(Outcome::Stuck),
+                read = self.read_repair(source, &patch) => read,
+            };
+            if matches!(
+                read,
+                Err(infinidysk_nntp::Error::RepairUnavailable | infinidysk_nntp::Error::Repair(_))
+            ) {
+                return Ok(Outcome::Retry(
+                    "The repaired articles cannot be read yet.".to_owned(),
+                ));
+            }
+        }
         let decoded =
             blocking(move || -> Result<_, Error> { Ok(nzb::parse(&blob::decode_nzb(&raw)?)?) })
                 .await;
@@ -1672,6 +1692,26 @@ impl Queue {
             });
         }
         Ok(Outcome::Failed(NESTED_TOO_DEEP.to_owned()))
+    }
+
+    async fn read_repair(
+        &self,
+        source: &infinidysk_db::repair::Source,
+        patch: &infinidysk_core::repair::Patch,
+    ) -> Result<(), infinidysk_nntp::Error> {
+        let posted = &patch.source;
+        if let Some(id) = &posted.message_id {
+            return self.client.repaired(id, None).await.map(drop);
+        }
+        let key = infinidysk_core::repair::Omitted {
+            nzb: source.nzb(),
+            generation: source.generation(),
+            set: posted.set,
+            file: posted.file,
+            range: posted.range,
+            file_length: posted.file_length,
+        };
+        self.client.repaired_omitted(&key).await.map(drop)
     }
 
     /// Returns once `progress` stood still for the stall timeout. Time with a download slot
