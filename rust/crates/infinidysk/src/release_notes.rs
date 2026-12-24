@@ -193,12 +193,12 @@ fn unlink(mut text: &str) -> String {
     while let Some(open) = text.find('[') {
         let (before, link) = text.split_at(open);
         plain.push_str(before);
-        if let Some((label, after)) = link[1..].split_once(']')
-            && !label.contains('[')
-            && let Some((url, after)) = after.strip_prefix('(').and_then(|a| a.split_once(')'))
-            && https(url).is_some()
-        {
-            plain.push_str(label);
+        if let Some((label, url, after)) = leading_link(link) {
+            if https(url).is_some() {
+                plain.push_str(&unlink(label));
+            } else {
+                plain.push_str(&link[..link.len() - after.len()]);
+            }
             text = after;
         } else {
             plain.push('[');
@@ -207,6 +207,22 @@ fn unlink(mut text: &str) -> String {
     }
     plain.push_str(text);
     plain
+}
+
+/// Label, URL and remainder of the `[label](url)` that `text` starts with. The label may hold
+/// brackets of its own, as a linked badge does.
+fn leading_link(text: &str) -> Option<(&str, &str, &str)> {
+    let mut depth = 0_usize;
+    let (end, _) = text.match_indices(['[', ']']).find(|&(_, bracket)| {
+        if bracket == "[" {
+            depth += 1;
+        } else {
+            depth -= 1;
+        }
+        depth == 0
+    })?;
+    let (url, after) = text[end + 1..].strip_prefix('(')?.split_once(')')?;
+    Some((&text[1..end], url, after))
 }
 
 /// Only web links reach the UI's `href`s.
@@ -253,13 +269,16 @@ mod tests {
         let change = parse_change(
             "broken since [#7](https://example.com/i/7) (see [a [b]](https://example.com/b)) ([abc1234](https://example.com/c/abc1234))",
         );
-        assert_eq!(
-            change.text,
-            "broken since #7 (see [a [b]](https://example.com/b))"
-        );
+        assert_eq!(change.text, "broken since #7 (see a [b])");
         assert_eq!(labels(&change), ["abc1234"]);
         let change = parse_change("[x] then [y](https://example.com/y), and ü");
         assert_eq!(change.text, "[x] then y, and ü");
+    }
+
+    #[test]
+    fn an_https_link_around_brackets_keeps_the_inner_labels() {
+        let line = "[![badge](https://example.com/badge.svg)](https://example.com) passes";
+        assert_eq!(parse_change(line).text, "!badge passes");
     }
 
     #[test]
@@ -269,6 +288,8 @@ mod tests {
             "tail, refs [#1](http://example.com/i/1)",
             "by someone ([@app](javascript:alert(1))[bot])",
             "open [bracket and [y](",
+            "a [![badge](https://example.com/badge.svg)](http://example.com) badge",
+            "[see [x](https://example.com/x)](mailto:someone)",
         ] {
             let change = parse_change(line);
             assert_eq!(change.text, line);
@@ -425,6 +446,10 @@ directory first.
             .collect();
         assert_eq!(changes.len(), bullets);
         assert!(changes.iter().all(|c| !c.text.is_empty()));
+        assert!(
+            changes.iter().all(|c| !c.text.contains(", closes [#")),
+            "a change text keeps a closes tail"
+        );
         assert!(
             changes.iter().all(|c| !c.text.contains("](https://")),
             "a change text keeps a raw link"
