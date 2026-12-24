@@ -4506,6 +4506,7 @@ fn par2_experiment_variable(vars: &[(String, String)]) -> Option<&'static str> {
 /// since a save cannot tell two overrides of one section apart.
 fn keep_par2_repair_on(env: &mut Vec<Override>) {
     let [section, key] = PAR2_REPAIR_PATH;
+    env.retain(|o| o.path != PAR2_REPAIR_PATH);
     if let Some(Value::Object(object)) = env
         .iter_mut()
         .find(|o| o.path == [section])
@@ -4514,7 +4515,6 @@ fn keep_par2_repair_on(env: &mut Vec<Override>) {
         object.insert(key.to_owned(), Value::Bool(true));
         return;
     }
-    env.retain(|o| o.path != PAR2_REPAIR_PATH);
     env.push(Override {
         path: PAR2_REPAIR_PATH.map(str::to_owned).to_vec(),
         value: Value::Bool(true),

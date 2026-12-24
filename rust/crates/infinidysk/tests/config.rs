@@ -1928,8 +1928,21 @@ async fn the_old_par2_variable_outweighs_the_new_one_while_it_is_set() {
         ("INFINIDYSK__HEALTH__PAR2_REPAIR", "false"),
     ]
     .map(|(k, v)| (k.to_owned(), v.to_owned()));
-    let store = ConfigStore::load(db.clone(), env).await.expect("load");
+    let store = ConfigStore::load(db.clone(), env.clone())
+        .await
+        .expect("load");
     assert!(store.settings().health.par2_repair);
+
+    // Also with a variable for the whole section, in either order.
+    let section = ("INFINIDYSK__HEALTH".to_owned(), "{}".to_owned());
+    let [old, leaf] = env;
+    for env in [
+        [old.clone(), section.clone(), leaf.clone()],
+        [old, leaf, section],
+    ] {
+        let store = ConfigStore::load(db.clone(), env).await.expect("load");
+        assert!(store.settings().health.par2_repair);
+    }
     db.close().await;
 }
 
