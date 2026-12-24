@@ -574,7 +574,16 @@ impl Inspector {
         let limits = self.run.limits;
         let (progress, run) = (Arc::clone(&self.progress), Arc::clone(&self.run));
         run.declare(nzb);
-        let job = &super::job(client, rules, password, progress, Some(run), None, false);
+        let job = &super::job(
+            client,
+            rules,
+            password,
+            progress,
+            Some(run),
+            None,
+            false,
+            std::collections::HashSet::new(),
+        );
         let mut timings = Timings::default();
         self.files_read = self.files_read.saturating_add(nzb.files.len());
         let (planned, step) = if self.files_read > limits.files {
@@ -962,6 +971,7 @@ mod tests {
             Some(Arc::clone(&inspector.run)),
             None,
             false,
+            std::collections::HashSet::new(),
         );
         let output = Output {
             path: vec!["Readable Name.txt".to_owned()],

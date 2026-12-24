@@ -475,6 +475,8 @@ struct Job {
     source: Option<(BlobId, i64)>,
     /// A PAR2 repair may follow; an inner NZB has one but no `source`.
     repair: bool,
+    /// Listed articles a stored repair rebuilds, on the retried import.
+    rebuilt: HashSet<String>,
     /// Full offset verification applies to imports only. Dry runs keep their own budget.
     verify_article_offsets: bool,
     progress: Arc<Progress>,
@@ -682,6 +684,7 @@ impl Articles for Job {
 }
 
 /// One attempt's access to the providers; with `inspection` it is a dry run.
+#[allow(clippy::too_many_arguments, reason = "the parts of one `Job`")]
 fn job(
     client: &Arc<Client>,
     rules: &Rules,
@@ -690,8 +693,10 @@ fn job(
     inspection: Option<Arc<inspect::Run>>,
     source: Option<(BlobId, i64)>,
     repair: bool,
+    rebuilt: HashSet<String>,
 ) -> Arc<Job> {
     Arc::new(Job {
+        rebuilt,
         client: Arc::clone(client),
         source,
         repair,
@@ -1055,6 +1060,15 @@ async fn plan(
             .and_then(|p| repairs.remove(&(p.set_id?, p.file_id, p.file_length)))
             .unwrap_or_default();
         let recovered = recovered.remove(&i);
+        // Only a proven file takes repairs, and its description is what proves it.
+        let repaired = !repairs.is_empty() || ids.iter().any(|id| job.rebuilt.contains(id));
+        let described = proof.as_ref().filter(|_| repaired).and_then(|p| {
+            par2.iter().find_map(|(set, size, f)| {
+                ((*set, f.id, f.length) == (p.set_id, p.file_id, p.file_length))
+                    .then(|| Some(((*set)?, *size, f.clone())))
+                    .flatten()
+            })
+        });
         async move {
             if let Some(result) = recovered {
                 return result;
@@ -1067,6 +1081,14 @@ async fn plan(
                     _ => missing(&name),
                 });
             };
+            if let Some((set, size, file)) = described {
+                let header = first.data.clone();
+                let described = (set, size, &file);
+                let (bodies, head) = (Vec::new(), (header, 0));
+                return verified(&job, &name, &ids, first, head, bodies, described, &repairs)
+                    .await
+                    .map(|(volume, _)| volume);
+            }
             layout(
                 &job,
                 name,
@@ -1075,7 +1097,6 @@ async fn plan(
                 (proof, hint),
                 (gap, conflict),
                 archive,
-                &repairs,
             )
             .await
         }
@@ -1235,6 +1256,7 @@ async fn plan(
 /// A job holding only an NZB file returns that file instead, as SABnzbd queues it.
 #[allow(
     clippy::too_many_arguments,
+    clippy::implicit_hasher,
     reason = "one caller; each is a separate input of the attempt"
 )]
 pub async fn import(
@@ -1249,8 +1271,11 @@ pub async fn import(
     source: Option<(BlobId, i64)>,
     repair: bool,
     omitted: &[Omitted],
+    rebuilt: HashSet<String>,
 ) -> Result<Imported, Error> {
-    let job = &job(client, rules, password, progress, None, source, repair);
+    let job = &job(
+        client, rules, password, progress, None, source, repair, rebuilt,
+    );
     // Boxed: the reads it holds would size every import's future.
     if rules.derive_volumes
         && password.is_none()
@@ -2020,7 +2045,6 @@ async fn layout(
     (proof, hint): (Option<Par2Proof>, Option<u64>),
     (gap, conflict): (bool, bool),
     archive: bool,
-    repairs: &[Omitted],
 ) -> Result<Volume, Error> {
     let n = ids.len() as u64;
     let part = first.data.len() as u64;
@@ -2095,11 +2119,11 @@ async fn layout(
         let fallback = async || {
             let why = Measured::Geometry;
             if last_copy.is_some() {
-                return measure(job, &name, &ids, complete, false, why, &[]).await;
+                return measure(job, &name, &ids, complete, false, why).await;
             }
             // Infer only the unavailable tail. Prove every preceding byte.
             let prefix = |c: Coverage| c.end == total - last;
-            let mut sizes = measure(job, &name, &ids[..tail], prefix, false, why, &[]).await?;
+            let mut sizes = measure(job, &name, &ids[..tail], prefix, false, why).await?;
             sizes.push((ids[tail].clone(), last));
             Ok(sizes)
         };
@@ -2116,7 +2140,7 @@ async fn layout(
             bodies.push(last_copy);
             // A complete permutation needs no more requests. Before trying
             // individual gaps, check the listed order in bounded batches.
-            match place(job, &name, &ids, &bodies, complete, &[], false).await {
+            match place(job, &name, &ids, &bodies, complete, false).await {
                 Err(Error::Missing(_)) => {}
                 result => return result,
             }
@@ -2153,12 +2177,12 @@ async fn layout(
                 for (i, copy) in copies.into_values() {
                     fitted[i] = Some(copy);
                 }
-                match place(job, &name, &ids, &fitted, complete, &[], false).await {
+                match place(job, &name, &ids, &fitted, complete, false).await {
                     Err(Error::Missing(_)) => {}
                     result => return result,
                 }
             }
-            return place(job, &name, &ids, &bodies, complete, &[], true).await;
+            return place(job, &name, &ids, &bodies, complete, true).await;
         }
         let mut lengths = vec![part; ids.len()];
         lengths[tail] = last;
@@ -2174,15 +2198,6 @@ async fn layout(
     let mut cached = Vec::new();
     let mut trusted = false;
     let sizes: Vec<(String, u64)> = match last {
-        // The original listing can still have a plausible count and both ends.
-        _ if !repairs.is_empty() => {
-            let why = if repeated {
-                Measured::Repeated
-            } else {
-                Measured::Geometry
-            };
-            measure(job, &name, &ids, complete, false, why, repairs).await?
-        }
         Some(last) if n == 1 => {
             trusted = true;
             ids.into_iter().map(|id| (id, last)).collect()
@@ -2251,7 +2266,7 @@ async fn layout(
                     } else {
                         Measured::Tail
                     };
-                    measure(job, &name, &ids, complete, short, why, &[]).await?
+                    measure(job, &name, &ids, complete, short, why).await?
                 }
             }
         }
@@ -2261,7 +2276,7 @@ async fn layout(
             } else {
                 Measured::Geometry
             };
-            measure(job, &name, &ids, complete, short, why, &[]).await?
+            measure(job, &name, &ids, complete, short, why).await?
         }
     };
     if trusted {
@@ -2275,19 +2290,8 @@ async fn layout(
     );
     // A listing in doubt is always measured: each place is a decoded offset. Untrusted, a
     // read would play a copy posted elsewhere, and an id listed twice has one there.
-    let trusted = trusted || unordered || !repairs.is_empty() || job.verify_article_offsets;
-    let prefix = proof
-        .as_ref()
-        .filter(|_| !repairs.is_empty() && part < HEAD as u64)
-        .map(|p| p.md5_16k);
-    let volume = posted_volume(name, sizes, trusted, proof);
-    if let Some(hash) = prefix {
-        let head = volume.read(job, 0, HEAD as u64).await?;
-        if infinidysk_par2::hash_16k(&head) != hash {
-            return Err(lacks(&volume.name));
-        }
-    }
-    Ok(volume)
+    let trusted = trusted || unordered || job.verify_article_offsets;
+    Ok(posted_volume(name, sizes, trusted, proof))
 }
 
 /// Without a posted size a listing that lost its tail looks whole. If PAR2 describes sources
@@ -2404,13 +2408,50 @@ async fn recovered_first(
     if (*set, file.id) != (start.set, start.file) {
         return Err(lacks(name));
     }
-    let proof = proof(Some(*set), *size, file).ok_or_else(|| lacks(name))?;
     let repairs: Vec<_> = omitted
         .iter()
         .copied()
         .filter(|k| k.set == *set && k.file == file.id && k.file_length == length)
         .collect();
-    let mut verifier = infinidysk_par2::Verifier::new(length, file.hash, *size, &file.slices)
+    let described = (*set, *size, file);
+    verified(
+        job,
+        name,
+        ids,
+        first,
+        (header, begin),
+        bodies,
+        described,
+        &repairs,
+    )
+    .await
+}
+
+/// The posting of a repaired source, proven byte for byte: every surviving article and
+/// rebuilt range is hashed against the PAR2 checksums of the whole file, so nothing that
+/// changed since the repair is published. A post in order is read once.
+///
+/// `header` holds the file's start, `begin` how much of it only the repair supplied, and
+/// `bodies` the leading entries no provider has.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "two callers; each is a separate fact about the source"
+)]
+async fn verified(
+    job: &Job,
+    name: &str,
+    ids: &[String],
+    first: Body,
+    (header, begin): (Bytes, u64),
+    mut bodies: Vec<Option<Placed>>,
+    (set, size, file): (infinidysk_par2::Id, u64, &infinidysk_par2::File),
+    repairs: &[Omitted],
+) -> Result<(Volume, Vec<u8>), Error> {
+    let length = file.length;
+    let proof = proof(Some(set), size, file).ok_or_else(|| lacks(name))?;
+    // A header from the repair alone must still match the file's opening.
+    let hash = (header.len() >= HEAD).then(|| infinidysk_par2::hash_16k(&header));
+    let mut verifier = infinidysk_par2::Verifier::new(length, file.hash, size, &file.slices)
         .map_err(|_| lacks(name))?;
     let mut head = Vec::with_capacity(HEAD);
     let mut verify = |data: &[u8]| {
@@ -2440,7 +2481,7 @@ async fn recovered_first(
             continue;
         };
         let len = body.data.len() as u64;
-        if body.file_size != length
+        if (body.file_size != 0 && body.file_size != length)
             || (body.offset < begin && (body.offset != 0 || body.data != header))
             || body.offset.checked_add(len).is_none_or(|n| n > length)
             || len == 0
@@ -2465,7 +2506,7 @@ async fn recovered_first(
         }));
     }
     let (mut sizes, _) =
-        arrange(job, name, ids, &bodies, |c| c.end == length, &repairs, true).await?;
+        arrange(job, name, ids, &bodies, |c| c.end == length, repairs, true).await?;
     if sizes.len() < checked.len() || sizes.iter().zip(&checked).any(|(s, c)| s.1 != c.1) {
         return Err(lacks(name));
     }
@@ -2486,7 +2527,7 @@ async fn recovered_first(
             let body = fetch(job, id, Some(Expect::at(end)))
                 .await?
                 .ok_or_else(|| missing(name))?;
-            if body.file_size != length || body.data.len() as u64 != *len {
+            if (body.file_size != 0 && body.file_size != length) || body.data.len() as u64 != *len {
                 return Err(lacks(name));
             }
             body.data
@@ -2529,14 +2570,13 @@ async fn measure(
     complete: impl Fn(Coverage) -> bool,
     short: bool,
     why: Measured,
-    repairs: &[Omitted],
 ) -> Result<Vec<(String, u64)>, Error> {
     if short {
         return Err(lacks(name));
     }
     job.progress.measured[why as usize].fetch_add(1, Ordering::Relaxed);
     let bodies = positions(job, ids).await?;
-    place(job, name, ids, &bodies, complete, repairs, true).await
+    place(job, name, ids, &bodies, complete, true).await
 }
 
 /// The decoded copy per entry, or `None` when no provider has a usable one.
@@ -2558,10 +2598,9 @@ async fn place(
     ids: &[String],
     bodies: &[Option<Placed>],
     complete: impl Fn(Coverage) -> bool,
-    repairs: &[Omitted],
     probe_copies: bool,
 ) -> Result<Vec<(String, u64)>, Error> {
-    let (sizes, agreed) = arrange(job, name, ids, bodies, complete, repairs, probe_copies).await?;
+    let (sizes, agreed) = arrange(job, name, ids, bodies, complete, &[], probe_copies).await?;
     if !agreed {
         return Err(Error::Missing(format!(
             "{name}: the NZB lists copies of a segment that disagree"
@@ -5556,6 +5595,7 @@ mod tests {
             }))
         }));
         let mut job = Arc::new(Job {
+            rebuilt: HashSet::new(),
             client,
             source: Some((nzb, 0)),
             repair: true,
@@ -5708,6 +5748,7 @@ mod tests {
             backbone: None,
         }]);
         let job = Arc::new(Job {
+            rebuilt: HashSet::new(),
             client: Arc::new(client),
             source: None,
             repair: false,
@@ -5754,6 +5795,7 @@ mod tests {
     #[tokio::test]
     async fn key_derivations_wait_for_a_free_slot() {
         let job = Arc::new(Job {
+            rebuilt: HashSet::new(),
             client: Arc::new(Client::new([])),
             source: None,
             repair: false,
@@ -5802,6 +5844,7 @@ mod tests {
     #[tokio::test]
     async fn a_dropped_key_derivation_frees_its_slot() {
         let job = Arc::new(Job {
+            rebuilt: HashSet::new(),
             client: Arc::new(Client::new([])),
             source: None,
             repair: false,
@@ -6050,6 +6093,7 @@ mod tests {
     #[tokio::test]
     async fn an_encrypted_volumes_parts_cover_whole_cipher_blocks() {
         let job = Arc::new(Job {
+            rebuilt: HashSet::new(),
             client: Arc::new(Client::new([])),
             source: None,
             repair: false,
@@ -6171,6 +6215,7 @@ mod tests {
             None,
             None,
             false,
+            HashSet::new(),
         );
         (server, job, nzb)
     }

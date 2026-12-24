@@ -1511,11 +1511,16 @@ impl Queue {
                 "The NZB is missing from storage.".to_owned(),
             ));
         };
-        let omitted = if let Some(source) = source.as_ref().filter(|_| prior_success.is_some()) {
-            self.db.omitted_ranges(source).await?
-        } else {
-            Vec::new()
-        };
+        // What a finished repair rebuilt: the retried import proves those files whole.
+        let (omitted, rebuilt) =
+            if let Some(source) = source.as_ref().filter(|_| prior_success.is_some()) {
+                (
+                    self.db.omitted_ranges(source).await?,
+                    self.db.patched_articles(source).await?,
+                )
+            } else {
+                Default::default()
+            };
         let decoded =
             blocking(move || -> Result<_, Error> { Ok(nzb::parse(&blob::decode_nzb(&raw)?)?) })
                 .await;
@@ -1565,6 +1570,11 @@ impl Queue {
                     repair_source,
                     source.is_some(),
                     if inner.is_none() { &omitted } else { &[] },
+                    if inner.is_none() {
+                        rebuilt.clone()
+                    } else {
+                        HashSet::new()
+                    },
                 ) => imported,
             };
             let raw = match imported {
