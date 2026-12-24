@@ -4947,6 +4947,20 @@ async fn a_first_article_changed_since_a_listed_repair_is_not_published() {
     .await;
 }
 
+/// Nor is one whose repair covers an article the NZB omits.
+#[tokio::test]
+async fn an_omitted_repair_without_readable_descriptions_is_not_published() {
+    repair_duplicate(
+        Duplicate::Repeated,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::Undescribed,
+    )
+    .await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fault {
     None,
