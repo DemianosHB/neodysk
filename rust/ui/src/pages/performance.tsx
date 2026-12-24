@@ -94,7 +94,7 @@ export function PerformanceSettings({
     <>
       <SinceStart view={view.data} />
       <div id="performance-preset" className="space-y-2">
-        <div className="flex h-6 items-center justify-between">
+        <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <Label>
             {t("performance.preset.label")}
             <Locked locked={locked("performance.preset")} />
@@ -389,7 +389,7 @@ function DownloadLimit({ value, disabled, onChange }: { value: number; disabled:
       id="download-limit-speed"
       layout="row"
       label={
-        <span className="flex w-full justify-between">
+        <span className="flex w-full flex-wrap justify-between gap-x-3 gap-y-1">
           {t("performance.download.speed")}
           <span className="font-mono tabular-nums">{mbps(value, 3, true)}</span>
         </span>
@@ -399,6 +399,7 @@ function DownloadLimit({ value, disabled, onChange }: { value: number; disabled:
       <Slider
         id="download-limit-speed"
         aria-label={t("performance.download.slider")}
+        aria-valuetext={mbps(value, 3, true)}
         min={0}
         max={DOWNLOAD_LIMIT_STOPS.length - 1}
         step={1}
@@ -457,7 +458,7 @@ function PowerSlider({
       id={id}
       layout="row"
       label={
-        <span className="flex w-full justify-between">
+        <span className="flex w-full flex-wrap justify-between gap-x-3 gap-y-1">
           <span className="flex items-center gap-1.5">
             {label}
             {tip && tipLabel && <InfoTip label={tipLabel}>{tip}</InfoTip>}
@@ -471,6 +472,7 @@ function PowerSlider({
       <Slider
         id={id}
         aria-label={label}
+        aria-valuetext={setting(value, unit)}
         min={0}
         max={stops.length - 1}
         step={1}

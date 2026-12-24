@@ -5083,8 +5083,12 @@
     },
     "samples": {
       "bar": "{{at}}: {{ready, number}} bereit, {{in_flight, number}} im Download bei einem Fenster von {{window, number}} Segmenten, {{idle, number}} von {{connections, number}} Verbindungen im Leerlauf, {{permits, number}} Slots frei, {{budget}} Budget frei",
-      "description_one": "Segmente, die vor dem Leser bereitliegen (durchgehend) und noch geladen werden (blass), jede Sekunde erfasst. Am wenigsten bereit: {{ready, number}} bei {{at}}, mit {{count, number}} freiem Slot und {{budget}} freiem Budget.",
-      "description_other": "Segmente, die vor dem Leser bereitliegen (durchgehend) und noch geladen werden (blass), jede Sekunde erfasst. Am wenigsten bereit: {{ready, number}} bei {{at}}, mit {{count, number}} freien Slots und {{budget}} freiem Budget.",
+      "interval": "{{from}} bis {{to}}: mindestens {{ready, number}} bereit, höchstens {{held, number}} bereit oder im Download",
+      "next": "Nächster Messpunkt",
+      "previous": "Vorheriger Messpunkt",
+      "slider": "Messpunkt",
+      "summary_one": "Jede Spalte deckt einen Zeitabschnitt der Aufzeichnung ab: die wenigsten vor dem Leser bereitliegenden Segmente (durchgehend) und die meisten bereitliegenden oder noch ladenden (blass). Am wenigsten bereit: {{ready, number}} bei {{at}}, mit {{count, number}} freiem Slot und {{budget}} freiem Budget.",
+      "summary_other": "Jede Spalte deckt einen Zeitabschnitt der Aufzeichnung ab: die wenigsten vor dem Leser bereitliegenden Segmente (durchgehend) und die meisten bereitliegenden oder noch ladenden (blass). Am wenigsten bereit: {{ready, number}} bei {{at}}, mit {{count, number}} freien Slots und {{budget}} freiem Budget.",
       "title": "Vorauslesen"
     },
     "segments": {

@@ -893,12 +893,12 @@ function useUpload(busy: boolean, onUploaded: () => void) {
       {file && sent != null && (
         <div className="space-y-1">
           <div className="text-muted-foreground flex justify-between gap-2 text-xs tabular-nums">
-            <span className="min-w-0 truncate">{t("backups.upload.progress", { name: file.name })}</span>
+            <span id="backup-upload-progress" className="min-w-0 wrap-anywhere">{t("backups.upload.progress", { name: file.name })}</span>
             <span className="shrink-0">
               {bytes(sent)} / {bytes(file.size)}
             </span>
           </div>
-          <div className="bg-muted h-1.5 overflow-hidden rounded-full" role="progressbar" aria-valuenow={Math.round(percent)}>
+          <div className="bg-muted h-1.5 overflow-hidden rounded-full" role="progressbar" aria-labelledby="backup-upload-progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
             <div className="bg-primary h-full transition-[width]" style={{ width: `${percent}%` }} />
           </div>
         </div>

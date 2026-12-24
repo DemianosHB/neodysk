@@ -40,6 +40,7 @@ export function HealthSettings() {
           <Slider
             id="health-percent"
             aria-label={t("settings.health.sample")}
+            aria-valuetext={draft.health.check_percent === 100 ? t("settings.every_segment") : pct(draft.health.check_percent)}
             min={5}
             max={100}
             step={5}

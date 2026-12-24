@@ -30,6 +30,7 @@ export function ImportsSettings() {
           <Slider
             id="queue-concurrency"
             aria-label={t("settings.imports.concurrency")}
+            aria-valuetext={num(draft.queue.concurrency)}
             min={1}
             max={10}
             step={1}
@@ -55,6 +56,7 @@ export function ImportsSettings() {
           <Slider
             id="health-import-percent"
             aria-label={t("settings.imports.sample")}
+            aria-valuetext={draft.health.import_check_percent === 100 ? t("settings.every_segment") : pct(draft.health.import_check_percent)}
             min={5}
             max={100}
             step={5}

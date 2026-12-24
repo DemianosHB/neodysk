@@ -3,7 +3,12 @@ import { cn } from "cn"
 import { Slider as SliderPrimitive } from "radix-ui"
 import { useField } from "@/lib/field"
 
-function Slider({ className, "aria-label": label, ...props }: React.ComponentProps<typeof SliderPrimitive.Root>) {
+function Slider({
+  className,
+  "aria-label": label,
+  "aria-valuetext": valueText,
+  ...props
+}: React.ComponentProps<typeof SliderPrimitive.Root>) {
   const thumbs = props.value ?? props.defaultValue ?? [0]
   const field = useField()
   return (
@@ -24,6 +29,7 @@ function Slider({ className, "aria-label": label, ...props }: React.ComponentPro
           key={i}
           {...field}
           aria-label={label}
+          aria-valuetext={valueText}
           data-slot="slider-thumb"
           className="relative block size-4 shrink-0 rounded-full border border-primary bg-background shadow-sm transition-[color,box-shadow] outline-none after:absolute after:-inset-3 hover:ring-3 hover:ring-ring/50 focus-visible:ring-3 focus-visible:ring-ring/50"
         />

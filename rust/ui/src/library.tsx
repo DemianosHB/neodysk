@@ -100,10 +100,10 @@ const panelStopped: Record<Form, MessageKey> = {
   strm: "library.panel.stopped.strm",
 };
 
-function Bar({ done, total }: { done: number; total: number }) {
+function Bar({ done, total, labelledBy }: { done: number; total: number; labelledBy: string }) {
   const pct = total > 0 ? Math.min(100, (done / total) * 100) : 0;
   return (
-    <div className="bg-muted h-1.5 w-full overflow-hidden rounded-full" role="progressbar" aria-valuenow={Math.round(pct)}>
+    <div className="bg-muted h-1.5 w-full overflow-hidden rounded-full" role="progressbar" aria-labelledby={labelledBy} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
       <div className="bg-primary h-full transition-[width]" style={{ width: `${pct}%` }} />
     </div>
   );
@@ -256,7 +256,7 @@ export function PreviewDialog({ request, onClose }: { request: PreviewRequest | 
                 {p.folders.map((f) => (
                   <div key={f.path} className="space-y-0.5 px-3 py-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-mono text-xs">
+                      <span className="min-w-0 font-mono text-xs break-all">
                         {f.path}
                         {f.arr_path !== f.path && <span className="text-muted-foreground"> → {f.arr_path}</span>}
                       </span>
@@ -494,10 +494,10 @@ export function LibraryPanel({ onPreview }: { onPreview: (req: PreviewRequest) =
       )}
       {(active || v.state === "cancelled") && (
         <div className="space-y-2 rounded-lg border p-3">
-          <span className="font-medium">
+          <span id="library-progress" className="font-medium">
             {t(v.state === "cancelled" ? panelStopped[form(v.target)] : panelConverting[form(v.target)])}
           </span>
-          <Bar done={p.phase === "rescanning" ? p.rescans_done : p.done} total={p.phase === "rescanning" ? p.rescans_total : p.total} />
+          <Bar labelledBy="library-progress" done={p.phase === "rescanning" ? p.rescans_done : p.done} total={p.phase === "rescanning" ? p.rescans_total : p.total} />
           <p className="text-muted-foreground text-xs">
             <Progress v={v} />
           </p>
