@@ -27,6 +27,7 @@ use infinidysk_search::profile::ProfileConfig;
 use infinidysk_settings::{Play, Preflight, Watchtower};
 use infinidysk_stream::HealedGeometry;
 
+pub mod availability;
 pub mod failover;
 pub mod healthcheck;
 pub mod play;
@@ -270,6 +271,8 @@ pub struct PlayView {
     pub stream_compressed: bool,
     /// `warden.hide_dead`: the stream list leaves out releases Warden knows as dead.
     pub warden_hide_dead: bool,
+    /// The shared availability service (#1258).
+    pub availability: crate::availability::View,
     /// `preflight.stream_wait_ms`, clamped; zero when `preflight.mode` is `off`, since
     /// then no preflight runs that a stream list could wait for.
     pub preflight_stream_wait: Duration,

@@ -7409,7 +7409,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2ac63-13eb-70e5-8925-b7d35074d8d2
+             * @default 01a2acb8-5a1e-76c4-b537-1c26c6849729
              */
             id: string;
             /**
@@ -8789,6 +8789,27 @@ export interface components {
          */
         Search: {
             /**
+             * @description The service key reporting needs.
+             * @default
+             */
+            availability_api_key: components["schemas"]["Secret"];
+            /**
+             * @description Ask the shared availability service `AvailNZB` about a title and use the answer to
+             *     order stream lists (#1258). Off by default.
+             * @default false
+             */
+            availability_read: boolean;
+            /**
+             * @description Tell that service which releases were complete or dead. Off by default.
+             * @default false
+             */
+            availability_report: boolean;
+            /**
+             * @description The address of the service.
+             * @default https://snzb.stream
+             */
+            availability_url: string;
+            /**
              * @description One exclude regex per line (bare .NET body or `/body/flags`); matching titles drop.
              * @default
              */
@@ -9285,6 +9306,10 @@ export interface components {
             /**
              * @description v1-fork search settings: exclude patterns and user agents (`search.*`, `api.*-user-agent`).
              * @default {
+             *       "availability_api_key": "",
+             *       "availability_read": false,
+             *       "availability_report": false,
+             *       "availability_url": "https://snzb.stream",
              *       "exclude_patterns": "",
              *       "resolvers_enabled": true,
              *       "result_cache_seconds": 30,

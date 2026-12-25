@@ -40,6 +40,9 @@ pub struct Candidate {
     pub subs: Option<String>,
     pub info_hash: Option<String>,
     pub verified_available: bool,
+    /// The indexer's details page, when it is safe to show to a third party
+    /// ([`public_details_url`](crate::service::public_details_url)).
+    pub details_url: Option<String>,
 }
 
 /// v1 `NzbResolutionCache.Entry`.
@@ -321,6 +324,7 @@ mod tests {
             subs: None,
             info_hash: None,
             verified_available: false,
+            details_url: None,
         }
     }
 

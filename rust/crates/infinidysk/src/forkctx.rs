@@ -599,6 +599,17 @@ impl ForkContext for AppForkContext {
                 strm_key: s.imports.strm_key.0.clone(),
                 stream_compressed: s.archives.stream_compressed(),
                 warden_hide_dead: s.warden.hide_dead,
+                availability: infinidysk_forkapi::availability::View {
+                    read: s.search.availability_read,
+                    report: s.search.availability_report,
+                    api_key: s.search.availability_api_key.0.trim().to_owned(),
+                    url: s
+                        .search
+                        .availability_url
+                        .trim()
+                        .trim_end_matches('/')
+                        .to_owned(),
+                },
                 preflight_stream_wait: if s.preflight.mode() == "off" {
                     Duration::ZERO
                 } else {
