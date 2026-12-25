@@ -14,7 +14,9 @@ use axum::Json;
 use axum::extract::{Request, State};
 use infinidysk_core::{ItemId, JobId};
 use infinidysk_db::{Db, Defect, HealthResult, HealthState, Item, JobStatus, Recheck, Repair};
-use infinidysk_health::{Analysis, Arr, CategoryMatch, Health, Profile, Settings, Unverified};
+use infinidysk_health::{
+    Analysis, Arr, CategoryMatch, CategoryRule, Health, Profile, Settings, Unverified,
+};
 use infinidysk_nntp::{Articles, Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
 use infinidysk_queue::import::{self, Output, Verifier};
 use infinidysk_queue::{Queue, Submission};
@@ -4970,4 +4972,75 @@ async fn new_damage_soon_after_a_par2_success_waits_six_hours() {
     let (_, status) = db.health(item.id).await.unwrap().unwrap();
     assert_eq!(status.state, HealthState::Repairing);
     assert_eq!(status.next_check, Some(finished + 6 * 3_600_000));
+}
+
+/// #1263: the rule of a file's category overrides the global choices: here the broken file
+/// stays, although the global setting deletes files no Arr can replace.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_category_rule_keeps_a_broken_file_the_global_setting_would_delete() {
+    for (category, kept) in [("TV", true), ("movies", false)] {
+        let (articles, len) = mkv("ruled");
+        let full = LoopbackServer::start(articles.clone()).await.unwrap();
+        let (db, item, _) = import(&full, &articles, len).await;
+        needs_action(&db, &item, 3).await;
+        let empty = LoopbackServer::start(Vec::new()).await.unwrap();
+        let (_arr_tx, arr) = watch::channel(Vec::new());
+        let (_settings_tx, settings) = watch::channel(Settings::default());
+        let health = Health::new(db.clone(), client(&empty), arr, settings)
+            .unwrap()
+            .with_category_rules(move |folder| {
+                folder.eq_ignore_ascii_case(category).then(|| CategoryRule {
+                    auto_repair: Some(false),
+                    ..CategoryRule::default()
+                })
+            });
+
+        health.recheck_action_needed(item.id).await.unwrap();
+        assert!(health.step().await.unwrap());
+        let (_, mut status) = db.health(item.id).await.unwrap().unwrap();
+        status.suspect_since = Some(infinidysk_db::now_ms() - 16 * 60 * 1000);
+        status.next_check = Some(0);
+        db.set_health(item.id, &status, Recheck::None)
+            .await
+            .unwrap();
+        assert!(health.step().await.unwrap());
+        assert!(health.step().await.unwrap());
+
+        assert_eq!(
+            db.item(item.id).await.unwrap().is_some(),
+            kept,
+            "{category}"
+        );
+    }
+}
+
+/// #1263: a category can be rechecked on its own interval instead of the age-based one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_category_rule_sets_the_recheck_interval() {
+    let (articles, len) = mkv("interval");
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (db, item, _) = import(&server, &articles, len).await;
+    let (_arr_tx, arr) = watch::channel(Vec::new());
+    let (_settings_tx, settings) = watch::channel(Settings::default());
+    let health = Health::new(db.clone(), client(&server), arr, settings)
+        .unwrap()
+        .with_category_rules(|_| {
+            Some(CategoryRule {
+                recheck_days: Some(7),
+                ..CategoryRule::default()
+            })
+        });
+    health.request_check(item.id).await.unwrap();
+    let before = infinidysk_db::now_ms();
+    assert!(health.step().await.unwrap());
+    let next = db
+        .health(item.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .1
+        .next_check
+        .unwrap();
+    let days = (next - before) / (24 * 60 * 60 * 1000);
+    assert!((7..8).contains(&days), "{days}");
 }

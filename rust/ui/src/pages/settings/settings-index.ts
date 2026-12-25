@@ -81,6 +81,7 @@ export const settingsIndex: readonly SettingEntry[] = [
   { slug: "health", anchor: "health-enabled", label: "settings.health.routine", hint: "settings.health.routine_hint", path: "health.enabled" },
   { slug: "health", anchor: "health-percent", label: "settings.health.sample", hint: "settings.health.sample_hint", path: "health.check_percent" },
   { slug: "health", anchor: "health-media", label: "settings.health.media", hint: "settings.health.media_hint", path: "health.media_probe" },
+  { slug: "health", anchor: "health-categories", label: "settings.health.categories.title", hint: "settings.health.categories.hint", path: "health.categories" },
   { slug: "health", anchor: "health-repair", label: "settings.health.auto_repair", hint: "settings.health.auto_repair_hint", path: "health.auto_repair" },
   { slug: "health", anchor: "health-tolerance", label: "settings.health.tolerance", hint: "settings.health.tolerance_hint", path: "health.degraded_tolerance" },
   { slug: "download-client", anchor: "sab-host", label: "settings.sab.host" },

@@ -919,6 +919,7 @@
       "unowned_deleted": "Un fichier qu'aucun Arr n'a importé est supprimé quand il est encore cassé.",
       "replace_off_about": "Pourquoi les remplaçants sont désactivés"
     },
+    "category_rule": "{{category}} · règle de santé propre",
     "check": {
       "damaged": "Conteneur cassé",
       "degraded": "Dégradé",
@@ -976,6 +977,7 @@
       "title": "Les contrôles d'intégrité de routine sont désactivés",
       "turn_on": "Activez-les dans les paramètres"
     },
+    "heading": "Vérification de la bibliothèque",
     "hint": {
       "action_needed": "La réparation automatique n'a pas pu réparer ces fichiers. Ils sont listés sous « Nécessite une action ».",
       "degraded": "Quelques articles manquent, trop peu pour arrêter la lecture : le fichier reste et joue, avec un bref à-coup là où se trouve un trou. Il n'est pas remplacé automatiquement.",
@@ -1104,6 +1106,7 @@
       "state": "État",
       "title": "Planning"
     },
+    "scope": "Vérifications des articles et des fichiers de la bibliothèque auprès de vos fournisseurs ces 30 derniers jours. Pour comprendre l'échec d'une lecture, utilisez <wd>Watchdog</wd> et <ss>Sessions</ss>.",
     "state": {
       "action_needed": "Nécessite une action",
       "degraded": "Dégradé",
@@ -1113,9 +1116,7 @@
       "repairing": "En réparation",
       "suspect": "Suspect",
       "unchecked": "Non vérifié"
-    },
-    "heading": "Vérification de la bibliothèque",
-    "scope": "Vérifications des articles et des fichiers de la bibliothèque auprès de vos fournisseurs ces 30 derniers jours. Pour comprendre l'échec d'une lecture, utilisez <wd>Watchdog</wd> et <ss>Sessions</ss>."
+    }
   },
   "layout": {
     "account": {
@@ -3844,6 +3845,18 @@
     "health": {
       "auto_repair": "Remplacer automatiquement les fichiers cassés",
       "auto_repair_hint": "Demande à l'Arr qui a importé un fichier cassé de trouver une autre release. Désactivé, les fichiers cassés attendent sous « Nécessite une action ».",
+      "categories": {
+        "add": "Ajouter une règle de catégorie",
+        "global": "Comme ci-dessus",
+        "hint": "Une catégorie avec une règle vérifie et répare ses fichiers à sa façon ; chaque champ vide suit les réglages ci-dessus. La catégorie est celle dans laquelle la release a été téléchargée.",
+        "off": "Désactivé",
+        "recheck_days": "Jours entre les vérifications",
+        "remove": "Retirer la règle de {{category}}",
+        "repair": "Fichiers défectueux",
+        "repair_on": "Réparer ou remplacer",
+        "report_only": "Signaler seulement",
+        "title": "Règles par catégorie"
+      },
       "checks": "Vérifications",
       "media": "Analyser automatiquement les médias",
       "media_about": "À propos d'analyser automatiquement les médias",

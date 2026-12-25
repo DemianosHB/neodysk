@@ -6,6 +6,7 @@ import { Slider } from "@/components/ui/slider";
 import { Field, SettingsPanel, Toggle } from "../../ui";
 import { bucketShown } from "../../par2-bucket";
 import { BucketSettings } from "../par2-bucket";
+import { CategoryHealthRules } from "./health-categories";
 import { Section } from "./nav";
 import { useSettingsForm } from "./form";
 
@@ -108,6 +109,16 @@ export function HealthSettings() {
           checked={draft.health.par2_repair}
           onChange={(par2_repair) => patch("health", { par2_repair })}
         />
+      </SettingsPanel>
+      <SettingsPanel title={t("settings.health.categories.title")}>
+        <div id="health-categories" className="p-4">
+          <CategoryHealthRules
+            categories={draft.sab.categories}
+            rules={draft.health.categories}
+            disabled={locked("health.categories")}
+            onChange={(categories) => patch("health", { categories })}
+          />
+        </div>
       </SettingsPanel>
       {bucketShown(view) && (
         <BucketSettings

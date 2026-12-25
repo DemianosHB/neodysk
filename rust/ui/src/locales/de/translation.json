@@ -857,6 +857,7 @@
       "unowned_deleted": "Eine Datei, die kein Arr importiert hat, wird gelöscht, wenn sie noch defekt ist.",
       "replace_off_about": "Warum keine Ersatzvorschläge angeboten werden"
     },
+    "category_rule": "{{category}} · eigene Health-Regel",
     "check": {
       "damaged": "Defekter Container",
       "degraded": "Beeinträchtigt",
@@ -914,6 +915,7 @@
       "title": "Regelmäßige Integritätsprüfungen sind aus",
       "turn_on": "In den Einstellungen einschalten"
     },
+    "heading": "Dateiprüfung",
     "hint": {
       "action_needed": "Die automatische Reparatur konnte diese Dateien nicht beheben. Sie stehen unter „Eingreifen nötig“.",
       "degraded": "Einige Artikel fehlen, zu wenige, um die Wiedergabe zu stoppen: Die Datei bleibt und lässt sich abspielen, mit einem kurzen Aussetzer an jeder Lücke. Sie wird nicht automatisch ersetzt.",
@@ -1042,6 +1044,7 @@
       "state": "Status",
       "title": "Zeitplan"
     },
+    "scope": "Prüfungen von Artikeln und Bibliotheksdateien bei deinen Anbietern aus den letzten 30 Tagen. Warum eine Wiedergabe fehlschlug, siehst du im <wd>Watchdog</wd> und unter <ss>Sitzungen</ss>.",
     "state": {
       "action_needed": "Eingreifen nötig",
       "degraded": "Beeinträchtigt",
@@ -1051,9 +1054,7 @@
       "repairing": "Wird repariert",
       "suspect": "Verdächtig",
       "unchecked": "Ungeprüft"
-    },
-    "heading": "Dateiprüfung",
-    "scope": "Prüfungen von Artikeln und Bibliotheksdateien bei deinen Anbietern aus den letzten 30 Tagen. Warum eine Wiedergabe fehlschlug, siehst du im <wd>Watchdog</wd> und unter <ss>Sitzungen</ss>."
+    }
   },
   "layout": {
     "account": {
@@ -3756,6 +3757,18 @@
     "health": {
       "auto_repair": "Defekte Dateien automatisch ersetzen",
       "auto_repair_hint": "Bittet das Arr, das eine defekte Datei importiert hat, ein anderes Release zu suchen. Wenn aus, warten defekte Dateien unter „Eingreifen nötig“.",
+      "categories": {
+        "add": "Kategorieregel hinzufügen",
+        "global": "Wie oben",
+        "hint": "Eine Kategorie mit Regel prüft und repariert ihre Dateien auf eigene Weise; jedes leere Feld folgt den Einstellungen oben. Es zählt die Kategorie, in die ein Release geladen wurde.",
+        "off": "Aus",
+        "recheck_days": "Tage zwischen Prüfungen",
+        "remove": "Regel für {{category}} entfernen",
+        "repair": "Defekte Dateien",
+        "repair_on": "Reparieren oder ersetzen",
+        "report_only": "Nur melden",
+        "title": "Regeln je Kategorie"
+      },
       "checks": "Prüfungen",
       "media": "Medien automatisch analysieren",
       "media_about": "Info zu „Medien automatisch analysieren“",

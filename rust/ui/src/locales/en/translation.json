@@ -911,6 +911,7 @@
       "title": "Needs action",
       "unowned_deleted": "A file that no Arr imported is deleted when it is still broken."
     },
+    "category_rule": "{{category}} · own health rule",
     "check": {
       "damaged": "Broken container",
       "degraded": "Degraded",
@@ -3810,6 +3811,18 @@
     "health": {
       "auto_repair": "Replace broken files automatically",
       "auto_repair_hint": "Asks the Arr that imported a broken file to find another release. When off, broken files wait in Needs action.",
+      "categories": {
+        "add": "Add category rule",
+        "global": "As above",
+        "hint": "A category with a rule checks and repairs its files its own way; every unset field follows the settings above. The category is the one a release was downloaded into.",
+        "off": "Off",
+        "recheck_days": "Days between checks",
+        "remove": "Remove the rule for {{category}}",
+        "repair": "Broken files",
+        "repair_on": "Repair or replace",
+        "report_only": "Only report",
+        "title": "Rules per category"
+      },
       "checks": "Checks",
       "media": "Analyze media automatically",
       "media_about": "About analyze media automatically",

@@ -2055,6 +2055,26 @@ pub struct Health {
     /// Repair damaged files with their PAR2 recovery data when no replacement is found.
     /// Applies after a restart.
     pub par2_repair: bool,
+    /// What single categories do differently (#1263); the first entry of a name counts.
+    pub categories: Vec<CategoryHealth>,
+}
+
+/// The health choices of one category; an unset field follows [`Health`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct CategoryHealth {
+    /// The category name, compared without case.
+    pub category: String,
+    /// Share of segments a health check probes, 5 to 100.
+    pub check_percent: Option<u8>,
+    /// Ask the Arr for a replacement, or delete a file none imported. Off only reports.
+    pub auto_repair: Option<bool>,
+    /// `false` turns PAR2 repair off; a category cannot turn it on.
+    pub par2_repair: Option<bool>,
+    /// What happens to a broken file not imported by an Arr.
+    pub unowned_action: Option<UnownedAction>,
+    /// Days until a healthy file is checked again, instead of by its age.
+    pub recheck_days: Option<u32>,
 }
 
 impl Default for Health {
@@ -2068,6 +2088,7 @@ impl Default for Health {
             unowned_action: UnownedAction::Delete,
             media_probe: true,
             par2_repair: false,
+            categories: Vec::new(),
         }
     }
 }
