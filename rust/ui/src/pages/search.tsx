@@ -2,8 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { Search as SearchIcon } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { MessageKey } from "../i18n";
 import { useSearchParams } from "react-router";
-import { searchIndexers } from "../api/fork";
+import { searchIndexers, type LeftOutReason, type SearchResult } from "../api/fork";
 import { millis } from "../format";
 import { useSettings } from "../settings";
 import { Empty, Failure, Loading, PageHeader } from "../ui";
@@ -43,6 +44,51 @@ export function Search() {
       </ToggleGroup>
       {titles ? <TitleSearch /> : <ReleaseSearch />}
     </div>
+  );
+}
+
+// t("search.left_out.group")
+const FIELDS: Record<string, MessageKey> = {
+  resolution: "settings.profiles.rules.resolution",
+  source: "settings.profiles.rules.source",
+  hdr: "settings.profiles.rules.hdr",
+  videoCodec: "settings.profiles.rules.video_codec",
+  audio: "settings.profiles.rules.audio",
+  group: "search.left_out.group",
+};
+
+/** The releases the profile's rules dropped, each with why. */
+function LeftOut({ results }: { results: (SearchResult & { reason: LeftOutReason })[] }) {
+  const { t } = useTranslation();
+  if (results.length === 0) return null;
+  const why = (reason: LeftOutReason) => {
+    switch (reason.rule) {
+      case "excluded":
+        return t("search.left_out.excluded", { rule: `${t(FIELDS[reason.field]!)}: ${reason.value}` });
+      case "notRequired":
+        return t("search.left_out.not_required", { rule: t(FIELDS[reason.field]!) });
+      case "tooSmall":
+        return t("search.left_out.too_small");
+      case "tooLarge":
+        return t("search.left_out.too_large");
+      case "overLimit":
+        return t("search.left_out.over_limit");
+    }
+  };
+  return (
+    <details className="text-sm">
+      <summary className="text-muted-foreground cursor-pointer">{t("search.left_out.title", { count: results.length })}</summary>
+      <ul className="mt-2 space-y-2">
+        {results.map((r) => (
+          <li key={r.nzbUrl} className="rounded-md border px-3 py-2">
+            <div className="break-all">{r.title}</div>
+            <div className="text-muted-foreground text-xs">
+              {r.indexer} · {why(r.reason)}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -139,6 +185,7 @@ function ReleaseSearch() {
               </Badge>
             ))}
           </div>
+          <LeftOut results={query.data.leftOut ?? []} />
           {all.length === 0 ? (
             <Empty title={t("search.no_results", { query: q })} />
           ) : (

@@ -48,6 +48,8 @@ pub struct Profile {
     /// installs it. Off means the manifest does not require the step, so installations
     /// that predate the setting keep installing from the manifest URL alone.
     pub require_addon_configuration: bool,
+    /// What the profile requires, prefers and leaves out (#1256).
+    pub rules: crate::rules::Rules,
 }
 
 impl Default for Profile {
@@ -65,6 +67,7 @@ impl Default for Profile {
             tv_fallback_min_results: default_fallback_min_results(),
             query_fallback_min_results: None,
             require_addon_configuration: false,
+            rules: crate::rules::Rules::default(),
         }
     }
 }
