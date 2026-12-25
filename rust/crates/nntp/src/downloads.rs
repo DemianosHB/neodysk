@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::task::{Context, Poll, Waker};
 
 use tokio::sync::oneshot;
 
@@ -21,6 +22,9 @@ pub struct Downloads {
     free: AtomicUsize,
     total: usize,
     queued: AtomicUsize,
+    /// Slots lent beyond `total` to fetches their reader waits for; paid back first.
+    /// Changed only under the waiters lock.
+    over: AtomicUsize,
 }
 
 /// Which lane a request belongs to, highest first.
@@ -63,6 +67,8 @@ pub struct Demand {
     /// The queue this demand's request waits in, set just before it queues, so
     /// [`Demand::unramp`] can wake it. Never held while the queue's own lock is taken.
     queued: Mutex<Option<Weak<Downloads>>>,
+    /// The connection worker that holds this fetch unsent.
+    worker: Mutex<Option<Waker>>,
 }
 
 impl Demand {
@@ -105,6 +111,14 @@ impl Demand {
             leader.block();
         }
         if first {
+            let worker = self
+                .worker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(worker) = worker {
+                worker.wake();
+            }
             // A queued waiter moves up and drops its ramp weight now, not at the next
             // release.
             self.wake();
@@ -115,6 +129,21 @@ impl Demand {
     #[must_use]
     pub fn is_blocking(&self) -> bool {
         self.blocking.load(Ordering::Acquire)
+    }
+
+    /// Wakes `cx` once a reader blocks on this fetch, for the worker that holds it
+    /// unsent. Only the last caller is woken.
+    pub(crate) fn poll_blocking(&self, cx: &Context<'_>) -> Poll<()> {
+        let mut worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
+        // Read under the lock: a `block` that follows takes the waker stored here.
+        if self.is_blocking() {
+            return Poll::Ready(());
+        }
+        match &mut *worker {
+            Some(worker) => worker.clone_from(cx.waker()),
+            None => *worker = Some(cx.waker().clone()),
+        }
+        Poll::Pending
     }
 
     /// Whether this fetch's initial read-ahead pipeline-depth cap still holds.
@@ -242,6 +271,7 @@ impl Downloads {
             free: AtomicUsize::new(permits),
             total: permits,
             queued: AtomicUsize::new(0),
+            over: AtomicUsize::new(0),
         })
     }
 
@@ -333,6 +363,15 @@ impl Downloads {
             drop(waiters);
             return Either::Took(taken);
         }
+        let current = current_weight(lane, weight, ramp_weight, demand.as_ref());
+        if lane == Lane::Readahead
+            && demand.as_ref().is_some_and(|demand| demand.is_blocking())
+            && !shares_ahead(&waiters, lane, demand.as_ref())
+            && self.borrow(current)
+        {
+            drop(waiters);
+            return Either::Took(current);
+        }
         let seq = waiters.seq;
         waiters.seq = waiters.seq.wrapping_add(1);
         let (tx, rx) = oneshot::channel();
@@ -376,6 +415,34 @@ impl Downloads {
         }
     }
 
+    /// Takes `weight` slots, going up to a quarter over the total, for a fetch a reader
+    /// waits for: after a seek, replies nobody wants any more hold their slots until
+    /// they are drained. Connection limits still hold. The caller holds the waiters lock.
+    fn borrow(&self, weight: usize) -> bool {
+        let over = self.over.load(Ordering::Acquire);
+        let room = (self.total / 4).saturating_sub(over);
+        let mut free = self.free.load(Ordering::Acquire);
+        loop {
+            if weight > free + room {
+                return false;
+            }
+            let from_free = weight.min(free);
+            match self.free.compare_exchange_weak(
+                free,
+                free - from_free,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    self.over
+                        .store(over + weight - from_free, Ordering::Release);
+                    return true;
+                }
+                Err(actual) => free = actual,
+            }
+        }
+    }
+
     fn release(self: Arc<Self>, weight: usize) {
         self.dispatch(weight);
     }
@@ -391,7 +458,11 @@ impl Downloads {
     fn dispatch(self: &Arc<Self>, mut returned: usize) {
         loop {
             let mut guard = self.lock();
-            self.free.fetch_add(returned, Ordering::AcqRel);
+            // What was lent beyond the total is paid back before anything is admitted.
+            let over = self.over.load(Ordering::Acquire);
+            let repaid = over.min(returned);
+            self.over.store(over - repaid, Ordering::Release);
+            self.free.fetch_add(returned - repaid, Ordering::AcqRel);
             let Waiters { queue, .. } = &mut *guard;
             while queue.front().is_some_and(|waiter| waiter.w.is_closed()) {
                 queue.pop_front();
@@ -426,7 +497,13 @@ impl Downloads {
                     Err(actual) => free = actual,
                 }
             };
-            if !reserved {
+            let waiter = &queue[at];
+            let awaited = waiter.lane == Lane::Readahead
+                && waiter
+                    .demand
+                    .as_ref()
+                    .is_some_and(|demand| demand.is_blocking());
+            if !(reserved || awaited && self.borrow(next)) {
                 return;
             }
             let waiter = queue.remove(at).expect("position was just peeked");
@@ -521,6 +598,96 @@ fn shares_ahead(waiters: &Waiters, lane: Lane, demand: Option<&Arc<Demand>>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn now(
+        downloads: &Arc<Downloads>,
+        lane: Lane,
+        weight: usize,
+        demand: Option<&Arc<Demand>>,
+    ) -> Option<Permit> {
+        let mut acquire = Box::pin(downloads.acquire_weighted(lane, weight, weight, demand));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match acquire.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(permit) => permit,
+            std::task::Poll::Pending => None,
+        }
+    }
+
+    #[test]
+    fn only_a_fetch_its_reader_waits_for_goes_over_the_capacity() {
+        let downloads = Downloads::new(8);
+        let abandoned = now(&downloads, Lane::Readahead, 8, None).unwrap();
+        let (ahead, second, third) = (Demand::read_ahead(), Demand::blocking(), Demand::blocking());
+        let stream = |demand| now(&downloads, Lane::Readahead, 1, Some(demand));
+        assert!(stream(&ahead).is_none(), "read-ahead");
+        assert!(
+            now(&downloads, Lane::Blocking, 1, None).is_none(),
+            "a hedge"
+        );
+        assert!(
+            now(&downloads, Lane::Background, 1, None).is_none(),
+            "an import"
+        );
+        ahead.block();
+        let first = stream(&ahead).expect("a seek goes over");
+        let second = stream(&second).unwrap();
+        assert!(
+            stream(&third).is_none(),
+            "two slots are a quarter of the capacity"
+        );
+        assert_eq!(downloads.available_permits(), 0);
+        // What it borrowed is paid back before anything else is admitted.
+        drop(first);
+        assert!(now(&downloads, Lane::Blocking, 1, None).is_none());
+        drop(abandoned);
+        assert_eq!(downloads.available_permits(), 7);
+        drop(second);
+        assert_eq!(downloads.available_permits(), 8);
+    }
+
+    /// The same rule for a fetch that was queued before its reader got there.
+    #[tokio::test]
+    async fn a_queued_fetch_goes_over_the_capacity_once_its_reader_waits() {
+        let downloads = Downloads::new(8);
+        let held = now(&downloads, Lane::Readahead, 8, None).unwrap();
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let demands = [(); 3].map(|()| Demand::read_ahead());
+        let mut waiting: Vec<_> = demands
+            .iter()
+            .map(|demand| Box::pin(downloads.acquire_weighted(Lane::Readahead, 1, 1, Some(demand))))
+            .collect();
+        for waiter in &mut waiting {
+            assert!(waiter.as_mut().poll(&mut cx).is_pending(), "read-ahead");
+        }
+        for demand in &demands {
+            demand.block();
+        }
+        let admitted: Vec<_> = waiting
+            .iter_mut()
+            .map(|waiter| waiter.as_mut().poll(&mut cx))
+            .collect();
+        assert!(admitted[0].is_ready() && admitted[1].is_ready());
+        assert!(admitted[2].is_pending(), "a quarter is two slots");
+        drop(admitted);
+        assert!(waiting[2].as_mut().poll(&mut cx).is_ready());
+        drop(held);
+        assert_eq!(downloads.available_permits(), 8);
+    }
+
+    #[test]
+    fn a_reader_does_not_go_over_the_capacity_past_an_older_one() {
+        let downloads = Downloads::new(8);
+        let held = now(&downloads, Lane::Readahead, 8, None).unwrap();
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let (older, newer) = (Demand::blocking(), Demand::blocking());
+        let mut older = Box::pin(downloads.acquire_weighted(Lane::Readahead, 3, 3, Some(&older)));
+        assert!(older.as_mut().poll(&mut cx).is_pending(), "3 do not fit");
+        let mut newer = Box::pin(downloads.acquire_weighted(Lane::Readahead, 1, 1, Some(&newer)));
+        assert!(newer.as_mut().poll(&mut cx).is_pending(), "it queues");
+        drop(held);
+        assert!(older.as_mut().poll(&mut cx).is_ready());
+        assert!(newer.as_mut().poll(&mut cx).is_ready());
+    }
 
     #[tokio::test]
     async fn streams_overtake_waiting_background_requests() {

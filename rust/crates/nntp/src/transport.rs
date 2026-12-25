@@ -188,6 +188,12 @@ enum TlsStatus {
     Failed,
 }
 
+#[derive(Clone, Copy)]
+enum FlushMode {
+    BeforeRead,
+    AlongsideRead,
+}
+
 /// Counts the NNTP bytes read (after TLS) into the provider's [`Usage`] and the
 /// [`Bandwidth`](crate::Bandwidth) bill, while driving either plain TCP or unbuffered TLS
 /// directly over one reusable `rx_buf`.
@@ -209,10 +215,13 @@ pub(crate) struct Metered {
     /// directly to the caller's callback without copying into `plain`).
     plain: Vec<u8>,
     plain_pos: usize,
-    /// TLS-only outgoing ciphertext buffer (handshake flights, alerts, encrypted commands).
+    /// TLS flights, alerts and encrypted commands, or one plain pipelined command.
     /// Reused via `.clear()`; `tx_pos` keeps partial writes cancel-safe.
     tx_buf: Vec<u8>,
     tx_pos: usize,
+    /// One queued NNTP command can still be writing while earlier replies arrive.
+    /// Later TLS control records stay behind it in the same write.
+    flush_mode: FlushMode,
     tls_status: TlsStatus,
     tcp_eof: bool,
     /// True after `EncodeTlsData` or `TransmitTlsData` until `process_tls_records` reaches
@@ -261,6 +270,7 @@ impl Metered {
             plain_pos: 0,
             tx_buf: Vec::new(),
             tx_pos: 0,
+            flush_mode: FlushMode::BeforeRead,
             tls_status: TlsStatus::Active,
             tcp_eof: false,
             tls_needs_poll: false,
@@ -429,7 +439,7 @@ impl Metered {
             return Ok(DrainOutcome::Eof);
         }
 
-        if self.tx_pos < self.tx_buf.len() {
+        if matches!(self.flush_mode, FlushMode::BeforeRead) && self.tx_pos < self.tx_buf.len() {
             return Ok(DrainOutcome::NeedFlush);
         }
 
@@ -516,7 +526,11 @@ impl Metered {
                     self.rx_pos += discard;
                     transmit.done();
                     self.tls_needs_poll = true;
-                    return Ok(DrainOutcome::NeedFlush);
+                    // The worker polls the combined write alongside earlier replies.
+                    // Waiting here would block reads on a full TCP send buffer.
+                    if matches!(self.flush_mode, FlushMode::BeforeRead) {
+                        return Ok(DrainOutcome::NeedFlush);
+                    }
                 }
                 ConnectionState::PeerClosed | ConnectionState::Closed => {
                     self.rx_pos += discard;
@@ -587,11 +601,61 @@ impl Metered {
                 "TLS connection closed",
             ));
         }
+        self.flush_tx().await?;
         if self.tls.is_none() {
             self.tcp.write_all(data).await?;
             return self.tcp.flush().await;
         }
-        self.flush_tx().await?;
+        if let Err(err) = self.encrypt_command(data) {
+            self.try_flush_alert().await;
+            return Err(err);
+        }
+        self.flush_tx().await
+    }
+
+    pub(crate) const fn writing_follower(&self) -> bool {
+        matches!(self.flush_mode, FlushMode::AlongsideRead)
+    }
+
+    pub(crate) fn control_pending(&self) -> bool {
+        !self.writing_follower() && (self.tx_pos < self.tx_buf.len() || self.tls_needs_poll)
+    }
+
+    /// Stage exactly once. Only the TCP offset changes when a write is interrupted.
+    pub(crate) fn stage_follower(&mut self, data: &[u8]) -> io::Result<()> {
+        debug_assert_eq!(self.tx_buf.len(), 0);
+        if self.tcp_eof || self.tls_error.is_some() || self.tls_status != TlsStatus::Active {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if self.tls.is_some() {
+            self.encrypt_command(data)?;
+        } else {
+            self.tx_buf.extend_from_slice(data);
+        }
+        self.flush_mode = FlushMode::AlongsideRead;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn write_prefix(&mut self) {
+        self.tcp.write_all(&self.tx_buf[..1]).await.unwrap();
+        self.tx_pos = 1;
+    }
+
+    /// Later writes fail while TLS still has a control message to answer.
+    #[cfg(test)]
+    pub(crate) async fn break_write(&mut self) {
+        self.tcp.shutdown().await.unwrap();
+        self.tls_needs_poll = true;
+    }
+
+    pub(crate) fn clear_tx(&mut self) {
+        self.tx_buf.clear();
+        self.tx_pos = 0;
+        self.flush_mode = FlushMode::BeforeRead;
+    }
+
+    fn encrypt_command(&mut self, data: &[u8]) -> io::Result<()> {
         while let Some(tls) = self.tls.as_deref_mut() {
             let pass_rx = !self.rx_has_unprocessed;
             let UnbufferedStatus { mut discard, state } = if pass_rx {
@@ -608,7 +672,6 @@ impl Metered {
                     self.tls_status = TlsStatus::Failed;
                     self.tls_needs_poll = false;
                     drain_fatal_alert_into_tx(tls, &mut self.tx_buf);
-                    self.try_flush_alert().await;
                     return Err(io::Error::new(io::ErrorKind::InvalidData, err));
                 }
             };
@@ -624,7 +687,7 @@ impl Metered {
                         self.rx_pos += discard;
                     }
                     transmit.done();
-                    self.flush_tx().await?;
+                    // The command follows the control flight in the same TCP write.
                 }
                 ConnectionState::ReadTraffic(mut traffic) => {
                     // Defensive: `drain_buffered` normally empties `received_plaintext`.
@@ -639,7 +702,6 @@ impl Metered {
                     self.account(total_plain);
                     if let Some(err) = err_out {
                         self.record_fatal_tls();
-                        self.try_flush_alert().await;
                         return Err(io::Error::new(io::ErrorKind::InvalidData, err));
                     }
                 }
@@ -649,6 +711,7 @@ impl Metered {
                     }
                     self.tls_status = TlsStatus::PeerClosed;
                     self.tls_needs_poll = false;
+                    return Err(io::ErrorKind::BrokenPipe.into());
                 }
                 ConnectionState::Closed => {
                     if pass_rx {
@@ -672,7 +735,6 @@ impl Metered {
                         Err(err) => {
                             // TLS 1.2 key exhaustion queues `close_notify`; flush best-effort.
                             self.record_fatal_tls();
-                            self.try_flush_alert().await;
                             return Err(err);
                         }
                     }
@@ -690,7 +752,7 @@ impl Metered {
                 }
             }
         }
-        self.flush_tx().await
+        Ok(())
     }
 
     /// Sends TLS `close_notify` (when TLS is enabled) and shuts down the TCP write half.
@@ -792,11 +854,10 @@ impl Metered {
         self.tcp.shutdown().await
     }
 
-    /// Cancel-safe flush of any staged outgoing TLS ciphertext in `tx_buf[tx_pos..]`.
+    /// Cancel-safe flush of any staged bytes in `tx_buf[tx_pos..]`.
     pub(crate) async fn flush_tx(&mut self) -> io::Result<()> {
         if self.tx_pos >= self.tx_buf.len() {
-            self.tx_buf.clear();
-            self.tx_pos = 0;
+            self.clear_tx();
             return Ok(());
         }
         while self.tx_pos < self.tx_buf.len() {
@@ -806,8 +867,7 @@ impl Metered {
             }
             self.tx_pos += n;
         }
-        self.tx_buf.clear();
-        self.tx_pos = 0;
+        self.clear_tx();
         self.tcp.flush().await
     }
 
@@ -815,8 +875,7 @@ impl Metered {
     /// without delaying or masking the primary TLS error.
     pub(crate) async fn try_flush_alert(&mut self) {
         if self.tx_pos >= self.tx_buf.len() {
-            self.tx_buf.clear();
-            self.tx_pos = 0;
+            self.clear_tx();
             return;
         }
         std::future::poll_fn(|cx| {
@@ -833,8 +892,7 @@ impl Metered {
         })
         .await;
         if self.tx_pos >= self.tx_buf.len() {
-            self.tx_buf.clear();
-            self.tx_pos = 0;
+            self.clear_tx();
         }
     }
 

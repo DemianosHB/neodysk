@@ -25,6 +25,17 @@ The streaming engine keeps a window of segments in flight ahead of the reader. S
 
 The fork's read-ahead PAR2 repair (`readahead.rs`) widens the window on top of this ramp by the measured delivery rate × its window, capped by the in-flight article budget.
 
+## Pipelining
+
+A command cannot be taken back once it is sent, so a connection does not fill its pipeline as far as it can. Each connection measures its latency and transfer rate and sends the next read-ahead request just before its replies would run dry, while the current reply is still arriving. Until it has measured both, it fills the pipeline as before.
+
+- A request a player waits for, and a probe of a recovering provider, go out at once and may pass up to two older requests that were not sent yet.
+- A reply that comes later than the measured latency explains stops the pacing until the latency has been measured again.
+- What a player waits for goes to the connection whose replies end soonest, and may take up to a quarter more than the configured in-flight capacity when no older awaited request is queued.
+- When a write fails while replies still arrive, the unsent requests move to another connection at once. Requests whose caller left are dropped unsent.
+
+Pipeline depth, connection limits, article weights and the memory budget are the same as without pacing.
+
 ## First open after an import
 
 The importer already holds each file's decoded layout, so it hands it to the VFS metadata cache when the import commits. The first open then needs no database read or decode. The entry is tagged with the blob epoch from before the commit: a health check or repair that rewrites the layout in the same moment makes the handed-over copy unreachable.
