@@ -5833,9 +5833,8 @@ fn prepare_next_episode(
                 break;
             }
         }
-        let Ok(_slot) = state.next_slot.acquire().await else {
-            return;
-        };
+        // Claimed before the wait for the slot, so one episode queues one preparation
+        // however many connections watch it.
         let key = format!("{}|{}", link.profile_token, link.content_group_key);
         {
             let mut prepared = state
@@ -5850,18 +5849,29 @@ fn prepare_next_episode(
                 prepared.pop_front();
             }
         }
-        let budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
-        let ct = budget_token(budget);
-        let done =
-            search_and_check_next(&state, &link, &settings, Instant::now() + budget, &ct).await;
-        ct.cancel();
         // A later play tries again what this one could not prepare.
-        if !done {
+        let forget = || {
             state
                 .next_prepared
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .retain(|k| *k != key);
+        };
+        let Ok(_slot) = state.next_slot.acquire().await else {
+            return;
+        };
+        // The play may have ended while another preparation held the slot.
+        if session.upgrade().is_none_or(|s| s.closed_at().is_some()) {
+            forget();
+            return;
+        }
+        let budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
+        let ct = budget_token(budget);
+        let done =
+            search_and_check_next(&state, &link, &settings, Instant::now() + budget, &ct).await;
+        ct.cancel();
+        if !done {
+            forget();
         }
     });
 }
