@@ -178,6 +178,7 @@ Needs the `par2-bucket` experiment ([Configuration → Experiments](Configuratio
 | `health.degraded_tolerance` | On | `INFINIDYSK__HEALTH__DEGRADED_TOLERANCE` | Keep serving files with a few small gaps instead of replacing them. |  |
 | `health.unowned_action` | `delete` | `INFINIDYSK__HEALTH__UNOWNED_ACTION` | What happens to a broken file not imported by an Arr. |  |
 | `health.media_probe` | On | `INFINIDYSK__HEALTH__MEDIA_PROBE` | Analyze each good media file with ffprobe, when it is installed, and again as it ages. |  |
+| `health.categories` | Empty list | `INFINIDYSK__HEALTH__CATEGORIES` | What single categories do differently: check share, days between checks, repair on or only report, PAR2 off and unowned files. | [Configuration](Configuration) |
 | `health.par2_repair` | Off | `INFINIDYSK__HEALTH__PAR2_REPAIR` | Repair damaged files with their PAR2 recovery data when no replacement is found. Applies after a restart. |  |
 
 ## `queue`

@@ -16,7 +16,8 @@ use infinidysk_core::ItemId;
 use infinidysk_db::Db;
 use infinidysk_forkapi::sab::{self, Sab};
 use infinidysk_health::{
-    Arr, CategoryMatch, Health, Profile, Settings as HealthSettings, UnownedAction, Unverified,
+    Arr, CategoryMatch, CategoryRule, Health, Profile, Settings as HealthSettings, UnownedAction,
+    Unverified,
 };
 use infinidysk_nntp::{
     Articles, Bandwidth, Client, Connections, Credentials, Downloads, Endpoint, IoRuntime,
@@ -516,6 +517,7 @@ pub async fn serve_with_primary(
 
     let (arr_tx, arr_rx) = watch::channel(arr_instances(&settings.arr_instances));
     let (health_tx, health_rx) = watch::channel(health_settings(&settings.health));
+    let (health_rules_tx, health_rules_rx) = watch::channel(settings.health.categories.clone());
     let (sab_fallback_tx, sab_fallback_rx) = watch::channel(settings.sab_fallback.clone());
     let (fault_tx, mut fault_rx) =
         mpsc::unbounded_channel::<(ItemId, Option<ReadVersion>, usize, Fault)>();
@@ -636,6 +638,7 @@ pub async fn serve_with_primary(
     let category_owner: Arc<std::sync::OnceLock<Arc<Discovery>>> = Arc::default();
     let mut health = Health::new(db.clone(), Arc::clone(&client), arr_rx, health_rx)
         .context("setting up health checks")?
+        .with_category_rules(move |folder| category_rule(&health_rules_rx.borrow(), folder))
         .with_category_owner({
             let cell = Arc::clone(&category_owner);
             move |arr, folder| {
@@ -791,6 +794,7 @@ pub async fn serve_with_primary(
         cache: Arc::clone(&cache),
         arr: arr_tx.clone(),
         health: health_tx,
+        health_rules: health_rules_tx,
         sab_fallback: sab_fallback_tx,
         providers: Mutex::new(settings.providers.clone()),
         quotas,
@@ -1582,17 +1586,36 @@ fn strm_probe(s: &Settings) -> bool {
     s.imports.strategy.writes_strm() && s.imports.strm_probe
 }
 
+/// The rule of the category folder `folder`, if one is set.
+fn category_rule(rules: &[config::CategoryHealth], folder: &str) -> Option<CategoryRule> {
+    let rule = rules
+        .iter()
+        .find(|r| r.category.eq_ignore_ascii_case(folder))?;
+    Some(CategoryRule {
+        sample_percent: rule.check_percent.map(|p| p.clamp(5, 100)),
+        auto_repair: rule.auto_repair,
+        par2_repair: rule.par2_repair,
+        unowned_action: rule.unowned_action.map(unowned_action),
+        recheck_days: rule.recheck_days,
+    })
+}
+
+const fn unowned_action(action: config::UnownedAction) -> UnownedAction {
+    match action {
+        config::UnownedAction::Delete => UnownedAction::Delete,
+        config::UnownedAction::ActionNeeded => UnownedAction::ActionNeeded,
+    }
+}
+
 fn health_settings(h: &config::Health) -> HealthSettings {
     HealthSettings {
         enabled: h.enabled,
         sample_percent: h.check_percent,
         auto_repair: h.auto_repair,
         degraded_tolerance: h.degraded_tolerance,
-        unowned_action: match h.unowned_action {
-            config::UnownedAction::Delete => UnownedAction::Delete,
-            config::UnownedAction::ActionNeeded => UnownedAction::ActionNeeded,
-        },
+        unowned_action: unowned_action(h.unowned_action),
         media_probe: h.media_probe,
+        recheck_days: None,
     }
 }
 
@@ -1722,6 +1745,7 @@ pub struct Live {
     cache: Arc<Cache>,
     arr: watch::Sender<Vec<Arr>>,
     health: watch::Sender<HealthSettings>,
+    health_rules: watch::Sender<Vec<config::CategoryHealth>>,
     /// The external SABnzbd that unstreamable NZBs are forwarded to.
     sab_fallback: watch::Sender<config::SabFallback>,
     /// Last applied, so saves that leave providers alone keep warm connections.
@@ -1814,6 +1838,8 @@ impl Live {
         self.arr
             .send_replace(arr_instances(&settings.arr_instances));
         self.health.send_replace(health_settings(&settings.health));
+        self.health_rules
+            .send_replace(settings.health.categories.clone());
         self.feeds.wake();
         self.sab_fallback.send_if_modified(|current| {
             let changed = *current != settings.sab_fallback;
