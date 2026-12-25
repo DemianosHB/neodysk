@@ -6834,6 +6834,12 @@ export interface components {
              */
             preferSubtitles: boolean;
             /**
+             * @description Fork (#1259): late in a direct play of an episode, search the next one and check its
+             *     release, so its stream list and click are answered at once. Off by default.
+             * @default false
+             */
+            prepareNextEpisode: boolean;
+            /**
              * Format: int32
              * @description v1 default 168 h, clamp 1..=720.
              * @default 168
@@ -7326,7 +7332,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2a912-772e-744f-b00f-2ff666d18447
+             * @default 01a2ac50-f0c7-7760-8f6d-e9aea081ab27
              */
             id: string;
             /**
@@ -8963,6 +8969,7 @@ export interface components {
              *       "nzbFetchTimeoutSeconds": 30,
              *       "nzbUrlSource": "server",
              *       "preferSubtitles": true,
+             *       "prepareNextEpisode": false,
              *       "resolutionCacheTtlHours": 168,
              *       "stallNegativeMarkingEnabled": false,
              *       "stallNegativeMarkingMinutes": 15,

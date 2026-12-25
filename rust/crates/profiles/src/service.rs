@@ -147,6 +147,17 @@ struct CachedSearch {
     outcome: Arc<SearchOutcome>,
     /// Whether the preflight hook already ran for this result's candidates.
     preflight_started: Arc<AtomicBool>,
+    /// Kept past the TTL until then: a result prepared for later (#1259).
+    held_until: Option<std::time::Instant>,
+}
+
+impl CachedSearch {
+    fn is_fresh(&self, ttl: Duration) -> bool {
+        self.stored_at.elapsed() < ttl
+            || self
+                .held_until
+                .is_some_and(|until| until > std::time::Instant::now())
+    }
 }
 
 impl SearchService {
@@ -225,6 +236,21 @@ impl SearchService {
     #[must_use]
     pub fn cache(&self) -> &ResolutionCache {
         &self.cache
+    }
+
+    /// Keeps the cached result that issued `outcome`'s play tokens for `keep`, so a
+    /// result searched ahead still answers when it is asked for (#1259). Nothing happens
+    /// while the result cache is off.
+    pub fn hold_result(&self, outcome: &SearchOutcome, keep: Duration) {
+        let mut cache = self
+            .result_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for cached in cache.values_mut() {
+            if cached.outcome.play_tokens == outcome.play_tokens {
+                cached.held_until = Some(std::time::Instant::now() + keep);
+            }
+        }
     }
 
     /// The profile picks of the Stremio addon installations (#316).
@@ -771,7 +797,7 @@ impl SearchService {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             cache
                 .get_mut(&key)
-                .filter(|c| c.stored_at.elapsed() < ttl)
+                .filter(|c| c.is_fresh(ttl))
                 .map(|c| (Arc::clone(&c.outcome), Arc::clone(&c.preflight_started)))
         };
         if let Some((outcome, preflight_started)) = hit {
@@ -814,7 +840,7 @@ impl SearchService {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if cache.len() >= RESULT_CACHE_MAX_ENTRIES {
-                cache.retain(|_, c| c.stored_at.elapsed() < ttl);
+                cache.retain(|_, c| c.is_fresh(ttl));
                 if cache.len() >= RESULT_CACHE_MAX_ENTRIES
                     && let Some(oldest) = cache
                         .iter()
@@ -832,6 +858,7 @@ impl SearchService {
                     preflight_started: Arc::new(AtomicBool::new(
                         start_preflight && preflight_hook_installed,
                     )),
+                    held_until: None,
                 },
             );
         }

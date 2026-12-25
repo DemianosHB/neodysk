@@ -94,6 +94,7 @@ export const settingsIndex: readonly SettingEntry[] = [
   { slug: "play", anchor: "play-max-connections", label: "settings.play.max_connections_per_stream.label", hint: "settings.play.max_connections_per_stream.hint", path: "play.maxConnectionsPerStream", keywords: words.connections },
   { slug: "play", anchor: "play-prefer-subtitles", label: "settings.play.subtitles.label", hint: "settings.play.subtitles.hint", path: "play.preferSubtitles" },
   { slug: "play", anchor: "play-watchdog", label: "settings.play.watchdog.label", hint: "settings.play.watchdog.hint", path: "play.watchdogEnabled", keywords: words.fallback },
+  { slug: "play", anchor: "play-next-episode", label: "settings.play.next_episode.label", hint: "settings.play.next_episode.hint", path: "play.prepareNextEpisode" },
   { slug: "play", anchor: "play-emit-nzb-url", label: "settings.play.native_nzb.label", hint: "settings.play.native_nzb.hint", path: "play.emitNzbUrl" },
   { slug: "play", anchor: "play-exclude", label: "settings.play.exclude.label", hint: "settings.play.exclude.hint", path: "play.excludePatterns", keywords: words.regex },
   { slug: "play", anchor: "play-verify-samples", label: "settings.play.samples.label", hint: "settings.play.samples.hint_v2", path: "play.verifySampleCount" },
