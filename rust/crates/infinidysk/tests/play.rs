@@ -5738,8 +5738,12 @@ async fn play_never_serves_a_derived_volume_it_could_not_check() {
     assert!(again.body == data, "streamed member bytes differ");
 }
 
-/// An indexer that lists one release per episode, all pointing at the same NZB host.
-async fn episode_indexer(nzb_addr: SocketAddr) -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+/// An indexer that lists one release per episode, all pointing at the same NZB host. Its
+/// first `empty` answers for episode 2 list nothing.
+async fn episode_indexer(
+    nzb_addr: SocketAddr,
+    empty: usize,
+) -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let targets = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -5755,9 +5759,23 @@ async fn episode_indexer(nzb_addr: SocketAddr) -> (SocketAddr, Arc<std::sync::Mu
                 let text = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let target = text.lines().next().unwrap_or("").to_owned();
                 let episode = if target.contains("ep=2") { 2 } else { 1 };
-                seen.lock().unwrap().push(target);
+                let nothing = {
+                    let mut seen = seen.lock().unwrap();
+                    seen.push(target);
+                    // Season 2 has not aired.
+                    seen.last().is_some_and(|t| t.contains("season=2"))
+                        || (episode == 2
+                            && seen.iter().filter(|t| t.contains("ep=2")).count() <= empty)
+                };
+                let item = if nothing {
+                    String::new()
+                } else {
+                    format!(
+                        r#"<item><title>Show.S01E0{episode}.1080p-grp</title><link>http://{nzb_addr}/e{episode}.nzb</link><enclosure url="http://{nzb_addr}/e{episode}.nzb" length="2800"/></item>"#
+                    )
+                };
                 let body = format!(
-                    r#"<?xml version="1.0"?><rss version="2.0"><channel><item><title>Show.S01E0{episode}.1080p-grp</title><link>http://{nzb_addr}/e{episode}.nzb</link><enclosure url="http://{nzb_addr}/e{episode}.nzb" length="2800"/></item></channel></rss>"#
+                    r#"<?xml version="1.0"?><rss version="2.0"><channel>{item}</channel></rss>"#
                 );
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -5770,16 +5788,20 @@ async fn episode_indexer(nzb_addr: SocketAddr) -> (SocketAddr, Arc<std::sync::Mu
     (addr, targets)
 }
 
-/// Plays episode 1 up to its last byte, holding the response open, and returns the searches
-/// and NZB downloads that followed (#1259).
-async fn play_an_episode(extra_env: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+/// Plays episode 1 `plays` times up to its last byte, holding each response open, and
+/// returns the searches and NZB downloads that followed (#1259).
+async fn play_an_episode(
+    extra_env: &[(&str, &str)],
+    empty: usize,
+    plays: usize,
+) -> (Vec<String>, Vec<String>) {
     const ARTICLE: usize = 700;
     let data = Corpus::generate(7, 4, ARTICLE).data.clone();
     let articles = post("ep", "release-name.mkv", &data, ARTICLE);
     let server = LoopbackServer::start(articles.clone()).await.unwrap();
     let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
     let (nzb_addr, fetched) = http_server(200, Box::leak(xml.into_boxed_str())).await;
-    let (indexer, searched) = episode_indexer(nzb_addr).await;
+    let (indexer, searched) = episode_indexer(nzb_addr, empty).await;
     let mut env = vec![("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")];
     env.extend_from_slice(extra_env);
     let (app, play, _db) = build_app_with_client(
@@ -5805,20 +5827,26 @@ async fn play_an_episode(extra_env: &[(&str, &str)]) -> (Vec<String>, Vec<String
         .to_owned();
     let at = url.find("://").map_or(0, |i| i + 3);
     let path = url[at + url[at..].find('/').unwrap()..].to_owned();
-    let response = app
-        .clone()
-        .oneshot(Request::get(&path).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let mut body = response.into_body();
-    let mut read = 0;
-    while read < data.len() {
-        let frame = body.frame().await.unwrap().unwrap();
-        read += frame.into_data().unwrap().len();
+    for _ in 0..plays {
+        let response = app
+            .clone()
+            .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut body = response.into_body();
+        let mut read = 0;
+        while read < data.len() {
+            let frame = body.frame().await.unwrap().unwrap();
+            read += frame.into_data().unwrap().len();
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        drop(body);
+        // Past the shortened search cache of the retry test.
+        if plays > 1 {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
     }
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    drop(body);
     let searched = searched.lock().unwrap().clone();
     let fetched = fetched.lock().unwrap().clone();
     (searched, fetched)
@@ -5827,7 +5855,7 @@ async fn play_an_episode(extra_env: &[(&str, &str)]) -> (Vec<String>, Vec<String
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_played_episode_prepares_the_next_one() {
     let (searched, fetched) =
-        play_an_episode(&[("INFINIDYSK__PLAY__PREPARE_NEXT_EPISODE", "true")]).await;
+        play_an_episode(&[("INFINIDYSK__PLAY__PREPARE_NEXT_EPISODE", "true")], 0, 1).await;
     assert_eq!(searched.len(), 2, "{searched:?}");
     assert!(searched[1].contains("ep=2"), "{searched:?}");
     assert!(
@@ -5838,6 +5866,21 @@ async fn a_played_episode_prepares_the_next_one() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_next_episode_is_not_prepared_unless_switched_on() {
-    let (searched, _) = play_an_episode(&[]).await;
+    let (searched, _) = play_an_episode(&[], 0, 1).await;
     assert_eq!(searched.len(), 1, "{searched:?}");
+}
+
+/// A preparation that found nothing is tried again by the next play.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_next_episode_that_was_not_prepared_is_tried_again() {
+    // An empty answer is cached like any other, for `search.result_cache_seconds`.
+    let on = [
+        ("INFINIDYSK__PLAY__PREPARE_NEXT_EPISODE", "true"),
+        ("INFINIDYSK__SEARCH__RESULT_CACHE_SECONDS", "1"),
+    ];
+    let (searched, fetched) = play_an_episode(&on, 1, 2).await;
+    assert!(
+        fetched.iter().any(|t| t.contains("/e2.nzb")),
+        "{searched:?} {fetched:?}"
+    );
 }

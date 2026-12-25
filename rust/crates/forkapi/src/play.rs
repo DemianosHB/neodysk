@@ -5718,7 +5718,7 @@ fn prepare_fallback(
 }
 
 /// The share of an episode that has to have been read before the next one is prepared.
-// ponytail: a fixed share, no setting; a player buffers ahead, so playback is a bit behind.
+// ponytail (#353): a fixed share, no setting; a player buffers ahead, so playback is a bit behind.
 const NEXT_EPISODE_AT_PERCENT: u64 = 70;
 /// How long a prepared stream list stays answerable.
 const NEXT_EPISODE_HELD: Duration = Duration::from_mins(45);
@@ -5802,15 +5802,24 @@ fn prepare_next_episode(
             if prepared.contains(&key) {
                 return;
             }
-            prepared.push_back(key);
+            prepared.push_back(key.clone());
             if prepared.len() > PREPARED_CLICKS {
                 prepared.pop_front();
             }
         }
         let budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
         let ct = budget_token(budget);
-        search_and_check_next(&state, &link, &settings, Instant::now() + budget, &ct).await;
+        let done =
+            search_and_check_next(&state, &link, &settings, Instant::now() + budget, &ct).await;
         ct.cancel();
+        // A later play tries again what this one could not prepare.
+        if !done {
+            state
+                .next_prepared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|k| *k != key);
+        }
     });
 }
 
@@ -5820,9 +5829,9 @@ async fn search_and_check_next(
     settings: &PlayView,
     deadline: Instant,
     ct: &CancellationToken,
-) {
+) -> bool {
     let Some(id) = link.content_group_key.strip_prefix("series:") else {
-        return;
+        return false;
     };
     let cache = state.search.service.cache();
     let current = cache.get(&link.nzb_token).and_then(|e| {
@@ -5834,7 +5843,7 @@ async fn search_and_check_next(
     for next in next_episode_ids(id) {
         let Some(outcome) = stream_outcome(state, &link.profile_token, "series", &next, ct).await
         else {
-            return;
+            return false;
         };
         // Not aired, or past the end of the season.
         if outcome.candidates.is_empty() {
@@ -5860,6 +5869,8 @@ async fn search_and_check_next(
             let pv = verify_candidate(state, candidate, settings, ct).await;
             let next_link = DirectLink {
                 nzb_token: token.clone(),
+                nzb_url: candidate.nzb_url.clone(),
+                content_group_key: format!("series:{next}"),
                 ..link.clone()
             };
             let ahead = Fallback {
@@ -5874,11 +5885,12 @@ async fn search_and_check_next(
             };
             if ahead.resolve(&pv).await.is_some() {
                 debug!(episode = %next, "play direct stream: the next episode is prepared");
-                return;
+                return true;
             }
         }
-        return;
+        return false;
     }
+    false
 }
 
 /// v1 `BuildRedirectAsync` → 302 to `/view/.ids/…?downloadKey=…&extension=…`.
