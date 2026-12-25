@@ -3927,6 +3927,63 @@ fn commit_reason_of_unservable(response: &Response) -> CommitReason {
     }
 }
 
+/// [`resolve_fallback`] for a library file (#1257): only a release whose file has exactly
+/// `size` bytes and the same extension can take over under the open reader.
+pub(crate) async fn resolve_same_size(
+    state: &Arc<Play>,
+    entry: &Entry,
+    name: &str,
+    size: u64,
+    settings: &PlayView,
+    deadline: Instant,
+    ct: &CancellationToken,
+) -> Option<(Resolved, Candidate)> {
+    let extension = |name: &str| {
+        name.rsplit_once('.')
+            .map(|(_, extension)| extension.to_ascii_lowercase())
+    };
+    let link = DirectLink {
+        content_group_key: format!("{}:{}", entry.r#type, entry.id),
+        file_name: String::new(),
+        nzb_url: String::new(),
+        click_id: String::new(),
+        content_type: entry.r#type.clone(),
+        requested_title: String::new(),
+        profile_token: entry.profile_token.clone(),
+        nzb_token: entry.token.clone(),
+        direct: true,
+    };
+    let mut tried = HashSet::new();
+    for _ in 0..settings.play.max_candidates() {
+        let (resolved, candidate) =
+            resolve_fallback(state, entry, &link, &tried, settings, deadline, ct).await?;
+        // The NZB only estimates the size; the posted yEnc header states it.
+        if let (Some(key), Some(bytes)) = (
+            resolved.measure_key.clone(),
+            cached_nzb_bytes(state, &candidate.nzb_url),
+        ) {
+            state
+                .measure_geometry_before_open(&bytes, key, deadline, ct)
+                .await;
+        }
+        let measured = resolved
+            .geometry_key()
+            .and_then(|key| state.vfs.geometry().get(key))
+            .map_or_else(|| resolved.meta().size(), |healed| healed.file_size);
+        if measured == size && extension(resolved.name()) == extension(name) {
+            return Some((resolved, candidate));
+        }
+        debug!(
+            url = %redact::credentials(&candidate.nzb_url),
+            size = measured,
+            wanted = size,
+            "library failover: another size or container"
+        );
+        tried.insert(candidate.nzb_url);
+    }
+    None
+}
+
 /// The posted-geometry measurement a first request runs before it opens the file (#634).
 struct Measure<'a> {
     bytes: &'a [u8],

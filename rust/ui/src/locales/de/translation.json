@@ -4064,6 +4064,10 @@
         "hint": "Zusätzliche Prüfzeit pro angegebenem GB der NZB: 0–60, Standard 2.",
         "label": "Sekunden Archivprüfung pro GB"
       },
+      "library_failover": {
+        "hint": "Fällt eine Bibliotheksdatei während der Wiedergabe aus, sucht neodysk so oft je Stunde nach einem anderen Release mit exakt gleicher Größe und spielt im offenen Player weiter. 0 ist aus. Jeder Versuch kostet Indexer-Abfragen.",
+        "label": "Suchen für Bibliotheks-Failover je Stunde"
+      },
       "max_attempts": {
         "label": "Maximale Versuche",
         "hint_v2": "Releases, die ein Klick insgesamt probieren darf. Mehr überwindet eine Reihe toter Releases; weniger meldet den Fehler früher: 1–200, Standard 10."

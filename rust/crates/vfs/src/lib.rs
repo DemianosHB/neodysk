@@ -1727,7 +1727,8 @@ impl Vfs {
                     watch: Some(session.watch()),
                     fences: self.fences.clone(),
                     failover: Some(self.failover_inbox(item.id)),
-                    swaps: None,
+                    // A library failover swaps to a release held in memory (#1257).
+                    swaps: Some(Arc::clone(&self.swap_targets)),
                     bulk: false,
                     whole_articles,
                     observer: None,
@@ -1828,7 +1829,8 @@ impl Vfs {
             watch: Some(session.watch()),
             fences: self.fences.clone(),
             failover: Some(self.failover_inbox(failover_id)),
-            swaps: None,
+            // A library failover swaps to a release held in memory (#1257).
+            swaps: Some(Arc::clone(&self.swap_targets)),
             bulk: true,
             whole_articles,
             observer: None,

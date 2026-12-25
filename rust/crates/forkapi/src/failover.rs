@@ -16,7 +16,7 @@
 //! verifies the next candidate and hands the open reader its file meta from memory, without
 //! a queue or history row (#660). Library streams swap through the queue.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -57,6 +57,32 @@ pub enum Abandon {
     Progressed,
     /// Nothing to learn: no byte served, or a stall, which has its own mark.
     Unknown,
+}
+
+/// The type, query and season/episode of a title search.
+type TitleSearch = (&'static str, String, Option<(i32, i32)>);
+
+/// What to search for the release a file or job is named after: `SxxEyy` makes it an
+/// episode, else a year after the title a movie. `None` when the name says neither.
+fn library_search(name: &str) -> Option<TitleSearch> {
+    let words: Vec<&str> = name
+        .split(['.', ' ', '_', '(', ')', '[', ']'])
+        .filter(|word| !word.is_empty())
+        .collect();
+    let episode = |word: &str| {
+        let (season, episode) = word.strip_prefix(['S', 's'])?.split_once(['E', 'e'])?;
+        Some((season.parse::<i32>().ok()?, episode.parse::<i32>().ok()?))
+    };
+    // The title comes first, so the first word is never the marker.
+    for (at, word) in words.iter().enumerate().skip(1) {
+        if let Some(numbers) = episode(word) {
+            return Some(("series", words[..at].join(" "), Some(numbers)));
+        }
+    }
+    let year = words.iter().enumerate().skip(1).rev().find(|(_, word)| {
+        word.len() == 4 && word.parse::<u32>().is_ok_and(|y| (1900..2100).contains(&y))
+    })?;
+    Some(("movie", words[..=year.0].join(" "), None))
 }
 
 /// Classifies an ended session that was asked for `expected` bytes.
@@ -152,6 +178,8 @@ pub struct Failover {
     db: Db,
     items: Mutex<HashMap<ItemId, ItemState>>,
     retry_backoff_ms: AtomicU64,
+    /// When the library failovers of the last hour searched (#1257).
+    searches: Mutex<VecDeque<Instant>>,
 }
 
 /// What made a failover start.
@@ -187,6 +215,7 @@ pub fn build(play: Arc<Play>, vfs: Arc<Vfs>, db: Db) -> Arc<Failover> {
         db,
         items: Mutex::new(HashMap::new()),
         retry_backoff_ms: AtomicU64::new(RETRY_BACKOFF.as_secs() * 1000),
+        searches: Mutex::new(VecDeque::new()),
     })
 }
 
@@ -476,6 +505,99 @@ impl Failover {
         drop(items);
     }
 
+    /// Whether another library failover may search now, counting it if so.
+    fn take_search(&self, per_hour: u32) -> bool {
+        let mut searches = self.searches.lock().unwrap_or_else(PoisonError::into_inner);
+        searches.retain(|at| at.elapsed() < Duration::from_hours(1));
+        let free = searches.len() < usize::try_from(per_hour).unwrap_or(usize::MAX);
+        if free {
+            searches.push_back(Instant::now());
+        }
+        free
+    }
+
+    /// Searches another release for a failing library file and moves the open reader to
+    /// one of exactly its size (#1257). Nothing is queued: the file in the library stays,
+    /// and the health check its faults ask for replaces it through the Arr.
+    async fn library_swap(&self, root: ItemId, current: ItemId, cause: &Cause) -> Swap {
+        let settings = self.play.view().await;
+        let per_hour = settings.play.library_failover_per_hour;
+        // A slow release is not worth a search: the library file itself is fine.
+        if per_hour == 0 || !matches!(cause, Cause::Fault) {
+            return Swap::Failed;
+        }
+        let Ok(Some(item)) = self.db.item(current).await else {
+            return Swap::Failed;
+        };
+        let Some(size) = item.size else {
+            return Swap::Failed;
+        };
+        // `/content/<category>/<job>/…`: the job is named after its release.
+        let job = item.path.split('/').nth(3).unwrap_or(&item.name);
+        let Some((kind, query, episode)) =
+            library_search(&item.name).or_else(|| library_search(job))
+        else {
+            return Swap::Failed;
+        };
+        let service = &self.play.search.service;
+        let profiles = service.profiles().await;
+        let Some(profile) = profiles.first() else {
+            return Swap::Failed;
+        };
+        if !self.take_search(per_hour) {
+            return Swap::Failed;
+        }
+        // The release that just failed must not be offered back.
+        self.play
+            .ctx
+            .preflight_mark_file_name_broken(&crate::search::to_nzb_file_name(job));
+        let budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
+        let deadline = Instant::now() + budget;
+        let ct = play::budget_token(budget);
+        let id = format!("library:{query}");
+        let found = service
+            .search_text(&profile.token, kind, &id, &query, episode, &ct, false)
+            .await;
+        let entry = found
+            .as_ref()
+            .and_then(|outcome| outcome.play_tokens.first())
+            .and_then(|token| service.cache().get(token));
+        let Some(entry) = entry else {
+            return Swap::Failed;
+        };
+        let Some((resolved, _)) = play::resolve_same_size(
+            &self.play, &entry, &item.name, size, &settings, deadline, &ct,
+        )
+        .await
+        else {
+            tracing::warn!(item = %current, reason = "no release of the same size", "library failover gave up");
+            return Swap::Failed;
+        };
+        let next = self.vfs.adhoc_swap_target(
+            Arc::clone(resolved.meta()),
+            resolved.name(),
+            resolved.geometry_key(),
+        );
+        // Advanced before the reader hears of it, as in [`Failover::try_swap`].
+        self.set_swapped_to(current, Some(next));
+        if self.vfs.failover_to(root, next) {
+            tracing::info!(item = %current, next = %next, "switched the library file to another release of the same size");
+            Swap::Switched
+        } else {
+            self.vfs.drop_adhoc_swap_target(next);
+            self.set_swapped_to(current, None);
+            Swap::Failed
+        }
+    }
+
+    fn set_swapped_to(&self, item: ItemId, to: Option<ItemId>) {
+        let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(state) = items.get_mut(&item) {
+            state.swapped_to = to;
+        }
+        drop(items);
+    }
+
     /// Commits the next candidate of the stream's play content group and swaps the open
     /// reader to it. `stream` is the session's root item; the swap runs on the release
     /// the stream currently serves and delivers on the root's failover inbox, so a chain
@@ -511,8 +633,11 @@ impl Failover {
             let Ok(Some(job)) = self.db.item_job(current).await else {
                 return Swap::Failed;
             };
-            let Ok(Some(link)) = self.db.queue_play_link(job).await else {
-                return Swap::Failed;
+            let link = match self.db.queue_play_link(job).await {
+                Ok(Some(link)) => link,
+                // An Arr imported it: no play ever chose releases to fall back to.
+                Ok(None) => return self.library_swap(root, current, cause).await,
+                Err(_) => return Swap::Failed,
             };
             (link.content_group_key, link.file_name, None, None)
         };
