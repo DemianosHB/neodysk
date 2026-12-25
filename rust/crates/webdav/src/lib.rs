@@ -14,7 +14,7 @@ use infinidysk_db::{IpBlockPolicy, IpBlocker};
 use std::fmt::Write as _;
 use std::future::Future as _;
 use std::io::SeekFrom;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
@@ -913,10 +913,7 @@ fn client(headers: &HeaderMap, peer: Option<IpAddr>, trusted: &[IpNet]) -> Strin
 /// The address failed logins are counted under: IPv6 clients by their /64 network, since
 /// one host usually holds a whole /64 and could otherwise rotate through it.
 fn throttle_key(ip: IpAddr) -> IpAddr {
-    match ip.to_canonical() {
-        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1))),
-        v4 @ IpAddr::V4(_) => v4,
-    }
+    infinidysk_core::throttle::client_key(ip)
 }
 
 /// The `429` for a locked-out client; `Retry-After` is the rest of the lockout in seconds.

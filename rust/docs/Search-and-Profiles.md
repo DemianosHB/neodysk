@@ -12,15 +12,15 @@ How the indexers are doing shows on the **Overview**: *Downloads by indexer* lis
 
 ## Search profiles
 
-A **search profile** is your rule set for search: which indexers to ask, what quality and languages to prefer, and what to exclude. Manage profiles under **Settings → Extras → Profiles**. Each profile has:
+A **search profile** is your rule set for search: which indexers to ask, and what quality and languages to prefer. Manage profiles under **Settings → Extras → Profiles**. Each profile has:
 
 - a **name** and an automatically generated **token** — the token is the secret in the addon and adapter URLs, so keep it private ([Accounts and access](Accounts-and-Access))
 - the **indexers** to search (leave all unchecked to use every enabled indexer)
 - **quality sort** and **preferred audio languages**
-- **exclude patterns** and **strict matching**
 - **query fallbacks** and **external-ID resolvers** — content ids with the prefixes `tt` (IMDb), `tmdb`, `tvdb`, `kitsu`, `mal` and `anilist` resolve to a searchable title
-- **hit limits and rate limits** per indexer
 - **adapters**: `enabledAdapters` empty/null enables both the Stremio `addon` and the `newznab` adapter; restrict to one with `["addon"]` or `["newznab"]`
+
+Three more rules are not part of a profile and apply to every profile: **exclude patterns** (`search.exclude_patterns`) are global, while **strict matching** and the **hit and rate limits** are set per indexer.
 
 The same profile serves the **Search page**, the **Stremio addon** ([Stremio addons](Stremio-Addons)), the **Newznab adapter** for Prowlarr, and **Watchtower** ([Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)).
 

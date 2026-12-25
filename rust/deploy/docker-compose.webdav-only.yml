@@ -16,7 +16,7 @@
 # full guide, including what changes for Plex/Jellyfin/Emby/Kodi and how to move back to
 # the FUSE mount later, is the wiki page "WebDAV-only operation".
 #
-# The image tag defaults to `latest`, which every release moves. Pin a release with
+# The image tag defaults to `latest`, the newest stable release. Pin a release with
 # NEODYSK_TAG instead — the current version is in rust/version.txt:
 #
 #   NEODYSK_TAG=vX.Y.Z docker compose -f docker-compose.webdav-only.yml up -d

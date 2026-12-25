@@ -19,7 +19,7 @@ docker compose up -d
 
 The ready-to-run template [`rust/deploy/docker-compose.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.yml) carries every volume, device and permission neodysk needs, with a comment per variable. Its image tag defaults to `latest`; pin a release with `NEODYSK_TAG`, for example `NEODYSK_TAG=vX.Y.Z docker compose up -d` (the current version is in [`rust/version.txt`](https://github.com/DemianosHB/neodysk/blob/rust/rust/version.txt)).
 
-Available tags: `latest` (the newest published tag — pre-releases move it too), `vX.Y.Z` (pin a specific version; the way to stay on stable releases), `vX.Y.Z-beta.N` (pre-releases), `rust-dev` (manual workflow run on `rust`). Linux x64 and arm64. How versions are cut: [What's new → Versioning](Whats-New#versioning).
+Available tags: `latest` (the newest stable release), `vX.Y.Z` (pin a specific version), `vX.Y.Z-beta.N` (pre-releases), `rust-dev` (manual workflow run on `rust`). Linux x64 and arm64. How versions are cut: [What's new → Versioning](Whats-New#versioning).
 
 Hosting on a managed platform such as Elfhosted instead of your own Docker host? Use the template [`rust/deploy/docker-compose.elfhosted.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.elfhosted.yml) and follow [Elfhosted and managed hosting](Elfhosted).
 
