@@ -323,6 +323,9 @@ pub struct Play {
     /// of the global pool. 0 (default) is unlimited, which keeps the old behavior. Read-ahead
     /// stays inside the cap and a cap of 1 still streams.
     pub max_connections_per_stream: u32,
+    /// Fork (#1259): late in a direct play of an episode, search the next one and check its
+    /// release, so its stream list and click are answered at once. Off by default.
+    pub prepare_next_episode: bool,
 }
 
 impl Default for Play {
@@ -351,6 +354,7 @@ impl Default for Play {
             emit_nzb_url: false,
             nzb_url_source: "server".to_owned(),
             max_connections_per_stream: 0,
+            prepare_next_episode: false,
         }
     }
 }

@@ -257,6 +257,12 @@ pub struct Play {
     /// ([`PREPARE_AFTER`]), and the size below which it gets none
     /// ([`PREPARE_MIN_BYTES`]).
     prepare_after_ms: AtomicU64,
+    /// How often a running episode is asked how far it has played (#1259).
+    next_episode_poll_ms: AtomicU64,
+    /// The episodes whose successor was already prepared, newest last.
+    next_prepared: Mutex<VecDeque<String>>,
+    /// One episode is prepared at a time.
+    next_slot: tokio::sync::Semaphore,
     prepare_min_bytes: AtomicU64,
     /// The clicks that had a backup prepared, oldest first: one per playback.
     prepared: Mutex<VecDeque<String>>,
@@ -325,6 +331,9 @@ pub fn build(
         last_seen: Mutex::new(HashMap::new()),
         idle_cleanup_secs: AtomicU64::new(ORPHAN_IDLE_SECS),
         prepare_after_ms: AtomicU64::new(PREPARE_AFTER.as_secs() * 1000),
+        next_episode_poll_ms: AtomicU64::new(10_000),
+        next_prepared: Mutex::default(),
+        next_slot: tokio::sync::Semaphore::new(1),
         prepare_min_bytes: AtomicU64::new(PREPARE_MIN_BYTES),
         prepared: Mutex::default(),
         read_whole: Mutex::default(),
@@ -1745,6 +1754,13 @@ impl Play {
 
     /// Sets how long a queued job no player asks for is kept (default 5 minutes). Tests
     /// shorten it.
+    pub fn set_next_episode_poll(&self, every: Duration) {
+        self.next_episode_poll_ms.store(
+            u64::try_from(every.as_millis()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
     pub fn set_idle_cleanup(&self, idle: Duration) {
         self.idle_cleanup_secs
             .store(idle.as_secs(), Ordering::Relaxed);
@@ -4430,6 +4446,13 @@ async fn serve_resolved(
     {
         prepare_fallback(state, session, link.clone(), settings.clone());
     }
+    if settings.play.prepare_next_episode
+        && !(ServedRange { start, remaining }).is_side_request()
+        && let (Some(session), Some(link)) = (&session, link)
+        && link.content_type == "series"
+    {
+        prepare_next_episode(state, session, link.clone(), settings.clone());
+    }
     let body =
         infinidysk_webdav::idle_guarded_body(stream, session, state.vfs.sessions(), idle_timeout);
     state.counters.record(PlayOutcome::Streamed);
@@ -5735,6 +5758,192 @@ fn prepare_fallback(
         }
         ct.cancel();
     });
+}
+
+/// The share of an episode that has to have been read before the next one is prepared.
+// ponytail (#353): a fixed share, no setting; a player buffers ahead, so playback is a bit behind.
+const NEXT_EPISODE_AT_PERCENT: u64 = 70;
+/// How long a prepared stream list stays answerable.
+const NEXT_EPISODE_HELD: Duration = Duration::from_mins(45);
+
+/// The content ids the episode after `id` may have: the next number of the season, then
+/// the first of the next one. Anime ids number episodes without seasons.
+fn next_episode_ids(id: &str) -> Vec<String> {
+    let mut parts: Vec<&str> = id.split(':').collect();
+    let Some(Ok(episode)) = parts.pop().map(str::parse::<u32>) else {
+        return Vec::new();
+    };
+    let next = episode.saturating_add(1);
+    if matches!(parts.as_slice(), [_] | ["kitsu" | "mal" | "anilist", _]) {
+        return vec![format!("{}:{next}", parts.join(":"))];
+    }
+    let Some(Ok(season)) = parts.pop().map(str::parse::<u32>) else {
+        return Vec::new();
+    };
+    let head = parts.join(":");
+    vec![
+        format!("{head}:{season}:{next}"),
+        format!("{head}:{}:1", season.saturating_add(1)),
+    ]
+}
+
+/// How unlike `current` a release is: the player's `bingeGroup` picks by indexer, so that
+/// counts first, then the release group and the resolution.
+fn unlike(current: &Candidate, other: &Candidate) -> (bool, bool, bool) {
+    let group = |c: &Candidate| {
+        c.title
+            .rsplit_once('-')
+            .map(|(_, group)| group.to_ascii_lowercase())
+    };
+    let resolution = |c: &Candidate| {
+        let title = c.title.to_ascii_lowercase();
+        ["2160p", "1080p", "720p", "480p"]
+            .into_iter()
+            .find(|r| title.contains(r))
+    };
+    (
+        current.indexer_name != other.indexer_name,
+        group(current) != group(other),
+        resolution(current) != resolution(other),
+    )
+}
+
+/// Watches a direct play of an episode and, once it is far enough, searches the next
+/// episode and checks its release behind the running streams (#1259).
+fn prepare_next_episode(
+    state: &Arc<Play>,
+    session: &Arc<Session>,
+    link: DirectLink,
+    settings: PlayView,
+) {
+    let state = Arc::clone(state);
+    let session = Arc::downgrade(session);
+    let every = Duration::from_millis(state.next_episode_poll_ms.load(Ordering::Relaxed));
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(every).await;
+            let Some(session) = session.upgrade().filter(|s| s.closed_at().is_none()) else {
+                return;
+            };
+            // A read of the file's end alone is a player looking for its index.
+            let far = session.pos().saturating_mul(100)
+                >= session.size.saturating_mul(NEXT_EPISODE_AT_PERCENT)
+                && session.served() >= session.size / 100;
+            if far && state.vfs.client().free_permits() != Some(0) {
+                break;
+            }
+        }
+        // Claimed before the wait for the slot, so one episode queues one preparation
+        // however many connections watch it.
+        let key = format!("{}|{}", link.profile_token, link.content_group_key);
+        {
+            let mut prepared = state
+                .next_prepared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if prepared.contains(&key) {
+                return;
+            }
+            prepared.push_back(key.clone());
+            if prepared.len() > PREPARED_CLICKS {
+                prepared.pop_front();
+            }
+        }
+        // A later play tries again what this one could not prepare.
+        let forget = || {
+            state
+                .next_prepared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|k| *k != key);
+        };
+        let Ok(_slot) = state.next_slot.acquire().await else {
+            return;
+        };
+        // The play may have ended while another preparation held the slot.
+        if session.upgrade().is_none_or(|s| s.closed_at().is_some()) {
+            forget();
+            return;
+        }
+        let budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
+        let ct = budget_token(budget);
+        let done =
+            search_and_check_next(&state, &link, &settings, Instant::now() + budget, &ct).await;
+        ct.cancel();
+        if !done {
+            forget();
+        }
+    });
+}
+
+async fn search_and_check_next(
+    state: &Arc<Play>,
+    link: &DirectLink,
+    settings: &PlayView,
+    deadline: Instant,
+    ct: &CancellationToken,
+) -> bool {
+    let Some(id) = link.content_group_key.strip_prefix("series:") else {
+        return false;
+    };
+    let cache = state.search.service.cache();
+    let current = cache.get(&link.nzb_token).and_then(|e| {
+        e.candidates
+            .iter()
+            .find(|c| c.nzb_url == link.nzb_url)
+            .cloned()
+    });
+    for next in next_episode_ids(id) {
+        let Some(outcome) = stream_outcome(state, &link.profile_token, "series", &next, ct).await
+        else {
+            return false;
+        };
+        // Not aired, or past the end of the season.
+        if outcome.candidates.is_empty() {
+            continue;
+        }
+        state
+            .search
+            .service
+            .hold_result(&outcome, NEXT_EPISODE_HELD);
+        let mut order: Vec<(&Candidate, &String)> = outcome
+            .candidates
+            .iter()
+            .zip(&outcome.play_tokens)
+            .collect();
+        if let Some(current) = &current {
+            order.sort_by_key(|(c, _)| unlike(current, c));
+        }
+        let attempts = usize::try_from(settings.play.max_candidates()).unwrap_or(1);
+        for (candidate, token) in order.into_iter().take(attempts) {
+            let Some(entry) = cache.get(token) else {
+                continue;
+            };
+            let pv = verify_candidate(state, candidate, settings, ct).await;
+            let next_link = DirectLink {
+                nzb_token: token.clone(),
+                nzb_url: candidate.nzb_url.clone(),
+                content_group_key: format!("series:{next}"),
+                ..link.clone()
+            };
+            let ahead = Fallback {
+                state,
+                entry: &entry,
+                link: &next_link,
+                settings,
+                deadline,
+                ct,
+                // Behind every running stream.
+                workload: Workload::Health,
+            };
+            if ahead.resolve(&pv).await.is_some() {
+                debug!(episode = %next, "play direct stream: the next episode is prepared");
+                return true;
+            }
+        }
+        return false;
+    }
+    false
 }
 
 /// v1 `BuildRedirectAsync` → 302 to `/view/.ids/…?downloadKey=…&extension=…`.
@@ -7225,6 +7434,19 @@ mod tests {
             nzb_declared_bytes(&doc),
             1_400_000_000 + u64::from(u32::MAX)
         );
+    }
+
+    /// #1259: the next number of the season, then the next season's first; anime ids
+    /// count on without seasons.
+    #[test]
+    fn next_episode_ids_follow_the_id_scheme() {
+        assert_eq!(next_episode_ids("tt1:2:9"), ["tt1:2:10", "tt1:3:1"]);
+        assert_eq!(
+            next_episode_ids("search:title:1:1"),
+            ["search:title:1:2", "search:title:2:1"]
+        );
+        assert_eq!(next_episode_ids("kitsu:123:5"), ["kitsu:123:6"]);
+        assert_eq!(next_episode_ids("tt1"), [] as [String; 0]);
     }
 
     #[test]

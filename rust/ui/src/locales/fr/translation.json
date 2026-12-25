@@ -4197,6 +4197,10 @@
         "label": "Cache négatif des candidats (minutes)",
         "hint_v2": "Durée pendant laquelle une release en échec n’est pas réessayée. Plus long évite des vérifications répétées ; plus court réessaie plus tôt : 1–1440, 5 par défaut."
       },
+      "next_episode": {
+        "label": "Préparer l'épisode suivant",
+        "hint": "Quand un épisode lu en direct est bien avancé, le suivant est cherché avec le même profil et sa release vérifiée, pour que la liste des flux et le clic répondent aussitôt. Chaque recherche compte dans les limites de requêtes des indexeurs."
+      },
       "nzb_fetch": {
         "hint": "Combien de temps un clic de lecture attend le NZB d'une release chez l'indexeur. Les grosses releases peuvent prendre bien plus de 10 secondes à télécharger : 3–120, 30 par défaut. Plafonné au budget de lecture total moins 5 secondes.",
         "label": "Délai de téléchargement du NZB (secondes)"
