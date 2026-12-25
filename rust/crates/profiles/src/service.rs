@@ -148,6 +148,39 @@ struct CachedSearch {
     outcome: Arc<SearchOutcome>,
     /// Whether the preflight hook already ran for this result's candidates.
     preflight_started: Arc<AtomicBool>,
+    /// Kept past the TTL until then: a result prepared for later (#1259).
+    held_until: Option<std::time::Instant>,
+}
+
+impl CachedSearch {
+    fn is_fresh(&self, ttl: Duration) -> bool {
+        self.stored_at.elapsed() < ttl
+            || self
+                .held_until
+                .is_some_and(|until| until > std::time::Instant::now())
+    }
+}
+
+/// Frees a place in a full result cache: what expired, else the oldest entry, a held one
+/// only when all are held.
+fn make_room(cache: &mut HashMap<String, CachedSearch>, ttl: Duration) {
+    if cache.len() < RESULT_CACHE_MAX_ENTRIES {
+        return;
+    }
+    cache.retain(|_, c| c.is_fresh(ttl));
+    if cache.len() >= RESULT_CACHE_MAX_ENTRIES
+        && let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, c)| {
+                let held = c
+                    .held_until
+                    .is_some_and(|until| until > std::time::Instant::now());
+                (held, c.stored_at)
+            })
+            .map(|(k, _)| k.clone())
+    {
+        cache.remove(&oldest);
+    }
 }
 
 impl SearchService {
@@ -226,6 +259,21 @@ impl SearchService {
     #[must_use]
     pub fn cache(&self) -> &ResolutionCache {
         &self.cache
+    }
+
+    /// Keeps the cached result that issued `outcome`'s play tokens for `keep`, so a
+    /// result searched ahead still answers when it is asked for (#1259). Nothing happens
+    /// while the result cache is off.
+    pub fn hold_result(&self, outcome: &SearchOutcome, keep: Duration) {
+        let mut cache = self
+            .result_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for cached in cache.values_mut() {
+            if cached.outcome.play_tokens == outcome.play_tokens {
+                cached.held_until = Some(std::time::Instant::now() + keep);
+            }
+        }
     }
 
     /// The profile picks of the Stremio addon installations (#316).
@@ -780,7 +828,7 @@ impl SearchService {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             cache
                 .get_mut(&key)
-                .filter(|c| c.stored_at.elapsed() < ttl)
+                .filter(|c| c.is_fresh(ttl))
                 .map(|c| (Arc::clone(&c.outcome), Arc::clone(&c.preflight_started)))
         };
         if let Some((outcome, preflight_started)) = hit {
@@ -822,17 +870,7 @@ impl SearchService {
                 .result_cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if cache.len() >= RESULT_CACHE_MAX_ENTRIES {
-                cache.retain(|_, c| c.stored_at.elapsed() < ttl);
-                if cache.len() >= RESULT_CACHE_MAX_ENTRIES
-                    && let Some(oldest) = cache
-                        .iter()
-                        .min_by_key(|(_, c)| c.stored_at)
-                        .map(|(k, _)| k.clone())
-                {
-                    cache.remove(&oldest);
-                }
-            }
+            make_room(&mut cache, ttl);
             cache.insert(
                 key,
                 CachedSearch {
@@ -841,6 +879,7 @@ impl SearchService {
                     preflight_started: Arc::new(AtomicBool::new(
                         start_preflight && preflight_hook_installed,
                     )),
+                    held_until: None,
                 },
             );
         }
@@ -1997,5 +2036,30 @@ mod resolve_tests {
         let (_, secret) = service.access().create("Anna", "shared", 1).await.unwrap();
         assert_eq!(service.resolve("shared").await, None);
         assert!(service.resolve(&secret).await.is_some());
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    /// A held result (#1259) outlives newer unheld ones in a full cache.
+    #[test]
+    fn a_full_cache_evicts_an_unheld_entry_before_a_held_one() {
+        let start = std::time::Instant::now();
+        let entry = |at: u64, held: bool| CachedSearch {
+            stored_at: start + Duration::from_secs(at),
+            outcome: Arc::new(empty_outcome("tok", "series", "id")),
+            preflight_started: Arc::new(AtomicBool::new(false)),
+            held_until: held.then(|| start + Duration::from_mins(45)),
+        };
+        let mut cache: HashMap<String, CachedSearch> = (0..RESULT_CACHE_MAX_ENTRIES - 2)
+            .map(|i| (i.to_string(), entry(30, false)))
+            .collect();
+        cache.insert("held".to_owned(), entry(1, true));
+        cache.insert("old".to_owned(), entry(10, false));
+        make_room(&mut cache, Duration::from_mins(1));
+        assert!(cache.contains_key("held"));
+        assert!(!cache.contains_key("old"));
     }
 }

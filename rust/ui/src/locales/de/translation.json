@@ -4097,6 +4097,10 @@
         "label": "Negativ-Cache für Kandidaten (Minuten)",
         "hint_v2": "Wie lange eine fehlgeschlagene Release nicht erneut probiert wird. Länger spart wiederholte Prüfungen; kürzer probiert früher erneut: 1–1440, Standard 5."
       },
+      "next_episode": {
+        "label": "Nächste Folge vorbereiten",
+        "hint": "Ist eine Folge im Direktmodus größtenteils gelaufen, wird die nächste mit demselben Profil gesucht und ihr Release geprüft, damit Streamliste und Klick sofort beantwortet werden. Jede Suche zählt gegen die Abruflimits der Indexer."
+      },
       "nzb_fetch": {
         "hint": "Wie lange ein Play-Klick auf die NZB eines Releases vom Indexer wartet. Große Releases brauchen oft deutlich über 10 Sekunden: 3–120, Standard 30. Begrenzt auf das gesamte Play-Budget minus 5 Sekunden.",
         "label": "Zeitlimit für den NZB-Download (Sekunden)"
