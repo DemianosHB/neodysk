@@ -3966,22 +3966,41 @@ pub(crate) async fn resolve_same_size(
                 .measure_geometry_before_open(&bytes, key, deadline, ct)
                 .await;
         }
-        let measured = resolved
-            .geometry_key()
-            .and_then(|key| state.vfs.geometry().get(key))
-            .map_or_else(|| resolved.meta().size(), |healed| healed.file_size);
-        if measured == size && extension(resolved.name()) == extension(name) {
+        // A plain video is as long as its posted yEnc header says (the NZB only estimates,
+        // and the measurement above keeps nothing when the claims fit). An archive
+        // member's length is stated by the archive's own headers.
+        let measured = match (&resolved.measure_key, &**resolved.meta()) {
+            (Some(_), FileMeta::Nzb(file)) => posted_size(state, file, deadline, ct).await,
+            _ => Some(resolved.meta().size()),
+        };
+        if measured == Some(size) && extension(resolved.name()) == extension(name) {
             return Some((resolved, candidate));
         }
         debug!(
             url = %redact::credentials(&candidate.nzb_url),
-            size = measured,
+            size = ?measured,
             wanted = size,
             "library failover: another size or container"
         );
         tried.insert(candidate.nzb_url);
     }
     None
+}
+
+/// The file size the first article's `=ybegin size=` states; `None` when it cannot be read.
+async fn posted_size(
+    state: &Play,
+    file: &NzbFile,
+    deadline: Instant,
+    ct: &CancellationToken,
+) -> Option<u64> {
+    let first = file.segments.items.first()?;
+    let fetch = state.vfs.client().body(&first.id, Workload::Stream, None);
+    let body = tokio::select! {
+        () = ct.cancelled() => return None,
+        body = tokio::time::timeout_at(deadline.into(), fetch) => body.ok()?.ok()?,
+    };
+    (body.file_size > 0).then_some(body.file_size)
 }
 
 /// The posted-geometry measurement a first request runs before it opens the file (#634).
