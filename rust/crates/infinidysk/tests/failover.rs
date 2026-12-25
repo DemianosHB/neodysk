@@ -161,7 +161,10 @@ async fn nzb_server(bodies: &[(&str, Vec<u8>)]) -> SocketAddr {
                     .to_owned();
                 let body = bodies
                     .iter()
-                    .find(|(p, _)| *p == target)
+                    .find(|(p, _)| {
+                        p.strip_suffix('*')
+                            .map_or(*p == target, |start| target.starts_with(start))
+                    })
                     .map_or_default(|(_, b)| b.clone());
                 let status = if body.is_empty() { 404 } else { 200 };
                 let reason = if status == 200 { "OK" } else { "Not Found" };
@@ -242,6 +245,23 @@ async fn build_with(
     Arc<Queue>,
     Arc<Orchestrator>,
 ) {
+    build_env(db, client, indexer_url, indexer, &[]).await
+}
+
+/// [`build_with`] with more environment settings.
+async fn build_env(
+    db: Db,
+    client: Arc<Client>,
+    indexer_url: String,
+    indexer: &str,
+    extra: &[(&str, &str)],
+) -> (
+    Arc<Play>,
+    Arc<Vfs>,
+    Arc<failover::Failover>,
+    Arc<Queue>,
+    Arc<Orchestrator>,
+) {
     let mut env: Vec<(String, String)> = [
         (
             "INFINIDYSK__AUTH__API_KEY".to_owned(),
@@ -288,6 +308,7 @@ async fn build_with(
         "INFINIDYSK__IMPORTS__STRM_KEY".to_owned(),
         ["strm", "secret"].concat(),
     ));
+    env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     let config = Arc::new(RwLock::new(
         ConfigStore::load(db.clone(), env).await.unwrap(),
     ));
@@ -2130,4 +2151,146 @@ async fn a_swap_does_not_wait_for_one_release_after_the_other() {
         "{:?}",
         stalled.elapsed()
     );
+}
+
+/// #1257: a file an Arr imported has no play link. With library failover on, another
+/// release of the same size is searched and takes over in the open handle; a release of
+/// another size is left alone.
+#[tokio::test]
+async fn a_library_file_swaps_to_a_searched_release_of_the_same_size() {
+    for (per_hour, other_len, swaps) in [("5", 5, true), ("5", 6, false), ("0", 5, false)] {
+        let data = |seed: usize, articles: usize| {
+            let mut data: Vec<u8> = (0..articles * ARTICLE)
+                .map(|i| u8::try_from((i + seed) % 250 + 1).unwrap())
+                .collect();
+            data[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+            data
+        };
+        let (data_a, data_b) = (data(0, 5), data(7, other_len));
+        let arts_a = post("a", "rel-a", &data_a, ARTICLE);
+        let arts_b = post("b", "rel-b", &data_b, ARTICLE);
+        let server = LoopbackServer::start([arts_a[0].clone()].into_iter().chain(arts_b.clone()))
+            .await
+            .unwrap();
+        let nzb_b = nzb_xml_exact(&arts_b, data_b.len(), "b.mkv");
+        // The address the releases are listed with is known once the server listens.
+        let hoster = nzb_server(&[("/b.nzb", nzb_b)]).await;
+        let rss = format!(
+            r#"<?xml version="1.0"?><rss version="2.0"><channel><item><title>Title.2024.1080p.WEB-b</title><link>http://{hoster}/b.nzb</link><enclosure url="http://{hoster}/b.nzb" length="{}"/></item></channel></rss>"#,
+            data_b.len()
+        );
+        let indexer = nzb_server(&[("/*", rss.into_bytes())]).await;
+        let path = std::env::temp_dir().join(format!(
+            "infinidysk-failover-library-{}.sqlite",
+            ItemId::new()
+        ));
+        let db = Db::connect(&format!("sqlite:{}", path.display()))
+            .await
+            .unwrap();
+        let (_play, vfs, failover, _queue, _preflight) = build_env(
+            db.clone(),
+            client(&server),
+            format!("http://{indexer}"),
+            "",
+            &[("INFINIDYSK__PLAY__LIBRARY_FAILOVER_PER_HOUR", per_hour)],
+        )
+        .await;
+
+        // An Arr import: a completed job without a content group.
+        let name = "Title.2024.1080p.WEB-a";
+        let nzb_a = nzb_xml_exact(&arts_a, data_a.len(), "a.mkv");
+        let job = QueueEntry {
+            id: JobId::new(),
+            created_at: 1,
+            file_name: format!("{name}.nzb"),
+            job_name: name.into(),
+            category: "movie".into(),
+            priority: 0,
+            post_processing: 0,
+            nzb_blob: BlobId::new(),
+            nzb_size: nzb_a.len() as u64,
+            total_bytes: data_a.len() as u64,
+            paused: true,
+            retry_at: None,
+            attempts: 0,
+            stuck_count: 0,
+            last_error: None,
+            content_hash: None,
+            indexer_name: None,
+            content_group_key: None,
+        };
+        db.enqueue(&job, &nzb_a).await.unwrap();
+        let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+        let cat = Item::child(&content, "movie", ItemKind::Directory).unwrap();
+        let dir = Item::child(&cat, name, ItemKind::Directory).unwrap();
+        let meta_blob = BlobId::new();
+        let mut file = Item::child(&dir, "a.mkv", ItemKind::NzbFile).unwrap();
+        file.nzb_blob = Some(job.nzb_blob);
+        file.meta_blob = Some(meta_blob);
+        file.size = Some(data_a.len() as u64);
+        let meta = FileMeta::Nzb(NzbFile {
+            segments: segments(&arts_a, data_a.len()),
+            proof: None,
+        });
+        let encoded = blob::encode_meta(&meta).unwrap();
+        let history = HistoryEntry {
+            id: job.id,
+            created_at: 2,
+            file_name: job.file_name.clone(),
+            job_name: name.into(),
+            category: "movie".into(),
+            status: JobStatus::Completed,
+            total_bytes: data_a.len() as u64,
+            download_seconds: 1,
+            fail_message: None,
+            download_dir: Some(dir.id),
+            nzb_blob: Some(job.nzb_blob),
+            storage: None,
+            indexer_name: None,
+            external_id: None,
+        };
+        assert!(
+            db.finish_job(
+                &history,
+                &[cat.clone(), dir.clone(), file.clone()],
+                &[(meta_blob, encoded.as_slice())],
+                &[],
+                &[],
+            )
+            .await
+            .unwrap()
+        );
+
+        let node = vfs
+            .lookup(&format!("/content/movie/{name}/a.mkv"))
+            .await
+            .unwrap()
+            .unwrap();
+        let origin = Origin {
+            delivery: Delivery::WebDav,
+            client: "test".into(),
+            player: None,
+        };
+        let mut handle = vfs.open(&node, origin).await.unwrap().unwrap();
+        let mut head = vec![0; ARTICLE];
+        handle.read_exact(&mut head).await.unwrap();
+        failover.observe(file.id, &[1, 2, 3, 4], &[]);
+
+        let swapped = vfs.failover_inbox(file.id);
+        let wait = Duration::from_secs(if swaps { 15 } else { 3 });
+        let deadline = tokio::time::Instant::now() + wait;
+        while !swapped.has_changed().unwrap_or(false) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let case = format!("per hour {per_hour}, other {other_len}");
+        assert_eq!(swapped.has_changed().unwrap_or(false), swaps, "{case}");
+        if swaps {
+            let mut all = head.clone();
+            handle.read_to_end(&mut all).await.unwrap();
+            assert_eq!(&all[ARTICLE..], &data_b[ARTICLE..], "{case}");
+        }
+        // Nothing was queued for it.
+        assert!(db.queue().await.unwrap().is_empty(), "{case}");
+        assert_eq!(db.history().await.unwrap().len(), 1, "{case}");
+    }
 }
