@@ -1292,6 +1292,10 @@ impl SearchService {
         };
         let mut base_query = apply_indexer_category_overrides(query_params, x);
         if x.account().is_some() && !self.name_the_title(&mut base_query, ct).await {
+            tracing::info!(
+                "Indexer {} skipped: no title is known for the requested id",
+                x.name
+            );
             return Vec::new();
         }
 
