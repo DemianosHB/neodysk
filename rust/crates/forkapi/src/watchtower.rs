@@ -2531,14 +2531,7 @@ impl Watchtower {
             )
             .await;
         match result {
-            Ok(Some(bytes)) => {
-                self.search
-                    .service
-                    .hit_tracker()
-                    .record(&c.indexer_name, HitType::Download, Timestamp::now())
-                    .await;
-                Some(Arc::new(bytes))
-            }
+            Ok(Some(bytes)) => Some(Arc::new(bytes)),
             Err(NzbFetchError::Cancelled) => None,
             Ok(None) => {
                 warn_nzb_fetch_failed(&c.indexer_name, &c.nzb_url, started, NzbMiss::NoNzb);

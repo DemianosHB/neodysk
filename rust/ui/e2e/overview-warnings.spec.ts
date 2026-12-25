@@ -183,11 +183,40 @@ test("indexer use is shown before anything was imported or played", async ({ pag
   const history = (await api(page).get("/api/v1/overview?window=24h")).json();
   await page.route(
     (url) => url.pathname === "/api/v1/overview",
-    (route) => route.fulfill({ json: { ...history, indexers: [{ name: "Alpha", completed: 0, failed: 1, success_rate: 0, avg_seconds: 0, bytes_completed: 0 }] } }),
+    (route) => route.fulfill({ json: { ...history, indexers: [{ name: "Alpha", completed: 0, failed: 1, success_rate: 0, avg_seconds: 0, bytes_completed: 0, direct_plays: 0 }] } }),
   );
   await page.reload();
   await expect(page.getByRole("heading", { name: "Indexers" })).toBeVisible();
 });
+
+for (const language of ["en", "de", "fr"]) {
+  test(`an indexer that only served direct plays shows them on a phone in ${language}`, async ({ page }) => {
+    const history = (await api(page).get("/api/v1/overview?window=24h")).json();
+    await page.route(
+      (url) => url.pathname === "/api/v1/overview",
+      (route) =>
+        route.fulfill({
+          json: {
+            ...history,
+            indexers: [{ name: "Alpha", completed: 0, failed: 0, success_rate: 0, avg_seconds: 0, bytes_completed: 0, direct_plays: 1234 }],
+          },
+        }),
+    );
+    await page.addInitScript((lng) => localStorage.setItem("language", lng), language);
+    await page.reload();
+    const row = page.getByRole("row", { name: /Alpha/ });
+    await row.scrollIntoViewIfNeeded();
+    // The name is still readable next to the columns, and the count is on the screen.
+    await expect(row.getByText("Alpha")).toBeInViewport({ ratio: 1 });
+    expect((await row.getByText("Alpha").boundingBox())!.width).toBeGreaterThan(40);
+    await expect(row.getByRole("cell", { name: /^1\D?234$/ })).toBeInViewport({ ratio: 1 });
+    // German and French need a scroll inside the table for this one; English fits without.
+    if (language === "en") {
+      await expect(page.getByRole("columnheader", { name: msg("overview.indexers.column.failed") })).toBeInViewport({ ratio: 1 });
+    }
+    expect(await sideways(page)).toBe(true);
+  });
+}
 
 test("nobody is asked to choose between two ways that are both set up", async ({ page }) => {
   const step = (id: string, path: "arr" | "streaming") => ({ id, done: true, path, section: null });

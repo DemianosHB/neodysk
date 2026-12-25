@@ -4983,7 +4983,10 @@ export interface components {
          * @enum {string}
          */
         IndexerOutcome: "ok" | "unreachable" | "timed_out" | "key_refused" | "not_newznab" | "failed";
-        /** @description One indexer's downloads over the last 30 days (v1 `IndexerRow` in the overview). */
+        /**
+         * @description One indexer's downloads and direct plays over the last 30 days (v1 `IndexerRow` in the
+         *     overview).
+         */
         IndexerRow: {
             /**
              * Format: int32
@@ -4994,6 +4997,12 @@ export interface components {
             bytes_completed: number;
             /** Format: int64 */
             completed: number;
+            /**
+             * Format: int64
+             * @description Play clicks streamed straight from a release of this indexer. They are never
+             *     downloaded, so no other field counts them.
+             */
+            direct_plays: number;
             /** Format: int64 */
             failed: number;
             name: string;

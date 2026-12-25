@@ -8,7 +8,10 @@ An indexer is a search engine for Usenet (Newznab protocol). Manage them under *
 
 **Prowlarr** can manage them for you: under **Settings → Extras → Prowlarr**, neodysk pulls indexers and profiles from a Prowlarr instance (`/api/prowlarr-sync`, also triggered from the UI). The hosts of every enabled indexer are always allowed for NZB fetches (see [Configuration](Configuration) → NZB fetch allowlist).
 
-How the indexers are doing shows on the **Overview**: *Downloads by indexer* lists completed and failed downloads with the success rate, bytes and average time of the last 30 days, and *Indexer API usage* counts searches and downloads against each indexer's limits and names the next reset.
+How the indexers are doing shows on the **Overview**: *Downloads by indexer* covers the last 30 days: direct plays, and completed and failed downloads with the success rate, bytes and average time. *Indexer API usage* counts searches and downloads against each indexer's limits and names the next reset.
+
+- **Direct** counts the direct plays: plays that were streamed straight from Usenet (`play.stream_mode=direct`), once per click. Nothing is downloaded for them, so the other columns leave them out. The count comes from the play watchdog log: clearing that log also resets this column.
+- **Downloads** in *Indexer API usage* counts every NZB the indexer sent to neodysk: for a play, Watchtower, preflight, a queued URL, and the NZB links that neodysk hands to other apps (the Newznab adapter and the `nzbUrl` streams). An NZB that comes from neodysk's own cache does not count again. With `play.nzb_url_source=indexer` the player loads the NZB from the indexer itself, so neodysk cannot count it.
 
 ## Search profiles
 

@@ -749,7 +749,8 @@ impl Window {
     }
 }
 
-/// One indexer's downloads over the last 30 days (v1 `IndexerRow` in the overview).
+/// One indexer's downloads and direct plays over the last 30 days (v1 `IndexerRow` in the
+/// overview).
 #[derive(Serialize, ToSchema)]
 pub struct IndexerRow {
     name: String,
@@ -760,6 +761,9 @@ pub struct IndexerRow {
     avg_seconds: u32,
     /// `completed / (completed + failed)`, 0 when there were none.
     success_rate: f64,
+    /// Play clicks streamed straight from a release of this indexer. They are never
+    /// downloaded, so no other field counts them.
+    direct_plays: u64,
 }
 
 /// One indexer's hit counts in the current reset window (v1 `IndexerApiUsageRow`).
@@ -3402,7 +3406,7 @@ pub struct OverviewQuery {
 }
 
 /// v1 `GetOverviewStatsController.BuildIndexersAsync`: per-indexer downloads over the
-/// last 30 days, from history rows that carry an indexer name.
+/// last 30 days, from history rows that carry an indexer name, and its direct plays.
 #[allow(clippy::cast_precision_loss)] // job counts stay far below 2^53, where f64 is exact
 async fn indexer_rows(admin: &Admin) -> Result<Vec<IndexerRow>, infinidysk_db::Error> {
     let scores = admin
@@ -3428,6 +3432,7 @@ async fn indexer_rows(admin: &Admin) -> Result<Vec<IndexerRow>, infinidysk_db::E
                 } else {
                     0.0
                 },
+                direct_plays: s.direct_plays,
             }
         })
         .collect())

@@ -91,6 +91,7 @@ pub trait ForkContext: Send + Sync + 'static {
 
     /// Coalesced, bounded NZB fetch from a source indexer (v1 `NzbProxyController.Get` and
     /// the watchtower's NZB fetch). `Ok(None)` means the source failed to return the NZB.
+    /// Every transfer counts as one download hit of `req.indexer_name`; callers record none.
     fn nzb_fetch(
         &self,
         req: NzbFetchRequest,

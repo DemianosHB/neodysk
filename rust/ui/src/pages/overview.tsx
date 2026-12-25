@@ -1128,7 +1128,7 @@ export function Spark({ values, color, max, bars, className = "h-7 w-28" }: { va
   );
 }
 
-/** v1-fork indexer statistics: downloads per indexer over the last 30 days and hit usage in the reset window. */
+/** v1-fork indexer statistics: downloads and direct plays per indexer over the last 30 days and hit usage in the reset window. */
 function IndexerStats({ overview: h }: { overview: History }) {
   const { t } = useTranslation();
   const scores = h.indexers;
@@ -1145,7 +1145,7 @@ function IndexerStats({ overview: h }: { overview: History }) {
   );
 }
 
-/** Completed vs failed downloads per indexer, last 30 days (v1 indexer scoreboard). */
+/** Completed and failed downloads and direct plays per indexer, last 30 days (v1 indexer scoreboard). */
 function IndexerScoreboard({ rows }: { rows: Schemas["IndexerRow"][] }) {
   const { t } = useTranslation();
   const failed = rows.reduce((n, r) => n + r.failed, 0);
@@ -1153,7 +1153,7 @@ function IndexerScoreboard({ rows }: { rows: Schemas["IndexerRow"][] }) {
     <Card
       sub
       title={t("overview.indexers.scoreboard.title")}
-      description={t("overview.indexers.scoreboard.description")}
+      description={t("overview.indexers.scoreboard.summary")}
       action={
         <Link
           to="/settings/indexers"
@@ -1167,6 +1167,7 @@ function IndexerScoreboard({ rows }: { rows: Schemas["IndexerRow"][] }) {
         <TableHeader>
           <TableRow>
             <TableHead>{t("overview.indexers.column.indexer")}</TableHead>
+            <TableHead className="text-right">{t("overview.indexers.column.direct_plays")}</TableHead>
             <TableHead className="text-right">{t("overview.indexers.column.completed")}</TableHead>
             <TableHead className="text-right">{t("overview.indexers.column.failed")}</TableHead>
             <TableHead className="hidden text-right sm:table-cell">{t("overview.indexers.column.success")}</TableHead>
@@ -1182,6 +1183,7 @@ function IndexerScoreboard({ rows }: { rows: Schemas["IndexerRow"][] }) {
                   {r.name}
                 </div>
               </TableCell>
+              <TableCell className="text-right tabular-nums">{num(r.direct_plays)}</TableCell>
               <TableCell className="text-right tabular-nums">{num(r.completed)}</TableCell>
               <TableCell className={cn("text-right tabular-nums", r.failed > 0 && "text-destructive")}>{num(r.failed)}</TableCell>
               <TableCell className="hidden text-right tabular-nums sm:table-cell">{share(r.completed, r.completed + r.failed)}</TableCell>
