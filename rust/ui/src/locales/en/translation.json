@@ -4605,6 +4605,8 @@
     "search": {
       "availability_key": {
         "copy": "Copy AvailNZB key",
+        "create": "Create a key",
+        "create_hint": "Asks the service for a key and saves it at once. The service learns the name neodysk and your address.",
         "hint": "Your key for the service, from its documentation page. Reading and reporting need it.",
         "label": "AvailNZB key"
       },

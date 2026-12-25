@@ -1,5 +1,8 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { api, body } from "../api/client";
+import { Button } from "@/components/ui/button";
 import { AdvancedSettings, Field, Locked, SettingsPanel, SettingsSection, Toggle } from "../ui";
 import { useSettingsForm } from "./settings/form";
 import { SecretField } from "../components/secret-field";
@@ -41,6 +44,30 @@ function PanelFrame({ title, description, children }: SectionProps & { children:
 }
 
 type SectionProps = { title: string; description: string };
+
+/** Has the server ask `AvailNZB` for a key and save it, so it is stored at once. */
+function CreateAvailabilityKey() {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const create = useMutation({
+    mutationFn: () => body(api.POST("/api/v1/search/availability-key")),
+    // The draft follows the refetched settings, so other edits on the page stay.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["settings"] }),
+  });
+  return (
+    <div className="space-y-1">
+      <Button type="button" variant="outline" size="sm" disabled={create.isPending} onClick={() => create.mutate()}>
+        {t("settings.search.availability_key.create")}
+      </Button>
+      <p className="text-muted-foreground text-xs">{t("settings.search.availability_key.create_hint")}</p>
+      {create.error && (
+        <p role="alert" lang="en" className="text-destructive text-sm">
+          {create.error.message}
+        </p>
+      )}
+    </div>
+  );
+}
 
 /** Repair settings (`repair.*`): read-ahead repair window for active streams. */
 export function RepairSettings({ title, description }: SectionProps) {
@@ -171,6 +198,7 @@ export function SearchSettings({ title, description }: SectionProps) {
         locked={locked("search.availability_api_key")}
         onChange={(availability_api_key) => patch({ availability_api_key })}
       />
+      {!s.availability_api_key && !locked("search.availability_api_key") && <CreateAvailabilityKey />}
       <Field
         id="search-availability-url"
         label={<>{t("settings.search.availability_url.label")} <Locked locked={locked("search.availability_url")} /></>}

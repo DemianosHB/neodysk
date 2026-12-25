@@ -4551,9 +4551,11 @@
         "hint": "Indique à AvailNZB quelles versions étaient complètes ou manquantes. Envoie le nom de la version, sa taille, la page de détails de l'indexeur, l'identifiant IMDb, le nom du posteur, la date de publication et l'hôte du fournisseur, uniquement s'il figure dans la liste publique du service. Aucun nom de compte, clé ni lien de téléchargement."
       },
       "availability_key": {
-        "label": "Clé AvailNZB",
         "copy": "Copier la clé AvailNZB",
-        "hint": "Votre clé pour ce service, obtenue sur sa page de documentation. La lecture et le signalement en ont besoin."
+        "create": "Créer une clé",
+        "create_hint": "Demande une clé au service et l'enregistre aussitôt. Le service apprend le nom neodysk et votre adresse.",
+        "hint": "Votre clé pour ce service, obtenue sur sa page de documentation. La lecture et le signalement en ont besoin.",
+        "label": "Clé AvailNZB"
       },
       "availability_url": {
         "label": "Adresse du service de disponibilité",

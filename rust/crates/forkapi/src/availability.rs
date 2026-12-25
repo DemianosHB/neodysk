@@ -42,6 +42,35 @@ const HOSTS_TTL: Duration = Duration::from_secs(3600);
 const MAX_LISTS: usize = 256;
 const MAX_REPORTED: usize = 4096;
 
+#[derive(Deserialize)]
+struct NewKey {
+    #[serde(default)]
+    token: String,
+}
+
+/// Asks the service at `base` for a new key. It learns the name `neodysk` and the address
+/// the request comes from. `None` when it cannot be reached or answers without a key.
+pub async fn create_key(base: &str) -> Option<String> {
+    let base = base.trim().trim_end_matches('/');
+    let url = format!("{base}/api/v1/keys/roll_key");
+    let response = client(&url)?
+        .post(&url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(json!({ "name": "neodysk" }).to_string())
+        .timeout(TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body = infinidysk_http::read_bounded(response, MAX_BODY)
+        .await
+        .ok()?;
+    let key: NewKey = serde_json::from_slice(&body).ok()?;
+    Some(key.token.trim().to_owned()).filter(|k| !k.is_empty())
+}
+
 /// Provider host → the backbone the service counts it under.
 type Hosts = HashMap<String, String>;
 /// Title id → when the service was asked and what it knew.

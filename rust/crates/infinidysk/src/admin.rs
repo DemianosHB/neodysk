@@ -225,6 +225,7 @@ pub struct Admin {
         post_arr_test,
         post_arr_download_client,
         indexer_test::post_indexer_test,
+        post_availability_key,
         post_remove_unimportable,
         get_reconcile,
         post_reconcile_confirm,
@@ -524,6 +525,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route(
             "/api/v1/arr/{id}/download-client",
             post(post_arr_download_client),
+        )
+        .route(
+            "/api/v1/search/availability-key",
+            post(post_availability_key),
         )
         .route(
             "/api/v1/indexers/test",
@@ -901,6 +906,42 @@ async fn save_with_bucket(
     } else {
         save.await
     }
+}
+
+/// Asks `AvailNZB` for a key and saves it. A key that is already set is never replaced.
+#[utoipa::path(post, path = "/api/v1/search/availability-key", tag = "settings",
+    responses(
+        (status = 200, body = SettingsView),
+        (status = 400, body = ApiError, description = "A key is set, or the service gave none"),
+    ))]
+async fn post_availability_key(
+    State(admin): State<Arc<Admin>>,
+) -> Result<Json<SettingsView>, Fail> {
+    // Held across the request, so two clicks cannot create two keys.
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE_AT_A_TIME.lock().await;
+    let store = admin.config.read().await;
+    let locked = store.availability_key_is_locked();
+    let search = store.settings().search.clone();
+    drop(store);
+    if locked || !search.availability_api_key.0.trim().is_empty() {
+        return Err(Fail::Bad("A key is already set".to_owned()));
+    }
+    let key = infinidysk_forkapi::availability::create_key(&search.availability_url)
+        .await
+        .ok_or_else(|| Fail::Bad("The service gave no key".to_owned()))?;
+    let mut store = admin.config.write().await;
+    let mut settings = store.settings().clone();
+    // A save may have set one while the service was asked.
+    if !settings.search.availability_api_key.0.trim().is_empty() {
+        drop(store);
+        return Err(Fail::Bad("A key is already set".to_owned()));
+    }
+    settings.search.availability_api_key = config::Secret(key);
+    let saved = Box::pin(save_settings(&admin, &mut store, settings, None)).await;
+    drop(store);
+    let (view, applied) = saved?;
+    applied.map_or(Ok(Json(view)), Err)
 }
 
 /// Replaces every setting; provider, `WebDAV` and Arr changes apply at once.

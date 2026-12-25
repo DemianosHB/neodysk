@@ -4171,6 +4171,12 @@ impl ConfigStore {
         self.env.iter().map(|o| o.path.join("."))
     }
 
+    /// Whether the environment sets `search.availability_api_key`, so no save can.
+    #[must_use]
+    pub fn availability_key_is_locked(&self) -> bool {
+        self.env_sets(["search", "availability_api_key"])
+    }
+
     fn env_sets(&self, path: [&str; 2]) -> bool {
         env_sets(&self.env, path)
     }

@@ -5676,3 +5676,47 @@ async fn the_title_search_lists_the_releases_the_addon_lists() {
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
+
+/// #1258: the server asks for a key, saves it at once and never replaces one.
+#[tokio::test]
+async fn an_availability_key_is_created_once_and_kept() {
+    let service = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", service.local_addr().unwrap());
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = service.accept().await {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut request = [0; 2048];
+            let _ = socket.read(&mut request).await;
+            let body = r#"{"id":1,"name":"neodysk","token":"new-service-key"}"#;
+            let reply = format!(
+                "HTTP/1.1 201 Created\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+        }
+    });
+    let (addr, cancel, server, _) =
+        start_with(None, [("INFINIDYSK__SEARCH__AVAILABILITY_URL", url)]).await;
+
+    let create = admin_request("POST", "/api/v1/search/availability-key", "");
+    let (status, body) = send(addr, &create).await;
+    assert!(status.contains("200"), "{status} {body}");
+    assert!(
+        !body.contains("new-service-key"),
+        "the key is masked: {body}"
+    );
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        saved["settings"]["search"]["availability_api_key"], "********",
+        "{body}"
+    );
+
+    let (status, body) = send(addr, &create).await;
+    assert!(status.contains("400"), "{status} {body}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
