@@ -26,6 +26,16 @@ If you believe material in this repository infringes your rights, report it via 
 - Report security vulnerabilities privately (see [SECURITY.md](https://github.com/DemianosHB/neodysk/blob/rust/SECURITY.md)) rather than in a public issue.
 - **Scanning:** the published image is rescanned weekly for HIGH and CRITICAL fixes in its base image and packages (Trivy), and the Rust crates are checked against the RustSec advisory database (`cargo audit`); findings land in the repository's Security tab. The full list of scanners: [Development → Security scanning](Development#security-scanning).
 
+## Shared availability data
+
+Both switches are off until you turn them on.
+
+- **Create a key** sends the name `neodysk` to the service, only when you press it. The service also sees the address of the request.
+- **Reading** sends your service key and the IMDb id of the title, and fetches the service's public list of provider hosts.
+- **Reporting** sends your service key and, per release: its name, size, the indexer's details page, the IMDb id, the name of the poster and the post date the indexer lists, whether it was complete, and the hostname of the provider. A hostname is sent only when the service's public list already contains it, so a private host or local proxy never leaves; then nothing is reported for it. A details page whose address carries a key or a user name is not sent either.
+
+Never sent: NZB download links, indexer keys, provider user names, passwords or ports, file names.
+
 ## Title search and TMDB
 
 The **Titles** mode of the Search page is off until you enter your own [TMDB](https://www.themoviedb.org/) key (`search.tmdb_api_key`). While it is on:

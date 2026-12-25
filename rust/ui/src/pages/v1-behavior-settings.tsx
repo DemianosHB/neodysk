@@ -1,5 +1,8 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { api, body } from "../api/client";
+import { Button } from "@/components/ui/button";
 import { AdvancedSettings, Field, Locked, SettingsPanel, SettingsSection, Toggle } from "../ui";
 import { useSettingsForm } from "./settings/form";
 import { SecretField } from "../components/secret-field";
@@ -41,6 +44,30 @@ function PanelFrame({ title, description, children }: SectionProps & { children:
 }
 
 type SectionProps = { title: string; description: string };
+
+/** Has the server ask `AvailNZB` for a key and save it, so it is stored at once. */
+function CreateAvailabilityKey() {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const create = useMutation({
+    mutationFn: () => body(api.POST("/api/v1/search/availability-key")),
+    // The draft follows the refetched settings, so other edits on the page stay.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["settings"] }),
+  });
+  return (
+    <div className="space-y-1">
+      <Button type="button" variant="outline" size="sm" disabled={create.isPending} onClick={() => create.mutate()}>
+        {t("settings.search.availability_key.create")}
+      </Button>
+      <p className="text-muted-foreground text-xs">{t("settings.search.availability_key.create_hint")}</p>
+      {create.error && (
+        <p role="alert" lang="en" className="text-destructive text-sm">
+          {create.error.message}
+        </p>
+      )}
+    </div>
+  );
+}
 
 /** Repair settings (`repair.*`): read-ahead repair window for active streams. */
 export function RepairSettings({ title, description }: SectionProps) {
@@ -145,6 +172,46 @@ export function SearchSettings({ title, description }: SectionProps) {
         locked={locked("search.tmdb_api_key")}
         onChange={(tmdb_api_key) => patch({ tmdb_api_key })}
       />
+      <Toggle
+        id="search-availability-read"
+        label={<>{t("settings.search.availability_read.label")} <Locked locked={locked("search.availability_read")} /></>}
+        hint={t("settings.search.availability_read.hint")}
+        checked={s.availability_read}
+        disabled={locked("search.availability_read")}
+        onChange={(on) => patch({ availability_read: on })}
+      />
+      <Toggle
+        id="search-availability-report"
+        label={<>{t("settings.search.availability_report.label")} <Locked locked={locked("search.availability_report")} /></>}
+        hint={t("settings.search.availability_report.hint")}
+        checked={s.availability_report}
+        disabled={locked("search.availability_report")}
+        onChange={(on) => patch({ availability_report: on })}
+      />
+      <SecretField
+        id="search-availability-key"
+        label={t("settings.search.availability_key.label")}
+        copyLabel={t("settings.search.availability_key.copy")}
+        hint={t("settings.search.availability_key.hint")}
+        noAutofill
+        value={s.availability_api_key}
+        locked={locked("search.availability_api_key")}
+        onChange={(availability_api_key) => patch({ availability_api_key })}
+      />
+      {!s.availability_api_key && !locked("search.availability_api_key") && <CreateAvailabilityKey />}
+      <Field
+        id="search-availability-url"
+        label={<>{t("settings.search.availability_url.label")} <Locked locked={locked("search.availability_url")} /></>}
+        hint={t("settings.search.availability_url.hint")}
+      >
+        <Input
+          id="search-availability-url"
+          className="font-mono"
+          disabled={locked("search.availability_url")}
+          value={s.availability_url}
+          onChange={(e) => patch({ availability_url: e.target.value })}
+        />
+      </Field>
       <Field
         id="search-result-cache"
         label={<>{t("settings.search.result_cache.label")} <Locked locked={locked("search.result_cache_seconds")} /></>}

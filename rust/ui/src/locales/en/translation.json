@@ -4604,6 +4604,25 @@
       "unsaved": "You have unsaved changes."
     },
     "search": {
+      "availability_key": {
+        "copy": "Copy AvailNZB key",
+        "create": "Create a key",
+        "create_hint": "Asks the service for a key and saves it at once. The service learns the name neodysk and your address.",
+        "hint": "Your key for the service, from its documentation page. Reading and reporting need it.",
+        "label": "AvailNZB key"
+      },
+      "availability_read": {
+        "hint": "Asks the AvailNZB service about a title and moves releases it lists as incomplete on your backbones behind the others. Sends your service key and the IMDb id. A stream list never waits for it.",
+        "label": "Shared availability: read"
+      },
+      "availability_report": {
+        "hint": "Tells AvailNZB which releases were complete or missing. Sends the release name, its size, the indexer's details page, the IMDb id, the poster name and post date and the provider host, and only hosts on the service's public list. No account names, keys or download links.",
+        "label": "Shared availability: report"
+      },
+      "availability_url": {
+        "hint": "Used only while reading or reporting is on.",
+        "label": "Availability service address"
+      },
       "exclude": {
         "hint": "One regex per line (bare body or /body/flags). Matching titles drop out of results. play.excludePatterns falls back to this list.",
         "label": "Exclude patterns"

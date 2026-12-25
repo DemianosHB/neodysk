@@ -46,6 +46,19 @@ On the Search page, switch to **Titles**, type the name of a movie or series and
 
 It needs your own TMDB key: create a free account at [themoviedb.org](https://www.themoviedb.org/), copy the API key or read access token from the account's API settings, and enter it under **Settings → Extras → Search → TMDB key**. See [what is sent to TMDB](Security-and-Responsible-Use#title-search-and-tmdb). Without a key, or when TMDB is down, the release search works as before.
 
+## Shared availability data
+
+Optional, off by default, and **experimental**: it was written against the service's [API description](https://snzb.stream/docs/) and tested against a stub, not against the live service.
+
+[AvailNZB](https://snzb.stream) collects from its users which releases are complete on which backbone. **Settings → Extras → Search** has a switch for each direction:
+
+Both directions need your own key for the service (`search.availability_api_key`), which its documentation page creates. **Create a key** under the key field asks the service for one and saves it at once, so it survives restarts and is in your backups; neodysk never replaces a key that is set.
+
+- **Read** (`search.availability_read`): a release the service lists as incomplete on every backbone of your providers moves to the end of the stream list, and a confirmed one moves ahead of others of the same resolution. Nothing is hidden, and the usual local checks still decide before playback. The lookup runs next to the search and is never waited for, so it counts from the next list on.
+- **Report** (`search.availability_report`): a release the pre-play check finds missing on every provider is reported as dead, and one that a direct-play stream has delivered for a while is reported as complete. Queue-mode playback reports only dead releases.
+
+What leaves your server is listed under [security and responsible use](Security-and-Responsible-Use#shared-availability-data).
+
 ## Watchlists
 
 A [watchlist](Watchlists) (Trakt, MDBList or Plex) searches every new title on it with one of your search profiles, so the profile's indexers, filters and quality rules decide which release is found. By default the best candidates are only checked ([preflight](Watchtower-Warden-and-Preflight)), so the addon shows the title as ready; the queue action is an explicit choice.

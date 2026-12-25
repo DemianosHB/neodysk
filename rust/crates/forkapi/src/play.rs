@@ -65,6 +65,7 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use crate::availability::{self, Availability};
 use infinidysk_core::{FileMeta, JobId, NzbFile, Segment, Segments, redact};
 use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
 use infinidysk_db::{Db, HealthState, Item, JobStatus};
@@ -249,6 +250,8 @@ pub struct Play {
     pub watchtower: Option<Arc<Watchtower>>,
     /// How many direct-play requests ended, by outcome; also read by the metrics sampler.
     pub counters: Arc<PlayCounters>,
+    /// What the shared availability service knows (#1258).
+    availability: Arc<Availability>,
     /// Play-owned queue items and when a click last touched them (orphan cleanup).
     last_seen: Mutex<HashMap<JobId, Timestamp>>,
     /// Seconds a queued job no player asks for is kept ([`ORPHAN_IDLE_SECS`]).
@@ -328,6 +331,7 @@ pub fn build(
         vfs,
         watchtower,
         counters,
+        availability: Arc::default(),
         last_seen: Mutex::new(HashMap::new()),
         idle_cleanup_secs: AtomicU64::new(ORPHAN_IDLE_SECS),
         prepare_after_ms: AtomicU64::new(PREPARE_AFTER.as_secs() * 1000),
@@ -552,9 +556,19 @@ impl Play {
         ct: &CancellationToken,
     ) -> Option<infinidysk_profiles::SearchOutcome> {
         self.search.sync_settings().await;
+        // Asked alongside the search and never waited for (#1258).
+        let early = self.view().await.availability;
+        let imdb = availability::imdb_id(id).filter(|_| early.read);
+        if let Some(imdb) = imdb {
+            self.availability.refresh(&early, imdb);
+        }
         let mut result = stream_outcome(self, profile_token, r#type, id, ct).await?;
         let settings = self.view().await;
         wait_for_preflight(self, &result, &settings, arrived).await;
+        if let Some(imdb) = imdb {
+            let providers = self.ctx.provider_hosts().await;
+            self.availability.order(imdb, &providers, &mut result);
+        }
         let hidden = hide_known_dead(&mut result, |c| is_known_dead(self, &settings, c));
         if hidden > 0 {
             debug!(
@@ -3061,6 +3075,15 @@ fn absorb(
         }
         Verdict::Dead => {
             state.ctx.preflight_mark_failed(&res.candidate.nzb_url);
+            if let Some(content) = cgk {
+                report_availability(
+                    state,
+                    res.candidate.clone(),
+                    content.to_owned(),
+                    None,
+                    false,
+                );
+            }
             let fp = preferred::warden_fingerprint(
                 res.candidate.size,
                 res.candidate.poster.as_deref(),
@@ -3760,6 +3783,16 @@ pub(crate) struct Resolved {
     title: String,
     /// How to continue a player of the release this one replaced mid-stream (#742).
     resume: Option<Arc<Resume>>,
+    /// What to report once a player has taken enough of this release (#1258).
+    played: Option<Arc<Played>>,
+}
+
+/// One release for the availability service: the candidate, its title id and the provider
+/// that answered for it.
+struct Played {
+    candidate: Candidate,
+    content_id: String,
+    provider: String,
 }
 
 /// How long after a swap a reconnect without validator may still be taken for the
@@ -4092,7 +4125,7 @@ async fn stream_direct(
     total_ct: &CancellationToken,
     click_id: &str,
 ) -> Option<Response> {
-    let resolved = resolve_stream(
+    let mut resolved = resolve_stream(
         state,
         pv,
         nzb_token,
@@ -4113,6 +4146,9 @@ async fn stream_direct(
         }),
         _ => None,
     };
+    if settings.availability.report {
+        resolved.played = played_release(state, pv, &entry.id);
+    }
     let response = serve_resolved(state, &resolved, req, settings, measure, deadline).await?;
     if response.status() != StatusCode::SERVICE_UNAVAILABLE {
         state.pins.put(&entry.profile_token, nzb_token, resolved);
@@ -4241,6 +4277,7 @@ async fn resolve_stream(
         measure_key,
         title: pv.candidate.title.clone(),
         resume: None,
+        played: None,
     })
 }
 
@@ -4302,6 +4339,7 @@ async fn serve_resolved(
         modified,
         disposition,
         link,
+        played,
         ..
     } = resolved;
     // The measurement runs before any header is built: it can show that the file is
@@ -4426,6 +4464,11 @@ async fn serve_resolved(
     let session = handle.session().cloned();
     if let Some(session) = &session {
         session.set_label(&resolved.title);
+        if let Some(played) = played
+            && settings.availability.report
+        {
+            report_once_played(state, session, Arc::clone(played));
+        }
     }
     if let Some(failover) = state.failover.get()
         && let (Some(session), Some(link)) = (&session, link)
@@ -6392,6 +6435,91 @@ pub(crate) fn record_attempt(
     });
 }
 
+/// Tells the availability service about one release, if reporting is on. `providers`
+/// defaults to every configured one, which is what "missing everywhere" means.
+fn report_availability(
+    state: &Arc<Play>,
+    candidate: Candidate,
+    content_id: String,
+    providers: Option<Vec<String>>,
+    complete: bool,
+) {
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let view = state.view().await.availability;
+        if !view.report {
+            return;
+        }
+        let providers = match providers {
+            Some(providers) => providers,
+            None => state.ctx.provider_hosts().await,
+        };
+        state
+            .availability
+            .report(&view, &candidate, &content_id, providers, complete);
+    });
+}
+
+/// How much of a release, and for how long, a player has to take before the release is
+/// reported as complete: holes past the first seconds would otherwise go out as good.
+const PLAYED_BYTES: u64 = 64 << 20;
+const PLAYED_FOR: Duration = Duration::from_secs(20);
+
+fn played_enough(served: u64, size: u64, elapsed: Duration) -> bool {
+    size > 0 && served >= PLAYED_BYTES.min(size / 2) && elapsed >= PLAYED_FOR
+}
+
+fn played_release(state: &Play, pv: &PreVerifyResult, content_id: &str) -> Option<Arc<Played>> {
+    let provider = pv.responder_host.clone().or_else(|| {
+        state
+            .ctx
+            .preflight_cache_get(&pv.candidate.nzb_url)
+            .and_then(|hit| hit.responder_host)
+    })?;
+    Some(Arc::new(Played {
+        candidate: pv.candidate.clone(),
+        content_id: content_id.to_owned(),
+        provider,
+    }))
+}
+
+fn report_once_played(state: &Arc<Play>, session: &Arc<Session>, played: Arc<Played>) {
+    let state = Arc::clone(state);
+    let session = Arc::downgrade(session);
+    let started = Instant::now();
+    // ponytail (#353): polled, since a session has one byte-count wakeup and abandonment
+    // marking uses it.
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            if played_enough(session.served(), session.size, started.elapsed()) {
+                // A play that failed over is not proof the first release is complete.
+                let ttl = negative_ttl(&state.view().await);
+                let candidate = &played.candidate;
+                let name = search::to_nzb_file_name(&candidate.title);
+                if !state.ctx.preflight_is_failed(&candidate.nzb_url, ttl)
+                    && !state.ctx.preflight_is_file_name_broken(&name, ttl)
+                {
+                    report_availability(
+                        &state,
+                        candidate.clone(),
+                        played.content_id.clone(),
+                        Some(vec![played.provider.clone()]),
+                        true,
+                    );
+                }
+                return;
+            }
+            if session.closed_at().is_some() {
+                return;
+            }
+        }
+    });
+}
+
 /// v1 `MapCommitReason`.
 fn map_commit_reason(r: CommitReason) -> WatchdogOutcome {
     match r {
@@ -7055,6 +7183,7 @@ mod tests {
             subs: None,
             info_hash: None,
             verified_available: false,
+            details_url: None,
         }
     }
 
@@ -7566,6 +7695,16 @@ mod tests {
         );
         assert_eq!(next_episode_ids("kitsu:123:5"), ["kitsu:123:6"]);
         assert_eq!(next_episode_ids("tt1"), [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_release_counts_as_played_only_after_enough_bytes_and_time() {
+        let big = 1 << 30;
+        assert!(played_enough(PLAYED_BYTES, big, PLAYED_FOR));
+        assert!(!played_enough(PLAYED_BYTES - 1, big, PLAYED_FOR));
+        assert!(!played_enough(big, big, Duration::from_secs(19)));
+        assert!(played_enough(500, 1000, PLAYED_FOR), "half of a small file");
+        assert!(!played_enough(0, 0, PLAYED_FOR));
     }
 
     #[test]

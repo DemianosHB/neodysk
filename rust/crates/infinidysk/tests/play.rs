@@ -334,6 +334,7 @@ fn candidate(title: &str, nzb_url: &str, size: i64) -> Candidate {
         subs: None,
         info_hash: None,
         verified_available: false,
+        details_url: None,
     }
 }
 
@@ -467,6 +468,213 @@ async fn stream_route_lists_candidates_with_play_urls() {
     // No ready/verified markers without history or preflight.
     assert!(s["meta"].get("inLibrary").is_none());
     assert!(s["meta"].get("availability").is_none());
+}
+
+/// A loopback availability service: answers the host list, one title and `/report`,
+/// and records every request with its headers and body.
+async fn availability_server(
+    status: &'static str,
+) -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    const HOSTS: &str = r#"{"provider_hostnames":{"Omicron":["news.known.example"]}}"#;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let Ok(n @ 1..) = sock.read(&mut tmp).await else {
+                        return;
+                    };
+                    buf.extend_from_slice(&tmp[..n]);
+                    let text = String::from_utf8_lossy(&buf);
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let wanted = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")?
+                                .trim()
+                                .parse()
+                                .ok()
+                        })
+                        .unwrap_or(0_usize);
+                    if body.len() >= wanted {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&buf).into_owned();
+                let reply = if text.starts_with("GET /api/v1/backbones") {
+                    HOSTS
+                } else if text.starts_with("GET /api/v1/status/imdb/") {
+                    status
+                } else {
+                    "{}"
+                };
+                log.lock().unwrap().push(text);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                let _ = sock.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (addr, seen)
+}
+
+#[tokio::test]
+async fn a_release_the_availability_service_lists_as_dead_moves_behind_the_others() {
+    let (addr, _t) = http_server(200, RSS).await;
+    let (service, seen) = availability_server(
+        r#"{"releases":[{"release_name":"Dune.2024.2160p.WEB-DL","size":5000,"summary":{"Omicron":{"healthy":false}}}]}"#,
+    )
+    .await;
+    let url = format!("http://{service}");
+    let (app, _play, _db) = build_app(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__SEARCH__AVAILABILITY_READ", "true"),
+            ("INFINIDYSK__SEARCH__AVAILABILITY_API_KEY", "service-key"),
+            ("INFINIDYSK__SEARCH__AVAILABILITY_URL", &url),
+            (
+                "INFINIDYSK__PROVIDERS",
+                r#"[{"hostname":"news.known.example"}]"#,
+            ),
+        ],
+    )
+    .await;
+    let list = async || {
+        send(
+            &app,
+            "GET",
+            "/adapters/addon/tok/stream/movie/tt123.json",
+            &[],
+        )
+        .await
+        .json()
+    };
+
+    let mut names = Vec::new();
+    for _ in 0..100 {
+        let v = list().await;
+        names = v["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["behaviorHints"]["filename"].as_str().unwrap().to_owned())
+            .collect();
+        if names.first().is_some_and(|n| n.contains("1984")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert_eq!(names, ["Dune.1984.1080p.BluRay", "Dune.2024.2160p.WEB-DL"]);
+    let sent = seen.lock().unwrap().join("\n").to_ascii_lowercase();
+    assert!(sent.contains("x-api-key: service-key"), "{sent}");
+    for secret in ["news.known.example", "adminkey", "nzb.example"] {
+        assert!(
+            !sent.contains(secret),
+            "a lookup sends only the title id and the key: {secret}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_release_missing_everywhere_is_reported_with_known_hosts_only() {
+    const ARTICLE: usize = 700;
+    let gone = Corpus::generate(63, 4, ARTICLE);
+    let articles = post("gone", "gone.mkv", &gone.data, ARTICLE);
+    let server = LoopbackServer::start(std::iter::empty()).await.unwrap();
+    let xml = nzb_xml("gone.mkv yEnc", &articles, ARTICLE, gone.data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (service, seen) = availability_server("{}").await;
+    let url = format!("http://{service}");
+    let (app, play, _db, _cache, _negative) = build_app_with_verifier(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__VERIFY_MODE", "stat"),
+            ("INFINIDYSK__SEARCH__AVAILABILITY_REPORT", "true"),
+            ("INFINIDYSK__SEARCH__AVAILABILITY_API_KEY", "service-key"),
+            ("INFINIDYSK__SEARCH__AVAILABILITY_URL", &url),
+            (
+                "INFINIDYSK__PROVIDERS",
+                r#"[{"hostname":"news.known.example"},{"hostname":"proxy.my-home.example"}]"#,
+            ),
+        ],
+        loopback_client(&server),
+        loopback_client(&server),
+    )
+    .await;
+    let mut dead = candidate(
+        "Title.2024.1080p",
+        &format!("http://{nzb_addr}/gone.nzb?apikey=indexer-key"),
+        2800,
+    );
+    dead.details_url = Some("https://indexer.example/details/abc".to_owned());
+    dead.poster = Some("uploader@example".to_owned());
+    dead.usenet_date = Some(Timestamp::from_second(1_700_000_000).unwrap());
+    let tokens = play.search.service.cache().add_group(
+        vec![dead],
+        "movie",
+        "tok",
+        "tt564",
+        Timestamp::now(),
+    );
+
+    send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+
+    let mut report = None;
+    for _ in 0..100 {
+        report = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.starts_with("POST "))
+            .cloned();
+        if report.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let report = report.expect("a report");
+    assert!(
+        report
+            .to_ascii_lowercase()
+            .contains("x-api-key: service-key"),
+        "{report}"
+    );
+    let body: Value = serde_json::from_str(report.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "url": "https://indexer.example/details/abc",
+            "release_name": "Title.2024.1080p",
+            "size": 2800,
+            "status": false,
+            "imdb_id": "tt564",
+            "provider_url": "news.known.example",
+            "poster": "uploader@example",
+            "usenet_date": 1_700_000_000,
+        })
+    );
+    assert!(!report.contains("indexer-key") && !report.contains("my-home"));
 }
 
 #[tokio::test]

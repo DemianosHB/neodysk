@@ -1119,6 +1119,7 @@ impl SearchService {
                 subs: h.item.subs.clone(),
                 info_hash: h.item.info_hash.clone(),
                 verified_available: false,
+                details_url: public_details_url(&h.item.guid),
             })
             .collect();
 
@@ -1883,8 +1884,34 @@ fn strip_imdb_prefix(id: &str) -> Option<String> {
     }
 }
 
+/// A newznab `guid` that is a public details page without any credential in it: http(s),
+/// no user info, and no query but the ones naming the item.
+#[must_use]
+pub fn public_details_url(guid: &str) -> Option<String> {
+    let url = reqwest::Url::parse(guid.trim()).ok()?;
+    let plain = matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str().is_some()
+        && url
+            .query_pairs()
+            .all(|(k, _)| matches!(k.as_ref(), "t" | "id" | "guid"));
+    plain.then(|| url.to_string())
+}
+
 #[cfg(test)]
 mod query_tests {
+    #[test]
+    fn only_a_details_page_without_credentials_is_kept() {
+        let kept = |g: &str| super::public_details_url(g).is_some();
+        assert!(kept("https://indexer.example/details/abc"));
+        assert!(kept("https://indexer.example/api?t=details&id=abc"));
+        assert!(!kept("https://indexer.example/getnzb?id=abc&apikey=x"));
+        assert!(!kept("https://indexer.example/details/abc?r=x"));
+        assert!(!kept("https://user:pw@indexer.example/details/abc"));
+        assert!(!kept("abc123"));
+    }
+
     use super::*;
 
     fn pairs(query: &[(String, String)]) -> Vec<(&str, &str)> {

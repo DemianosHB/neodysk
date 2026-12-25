@@ -4542,6 +4542,25 @@
         "copy": "Copier la clé TMDB",
         "hint": "Clé API ou jeton d'accès en lecture de votre compte TMDB. Active la recherche par titre sur la page Recherche ; les noms saisis y sont envoyés à TMDB. Vide la désactive.",
         "label": "Clé TMDB"
+      },
+      "availability_read": {
+        "label": "Disponibilité partagée : lecture",
+        "hint": "Interroge le service AvailNZB sur un titre et place après les autres les versions qu'il signale incomplètes sur vos backbones. Envoie votre clé du service et l'identifiant IMDb. La liste des flux ne l'attend jamais."
+      },
+      "availability_report": {
+        "label": "Disponibilité partagée : signalement",
+        "hint": "Indique à AvailNZB quelles versions étaient complètes ou manquantes. Envoie le nom de la version, sa taille, la page de détails de l'indexeur, l'identifiant IMDb, le nom du posteur, la date de publication et l'hôte du fournisseur, uniquement s'il figure dans la liste publique du service. Aucun nom de compte, clé ni lien de téléchargement."
+      },
+      "availability_key": {
+        "copy": "Copier la clé AvailNZB",
+        "create": "Créer une clé",
+        "create_hint": "Demande une clé au service et l'enregistre aussitôt. Le service apprend le nom neodysk et votre adresse.",
+        "hint": "Votre clé pour ce service, obtenue sur sa page de documentation. La lecture et le signalement en ont besoin.",
+        "label": "Clé AvailNZB"
+      },
+      "availability_url": {
+        "label": "Adresse du service de disponibilité",
+        "hint": "Utilisée uniquement quand la lecture ou le signalement est actif."
       }
     },
     "secret": {
