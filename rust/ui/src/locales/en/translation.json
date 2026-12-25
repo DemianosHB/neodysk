@@ -4441,6 +4441,7 @@
           "add": "Add sort step",
           "audio": "Audio format",
           "grabs": "Most downloaded",
+          "group": "Preferred release groups",
           "hdr": "Dynamic range",
           "hint": "Empty uses the quality sort above. Preferred releases and audio languages stay first.",
           "largest": "Largest first",
@@ -4455,6 +4456,7 @@
         },
         "source": "Source",
         "title": "Release rules",
+        "unknown": "Not stated",
         "value": "{{attribute}}: {{value}}",
         "video_codec": "Video codec"
       },

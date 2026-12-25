@@ -7372,7 +7372,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2ac43-d126-7496-b48f-cd411432fd7e
+             * @default 01a2ac63-13eb-70e5-8925-b7d35074d8d2
              */
             id: string;
             /**
@@ -9396,7 +9396,7 @@ export interface components {
          * @description One step of a profile's own sort order, best first.
          * @enum {string}
          */
-        SortKey: "resolution" | "source" | "hdr" | "videoCodec" | "audio" | "size" | "smallest" | "grabs" | "age";
+        SortKey: "resolution" | "source" | "hdr" | "videoCodec" | "audio" | "size" | "smallest" | "grabs" | "age" | "group";
         Speed: {
             /** Format: int64 */
             at: number;

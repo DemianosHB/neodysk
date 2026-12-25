@@ -269,6 +269,8 @@ pub enum SortKey {
     Grabs,
     /// Newest first.
     Age,
+    /// The preferred release groups first, in the order they are listed.
+    Group,
 }
 
 /// The release rules of one search profile.
@@ -307,11 +309,20 @@ static EPISODE: LazyLock<Regex> = LazyLock::new(|| {
 static SEASON: LazyLock<Regex> =
     LazyLock::new(|| tag(r"s[0-9]{1,2}|season[. _-]?[0-9]{1,2}", WORD));
 
+/// ` - 05` before a bracket or the end: absolute numbering. A year in brackets after it
+/// means a movie with a number in its name.
+static ABSOLUTE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\s-\s[0-9]{1,3}(?:v[0-9])?(?:\s*[\[(](?![12][0-9]{3}[\])])|\.(?:mkv|mp4|avi)$|$)",
+    )
+    .expect("valid regex literal")
+});
+
 impl Kind {
     /// Read from the name, for lists that do not say what was asked for.
     #[must_use]
     pub fn of_name(name: &str) -> Self {
-        if EPISODE.is_match(name).unwrap_or(false) {
+        if EPISODE.is_match(name).unwrap_or(false) || ABSOLUTE.is_match(name).unwrap_or(false) {
             Self::Episode
         } else if SEASON.is_match(name).unwrap_or(false) {
             Self::SeasonPack
@@ -444,24 +455,60 @@ impl Rules {
         ];
         let mut key = vec![-i64::try_from(matches.iter().filter(|m| **m).count()).unwrap_or(0)];
         // The enums are declared best first, so their position is the rank.
-        key.extend(self.sort_order.iter().map(|step| match step {
-            SortKey::Resolution => a.resolution as i64,
-            SortKey::Source => a.source.map_or(i64::MAX, |v| v as i64),
-            SortKey::Hdr => a.hdr.first().map_or(i64::MAX, |v| *v as i64),
-            SortKey::VideoCodec => a.codec.map_or(i64::MAX, |v| v as i64),
-            SortKey::Audio => a.audio.first().map_or(i64::MAX, |v| *v as i64),
-            SortKey::Size => size.saturating_neg(),
-            SortKey::Smallest => {
-                if size > 0 {
-                    size
-                } else {
-                    i64::MAX
+        key.extend(self.sort_order.iter().map(|step| {
+            match step {
+                SortKey::Resolution => a.resolution as i64,
+                SortKey::Source => a.source.map_or(i64::MAX, |v| v as i64),
+                SortKey::Hdr => a.hdr.first().map_or(i64::MAX, |v| *v as i64),
+                SortKey::VideoCodec => a.codec.map_or(i64::MAX, |v| v as i64),
+                SortKey::Audio => a.audio.first().map_or(i64::MAX, |v| *v as i64),
+                SortKey::Size => size.saturating_neg(),
+                SortKey::Smallest => {
+                    if size > 0 {
+                        size
+                    } else {
+                        i64::MAX
+                    }
                 }
+                SortKey::Grabs => -i64::from(grabs),
+                SortKey::Age => posted.saturating_neg(),
+                SortKey::Group => a
+                    .group
+                    .as_deref()
+                    .and_then(|g| {
+                        self.group
+                            .prefer
+                            .iter()
+                            .position(|p| p.trim().eq_ignore_ascii_case(g))
+                    })
+                    .and_then(|at| i64::try_from(at).ok())
+                    .unwrap_or(i64::MAX),
             }
-            SortKey::Grabs => -i64::from(grabs),
-            SortKey::Age => posted.saturating_neg(),
         }));
         key
+    }
+
+    /// How many of `items` [`Self::apply`] would keep.
+    pub fn count_kept<T>(
+        &self,
+        items: impl IntoIterator<Item = T>,
+        name: impl Fn(&T) -> &str,
+        size: impl Fn(&T) -> i64,
+        kind: impl Fn(&T) -> Kind,
+    ) -> usize {
+        let mut per_resolution: HashMap<Resolution, u32> = HashMap::new();
+        items
+            .into_iter()
+            .filter(|item| {
+                let attributes = Attributes::parse(name(item));
+                if self.judge(&attributes, size(item), kind(item)).is_some() {
+                    return false;
+                }
+                let count = per_resolution.entry(attributes.resolution).or_default();
+                *count += 1;
+                self.max_per_resolution == 0 || *count <= self.max_per_resolution
+            })
+            .count()
     }
 
     /// Filters, orders and caps `items`. `tier` ranks above every rule (the preferred
@@ -688,5 +735,57 @@ mod tests {
             |_| Kind::Movie,
         );
         assert_eq!(out.kept, [(WEB, 0), (UHD, 1)]);
+    }
+
+    #[test]
+    fn absolute_numbering_is_one_episode() {
+        for name in [
+            "[Grp] Title - 05 (1080p).mkv",
+            "Title - 112v2 [720p]",
+            "Title - 7",
+        ] {
+            assert_eq!(Kind::of_name(name), Kind::Episode, "{name}");
+        }
+        for name in [
+            "Title 2024 1080p",
+            "Title - 1922 (2017) 1080p",
+            "Title - 2 Words",
+        ] {
+            assert_eq!(Kind::of_name(name), Kind::Movie, "{name}");
+        }
+    }
+
+    #[test]
+    fn release_groups_sort_in_the_order_they_are_preferred() {
+        let r = rules(r#"{"group":{"prefer":["second","first"]},"sortOrder":["group"]}"#);
+        let out = r.apply(
+            vec![
+                "Title.1080p-other",
+                "Title.1080p-first",
+                "Title.1080p-second",
+            ],
+            |n| *n,
+            |_| 0,
+            |_| None,
+            |_| 0,
+            |_| 0,
+            |_| Kind::Movie,
+        );
+        assert_eq!(
+            out.kept,
+            [
+                "Title.1080p-second",
+                "Title.1080p-first",
+                "Title.1080p-other"
+            ]
+        );
+    }
+
+    #[test]
+    fn counting_applies_the_cap_per_resolution() {
+        let r = rules(r#"{"maxPerResolution":1,"resolution":{"exclude":["sd"]}}"#);
+        let names = ["T.1080p-a", "T.1080p-b", "T.720p-c", "T.480p-d"];
+        let kept = r.count_kept(names, |n| *n, |_| 0, |_| Kind::Movie);
+        assert_eq!(kept, 2);
     }
 }

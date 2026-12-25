@@ -1102,3 +1102,41 @@ async fn rules_that_leave_too_little_run_the_fallback_query() {
     );
     assert_eq!(out.candidates.len(), 3);
 }
+
+/// #1256: results over the cap per resolution do not count towards the fallback threshold.
+#[tokio::test]
+async fn capped_results_do_not_satisfy_the_fallback_threshold() {
+    let (addr, requests) = serve_newznab(Arc::new(|_| rss(&items("Show.S01E01.1080p", 5)))).await;
+    let mut p = profile("tok", vec![]);
+    p.tv_fallback = FallbackMode::Broad;
+    p.tv_fallback_min_results = 3;
+    p.rules = serde_json::from_str(r#"{"maxPerResolution":1}"#).expect("rules");
+    let svc = service(
+        ProfileConfig { profiles: vec![p] },
+        IndexerConfig {
+            indexers: vec![indexer("a", format!("http://{addr}/api"))],
+            ..Default::default()
+        },
+        "",
+    );
+    let out = svc
+        .search(
+            "tok",
+            "series",
+            "tt1:1:1",
+            &query(&[("t", "tvsearch"), ("season", "1"), ("ep", "1")]),
+            &CancellationToken::new(),
+            Some("Show"),
+            false,
+            false,
+        )
+        .await
+        .expect("outcome");
+    assert!(
+        requests
+            .targets()
+            .iter()
+            .any(|t| query_param(t, "q").is_some())
+    );
+    assert_eq!(out.candidates.len(), 1);
+}

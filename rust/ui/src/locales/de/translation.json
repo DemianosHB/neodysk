@@ -4233,33 +4233,29 @@
         "watchtower": "Watchtower sucht mit diesem Profil und nutzt danach das erste verbleibende."
       },
       "rules": {
-        "title": "Release-Regeln",
-        "hint": "Steht alles auf Beliebig, wird gelistet, was die Indexer liefern. Die Werte stammen aus dem Release-Namen.",
-        "resolution": "Auflösung",
-        "source": "Quelle",
-        "hdr": "Dynamikumfang",
-        "video_codec": "Videocodec",
         "audio": "Tonformat",
-        "set_one": "{{count}} gesetzt",
-        "set_other": "{{count}} gesetzt",
-        "value": "{{attribute}}: {{value}}",
+        "episode_max": "Folge, höchstens",
+        "episode_min": "Folge, mindestens",
+        "group": {
+          "require": "Verlangte Release-Gruppen",
+          "prefer": "Bevorzugte Release-Gruppen",
+          "exclude": "Ausgeschlossene Release-Gruppen"
+        },
+        "hdr": "Dynamikumfang",
+        "hint": "Steht alles auf Beliebig, wird gelistet, was die Indexer liefern. Die Werte stammen aus dem Release-Namen.",
+        "limits": "Größe und Anzahl (MB, leer ist keine Grenze)",
         "mode": {
           "any": "Beliebig",
           "prefer": "Bevorzugen",
           "require": "Verlangen",
           "exclude": "Ausschließen"
         },
-        "group": {
-          "require": "Verlangte Release-Gruppen",
-          "prefer": "Bevorzugte Release-Gruppen",
-          "exclude": "Ausgeschlossene Release-Gruppen"
-        },
-        "limits": "Größe und Anzahl (MB, leer ist keine Grenze)",
-        "movie_min": "Film, mindestens",
         "movie_max": "Film, höchstens",
-        "episode_min": "Folge, mindestens",
-        "episode_max": "Folge, höchstens",
+        "movie_min": "Film, mindestens",
         "per_resolution": "Höchstzahl je Auflösung",
+        "resolution": "Auflösung",
+        "set_one": "{{count}} gesetzt",
+        "set_other": "{{count}} gesetzt",
         "sort": {
           "title": "Sortierreihenfolge",
           "hint": "Leer nutzt die Qualitätssortierung oben. Bevorzugte Releases und Tonsprachen bleiben vorn.",
@@ -4274,8 +4270,14 @@
           "newest": "Neueste zuerst",
           "step": "Sortierstufe {{step}}",
           "remove": "Sortierstufe {{step}} entfernen",
-          "add": "Sortierstufe hinzufügen"
-        }
+          "add": "Sortierstufe hinzufügen",
+          "group": "Bevorzugte Release-Gruppen"
+        },
+        "source": "Quelle",
+        "title": "Release-Regeln",
+        "unknown": "Nicht angegeben",
+        "value": "{{attribute}}: {{value}}",
+        "video_codec": "Videocodec"
       }
     },
     "prowlarr": {

@@ -13,12 +13,12 @@ type ValueRule = { require: string[]; prefer: string[]; exclude: string[] };
 type Mode = "any" | "prefer" | "require" | "exclude";
 type Attribute = "resolution" | "source" | "hdr" | "videoCodec" | "audio";
 
-/** The values of crates/search/src/rules.rs. They are format names, shown as they are in every language. */
+/** The values of crates/search/src/rules.rs. The labels are format names, the same in every language; "unknown" is a message. */
 const ATTRIBUTES: { key: Attribute; label: MessageKey; values: [string, string][] }[] = [
   {
     key: "resolution",
     label: "settings.profiles.rules.resolution",
-    values: [["4320p", "4320p"], ["2160p", "2160p"], ["1080p", "1080p"], ["720p", "720p"], ["sd", "SD"], ["unknown", "?"]],
+    values: [["4320p", "4320p"], ["2160p", "2160p"], ["1080p", "1080p"], ["720p", "720p"], ["sd", "SD"], ["unknown", ""]],
   },
   {
     key: "source",
@@ -52,13 +52,14 @@ const MODES: { value: Mode; label: MessageKey }[] = [
 type SortKey = ProfileRules["sortOrder"][number];
 
 // The keys of this table, for the extractor:
-// t("settings.profiles.rules.sort.resolution") t("settings.profiles.rules.sort.source") t("settings.profiles.rules.sort.hdr") t("settings.profiles.rules.sort.video_codec") t("settings.profiles.rules.sort.audio") t("settings.profiles.rules.sort.largest") t("settings.profiles.rules.sort.smallest") t("settings.profiles.rules.sort.grabs") t("settings.profiles.rules.sort.newest")
+// t("settings.profiles.rules.sort.resolution") t("settings.profiles.rules.sort.source") t("settings.profiles.rules.sort.hdr") t("settings.profiles.rules.sort.video_codec") t("settings.profiles.rules.sort.audio") t("settings.profiles.rules.sort.largest") t("settings.profiles.rules.sort.smallest") t("settings.profiles.rules.sort.grabs") t("settings.profiles.rules.sort.newest") t("settings.profiles.rules.sort.group")
 const SORT_KEYS: { value: SortKey; label: MessageKey }[] = [
   { value: "resolution", label: "settings.profiles.rules.sort.resolution" },
   { value: "source", label: "settings.profiles.rules.sort.source" },
   { value: "hdr", label: "settings.profiles.rules.sort.hdr" },
   { value: "videoCodec", label: "settings.profiles.rules.sort.video_codec" },
   { value: "audio", label: "settings.profiles.rules.sort.audio" },
+  { value: "group", label: "settings.profiles.rules.sort.group" },
   { value: "size", label: "settings.profiles.rules.sort.largest" },
   { value: "smallest", label: "settings.profiles.rules.sort.smallest" },
   { value: "grabs", label: "settings.profiles.rules.sort.grabs" },
@@ -106,9 +107,9 @@ export function ProfileRulesFields({ rules, onChange }: { rules: ProfileRules; o
               <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {a.values.map(([value, name]) => (
                   <div key={value} className="flex items-center justify-between gap-2 text-sm">
-                    <span>{name}</span>
+                    <span>{value === "unknown" ? t("settings.profiles.rules.unknown") : name}</span>
                     <Select value={modeOf(rule, value)} onValueChange={(m) => set({ [a.key]: withMode(rule, value, m as Mode) } as Partial<ProfileRules>)}>
-                      <SelectTrigger className="w-32" aria-label={t("settings.profiles.rules.value", { attribute: t(a.label), value: name })}>
+                      <SelectTrigger className="w-32" aria-label={t("settings.profiles.rules.value", { attribute: t(a.label), value: value === "unknown" ? t("settings.profiles.rules.unknown") : name })}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>

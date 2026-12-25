@@ -4333,33 +4333,29 @@
         "watchtower": "Watchtower cherche avec ce profil et prendra ensuite le premier restant."
       },
       "rules": {
-        "title": "Règles de release",
-        "hint": "Si tout reste sur Indifférent, tout ce que renvoient les indexeurs est listé. Les valeurs viennent du nom de la release.",
-        "resolution": "Résolution",
-        "source": "Source",
-        "hdr": "Plage dynamique",
-        "video_codec": "Codec vidéo",
         "audio": "Format audio",
-        "set_one": "{{count}} définie",
-        "set_other": "{{count}} définies",
-        "value": "{{attribute}} : {{value}}",
+        "episode_max": "Épisode, au plus",
+        "episode_min": "Épisode, au moins",
+        "group": {
+          "require": "Groupes de release exigés",
+          "prefer": "Groupes de release préférés",
+          "exclude": "Groupes de release exclus"
+        },
+        "hdr": "Plage dynamique",
+        "hint": "Si tout reste sur Indifférent, tout ce que renvoient les indexeurs est listé. Les valeurs viennent du nom de la release.",
+        "limits": "Taille et nombre (Mo, vide : sans limite)",
         "mode": {
           "any": "Indifférent",
           "prefer": "Préférer",
           "require": "Exiger",
           "exclude": "Exclure"
         },
-        "group": {
-          "require": "Groupes de release exigés",
-          "prefer": "Groupes de release préférés",
-          "exclude": "Groupes de release exclus"
-        },
-        "limits": "Taille et nombre (Mo, vide : sans limite)",
-        "movie_min": "Film, au moins",
         "movie_max": "Film, au plus",
-        "episode_min": "Épisode, au moins",
-        "episode_max": "Épisode, au plus",
+        "movie_min": "Film, au moins",
         "per_resolution": "Maximum par résolution",
+        "resolution": "Résolution",
+        "set_one": "{{count}} définie",
+        "set_other": "{{count}} définies",
         "sort": {
           "title": "Ordre de tri",
           "hint": "Vide : le tri par qualité ci-dessus s'applique. Les releases et langues audio préférées restent en tête.",
@@ -4374,8 +4370,14 @@
           "newest": "Les plus récentes d'abord",
           "step": "Critère de tri {{step}}",
           "remove": "Retirer le critère de tri {{step}}",
-          "add": "Ajouter un critère de tri"
-        }
+          "add": "Ajouter un critère de tri",
+          "group": "Groupes de release préférés"
+        },
+        "source": "Source",
+        "title": "Règles de release",
+        "unknown": "Non indiquée",
+        "value": "{{attribute}} : {{value}}",
+        "video_codec": "Codec vidéo"
       }
     },
     "prowlarr": {

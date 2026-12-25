@@ -951,15 +951,18 @@ impl SearchService {
         let already_textual = param(query_params, "q").is_some()
             && param(query_params, "imdbid").is_none()
             && param(query_params, "tvdbid").is_none();
-        let kept_by_rules = |h: &IndexerHit| {
-            profile
-                .rules
-                .rejects(&h.item.title, h.item.size, kind_for(r#type, &h.item.title))
-                .is_none()
+        // How many of the hits the profile would list: rules and the cap per resolution.
+        let listed = |hits: &mut dyn Iterator<Item = &IndexerHit>| {
+            profile.rules.count_kept(
+                hits,
+                |h| h.item.title.as_str(),
+                |h| h.item.size,
+                |h| kind_for(r#type, &h.item.title),
+            )
         };
         if !already_textual
             && fallback_mode != FallbackMode::Off
-            && deduped.iter().filter(|h| kept_by_rules(h)).count() < fallback_threshold
+            && listed(&mut deduped.iter()) < fallback_threshold
         {
             let variants = self
                 .build_fallback_queries(r#type, query_params, client_query, fallback_mode, ct)
@@ -988,18 +991,17 @@ impl SearchService {
                         )
                         .await;
                     combined.extend(variant_per_indexer.into_iter().flatten());
-                    let mut distinct = HashSet::new();
+                    let mut distinct = HashMap::new();
                     for h in &combined {
                         if h.item.nzb_url.trim().is_empty()
                             || exclude::matches_any(Some(&h.item.title), &exclude).await
                             || !episode_ok(h)
-                            || !kept_by_rules(h)
                         {
                             continue;
                         }
-                        distinct.insert(h.item.nzb_url.clone());
+                        distinct.entry(h.item.nzb_url.as_str()).or_insert(h);
                     }
-                    if distinct.len() >= fallback_threshold {
+                    if listed(&mut distinct.values().copied()) >= fallback_threshold {
                         break;
                     }
                 }
