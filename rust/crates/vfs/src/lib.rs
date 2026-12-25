@@ -1890,6 +1890,15 @@ impl Vfs {
         .await
     }
 
+    /// The decoded metadata of a stored file item.
+    ///
+    /// # Errors
+    ///
+    /// When the item has no metadata or it cannot be read.
+    pub async fn item_meta(&self, item: &Item) -> Result<Arc<FileMeta>, Error> {
+        meta_of(&self.db, None, item).await.map(|(_, meta)| meta)
+    }
+
     /// Like [`open_analysis`](Self::open_analysis), but uncached, for a file not stored yet.
     pub fn open_meta(&self, meta: &FileMeta) -> Result<Reader, Error> {
         self.open_meta_with_source(meta, None)

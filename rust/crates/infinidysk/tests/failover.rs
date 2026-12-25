@@ -2158,7 +2158,13 @@ async fn a_swap_does_not_wait_for_one_release_after_the_other() {
 /// another size is left alone.
 #[tokio::test]
 async fn a_library_file_swaps_to_a_searched_release_of_the_same_size() {
-    for (per_hour, other_len, swaps) in [("5", 5, true), ("5", 6, false), ("0", 5, false)] {
+    // Per hour, the other release's length, whether it starts like the file, and the outcome.
+    for (per_hour, other_len, same_start, swaps) in [
+        ("5", 5, true, true),
+        ("5", 6, true, false),
+        ("0", 5, true, false),
+        ("5", 5, false, false),
+    ] {
         let data = |seed: usize, articles: usize| {
             let mut data: Vec<u8> = (0..articles * ARTICLE)
                 .map(|i| u8::try_from((i + seed) % 250 + 1).unwrap())
@@ -2166,7 +2172,10 @@ async fn a_library_file_swaps_to_a_searched_release_of_the_same_size() {
             data[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
             data
         };
-        let (data_a, data_b) = (data(0, 5), data(7, other_len));
+        let (data_a, mut data_b) = (data(0, 5), data(7, other_len));
+        if same_start {
+            data_b[..ARTICLE].copy_from_slice(&data_a[..ARTICLE]);
+        }
         let arts_a = post("a", "rel-a", &data_a, ARTICLE);
         let arts_b = post("b", "rel-b", &data_b, ARTICLE);
         let server = LoopbackServer::start([arts_a[0].clone()].into_iter().chain(arts_b.clone()))
@@ -2282,7 +2291,7 @@ async fn a_library_file_swaps_to_a_searched_release_of_the_same_size() {
         while !swapped.has_changed().unwrap_or(false) && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let case = format!("per hour {per_hour}, other {other_len}");
+        let case = format!("per hour {per_hour}, other {other_len}, same start {same_start}");
         assert_eq!(swapped.has_changed().unwrap_or(false), swaps, "{case}");
         if swaps {
             let mut all = head.clone();

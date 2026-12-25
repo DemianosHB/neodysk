@@ -565,12 +565,20 @@ impl Failover {
         let Some(entry) = entry else {
             return Swap::Failed;
         };
+        // Without the start of the failing file there is nothing to compare with.
+        let Ok(meta) = self.vfs.item_meta(&item).await else {
+            return Swap::Failed;
+        };
+        let Some(head) = play::file_start(&self.play, &meta, deadline, &ct).await else {
+            tracing::warn!(item = %current, reason = "the file's start cannot be read", "library failover gave up");
+            return Swap::Failed;
+        };
         let Some((resolved, _)) = play::resolve_same_size(
-            &self.play, &entry, &item.name, size, &settings, deadline, &ct,
+            &self.play, &entry, &item.name, size, &head, &settings, deadline, &ct,
         )
         .await
         else {
-            tracing::warn!(item = %current, reason = "no release of the same size", "library failover gave up");
+            tracing::warn!(item = %current, reason = "no release holds the same file", "library failover gave up");
             return Swap::Failed;
         };
         let next = self.vfs.adhoc_swap_target(

@@ -3929,11 +3929,16 @@ fn commit_reason_of_unservable(response: &Response) -> CommitReason {
 
 /// [`resolve_fallback`] for a library file (#1257): only a release whose file has exactly
 /// `size` bytes and the same extension can take over under the open reader.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the group, the file to match and the click's budget"
+)]
 pub(crate) async fn resolve_same_size(
     state: &Arc<Play>,
     entry: &Entry,
     name: &str,
     size: u64,
+    head: &[u8],
     settings: &PlayView,
     deadline: Instant,
     ct: &CancellationToken,
@@ -3969,38 +3974,84 @@ pub(crate) async fn resolve_same_size(
         // A plain video is as long as its posted yEnc header says (the NZB only estimates,
         // and the measurement above keeps nothing when the claims fit). An archive
         // member's length is stated by the archive's own headers.
-        let measured = match (&resolved.measure_key, &**resolved.meta()) {
-            (Some(_), FileMeta::Nzb(file)) => posted_size(state, file, deadline, ct).await,
-            _ => Some(resolved.meta().size()),
+        let (measured, start) = match (&resolved.measure_key, &**resolved.meta()) {
+            (Some(_), FileMeta::Nzb(file)) => {
+                match first_article(state, file, deadline, ct).await {
+                    Some(body) => (Some(body.file_size), Some(body.data)),
+                    None => (None, None),
+                }
+            }
+            (_, meta) if meta.size() == size => {
+                (Some(size), file_start(state, meta, deadline, ct).await)
+            }
+            (_, meta) => (Some(meta.size()), None),
         };
-        if measured == Some(size) && extension(resolved.name()) == extension(name) {
+        // The size alone does not make it the same file: another encode differs in its
+        // first bytes (a Matroska header carries a random segment id).
+        if measured == Some(size)
+            && extension(resolved.name()) == extension(name)
+            && start.is_some_and(|start| same_start(head, &start))
+        {
             return Some((resolved, candidate));
         }
         debug!(
             url = %redact::credentials(&candidate.nzb_url),
             size = ?measured,
             wanted = size,
-            "library failover: another size or container"
+            "library failover: not the same file"
         );
         tried.insert(candidate.nzb_url);
     }
     None
 }
 
-/// The file size the first article's `=ybegin size=` states; `None` when it cannot be read.
-async fn posted_size(
+/// How many leading bytes of two files have to agree before a reader moves over.
+const SAME_START_BYTES: usize = 64 << 10;
+
+/// Whether the two starts agree on every byte both have.
+fn same_start(a: &[u8], b: &[u8]) -> bool {
+    let n = a.len().min(b.len()).min(SAME_START_BYTES);
+    n > 0 && a[..n] == b[..n]
+}
+
+/// The first article of a plain file, which states the file's size and holds its start.
+async fn first_article(
     state: &Play,
     file: &NzbFile,
     deadline: Instant,
     ct: &CancellationToken,
-) -> Option<u64> {
+) -> Option<infinidysk_nntp::Body> {
     let first = file.segments.items.first()?;
     let fetch = state.vfs.client().body(&first.id, Workload::Stream, None);
-    let body = tokio::select! {
+    tokio::select! {
+        () = ct.cancelled() => None,
+        body = tokio::time::timeout_at(deadline.into(), fetch) => body.ok()?.ok(),
+    }
+}
+
+/// The first bytes of a file: of a plain file its first article, of an archive member
+/// what the reader delivers. `None` when they cannot be read.
+pub(crate) async fn file_start(
+    state: &Play,
+    meta: &FileMeta,
+    deadline: Instant,
+    ct: &CancellationToken,
+) -> Option<Bytes> {
+    if let FileMeta::Nzb(file) = meta {
+        return first_article(state, file, deadline, ct)
+            .await
+            .map(|body| body.data);
+    }
+    let wanted =
+        usize::try_from(meta.size()).map_or(SAME_START_BYTES, |size| size.min(SAME_START_BYTES));
+    let mut reader = state.vfs.open_meta(meta).ok()?;
+    let mut start = vec![0; wanted];
+    let read = reader.read_exact(&mut start);
+    tokio::select! {
         () = ct.cancelled() => return None,
-        body = tokio::time::timeout_at(deadline.into(), fetch) => body.ok()?.ok()?,
+        read = tokio::time::timeout_at(deadline.into(), read) => read.ok()?.ok()?,
     };
-    (body.file_size > 0).then_some(body.file_size)
+    Some(start.into())
 }
 
 /// The posted-geometry measurement a first request runs before it opens the file (#634).

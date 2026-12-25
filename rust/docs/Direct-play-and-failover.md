@@ -50,7 +50,7 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
 A file that Sonarr or Radarr imported came from no play click, so there is no list of other releases to fall back to. With `play.library_failover_per_hour` above `0` (**Settings → Streaming → Play → Advanced settings**, default `0`, off), neodysk searches for one when such a file fails at every provider while it is being read:
 
 - The search is for the title and year, or the episode, named by the file or its job folder, with the indexers of the first search profile.
-- Only a release whose file has **exactly the same size and extension** takes over, so every byte position stays valid. In practice that means a repost of the same file. Anything else is left alone, and the read fails as it does without the setting.
+- Only a release whose file has **exactly the same size and extension and starts with the same bytes** (up to 64 KB) takes over, so every byte position stays valid. In practice that means a repost of the same file. When the start of the failing file cannot be read, nothing takes over. Anything else is left alone, and the read fails as it does without the setting.
 - Nothing is queued or renamed. The library file stays as it is, and the health check its missing articles ask for still replaces it through the Arr.
 - Read-ahead PAR2 repair runs first, as for every failover.
 - The setting is the number of searches allowed per hour, because each attempt costs indexer hits.
