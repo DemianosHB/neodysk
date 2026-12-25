@@ -41,10 +41,10 @@ An ordinary update: back up, pull, recreate. There is no import and nothing to c
 
 ## Choosing a version
 
-- `latest` — the newest published Rust-line tag. Every release moves it, **pre-releases included**, so it can point at a beta for a while.
-- `vX.Y.Z` — recommended when you want stable releases only: pin the version and move it yourself after reading the release notes.
+- `latest` — the newest stable release. Pre-releases do not move it.
+- `vX.Y.Z` — recommended when you want to decide about every update: pin the version and move it yourself after reading the release notes.
 - Any older `vX.Y.Z` also works to roll back (see below).
-- `vX.Y.Z-beta.N` — pre-releases with newer features; expect rough edges.
+- `vX.Y.Z-beta.N` — pre-releases with newer features; expect rough edges. No moving tag follows them, so set the exact tag.
 - `rust-dev` — development builds straight from the `rust` branch; for testing only.
 
 **Going back to an older version:** versions before this change read a stored WebDAV password hash as the password text, so WebDAV logins fail until you enter the passwords again in Settings → Platform → WebDAV. Nothing else is affected.
@@ -88,7 +88,7 @@ Watchtower pulls the newer image and recreates the container on a schedule.
 
 ### Pin a release tag on a public instance
 
-- **Recommended for production:** `NEODYSK_TAG=vX.Y.Z` in `.env`, and move the pin deliberately after reading the [release notes](Whats-New). `latest` follows every release, **pre-releases included**, so an automatic updater on `latest` installs betas while you sleep. Pinning turns "updates itself to something" into "tells me, and I decide".
+- **Recommended for production:** `NEODYSK_TAG=vX.Y.Z` in `.env`, and move the pin deliberately after reading the [release notes](Whats-New). `latest` follows every stable release, **major versions included**, so an automatic updater on `latest` can install one while you sleep. Pinning turns "updates itself to something" into "tells me, and I decide".
 - `rust-dev` is never for production.
 - With a pin, Diun still tells you when a newer release exists; Watchtower finds nothing to do until you move the pin and update once.
 

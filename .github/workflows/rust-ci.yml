@@ -85,6 +85,8 @@ jobs:
         run: bash .github/scripts/test-ponytail-check.sh
       - name: Verify the postgres-test-filter fixtures
         run: bash .github/scripts/test-postgres-test-filter.sh
+      - name: Verify the image-tags fixtures
+        run: bash .github/scripts/test-image-tags.sh
 
   ponytail:
     runs-on: ubuntu-latest

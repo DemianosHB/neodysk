@@ -7,11 +7,12 @@ name: Rust Docker build and push
 # Each architecture builds natively on its own runner (amd64 on x86, arm64 on an ARM
 # runner) — no QEMU emulation, which made the combined multi-arch build take over an
 # hour. Each leg pushes its image by digest; a final job assembles the multi-arch
-# manifest for the tag (and "latest").
+# manifest for the tag, and moves "latest" when the tag is the newest stable release
+# (.github/scripts/image-tags.sh): pre-releases and rebuilds of older releases leave it.
 # Triggers (tag-only: branch pushes to rust do not build, to save runner time):
 #   - push of a Rust-line release tag (major version >= 2: "v[2-9]*" or "v[1-9][0-9]*";
 #     the v0.x/v1.x tags and v1-archive belong to the archived C#/upstream lines and
-#     never build) -> versioned image named after the tag (plus "latest")
+#     never build) -> versioned image named after the tag
 #   - manual dispatch              -> optional tag/ref inputs (empty tag on a branch = "rust-dev")
 # On tag pushes the manifest job additionally appends a "Docker" section (pull command,
 # image digest, SBOM links) to the GitHub release of that tag, creating the release if it
@@ -164,6 +165,12 @@ jobs:
       contents: write
       packages: write
     steps:
+      # First, so it does not clear the digests: image-tags.sh and the release tags.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-tags: true
+
       - name: Resolve image name, tag and version
         id: vars
         env:
@@ -199,11 +206,19 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t refs < <(sed "s|^|$IMAGE@|" digest-*)
+          releases=$(git tag -l 'v*')
+          if [ -z "$releases" ]; then
+            echo "::error::no release tags fetched, cannot tell whether $TAG moves latest"
+            exit 1
+          fi
+          published=$(printf '%s\n' "$releases" | bash .github/scripts/image-tags.sh "$TAG")
+          tags=()
+          while IFS= read -r name; do tags+=(-t "$IMAGE:$name"); done <<< "$published"
           docker buildx imagetools create \
             --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --annotation "index:org.opencontainers.image.revision=${GITHUB_SHA}" \
             --annotation "index:org.opencontainers.image.version=${VERSION}" \
-            -t "$IMAGE:$TAG" -t "$IMAGE:latest" "${refs[@]}"
+            "${tags[@]}" "${refs[@]}"
 
       - name: Generate SBOM (CycloneDX) per architecture
         env:

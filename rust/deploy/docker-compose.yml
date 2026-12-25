@@ -11,7 +11,7 @@
 # computer and open http://localhost:3000 there. Once the account exists, change it back to
 # "3000:3000" and run `docker compose up -d` again.
 #
-# The image tag defaults to `latest`, which every release moves. Pin a release with
+# The image tag defaults to `latest`, the newest stable release. Pin a release with
 # NEODYSK_TAG instead — the current version is in rust/version.txt:
 #
 #   NEODYSK_TAG=vX.Y.Z docker compose up -d
