@@ -111,6 +111,11 @@ struct StallAttemptInner {
 }
 
 impl StallAttempt {
+    /// Whether this is the one request that tests a recovering provider.
+    pub(crate) fn is_probe(&self) -> bool {
+        self.0.probe.is_some()
+    }
+
     /// Records `outcome` once across all clones of this attempt.
     /// Returns `true` when this outcome demoted the provider.
     pub(crate) fn finish(&self, outcome: StallOutcome) -> bool {

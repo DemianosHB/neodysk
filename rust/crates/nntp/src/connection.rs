@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::Poll;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -17,6 +17,7 @@ use tokio::time::timeout;
 
 use crate::article::{Body, Expect, field};
 use crate::framing::{self, BodyFramer, Section, Step, is_terminator, parse_ypart};
+use crate::pool::Pipeline;
 use crate::sim::{Instant, TcpStream};
 use crate::transport::{DrainOutcome, Metered};
 use crate::{Bandwidth, Credentials, Error, Usage, Workload, resolve, tls};
@@ -190,6 +191,14 @@ struct Quiet {
 pub(crate) struct Link {
     pub(crate) id: u32,
     phase: AtomicU8,
+    /// Still draining earlier replies, but no longer eligible for dispatch.
+    pub(crate) write_broken: AtomicBool,
+    /// Commands sent behind other replies fail while those still arrive.
+    #[cfg(test)]
+    pub(crate) fail_followers: AtomicBool,
+    /// Nanoseconds until the replies it was asked for have arrived, as its worker last
+    /// estimated. `0` when it owes none or has not counted its last fetch yet.
+    backlog: AtomicU64,
     /// [`now_ns`] stamps: when `phase` began, and when the last byte arrived.
     since: AtomicU64,
     last_byte: AtomicU64,
@@ -210,6 +219,10 @@ impl Link {
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             phase: AtomicU8::new(Phase::Idle as u8),
+            write_broken: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_followers: AtomicBool::new(false),
+            backlog: AtomicU64::new(0),
             since: AtomicU64::new(now_ns()),
             last_byte: AtomicU64::new(0),
             left: AtomicBool::new(false),
@@ -259,6 +272,16 @@ impl Link {
                 .stalls
                 .saturating_add(u32::from(ongoing >= quiet.stall)),
         }
+    }
+
+    pub(crate) fn set_backlog(&self, time: Duration) {
+        let nanos = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
+        self.backlog.store(nanos, Ordering::Relaxed);
+    }
+
+    /// When a command sent now could be answered at the earliest, in nanoseconds.
+    pub(crate) fn backlog(&self) -> u64 {
+        self.backlog.load(Ordering::Relaxed)
     }
 
     /// The caller of the reply being read has left: the rest of it is drained, and a
@@ -487,12 +510,17 @@ impl Connection {
         self.stream.link.drain_cut.store(false, Ordering::Relaxed);
     }
 
-    /// Ends what [`serve`](Self::serve) started; returns whether a read timed out on the
-    /// local [`DRAIN_STALL`] cutoff before its own budget expired.
-    pub(crate) fn served(&mut self) -> bool {
+    /// Ends [`serve`](Self::serve) and takes this reply's timing, so a failure before
+    /// the next read cannot inherit it. The flag marks a [`DRAIN_STALL`] cut.
+    pub(crate) fn served(&mut self) -> (bool, Timing) {
         let drain_cut = self.stream.link.drain_cut.load(Ordering::Relaxed);
         self.serve(None, false, false, None);
-        drain_cut
+        (drain_cut, std::mem::take(&mut self.timing))
+    }
+
+    /// Reply bytes metered on this connection so far.
+    pub(crate) const fn consumed(&self) -> u64 {
+        self.stream.consumed
     }
 
     /// Bounds a body read's reads by a no-progress watchdog: any read that sees no new
@@ -690,9 +718,17 @@ impl Connection {
 
     /// Reads the reply to the oldest pending STAT request: `Ok` when the article exists.
     pub async fn read_stat(&mut self) -> Result<(), Error> {
+        self.read_stat_pipelined(None).await
+    }
+
+    pub(crate) async fn read_stat_pipelined(
+        &mut self,
+        pipeline: Option<&mut Pipeline>,
+    ) -> Result<(), Error> {
         let requested = self.take_pending()?;
-        let reply_limit = self.reply_timeout();
-        match self.read_status_timeout(reply_limit).await? {
+        let mut remaining = self.reply_timeout();
+        self.read_line_budget(&mut remaining, pipeline).await?;
+        match self.status()? {
             223 => check_reply_id(&self.line, &requested),
             423 | 430 | 451 => Err(Error::NotFound),
             code => Err(self.unexpected(code)),
@@ -773,6 +809,77 @@ impl Connection {
         Ok(())
     }
 
+    /// The tail was only partially written and is now at the head. Its
+    /// original caller can still leave during this wait.
+    pub(crate) async fn finish_follower(&mut self) -> Result<(), Error> {
+        if self.stream.writing_follower() {
+            let link = Arc::clone(self.link());
+            bounded(&link, self.timeout, self.stream.flush_tx()).await?;
+        }
+        Ok(())
+    }
+
+    /// Writes the queued command as far as the socket takes it, without waiting.
+    pub(crate) fn poll_follower(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        // Leave an outstanding TLS control flight to the read loop. This
+        // poll is opportunistic and must not consume a request in that case.
+        if self.stream.control_pending() {
+            return Poll::Pending;
+        }
+        // All progress lives on the connection. Once staged, polling again
+        // resumes at the TCP offset without encrypting the same command twice.
+        let write = async {
+            if !self.write_buf.is_empty() {
+                let staged = self.stream.stage_follower(&self.write_buf);
+                self.write_buf.clear();
+                if let Err(error) = staged {
+                    self.stream.try_flush_alert().await;
+                    return Err(error);
+                }
+            }
+            if self.stream.writing_follower() {
+                #[cfg(test)]
+                if self.link().fail_followers.load(Ordering::Relaxed) {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                self.stream.flush_tx().await?;
+            }
+            Ok(())
+        };
+        let result = std::pin::pin!(write).poll(cx);
+        match result {
+            Poll::Ready(Err(error)) => {
+                self.pending.pop_back();
+                self.stream.clear_tx();
+                Poll::Ready(Err(error))
+            }
+            // TLS wants to answer first, so a next command could not leave yet.
+            Poll::Ready(Ok(())) if self.stream.control_pending() => Poll::Pending,
+            result => result,
+        }
+    }
+
+    /// One deadline covers all wakeups, including new commands and write
+    /// readiness. Only inbound bytes count as progress on the current reply.
+    async fn read_more(
+        &mut self,
+        link: &Link,
+        budget: Duration,
+        mut pipeline: Option<&mut Pipeline>,
+    ) -> Result<usize, Error> {
+        bounded(
+            link,
+            budget,
+            std::future::poll_fn(|cx| {
+                if let Some(pipe) = &mut pipeline {
+                    pipe.drive(self, cx);
+                }
+                std::pin::pin!(self.stream.read_tcp_more()).poll(cx)
+            }),
+        )
+        .await
+    }
+
     /// Reads the reply to the oldest pending BODY request.
     pub async fn read_body(&mut self) -> Result<Body, Error> {
         self.read_body_with(None, None, || {}).await
@@ -805,11 +912,29 @@ impl Connection {
         needs_size: bool,
         replied: impl FnOnce(Duration),
     ) -> Result<Body, Error> {
+        self.read_body_pipelined(workload, progress, expect, needs_size, None, replied)
+            .await
+    }
+
+    pub(crate) async fn read_body_pipelined(
+        &mut self,
+        workload: Workload,
+        progress: Option<&Progress>,
+        expect: Option<Expect>,
+        needs_size: bool,
+        mut pipeline: Option<&mut Pipeline>,
+        replied: impl FnOnce(Duration),
+    ) -> Result<Body, Error> {
         let requested = self.take_pending()?;
         self.timing = Timing::default();
         let reply_limit = self.reply_timeout();
         let waited = Instant::now();
-        let code = self.read_status_timeout(reply_limit).await?;
+        // Pay any carried-over bandwidth debt before reading the status line.
+        self.pay_pipelined(pipeline.as_deref_mut()).await;
+        let mut remaining = reply_limit;
+        self.read_line_budget(&mut remaining, pipeline.as_deref_mut())
+            .await?;
+        let code = self.status()?;
         // How long the status line took: a stalled provider shows here, not in the body.
         replied(waited.elapsed());
         let link = self.link();
@@ -882,7 +1007,7 @@ impl Connection {
                         return Err(error);
                     }
                     // Buffered bytes left without a terminal step: pay and drain again.
-                    self.pay().await;
+                    self.pay_pipelined(pipeline.as_deref_mut()).await;
                 }
                 Ok(DrainOutcome::Eof) => return Err(framer.eof()),
                 Ok(outcome @ (DrainOutcome::NeedFlush | DrainOutcome::NeedRead)) => {
@@ -922,7 +1047,7 @@ impl Connection {
                                 window_bytes = 0;
                             }
                         }
-                        self.pay().await;
+                        self.pay_pipelined(pipeline.as_deref_mut()).await;
                     }
                     let budget = if section == Section::Data {
                         self.read_budget(self.timeout)
@@ -939,7 +1064,7 @@ impl Connection {
                             .map_err(|_| Error::Timeout)
                             .and_then(|result| result.map_err(Error::from))
                     } else {
-                        bounded(&link, budget, self.stream.read_tcp_more())
+                        self.read_more(&link, budget, pipeline.as_deref_mut())
                             .await
                             .map(|_| ())
                     };
@@ -1076,19 +1201,18 @@ impl Connection {
 
     /// Reads one full line, including its `\n`, into `self.line`.
     async fn read_line(&mut self) -> Result<(), Error> {
-        self.read_line_timeout(self.timeout).await
-    }
-
-    /// [`read_line`](Self::read_line) ending by `limit` rather than the endpoint timeout.
-    async fn read_line_timeout(&mut self, limit: Duration) -> Result<(), Error> {
-        let mut remaining = limit;
-        self.read_line_budget(&mut remaining).await
+        let mut remaining = self.timeout;
+        self.read_line_budget(&mut remaining, None).await
     }
 
     /// Reads one full line while debiting active socket wait from `remaining` (strictly
     /// excluding local bandwidth pacing in [`pay`](Self::pay)).
-    async fn read_line_budget(&mut self, remaining: &mut Duration) -> Result<(), Error> {
-        self.pay().await;
+    async fn read_line_budget(
+        &mut self,
+        remaining: &mut Duration,
+        mut pipeline: Option<&mut Pipeline>,
+    ) -> Result<(), Error> {
+        self.pay_pipelined(pipeline.as_deref_mut()).await;
         if remaining.is_zero() {
             return Err(Error::Timeout);
         }
@@ -1157,7 +1281,7 @@ impl Connection {
                     }
                     let budget = self.read_budget(*remaining);
                     let started = Instant::now();
-                    let res = bounded(&link, budget, self.stream.read_tcp_more()).await;
+                    let res = self.read_more(&link, budget, pipeline.as_deref_mut()).await;
                     *remaining = remaining.saturating_sub(started.elapsed());
                     if res? > 0 {
                         Self::progressed(&mut self.watchdog);
@@ -1175,6 +1299,10 @@ impl Connection {
     /// so a slow limit never fails a healthy connection, and never counted as silence:
     /// the wait is our own, not the provider's.
     async fn pay(&mut self) {
+        self.pay_pipelined(None).await;
+    }
+
+    async fn pay_pipelined(&mut self, mut pipeline: Option<&mut Pipeline>) {
         if let Some(bandwidth) = self.bandwidth.clone()
             && self.stream.unpaid > 0
         {
@@ -1186,7 +1314,15 @@ impl Connection {
             if let Some(wait) = &wait {
                 wait.pacing();
             }
-            bandwidth.take(unpaid).await;
+            // New commands still go out while the limiter pauses inbound reads.
+            let mut payment = std::pin::pin!(bandwidth.take(unpaid));
+            std::future::poll_fn(|cx| {
+                if let Some(pipe) = &mut pipeline {
+                    pipe.drive(self, cx);
+                }
+                payment.as_mut().poll(cx)
+            })
+            .await;
             let now = now_ns();
             if let Some(wait) = &wait {
                 wait.progressed(now);
@@ -1202,11 +1338,13 @@ impl Connection {
     }
 
     async fn read_status(&mut self) -> Result<u16, Error> {
-        self.read_status_timeout(self.timeout).await
+        let mut remaining = self.timeout;
+        self.read_line_budget(&mut remaining, None).await?;
+        self.status()
     }
 
-    async fn read_status_timeout(&mut self, limit: Duration) -> Result<u16, Error> {
-        self.read_line_timeout(limit).await?;
+    /// The status code of the reply line in `self.line`.
+    fn status(&self) -> Result<u16, Error> {
         self.line
             .get(..3)
             .filter(|digits| digits.iter().all(u8::is_ascii_digit))
@@ -1218,7 +1356,6 @@ impl Connection {
             .ok_or(Error::Protocol)
     }
 
-    /// [`Error::Status`] with the text of the status line just read.
     fn unexpected(&self, code: u16) -> Error {
         Error::Status {
             code,
@@ -1255,7 +1392,7 @@ impl Connection {
     async fn drain(&mut self) -> Result<(), Error> {
         let mut remaining = self.reply_timeout();
         while !is_terminator(&self.line) {
-            self.read_line_budget(&mut remaining).await?;
+            self.read_line_budget(&mut remaining, None).await?;
         }
         Ok(())
     }
@@ -2327,6 +2464,135 @@ mod tests {
                     .unwrap()
                     .unwrap();
             }
+        }
+
+        #[tokio::test]
+        async fn late_tls_commands_overlap_stat_and_body_in_reply_order() {
+            let corpus = infinidysk_testkit::Corpus::generate(1025, 1, 4096);
+            let config =
+                infinidysk_testkit::self_signed_server_config_for(rustls::DEFAULT_VERSIONS)
+                    .unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let article = corpus.articles[0].clone();
+            let id = article.message_id.clone();
+            let (stat_seen, stat) = tokio::sync::oneshot::channel();
+            let (body_seen, body) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut srv = TestTlsServer::new(tcp, config);
+                srv.complete_handshake().await.unwrap();
+                srv.write_plain(b"200 ready\r\n").await.unwrap();
+                assert_eq!(srv.read_line().await.unwrap().unwrap(), "STAT <a@test>\r\n");
+                stat_seen.send(()).unwrap();
+                assert_eq!(
+                    srv.read_line().await.unwrap().unwrap(),
+                    format!("BODY <{}>\r\n", article.message_id)
+                );
+                srv.write_plain(
+                    format!("223 0 <a@test>\r\n222 0 <{}>\r\n", article.message_id).as_bytes(),
+                )
+                .await
+                .unwrap();
+                let (first, rest) = article.wire.split_at(512);
+                srv.write_plain(first).await.unwrap();
+                body_seen.send(()).unwrap();
+                assert_eq!(srv.read_line().await.unwrap().unwrap(), "STAT <b@test>\r\n");
+                srv.write_plain(rest).await.unwrap();
+                srv.write_plain(b"430 missing\r\n").await.unwrap();
+            });
+            let endpoint = Endpoint::new(
+                "localhost",
+                port,
+                TlsMode::Unverified,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            let config = crate::PoolConfig {
+                max_connections: 1,
+                pipeline_depth: 2,
+                idle_timeout: Duration::from_secs(60),
+                min_connections: 0,
+            };
+            let pool = crate::Pool::new(endpoint, config, crate::Downloads::new(8)).unwrap();
+            let (first, fetched, last) = tokio::time::timeout(Duration::from_secs(4), async {
+                tokio::join!(
+                    pool.stat("a@test"),
+                    async {
+                        stat.await.unwrap();
+                        pool.body(&id).await
+                    },
+                    async {
+                        body.await.unwrap();
+                        pool.stat("b@test").await
+                    },
+                )
+            })
+            .await
+            .unwrap();
+            first.unwrap();
+            assert_eq!(fetched.unwrap().data.as_ref(), corpus.data.as_slice());
+            assert!(matches!(last, Err(Error::NotFound)));
+            server.await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn staged_tls_write_does_not_block_an_earlier_reply() {
+            let corpus = infinidysk_testkit::Corpus::generate(1025, 1, 4096);
+            let server = infinidysk_testkit::LoopbackServer::start_tls(corpus.articles.clone())
+                .await
+                .unwrap();
+            let endpoint = Endpoint::new(
+                "localhost",
+                server.addr().port(),
+                TlsMode::Unverified,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            let mut conn = Connection::connect(&endpoint).await.unwrap();
+            let id = corpus.articles[0].message_id.clone();
+            let (seen, release) = server.hold_article(&id);
+            conn.send_body(&id).unwrap();
+            conn.flush().await.unwrap();
+            seen.await.unwrap();
+            // Keep the next encrypted command pending until its turn at the head.
+            conn.send_stat("next@test").unwrap();
+            conn.stream.stage_follower(&conn.write_buf).unwrap();
+            conn.write_buf.clear();
+            conn.stream.write_prefix().await;
+            release.send(()).unwrap();
+            assert!(conn.read_body().await.is_ok());
+            assert!(conn.stream.writing_follower());
+            conn.finish_follower().await.unwrap();
+            assert!(matches!(conn.read_stat().await, Err(Error::NotFound)));
+            conn.quit().await;
+            assert_eq!(server.stat_commands(), 1);
+        }
+
+        /// Without the error the worker would keep a command that never left.
+        #[tokio::test]
+        async fn a_failed_follower_is_reported_while_tls_has_something_to_answer() {
+            let server = infinidysk_testkit::LoopbackServer::start_tls(Vec::new())
+                .await
+                .unwrap();
+            let endpoint = Endpoint::new(
+                "localhost",
+                server.addr().port(),
+                TlsMode::Unverified,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            let mut conn = Connection::connect(&endpoint).await.unwrap();
+            conn.send_stat("next@test").unwrap();
+            conn.stream.stage_follower(&conn.write_buf).unwrap();
+            conn.write_buf.clear();
+            conn.stream.break_write().await;
+            let sent = std::future::poll_fn(|cx| Poll::Ready(conn.poll_follower(cx))).await;
+            assert!(matches!(sent, Poll::Ready(Err(_))), "{sent:?}");
+            assert!(conn.pending.is_empty());
         }
 
         #[tokio::test]

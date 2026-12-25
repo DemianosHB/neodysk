@@ -585,7 +585,9 @@ async fn serve<S: AsyncRead + AsyncWrite>(
                     None => write.write_all(b"281 authentication accepted\r\n").await?,
                 }
             }
-            "BODY" if remaining == 0 => return write.flush().await,
+            // Signal EOF before dropping unread pipelined commands. On macOS
+            // a bare close here can leave the client waiting for a timeout.
+            "BODY" if remaining == 0 => return write.shutdown().await,
             "BODY" => {
                 remaining -= 1;
                 let nth = limit.bodies.fetch_add(1, Ordering::SeqCst);
