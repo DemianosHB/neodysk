@@ -260,6 +260,9 @@ impl Preflight {
     reason = "the play.* keys are independent switches, like the watchtower.* ones"
 )]
 pub struct Play {
+    /// How often an hour a failing library file may search for another release of the same
+    /// size to continue in the open reader (#1257). 0 turns it off.
+    pub library_failover_per_hour: u32,
     /// `direct` | `queue` — `direct` streams the winning candidate on demand from the
     /// play URL without queueing a download first (default); `queue` downloads the
     /// release completely and redirects to the library file (v1 behavior).
@@ -343,6 +346,7 @@ impl Default for Play {
             max_attempts: 10,
             prefer_subtitles: true,
             watchdog_enabled: true,
+            library_failover_per_hour: 0,
             stall_negative_marking_enabled: false,
             stall_negative_marking_minutes: 15,
             abandon_marking_enabled: true,

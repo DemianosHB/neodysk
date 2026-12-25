@@ -6831,6 +6831,13 @@ export interface components {
             hedgeDelaySeconds: number;
             /**
              * Format: int32
+             * @description How often an hour a failing library file may search for another release of the same
+             *     size to continue in the open reader (#1257). 0 turns it off.
+             * @default 0
+             */
+            libraryFailoverPerHour: number;
+            /**
+             * Format: int32
              * @description v1 default 10, clamp 1..=200.
              * @default 10
              */
@@ -7415,7 +7422,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2acec-8a5d-7214-95b9-bab222b3722c
+             * @default 01a2ad05-e4ba-7049-8eae-f6e171915ca6
              */
             id: string;
             /**
@@ -9199,6 +9206,7 @@ export interface components {
              *       "excludePatterns": "",
              *       "geometryCacheTtlSeconds": 3600,
              *       "hedgeDelaySeconds": 3,
+             *       "libraryFailoverPerHour": 0,
              *       "maxAttempts": 10,
              *       "maxCandidates": 3,
              *       "maxConnectionsPerStream": 0,

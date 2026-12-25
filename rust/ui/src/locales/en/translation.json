@@ -4263,6 +4263,10 @@
         "hint": "Extra inspect time per declared GB of the NZB: 0–60, default 2.",
         "label": "Archive inspect seconds per GB"
       },
+      "library_failover": {
+        "hint": "When a library file fails while it is being played, neodysk searches this many times an hour for another release of exactly the same size and continues in the open player. 0 is off. Every attempt costs indexer hits.",
+        "label": "Library failover searches per hour"
+      },
       "max_attempts": {
         "hint_v2": "Releases one click may try in total. More gets past a run of dead releases; fewer fails sooner: 1–200, default 10.",
         "label": "Max attempts"
