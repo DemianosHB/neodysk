@@ -7415,7 +7415,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2acb8-5a1e-76c4-b537-1c26c6849729
+             * @default 01a2acec-8a5d-7214-95b9-bab222b3722c
              */
             id: string;
             /**
@@ -8795,7 +8795,7 @@ export interface components {
          */
         Search: {
             /**
-             * @description The service key reporting needs.
+             * @description The service key; it asks for one to read and to report.
              * @default
              */
             availability_api_key: components["schemas"]["Secret"];

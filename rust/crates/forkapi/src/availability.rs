@@ -195,7 +195,8 @@ impl Availability {
         let key = view.api_key.clone();
         tokio::spawn(async move {
             this.hosts(&base).await;
-            let listed: Option<Releases> = get(&base, &format!("/status/imdb/{imdb}"), Some(&key)).await;
+            let listed: Option<Releases> =
+                get(&base, &format!("/status/imdb/{imdb}"), Some(&key)).await;
             // A failed lookup is kept as empty, so a service that is down is not asked
             // again for every list.
             let known = listed
@@ -358,7 +359,7 @@ impl Availability {
                 .await;
             match sent {
                 Ok(r) if r.status().is_success() => {}
-                Ok(r) => debug!(status = %r.status(), "availability report refused"),
+                Ok(r) => tracing::warn!(status = %r.status(), "availability report refused"),
                 Err(_) => debug!("availability report not delivered"),
             }
         });
