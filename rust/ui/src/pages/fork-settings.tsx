@@ -11,6 +11,8 @@ import { copyWithToast } from "../copy";
 import { useSaveSettings, useSettings } from "../settings";
 import { ConfirmButton, EditorSheet, Failure, Field, FieldGroup, IconButton, Loading, SettingsSection } from "../ui";
 import { useSettingsForm } from "./settings/form";
+import { ProfileRulesFields } from "./profile-rules";
+import { NO_RULES } from "../setup";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { NumberInput } from "@/components/number-input";
@@ -190,6 +192,7 @@ function ProfileSheet({
           <TagInput id="prof-edit-audio" value={draft.preferredAudioLanguages ?? []} disabled={false} onChange={(v) => set({ preferredAudioLanguages: v.length ? v : null })} />
         </Field>
       </FieldGroup>
+      <ProfileRulesFields rules={draft.rules} onChange={(rules) => set({ rules })} />
       <FieldGroup title={t("settings.profiles.group.fallback")}>
         {fallback("movie")}
         {fallback("tv")}
@@ -277,6 +280,7 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
         movieFallbackMinResults: 3,
         tvFallbackMinResults: 3,
         requireAddonConfiguration: false,
+        rules: NO_RULES,
       },
       ],
       () => {

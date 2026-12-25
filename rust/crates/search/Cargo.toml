@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde_json.workspace = true
 fancy-regex.workspace = true
 jiff.workspace = true
 serde.workspace = true

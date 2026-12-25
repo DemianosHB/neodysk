@@ -42,6 +42,7 @@ use infinidysk_profiles::preferred::{self, PreferredOrderStore};
 use infinidysk_profiles::{IndexerHit, Resolved, SearchService};
 use infinidysk_search::profile::Profile;
 use infinidysk_search::quality;
+use infinidysk_search::rules::Rejection;
 
 use crate::{ForkContext, NzbFetchError, NzbFetchRequest, VerdictDto as Verdict, play};
 
@@ -170,7 +171,18 @@ struct SearchIndexersQuery {
 struct SearchIndexersResponse {
     status: bool,
     results: Vec<ResultItem>,
+    /// What the chosen profile's rules leave out, each with the reason (#1256).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    left_out: Vec<LeftOut>,
     indexers: Vec<IndexerStatus>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LeftOut {
+    #[serde(flatten)]
+    result: ResultItem,
+    reason: Rejection,
 }
 
 #[derive(Debug, Serialize)]
@@ -411,13 +423,17 @@ async fn search_indexers(
 
     let (statuses, hits): (Vec<IndexerStatus>, Vec<Vec<IndexerHit>>) =
         per_indexer.into_iter().unzip();
+    let mut left_out = Vec::new();
     let hits = if let Some(token) = &profile {
         // The token was known above; settings that changed since leave nothing to show.
         state
             .service
             .arrange_for_profile(token, &hits)
             .await
-            .unwrap_or_default()
+            .map_or_else(Vec::new, |arranged| {
+                left_out = arranged.left_out;
+                arranged.kept
+            })
     } else {
         // v1: GroupBy(NzbUrl).First().OrderByDescending(Posted ?? MinValue).
         let mut seen = std::collections::HashSet::new();
@@ -429,33 +445,39 @@ async fn search_indexers(
         all.sort_by_key(|h| std::cmp::Reverse(h.item.posted.unwrap_or(Timestamp::MIN)));
         all
     };
-    let results: Vec<ResultItem> = hits
+    let item = |h: IndexerHit| {
+        let i = h.item;
+        ResultItem {
+            resolution: quality.then(|| resolution_name(&i.title)).flatten(),
+            availability: state
+                .ctx
+                .preflight_cache_get(&i.nzb_url)
+                .filter(|h| h.verdict == Verdict::Available)
+                .map(|_| "available".to_owned()),
+            indexer: h.indexer_name,
+            title: i.title,
+            nzb_url: i.nzb_url,
+            size: i.size,
+            posted: i.posted,
+            source_indexer: i.source_indexer_name,
+            language: i.language,
+            subs: i.subs,
+            info_hash: i.info_hash,
+        }
+    };
+    let results: Vec<ResultItem> = hits.into_iter().map(item).collect();
+    let left_out = left_out
         .into_iter()
-        .map(|h| {
-            let i = h.item;
-            ResultItem {
-                resolution: quality.then(|| resolution_name(&i.title)).flatten(),
-                availability: state
-                    .ctx
-                    .preflight_cache_get(&i.nzb_url)
-                    .filter(|h| h.verdict == Verdict::Available)
-                    .map(|_| "available".to_owned()),
-                indexer: h.indexer_name,
-                title: i.title,
-                nzb_url: i.nzb_url,
-                size: i.size,
-                posted: i.posted,
-                source_indexer: i.source_indexer_name,
-                language: i.language,
-                subs: i.subs,
-                info_hash: i.info_hash,
-            }
+        .map(|(hit, reason)| LeftOut {
+            result: item(hit),
+            reason,
         })
         .collect();
 
     Json(SearchIndexersResponse {
         status: true,
         results,
+        left_out,
         indexers: statuses,
     })
     .into_response()

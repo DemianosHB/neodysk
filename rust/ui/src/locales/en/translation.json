@@ -3400,6 +3400,16 @@
       "results_one": "{{name}}: {{count, number}} result ({{time}})",
       "results_other": "{{name}}: {{count, number}} results ({{time}})"
     },
+    "left_out": {
+      "excluded": "{{rule}} excluded",
+      "group": "Group",
+      "not_required": "{{rule}} is not one the profile requires",
+      "over_limit": "More of this resolution than the profile lists",
+      "title_one": "{{count}} release left out by the profile rules",
+      "title_other": "{{count}} releases left out by the profile rules",
+      "too_large": "Larger than the profile allows",
+      "too_small": "Smaller than the profile allows"
+    },
     "more": "Load up to {{limit}}",
     "no_match": "No result matches the filters",
     "no_results": "No results for “{{query}}”",
@@ -4416,6 +4426,53 @@
         "resolution_source": "Resolution + source — resolution first, then Remux/BluRay/WEB-DL/…"
       },
       "remove": "Remove {{name}}",
+      "rules": {
+        "audio": "Audio format",
+        "episode_max": "Episode, at most",
+        "episode_min": "Episode, at least",
+        "group": {
+          "exclude": "Release groups excluded",
+          "prefer": "Release groups preferred",
+          "require": "Release groups required"
+        },
+        "hdr": "Dynamic range",
+        "hint": "Leave everything on Any to list what the indexers return. The values come from the release name.",
+        "limits": "Size and number (MB, empty is no limit)",
+        "mode": {
+          "any": "Any",
+          "exclude": "Exclude",
+          "prefer": "Prefer",
+          "require": "Require"
+        },
+        "movie_max": "Movie, at most",
+        "movie_min": "Movie, at least",
+        "per_resolution": "Most per resolution",
+        "resolution": "Resolution",
+        "set_one": "{{count}} set",
+        "set_other": "{{count}} set",
+        "sort": {
+          "add": "Add sort step",
+          "audio": "Audio format",
+          "grabs": "Most downloaded",
+          "group": "Preferred release groups",
+          "hdr": "Dynamic range",
+          "hint": "Empty uses the quality sort above. Preferred releases and audio languages stay first.",
+          "largest": "Largest first",
+          "newest": "Newest first",
+          "remove": "Remove sort step {{step}}",
+          "resolution": "Resolution",
+          "smallest": "Smallest first",
+          "source": "Source",
+          "step": "Sort step {{step}}",
+          "title": "Sort order",
+          "video_codec": "Video codec"
+        },
+        "source": "Source",
+        "title": "Release rules",
+        "unknown": "Not stated",
+        "value": "{{attribute}}: {{value}}",
+        "video_codec": "Video codec"
+      },
       "sheet": {
         "description": "Quality sort, audio languages and fallback behaviour apply to every search through this profile."
       },
