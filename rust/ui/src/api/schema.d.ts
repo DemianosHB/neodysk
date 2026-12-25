@@ -4046,6 +4046,38 @@ export interface components {
             /** Format: int64 */
             largest: number;
         };
+        /** @description The health choices of one category; an unset field follows [`Health`]. */
+        CategoryHealth: {
+            /**
+             * @description Ask the Arr for a replacement, or delete a file none imported. Off only reports.
+             * @default null
+             */
+            auto_repair: boolean | null;
+            /**
+             * @description The category name, compared without case.
+             * @default
+             */
+            category: string;
+            /**
+             * Format: int32
+             * @description Share of segments a health check probes, 5 to 100.
+             * @default null
+             */
+            check_percent: number | null;
+            /**
+             * @description `false` turns PAR2 repair off; a category cannot turn it on.
+             * @default null
+             */
+            par2_repair: boolean | null;
+            /**
+             * Format: int32
+             * @description Days until a healthy file is checked again, instead of by its age.
+             * @default null
+             */
+            recheck_days: number | null;
+            /** @default null */
+            unowned_action: components["schemas"]["UnownedAction"] | null;
+        };
         CategoryOwners: {
             category: string;
             instances: string[];
@@ -4689,6 +4721,11 @@ export interface components {
              * @default true
              */
             auto_repair: boolean;
+            /**
+             * @description What single categories do differently (#1263); the first entry of a name counts.
+             * @default []
+             */
+            categories: components["schemas"]["CategoryHealth"][];
             /**
              * Format: int32
              * @description Share of segments each health check probes, 5 to 100; at least 5 segments.
@@ -7326,7 +7363,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2a912-772e-744f-b00f-2ff666d18447
+             * @default 01a2ac6b-54af-76be-aa6b-74b4b04c6cec
              */
             id: string;
             /**
@@ -8774,6 +8811,7 @@ export interface components {
             /**
              * @default {
              *       "auto_repair": true,
+             *       "categories": [],
              *       "check_percent": 5,
              *       "degraded_tolerance": true,
              *       "enabled": true,
