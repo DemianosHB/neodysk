@@ -4612,6 +4612,7 @@ async fn postgres_storage_round_trips() {
     exercise(&db).await;
     play_cache(&db).await;
     sab_forwards(&db).await;
+    indexer_direct_plays(&db).await;
     shared_link(&db).await;
     adoption_during_cleanup_keeps_the_item(&db, &url).await;
     let names = unicode_names(&db).await;
@@ -5323,6 +5324,7 @@ async fn indexer_scores_aggregates_history_by_indexer_since_a_cutoff() {
                 failed: 0,
                 bytes_completed: 400,
                 completed_seconds: 40,
+                direct_plays: 0,
             },
             infinidysk_db::IndexerScore {
                 name: "beta".into(),
@@ -5330,6 +5332,7 @@ async fn indexer_scores_aggregates_history_by_indexer_since_a_cutoff() {
                 failed: 1,
                 bytes_completed: 0,
                 completed_seconds: 0,
+                direct_plays: 0,
             },
         ],
         "old and indexer-less rows are excluded; most active first"
@@ -5337,6 +5340,88 @@ async fn indexer_scores_aggregates_history_by_indexer_since_a_cutoff() {
 
     let scores = db.indexer_scores(0).await.expect("scores");
     assert_eq!(scores[0].completed, 3, "the cutoff includes the old row");
+}
+
+/// A direct play leaves no history row, only a streamed watchdog attempt: the scoreboard
+/// counts it per indexer, once per click, next to the downloads and never as one.
+#[tokio::test]
+async fn indexer_scores_count_direct_plays_from_the_watchdog_trail() {
+    let db = Db::connect("sqlite::memory:").await.expect("connect");
+    indexer_direct_plays(&db).await;
+}
+
+/// The scoreboard over `db`, which must hold no indexer activity yet; both backends run it.
+async fn indexer_direct_plays(db: &Db) {
+    use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
+
+    let attempt = |click: &str, at: i64, indexer: &str, result: WatchdogOutcome| NewWatchdogEntry {
+        click_id: click.into(),
+        attempted_at: at,
+        content_type: "movie".into(),
+        requested_title: "requested".into(),
+        candidate_title: "candidate".into(),
+        indexer_name: indexer.into(),
+        size: 1_000,
+        rank_index: 0,
+        result,
+        fail_reason: None,
+        duration_ms: 1,
+        is_winner: result == WatchdogOutcome::Streamed,
+        provider_host: None,
+        queue_item_id: None,
+        content_group_key: None,
+        client_label: None,
+    };
+    for entry in [
+        attempt("old", 500, "alpha", WatchdogOutcome::Streamed),
+        attempt("one", 1_000, "alpha", WatchdogOutcome::Streamed),
+        // A stall swapped this click to another release of the same indexer.
+        attempt("two", 2_000, "beta", WatchdogOutcome::Streamed),
+        attempt("two", 2_001, "beta", WatchdogOutcome::Streamed),
+        attempt("three", 3_000, "beta", WatchdogOutcome::Streamed),
+        // Not direct plays: a dead candidate and a click the queue served.
+        attempt("three", 3_000, "alpha", WatchdogOutcome::PreVerifyDead),
+        attempt("four", 4_000, "alpha", WatchdogOutcome::QueueCompleted),
+        attempt("five", 5_000, "", WatchdogOutcome::Streamed),
+    ] {
+        db.watchdog_record(&entry).await.expect("watchdog");
+    }
+    db.add_history(
+        &HistoryEntry {
+            id: JobId::new(),
+            created_at: 1_000,
+            file_name: "job.nzb".into(),
+            job_name: "job".into(),
+            category: "tv".into(),
+            status: JobStatus::Failed,
+            total_bytes: 10,
+            download_seconds: 1,
+            fail_message: None,
+            download_dir: None,
+            nzb_blob: None,
+            storage: None,
+            indexer_name: Some("beta".into()),
+            external_id: None,
+        },
+        &[],
+        &[],
+    )
+    .await
+    .expect("history");
+
+    let score = |name: &str, failed: u64, direct_plays: u64| infinidysk_db::IndexerScore {
+        name: name.into(),
+        completed: 0,
+        failed,
+        bytes_completed: 0,
+        completed_seconds: 0,
+        direct_plays,
+    };
+    assert_eq!(
+        db.indexer_scores(1_000).await.expect("scores"),
+        [score("beta", 1, 2), score("alpha", 0, 1)],
+        "direct plays count as activity and list an indexer without downloads"
+    );
 }
 
 #[tokio::test]

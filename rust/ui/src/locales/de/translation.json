@@ -1927,15 +1927,16 @@
         "avg_time": "Ø Dauer",
         "bytes": "Bytes",
         "completed": "Abgeschlossen",
+        "direct_plays": "Direkt",
         "failed": "Fehlgeschlagen",
         "indexer": "Indexer",
         "success": "Erfolg"
       },
       "scoreboard": {
-        "description": "Abgeschlossene und fehlgeschlagene Downloads, letzte 30 Tage",
         "failed_one": "{{count, number}} fehlgeschlagener Download — Indexer-Einstellungen prüfen",
         "failed_other": "{{count, number}} fehlgeschlagene Downloads — Indexer-Einstellungen prüfen",
         "settings": "Indexer-Einstellungen",
+        "summary": "Direktwiedergaben und Downloads über die Warteschlange, letzte 30 Tage",
         "title": "Downloads nach Indexer"
       },
       "title": "Indexer",

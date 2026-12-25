@@ -1,5 +1,7 @@
 //! History of finished jobs and the indexer scores derived from it.
 
+use crate::watchdog::WatchdogOutcome;
+
 use super::{
     BlobId, Change, DELETE_UNUSED_BLOB, Db, DeleteTarget, Error, Item, ItemId, JobId, JobStatus,
     ListingChange, Ordering, Pool, RELEASE_NZB, Uuid, fold, like_escape, now_ms, owe_delete,
@@ -92,6 +94,9 @@ pub struct IndexerScore {
     pub bytes_completed: u64,
     /// Sum of `download_seconds` over completed jobs; divide by `completed` for the mean.
     pub completed_seconds: u64,
+    /// Play clicks a release of this indexer was streamed for (`play.stream-mode = direct`).
+    /// They are no download jobs, so none of the other fields includes them.
+    pub direct_plays: u64,
 }
 
 /// Filters and page for [`Db::history_page`]; `None` matches anything.
@@ -176,6 +181,8 @@ impl Db {
 
     /// Per-indexer download aggregates for jobs finished since `since_ms` (Unix ms), most
     /// active first — v1 `GetOverviewStatsController.BuildIndexersAsync` over 30 days.
+    /// A direct play leaves no history row, so those are counted from the watchdog trail;
+    /// clearing that log clears them.
     pub async fn indexer_scores(&self, since_ms: i64) -> Result<Vec<IndexerScore>, Error> {
         #[derive(sqlx::FromRow)]
         struct Row {
@@ -184,19 +191,34 @@ impl Db {
             failed: i64,
             bytes_completed: i64,
             completed_seconds: i64,
+            direct_plays: i64,
         }
+        // One click can leave several streamed attempts of an indexer (a stall failover).
         let rows: Vec<Row> = on!(self, pool => sqlx::query_as(
-            "SELECT indexer_name AS name, \
+            "SELECT name, CAST(SUM(completed) AS BIGINT) AS completed, \
+             CAST(SUM(failed) AS BIGINT) AS failed, \
+             CAST(SUM(bytes_completed) AS BIGINT) AS bytes_completed, \
+             CAST(SUM(completed_seconds) AS BIGINT) AS completed_seconds, \
+             CAST(SUM(direct_plays) AS BIGINT) AS direct_plays FROM ( \
+             SELECT indexer_name AS name, \
              CAST(SUM(CASE WHEN status = $2 THEN 1 ELSE 0 END) AS BIGINT) AS completed, \
              CAST(SUM(CASE WHEN status = $3 THEN 1 ELSE 0 END) AS BIGINT) AS failed, \
              CAST(SUM(CASE WHEN status = $2 THEN total_bytes ELSE 0 END) AS BIGINT) AS bytes_completed, \
-             CAST(SUM(CASE WHEN status = $2 THEN download_seconds ELSE 0 END) AS BIGINT) AS completed_seconds \
+             CAST(SUM(CASE WHEN status = $2 THEN download_seconds ELSE 0 END) AS BIGINT) AS completed_seconds, \
+             CAST(0 AS BIGINT) AS direct_plays \
              FROM history WHERE indexer_name IS NOT NULL AND created_at >= $1 \
-             GROUP BY indexer_name",
+             GROUP BY indexer_name \
+             UNION ALL \
+             SELECT indexer_name, 0, 0, 0, 0, COUNT(DISTINCT click_id) \
+             FROM watchdog_entries \
+             WHERE result = $4 AND indexer_name <> '' AND attempted_at >= $1 \
+             GROUP BY indexer_name \
+             ) AS activity GROUP BY name",
         )
         .bind(since_ms)
         .bind(JobStatus::Completed as i16)
         .bind(JobStatus::Failed as i16)
+        .bind(WatchdogOutcome::Streamed.as_i16())
         .fetch_all(pool)
         .await?);
         let mut out: Vec<IndexerScore> = rows
@@ -207,11 +229,11 @@ impl Db {
                 failed: r.failed.cast_unsigned(),
                 bytes_completed: r.bytes_completed.cast_unsigned(),
                 completed_seconds: r.completed_seconds.cast_unsigned(),
+                direct_plays: r.direct_plays.cast_unsigned(),
             })
             .collect();
-        out.sort_by(|a, b| {
-            (b.completed + b.failed, &a.name).cmp(&(a.completed + a.failed, &b.name))
-        });
+        let activity = |s: &IndexerScore| s.completed + s.failed + s.direct_plays;
+        out.sort_by(|a, b| (activity(b), &a.name).cmp(&(activity(a), &b.name)));
         Ok(out)
     }
 
