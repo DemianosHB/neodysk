@@ -58,6 +58,7 @@ What happens behind the click:
 A direct stream is not in the library, so it has no library health. You can still see it:
 
 - **Queue → Direct plays** lists the direct streams of the last 7 days, ten per page. The short reads a player makes before it plays are folded away behind their count.
+- **Overview → Downloads by indexer** counts the direct plays of the last 30 days per indexer.
 - **Library health** reports the reads separately from library files.
 - The API has `GET /api/v1/history/plays` (the last 7 days, at most 200) and the `adhoc` section of `GET /api/v1/health/summary`.
 

@@ -75,7 +75,7 @@ Step-by-step install and first-run guide: [wiki: Quick start](https://github.com
 On top of the upstream 2.x base (vendored from upstream `main` at `89db517`), this fork ports the 1.x features upstream 2.x does not have yet — the archived C# code is the specification for them — and adds features of its own:
 
 - **Search:** Newznab indexers (by hand or pulled from Prowlarr), Easynews accounts (experimental), search profiles with release rules (resolution, source, HDR, codec, audio, group, size) and quality/language sorting, exclude patterns, and a title search with posters (your own TMDB key)
-- **Stremio addon:** every profile is a Stremio-compatible addon for Nuvio, Streamio and AIOStreams, with direct play, stall failover, optional preparation of the next episode, a searchable catalog and subtitles
+- **Stremio addon:** every profile is a Stremio-compatible addon for Nuvio, Streamio and AIOStreams, with direct play, stall failover (optionally also for library files, to a release of the same size), optional preparation of the next episode, a searchable catalog and subtitles
 - **Watchtower, Preflight and Warden:** a wanted list with automatic grabs, background verification and a shared dead-release list
 - **Watchlists and requests:** titles on a Trakt, MDBList or Plex watchlist and approved Overseerr/Jellyseerr requests are searched and prepared or queued, without an Arr app
 - **Library:** subtitles served next to the video on the mount, season packs handed off episode by episode, pin to disk, a manual library scan, archived NZB uploads, an NZB preview

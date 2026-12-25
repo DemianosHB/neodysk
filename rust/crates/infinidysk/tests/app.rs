@@ -3611,6 +3611,28 @@ async fn overview_reports_indexer_scoreboard_and_api_usage() {
     .await
     .unwrap();
 
+    // A direct play leaves no history row, only its watchdog attempt.
+    db.watchdog_record(&infinidysk_db::watchdog::NewWatchdogEntry {
+        click_id: "click".into(),
+        attempted_at: now_ms(),
+        content_type: "movie".into(),
+        requested_title: "requested".into(),
+        candidate_title: "candidate".into(),
+        indexer_name: "test-indexer".into(),
+        size: 1_000,
+        rank_index: 0,
+        result: infinidysk_db::watchdog::WatchdogOutcome::Streamed,
+        fail_reason: None,
+        duration_ms: 1,
+        is_winner: true,
+        provider_host: None,
+        queue_item_id: None,
+        content_group_key: None,
+        client_label: None,
+    })
+    .await
+    .unwrap();
+
     let (_, body) = send(
         addr,
         &admin_request("GET", "/api/v1/overview?window=24h", ""),
@@ -3623,6 +3645,7 @@ async fn overview_reports_indexer_scoreboard_and_api_usage() {
     assert_eq!(overview["indexers"][0]["bytes_completed"], 1_000);
     assert_eq!(overview["indexers"][0]["avg_seconds"], 20);
     assert_eq!(overview["indexers"][0]["success_rate"], 1.0);
+    assert_eq!(overview["indexers"][0]["direct_plays"], 1);
     assert_eq!(overview["indexer_api_usage"][0]["name"], "test-indexer");
     assert_eq!(overview["indexer_api_usage"][0]["api_hits"], 0);
     assert_eq!(overview["indexer_api_usage"][0]["api_hit_limit"], 100);

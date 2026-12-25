@@ -962,10 +962,6 @@ impl Orchestrator {
         if ct.is_cancelled() {
             return false;
         }
-        self.search
-            .hit_tracker()
-            .record(&candidate.indexer_name, HitType::Download, Timestamp::now())
-            .await;
         let outcome = self
             .verifier
             .verify(&nzb_bytes, mode, sample_count, DEFAULT_SEGMENT_TIMEOUT, ct)
@@ -1015,11 +1011,15 @@ impl Orchestrator {
         let ua = c.indexer_user_agent.clone();
         let url = c.nzb_url.clone();
         let proxy = c.proxy_url.clone();
+        let indexer = c.indexer_name.clone();
+        let search = Arc::clone(&self.search);
         let started = Instant::now();
         let result = self
             .coalescer
             .get_or_fetch(key, ct, move |hard| async move {
-                crate::fetch::get_indexer_nzb(
+                crate::search::transfer_nzb(
+                    &search,
+                    &indexer,
                     &crate::fetch::IndexerNzb {
                         url: &url,
                         user_agent: &ua,

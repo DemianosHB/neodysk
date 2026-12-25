@@ -2049,15 +2049,16 @@
         "avg_time": "Temps moyen",
         "bytes": "Octets",
         "completed": "Terminés",
+        "direct_plays": "Direct",
         "failed": "Échoués",
         "indexer": "Indexeur",
         "success": "Réussite"
       },
       "scoreboard": {
-        "description": "Téléchargements terminés vs échoués, 30 derniers jours",
         "failed_one": "{{count, number}} téléchargement échoué — vérifiez les paramètres de l'indexeur",
         "failed_other": "{{count, number}} téléchargements échoués — vérifiez les paramètres de l'indexeur",
         "settings": "Paramètres de l'indexeur",
+        "summary": "Lectures directes et téléchargements de la file d'attente, 30 derniers jours",
         "title": "Téléchargements par indexeur"
       },
       "title": "Indexeurs",
@@ -4179,6 +4180,10 @@
       "inspect_per_gb": {
         "hint": "Temps d'inspection supplémentaire par Go déclaré du NZB : 0–60, 2 par défaut.",
         "label": "Secondes d'inspection d'archive par Go"
+      },
+      "library_failover": {
+        "hint": "Quand un fichier de la bibliothèque échoue pendant la lecture, neodysk cherche jusqu'à ce nombre de fois par heure une autre release de taille strictement identique et poursuit dans le lecteur ouvert. 0 désactive. Chaque tentative coûte des requêtes aux indexeurs.",
+        "label": "Recherches de secours de la bibliothèque par heure"
       },
       "max_attempts": {
         "label": "Tentatives max",

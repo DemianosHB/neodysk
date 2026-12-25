@@ -4972,7 +4972,10 @@ export interface components {
          * @enum {string}
          */
         IndexerOutcome: "ok" | "unreachable" | "timed_out" | "key_refused" | "not_newznab" | "failed";
-        /** @description One indexer's downloads over the last 30 days (v1 `IndexerRow` in the overview). */
+        /**
+         * @description One indexer's downloads and direct plays over the last 30 days (v1 `IndexerRow` in the
+         *     overview).
+         */
         IndexerRow: {
             /**
              * Format: int32
@@ -4983,6 +4986,12 @@ export interface components {
             bytes_completed: number;
             /** Format: int64 */
             completed: number;
+            /**
+             * Format: int64
+             * @description Play clicks streamed straight from a release of this indexer. They are never
+             *     downloaded, so no other field counts them.
+             */
+            direct_plays: number;
             /** Format: int64 */
             failed: number;
             name: string;
@@ -6837,6 +6846,13 @@ export interface components {
             hedgeDelaySeconds: number;
             /**
              * Format: int32
+             * @description How often an hour a failing library file may search for another release of the same
+             *     size to continue in the open reader (#1257). 0 turns it off.
+             * @default 0
+             */
+            libraryFailoverPerHour: number;
+            /**
+             * Format: int32
              * @description v1 default 10, clamp 1..=200.
              * @default 10
              */
@@ -7421,7 +7437,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2acfe-97f3-73fe-a679-f1db7464c38d
+             * @default 01a2ad1a-0e7b-7077-a385-f886eebb0444
              */
             id: string;
             /**
@@ -9184,6 +9200,7 @@ export interface components {
              *       "excludePatterns": "",
              *       "geometryCacheTtlSeconds": 3600,
              *       "hedgeDelaySeconds": 3,
+             *       "libraryFailoverPerHour": 0,
              *       "maxAttempts": 10,
              *       "maxCandidates": 3,
              *       "maxConnectionsPerStream": 0,

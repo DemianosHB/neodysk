@@ -1927,15 +1927,16 @@
         "avg_time": "Ø Dauer",
         "bytes": "Bytes",
         "completed": "Abgeschlossen",
+        "direct_plays": "Direkt",
         "failed": "Fehlgeschlagen",
         "indexer": "Indexer",
         "success": "Erfolg"
       },
       "scoreboard": {
-        "description": "Abgeschlossene und fehlgeschlagene Downloads, letzte 30 Tage",
         "failed_one": "{{count, number}} fehlgeschlagener Download — Indexer-Einstellungen prüfen",
         "failed_other": "{{count, number}} fehlgeschlagene Downloads — Indexer-Einstellungen prüfen",
         "settings": "Indexer-Einstellungen",
+        "summary": "Direktwiedergaben und Downloads über die Warteschlange, letzte 30 Tage",
         "title": "Downloads nach Indexer"
       },
       "title": "Indexer",
@@ -4079,6 +4080,10 @@
       "inspect_per_gb": {
         "hint": "Zusätzliche Prüfzeit pro angegebenem GB der NZB: 0–60, Standard 2.",
         "label": "Sekunden Archivprüfung pro GB"
+      },
+      "library_failover": {
+        "hint": "Fällt eine Bibliotheksdatei während der Wiedergabe aus, sucht neodysk so oft je Stunde nach einem anderen Release mit exakt gleicher Größe und spielt im offenen Player weiter. 0 ist aus. Jeder Versuch kostet Indexer-Abfragen.",
+        "label": "Suchen für Bibliotheks-Failover je Stunde"
       },
       "max_attempts": {
         "label": "Maximale Versuche",

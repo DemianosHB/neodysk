@@ -447,6 +447,7 @@ impl ForkContext for AppForkContext {
         warn_oversized: bool,
         ct: CancellationToken,
     ) -> BoxFuture<'_, Result<Option<Vec<u8>>, NzbFetchError>> {
+        let search = Arc::clone(&self.search);
         let coalescer = Arc::clone(&self.nzb_coalescer);
         let config = Arc::clone(&self.config);
         Box::pin(async move {
@@ -461,6 +462,7 @@ impl ForkContext for AppForkContext {
                 fetch
             };
             crate::search::fetch_nzb(
+                search,
                 &coalescer,
                 &req,
                 policy,
