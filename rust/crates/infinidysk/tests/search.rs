@@ -721,6 +721,46 @@ async fn nzb_proxy_serves_the_source_nzb_as_attachment_and_expires_tokens() {
     );
 }
 
+/// The NZB proxy spends the indexer's download allowance like a play does, so it counts one
+/// download hit per transfer: an answer from the fetch cache never reached the indexer.
+#[tokio::test]
+async fn nzb_proxy_counts_one_download_hit_per_transfer() {
+    let (addr, targets) = nzb_server(rss_pointing_at, NZB_BODY).await;
+    let (app, state) = build_app_with_state(&format!("http://{addr}/api"), PROFILES).await;
+    let uri = format!("/api/search/tok/nzb/{}.nzb", first_play_token(&app).await);
+    assert_eq!(download_hits(&state).await, 0, "a search is not a download");
+
+    for _ in 0..2 {
+        let r = send(&app, "GET", &uri, &[]).await;
+        assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    }
+
+    let transfers = targets
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|t| t.ends_with("/get/dune.nzb"))
+        .count();
+    assert_eq!(transfers, 1);
+    assert_eq!(download_hits(&state).await, 1);
+}
+
+/// Download hits of indexer `a` in the current window, as the overview reads them.
+async fn download_hits(state: &Search) -> i64 {
+    let query = infinidysk_profiles::hits::UsageQuery {
+        name: "a".into(),
+        hit_limit: None,
+        download_limit: None,
+        reset_hour_utc: None,
+    };
+    state
+        .service
+        .hit_tracker()
+        .get_usage(&[query], jiff::Timestamp::now())
+        .await[0]
+        .download_hits
+}
+
 #[tokio::test]
 async fn lookup_serves_json_results_and_requires_type_and_id() {
     let (addr, _t) = newznab_server(RSS).await;

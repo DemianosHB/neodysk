@@ -2156,6 +2156,67 @@ async fn concurrent_clicks_on_the_same_play_link_both_stream() {
     })
     .await
     .expect("both clicks left a streamed watchdog row");
+    // The follower streamed the NZB the leader fetched: the indexer served one download.
+    assert_eq!(download_hits(&play).await, 1);
+}
+
+/// A click that moves on to another release leaves the transfer running: the indexer serves
+/// the NZB and charges it, so the download still counts.
+#[tokio::test]
+async fn a_transfer_whose_caller_gave_up_still_counts_as_a_download() {
+    let (addr, _targets) = http_server(200, "<nzb/>").await;
+    let (_app, play, ..) = build_app(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+    )
+    .await;
+    let gave_up = tokio_util::sync::CancellationToken::new();
+    gave_up.cancel();
+
+    let result = play
+        .ctx
+        .nzb_fetch(
+            infinidysk_forkapi::NzbFetchRequest {
+                url: format!("http://{addr}/release.nzb"),
+                indexer_name: "a".into(),
+                proxy_url: String::new(),
+                user_agent: "ua".into(),
+                skip_tls_verification: false,
+            },
+            Duration::from_secs(10),
+            false,
+            gave_up,
+        )
+        .await;
+    assert!(
+        matches!(result, Err(infinidysk_forkapi::NzbFetchError::Cancelled)),
+        "{result:?}"
+    );
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while download_hits(&play).await != 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the finished transfer is counted");
+}
+
+/// Download hits of indexer `a` in the current window, as the overview reads them.
+async fn download_hits(play: &Play) -> i64 {
+    let query = infinidysk_profiles::hits::UsageQuery {
+        name: "a".into(),
+        hit_limit: None,
+        download_limit: None,
+        reset_hour_utc: None,
+    };
+    play.search
+        .service
+        .hit_tracker()
+        .get_usage(&[query], Timestamp::now())
+        .await[0]
+        .download_hits
 }
 
 /// Two clicks at the same time on different releases of one search list each start the

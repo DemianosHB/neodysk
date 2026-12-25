@@ -3515,15 +3515,7 @@ async fn download_nzb(
         return Err(NzbFetchFailure::Cancelled);
     }
     match fetched {
-        Ok(Some(bytes)) => {
-            state
-                .search
-                .service
-                .hit_tracker()
-                .record(&c.indexer_name, HitType::Download, Timestamp::now())
-                .await;
-            Ok(Arc::new(bytes))
-        }
+        Ok(Some(bytes)) => Ok(Arc::new(bytes)),
         // Only the transfer is timed: the rate-limiter wait above is not part of the budget.
         other => Err(NzbFetchFailure::Unavailable {
             elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
