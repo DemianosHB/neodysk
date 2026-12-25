@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::json;
-use tracing::debug;
 
 use infinidysk_profiles::SearchOutcome;
 use infinidysk_profiles::cache::Candidate;
@@ -389,7 +388,8 @@ impl Availability {
             match sent {
                 Ok(r) if r.status().is_success() => {}
                 Ok(r) => tracing::warn!(status = %r.status(), "availability report refused"),
-                Err(_) => debug!("availability report not delivered"),
+                // Without the error itself: it can carry the configured address.
+                Err(_) => tracing::warn!("availability report not delivered"),
             }
         });
     }
