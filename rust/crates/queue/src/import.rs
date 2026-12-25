@@ -22,6 +22,7 @@ use infinidysk_core::{
     Segment, Segments, Slice, SlicedFile, media, name::fold, repair::Omitted,
 };
 use infinidysk_db::FirstCheck;
+use infinidysk_db::repair::Patched;
 use infinidysk_nntp::{ArticleFuture, Articles, Body, Client, Expect, ImportChecks, Workload};
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
@@ -475,8 +476,8 @@ struct Job {
     source: Option<(BlobId, i64)>,
     /// A PAR2 repair may follow; an inner NZB has one but no `source`.
     repair: bool,
-    /// Listed articles a stored repair rebuilds, on the retried import.
-    rebuilt: HashSet<String>,
+    /// Listed articles a stored repair of this NZB rebuilds.
+    rebuilt: Patched,
     /// Full offset verification applies to imports only. Dry runs keep their own budget.
     verify_article_offsets: bool,
     progress: Arc<Progress>,
@@ -693,7 +694,7 @@ fn job(
     inspection: Option<Arc<inspect::Run>>,
     source: Option<(BlobId, i64)>,
     repair: bool,
-    rebuilt: HashSet<String>,
+    rebuilt: Patched,
 ) -> Arc<Job> {
     Arc::new(Job {
         rebuilt,
@@ -1065,12 +1066,25 @@ async fn plan(
         // Only a checked file takes repairs, and a PAR2 description is what checks it. A
         // first article below 16 KiB, or one changed since the repair, binds no proof;
         // the posted size then picks the description.
-        let repaired = !repairs.is_empty() || ids.iter().any(|id| job.rebuilt.contains(id));
+        // The PAR2 files the stored repairs of these listed articles were computed from.
+        let saved: Vec<_> = ids
+            .iter()
+            .filter_map(|id| job.rebuilt.get(id))
+            .flatten()
+            .collect();
+        let repaired = !repairs.is_empty() || !saved.is_empty();
         let length = first.as_ref().map(|b| b.file_size);
         let sized: Vec<_> = par2
             .iter()
             .filter(|(set, _, f)| set.is_some() && Some(f.length) == length)
             .collect();
+        // A saved repair names its file; a set ID left unproven does not hide it.
+        let kept = par2.iter().find_map(|(set, size, f)| {
+            let &&(of, _) = saved
+                .iter()
+                .find(|&&&(of, id)| id == f.id && set.is_none_or(|set| set == of))?;
+            Some((of, *size, f.clone()))
+        });
         let found = match &proof {
             Some(p) => par2
                 .iter()
@@ -1080,13 +1094,17 @@ async fn plan(
                 _ => sized.iter().copied().find(|(_, _, f)| f.name == name),
             },
         };
-        let described = found
-            .filter(|_| repaired)
-            .and_then(|(set, size, f)| Some(((*set)?, *size, f.clone())));
+        let described = if saved.is_empty() {
+            found
+                .filter(|_| repaired)
+                .and_then(|(set, size, f)| Some(((*set)?, *size, f.clone())))
+        } else {
+            kept
+        };
         let unchecked = recovered.is_none()
             && repaired
             && described.is_none()
-            && (par2.is_empty() || sized.len() > 1);
+            && (!saved.is_empty() || par2.is_empty() || sized.len() > 1);
         // A repaired video or archive that fails the check is no sidecar to drop.
         let wanted_file = described.as_ref().is_some_and(|(.., f)| {
             media::kind(&f.name).is_some() || names::classify(&f.name) != Kind::Plain
@@ -1303,7 +1321,7 @@ pub async fn import(
     source: Option<(BlobId, i64)>,
     repair: bool,
     omitted: &[Omitted],
-    rebuilt: HashSet<String>,
+    rebuilt: Patched,
 ) -> Result<Imported, Error> {
     let job = &job(
         client, rules, password, progress, None, source, repair, rebuilt,
@@ -1752,11 +1770,25 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<Body>]) -> Result<Par2
     let mut skipped = Vec::new();
     for i in candidates {
         let vol = nzb.files[i].name().to_ascii_lowercase().contains(".vol");
-        if vol && !files.is_empty() {
+        // A saved repair's set whose index is gone: its volumes describe the files too.
+        let set = firsts[i].as_ref().and_then(|b| b.data.get(32..48));
+        let sought: Vec<_> = job
+            .rebuilt
+            .values()
+            .flatten()
+            .filter(|&&(of, _)| set == Some(&of[..]) && !files.iter().any(|f| f.0 == Some(of)))
+            .map(|&(_, file)| file)
+            .collect();
+        if vol && !files.is_empty() && sought.is_empty() {
             skipped.push(i);
             continue;
         }
-        let mut reader = infinidysk_par2::Reader::default();
+        // Its descriptions may follow recovery packets, which are not kept.
+        let mut reader = if sought.is_empty() {
+            infinidysk_par2::Reader::default()
+        } else {
+            infinidysk_par2::Reader::with_recovery_limit(0)
+        };
         let limit = PAR2_MAX_BYTES.min(PAR2_TOTAL_BYTES - bytes);
         if let Some(b) = &firsts[i]
             && !reader.push_bounded(&b.data, limit)
@@ -1784,10 +1816,19 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<Body>]) -> Result<Par2
             .skip(1)
             .take(PAR2_MAX_ARTICLES - 1)
         {
-            if reader.reached_recovery()
-                || reader.buffered() >= PAR2_MAX_BYTES
-                || articles >= PAR2_TOTAL_ARTICLES
-            {
+            // An index ends where recovery begins; a volume read for a saved repair goes on
+            // until it has described that repair's files.
+            let done = if sought.is_empty() {
+                reader.reached_recovery()
+            } else {
+                let described = reader.index().files;
+                sought.iter().all(|id| {
+                    described
+                        .iter()
+                        .any(|f| f.id == *id && !f.slices.is_empty())
+                })
+            };
+            if done || reader.buffered() >= PAR2_MAX_BYTES || articles >= PAR2_TOTAL_ARTICLES {
                 break;
             }
             let Some(body) = fetch(job, &segment.id, None).await? else {
@@ -5627,7 +5668,7 @@ mod tests {
             }))
         }));
         let mut job = Arc::new(Job {
-            rebuilt: HashSet::new(),
+            rebuilt: Patched::new(),
             client,
             source: Some((nzb, 0)),
             repair: true,
@@ -5780,7 +5821,7 @@ mod tests {
             backbone: None,
         }]);
         let job = Arc::new(Job {
-            rebuilt: HashSet::new(),
+            rebuilt: Patched::new(),
             client: Arc::new(client),
             source: None,
             repair: false,
@@ -5827,7 +5868,7 @@ mod tests {
     #[tokio::test]
     async fn key_derivations_wait_for_a_free_slot() {
         let job = Arc::new(Job {
-            rebuilt: HashSet::new(),
+            rebuilt: Patched::new(),
             client: Arc::new(Client::new([])),
             source: None,
             repair: false,
@@ -5876,7 +5917,7 @@ mod tests {
     #[tokio::test]
     async fn a_dropped_key_derivation_frees_its_slot() {
         let job = Arc::new(Job {
-            rebuilt: HashSet::new(),
+            rebuilt: Patched::new(),
             client: Arc::new(Client::new([])),
             source: None,
             repair: false,
@@ -6125,7 +6166,7 @@ mod tests {
     #[tokio::test]
     async fn an_encrypted_volumes_parts_cover_whole_cipher_blocks() {
         let job = Arc::new(Job {
-            rebuilt: HashSet::new(),
+            rebuilt: Patched::new(),
             client: Arc::new(Client::new([])),
             source: None,
             repair: false,
@@ -6247,7 +6288,7 @@ mod tests {
             None,
             None,
             false,
-            HashSet::new(),
+            Patched::new(),
         );
         (server, job, nzb)
     }

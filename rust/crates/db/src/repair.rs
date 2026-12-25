@@ -1,6 +1,6 @@
 //! Committed references to immutable repair files. File durability belongs to the caller.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use infinidysk_core::{
     BlobId, ByteRange, ItemId, JobId,
@@ -180,6 +180,9 @@ macro_rules! capture {
     };
 }
 pub(crate) use capture;
+
+/// Repaired message IDs, each with the (set ID, file ID) pairs of its repairs.
+pub type Patched = HashMap<String, Vec<([u8; 16], [u8; 16])>>;
 
 // Every lookup checks current NZB bytes and a live source owner in the same statement.
 macro_rules! active {
@@ -593,14 +596,25 @@ impl Db {
             .collect()
     }
 
-    /// The listed articles of `source` that a stored repair rebuilds.
-    pub async fn patched_articles(&self, source: &Source) -> Result<HashSet<String>, Error> {
-        let ids: Vec<String> = on!(self, pool => sqlx::query_scalar(concat!("SELECT p.message_id", active!(),
-            "AND p.message_id IS NOT NULL LIMIT $3"))
+    /// The listed articles of `source` that a stored repair rebuilds, each with the
+    /// PAR2 files its repairs were computed from.
+    pub async fn patched_articles(&self, source: &Source) -> Result<Patched, Error> {
+        let rows: Vec<Row> = on!(self, pool => sqlx::query_as(concat!(columns!(), active!(),
+            "AND p.message_id IS NOT NULL ORDER BY p.message_id, p.set_id, p.file_id LIMIT $3"))
             .bind(source.nzb.0).bind(source.generation)
             .bind(i64::try_from(MAX_PATCHES).expect("patch limit fits i64"))
             .fetch_all(pool).await?);
-        Ok(ids.into_iter().collect())
+        let mut patched = Patched::new();
+        for row in &rows {
+            let posted = decode(row)?.source;
+            if let Some(id) = posted.message_id {
+                patched
+                    .entry(id)
+                    .or_default()
+                    .push((posted.set, posted.file));
+            }
+        }
+        Ok(patched)
     }
 
     /// One committed repair of `source`, an omitted article first, to try whether the

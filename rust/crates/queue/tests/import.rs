@@ -6425,7 +6425,7 @@ mod reads {
             None,
             false,
             &[],
-            std::collections::HashSet::new(),
+            std::collections::HashMap::new(),
         )
         .await
         .unwrap();

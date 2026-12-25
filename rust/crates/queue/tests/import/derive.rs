@@ -45,7 +45,7 @@ async fn inspect(
         None,
         false,
         &[],
-        std::collections::HashSet::new(),
+        std::collections::HashMap::new(),
     )
     .await
     .unwrap();
@@ -124,7 +124,7 @@ async fn a_set_that_does_not_look_uniform_is_read_whole() {
         None,
         false,
         &[],
-        std::collections::HashSet::new(),
+        std::collections::HashMap::new(),
     )
     .await
     .unwrap();

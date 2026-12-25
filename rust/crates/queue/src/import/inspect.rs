@@ -582,7 +582,7 @@ impl Inspector {
             Some(run),
             None,
             false,
-            std::collections::HashSet::new(),
+            infinidysk_db::repair::Patched::new(),
         );
         let mut timings = Timings::default();
         self.files_read = self.files_read.saturating_add(nzb.files.len());
@@ -971,7 +971,7 @@ mod tests {
             Some(Arc::clone(&inspector.run)),
             None,
             false,
-            std::collections::HashSet::new(),
+            infinidysk_db::repair::Patched::new(),
         );
         let output = Output {
             path: vec!["Readable Name.txt".to_owned()],
