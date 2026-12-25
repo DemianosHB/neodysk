@@ -1491,16 +1491,12 @@ impl Queue {
         } else {
             None
         };
-        // Without PAR2 no repair can replace the NZB or serve omitted articles.
-        let loaded = if par2 {
-            self.db
-                .queued_repair_nzb(job.id, job.nzb_blob)
-                .await?
-                .map(|(source, raw)| (Some(source), raw))
-        } else {
-            self.db.blob(job.nzb_blob).await?.map(|raw| (None, raw))
+        let loaded = match self.db.queued_repair_nzb(job.id, job.nzb_blob).await? {
+            Some((source, raw)) => Some((Some(source), raw)),
+            None if !par2 => self.db.blob(job.nzb_blob).await?.map(|raw| (None, raw)),
+            None => None,
         };
-        let Some((source, raw)) = loaded else {
+        let Some((saved, raw)) = loaded else {
             // The row may still be queued under a replacement NZB; only a missing one fails.
             if par2 && self.db.repair_source(repair_owner).await?.is_some() {
                 return Ok(Outcome::Retry(
@@ -1511,20 +1507,23 @@ impl Queue {
                 "The NZB is missing from storage.".to_owned(),
             ));
         };
-        // What a finished repair rebuilt: the retried import proves those files whole.
-        let (omitted, rebuilt) =
-            if let Some(source) = source.as_ref().filter(|_| prior_success.is_some()) {
-                (
-                    self.db.omitted_ranges(source).await?,
-                    self.db.patched_articles(source).await?,
-                )
-            } else {
-                Default::default()
-            };
+        // Without PAR2 no repair can replace the NZB or serve omitted articles.
+        let source = saved.clone().filter(|_| par2);
+        // What stored repairs rebuild: the import proves those files whole. Listed
+        // articles are read from them even after PAR2 is turned off.
+        let omitted = match source.as_ref().filter(|_| prior_success.is_some()) {
+            Some(source) => self.db.omitted_ranges(source).await?,
+            None => Vec::new(),
+        };
+        let rebuilt = match &saved {
+            Some(saved) => self.db.patched_articles(saved).await?,
+            None => infinidysk_db::repair::Patched::new(),
+        };
         // An import cannot finish without its repairs, so try one before it downloads the
         // release again.
-        if let Some(source) = &source
+        if let Some(source) = &saved
             && let Some(patch) = self.db.sample_patch(source).await?
+            && (par2 || patch.source.message_id.is_some())
         {
             let read = tokio::select! {
                 biased;
@@ -1593,7 +1592,7 @@ impl Queue {
                     if inner.is_none() {
                         rebuilt.clone()
                     } else {
-                        HashSet::new()
+                        infinidysk_db::repair::Patched::new()
                     },
                 ) => imported,
             };
@@ -1604,6 +1603,13 @@ impl Queue {
                     {
                         return Ok(Outcome::Retry(
                             "The stored NZB changed during the import.".to_owned(),
+                        ));
+                    }
+                    if let Some(saved) = &saved
+                        && self.db.patched_articles(saved).await? != rebuilt
+                    {
+                        return Ok(Outcome::Retry(
+                            "A repair was saved during the import.".to_owned(),
                         ));
                     }
                     return Ok(Outcome::Done {
