@@ -1,6 +1,6 @@
 # Watchtower, Warden and Preflight
 
-Three fork features work together to keep your library fresh and your plays reliable: **Watchtower** grabs releases for a wanted list, **Preflight** verifies search candidates in the background, and **Warden** remembers releases that are dead. The **Watchdog** log records every play attempt. All four exist only in this fork — upstream 2.x does not plan them (see [Fork vs upstream](Fork-vs-Upstream)).
+Three fork features work together to keep your library fresh and your plays reliable: **Watchtower** grabs releases for a wanted list, **Preflight** verifies search candidates in the background, and **Warden** remembers releases that are dead. The **Watchdog** log records every play attempt. All four exist only in this fork — upstream 2.x does not have them yet (see [Fork vs upstream](Fork-vs-Upstream)).
 
 ## Watchtower — automatic grabs
 

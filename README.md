@@ -4,7 +4,7 @@
 
 <h1 align="center">neodysk</h1>
 
-<p align="center"><strong>Your media library, streamed from Usenet — plus the search, indexer and watchlist features upstream 2.x does not plan.</strong></p>
+<p align="center"><strong>Your media library, streamed from Usenet — plus search, a Stremio addon and watchlists in the same container.</strong></p>
 
 <p align="center">
   <a href="https://github.com/DemianosHB/neodysk/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/DemianosHB/neodysk?include_prereleases&filter=v*" /></a>
@@ -64,7 +64,7 @@ Open `http://<host>:3000`, create the admin account and follow the setup wizard 
 | **Port** | `3000`, shared by the UI, the SABnzbd API and WebDAV |
 | **Mount** | The library is mounted at `/mnt/infinidysk` |
 | **Image** | `ghcr.io/demianoshb/neodysk-rust`, for Linux x64 and arm64 |
-| **Tags** | `vX.Y.Z` stable, `vX.Y.Z-beta.N` pre-release; every published tag also moves `latest`. `rust-dev` comes from manual workflow runs. Details: [What's new → Versioning](https://github.com/DemianosHB/neodysk/wiki/Whats-New#versioning) |
+| **Tags** | `vX.Y.Z` stable, `vX.Y.Z-beta.N` pre-release; `latest` is the newest stable release. `rust-dev` comes from manual workflow runs. Details: [What's new → Versioning](https://github.com/DemianosHB/neodysk/wiki/Whats-New#versioning) |
 
 Keep the container current: back up `./config` before an upgrade, pin a release tag, and let Diun or Watchtower automate it ([wiki: Updates and backups → Automatic updates](https://github.com/DemianosHB/neodysk/wiki/Updates-and-Backups#automatic-updates)).
 
@@ -72,9 +72,9 @@ Step-by-step install and first-run guide: [wiki: Quick start](https://github.com
 
 ## What this fork adds
 
-On top of the upstream 2.x base (vendored from upstream `main` at `89db517`), this fork ports the features upstream 2.x explicitly does not plan — the archived C# code is the specification for them — and adds features of its own:
+On top of the upstream 2.x base (vendored from upstream `main` at `89db517`), this fork ports the 1.x features upstream 2.x does not have yet — the archived C# code is the specification for them — and adds features of its own:
 
-- **Search:** Newznab indexers (by hand or pulled from Prowlarr), search profiles with quality/language sorting and exclude patterns, and a title search with posters (your own TMDB key)
+- **Search:** Newznab indexers (by hand or pulled from Prowlarr), search profiles with quality/language sorting, exclude patterns, and a title search with posters (your own TMDB key)
 - **Stremio addon:** every profile is a Stremio-compatible addon for Nuvio, Streamio and AIOStreams, with direct play, stall failover, a searchable catalog and subtitles
 - **Watchtower, Preflight and Warden:** a wanted list with automatic grabs, background verification and a shared dead-release list
 - **Watchlists and requests:** titles on a Trakt, MDBList or Plex watchlist and approved Overseerr/Jellyseerr requests are searched and prepared or queued, without an Arr app
