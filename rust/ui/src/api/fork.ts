@@ -430,6 +430,7 @@ export type ForkDoc = {
     abandonMarkingEnabled: boolean;
     candidateNegativeCacheMinutes: number;
     resolutionCacheTtlHours: number;
+    libraryFailoverPerHour: number;
     excludePatterns: string;
     emitNzbUrl: boolean;
     nzbUrlSource: string;

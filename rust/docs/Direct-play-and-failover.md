@@ -45,6 +45,18 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
 - A swap continues the same response only while the new release has the same length as the one it replaced. A release of another length ends the response: the client's next request serves it under its own `ETag`, instead of bytes cut off at a length that no longer belongs to them. Where the player returns to is described in [A swap to another encode keeps the position](#a-swap-to-another-encode-keeps-the-position).
 - A swap prefers a candidate of the same size as the running release (within 0.5 %) over any other: only that one takes the open response over byte for byte, so playback goes on at the same scene without a reconnect. The other candidates keep their order behind it, and none is dropped.
 
+## Library files fail over too
+
+A file that Sonarr or Radarr imported came from no play click, so there is no list of other releases to fall back to. With `play.library_failover_per_hour` above `0` (**Settings → Streaming → Play → Advanced settings**, default `0`, off), neodysk searches for one when such a file fails at every provider while it is being read:
+
+- The search is for the title and year, or the episode, named by the file or its job folder, with the indexers of the first search profile.
+- Only a release whose file has **exactly the same size and extension and starts with the same bytes** (up to 64 KB) takes over, so every byte position stays valid. In practice that means a repost of the same file. When the start of the failing file cannot be read, nothing takes over. Anything else is left alone, and the read fails as it does without the setting.
+- Nothing is queued or renamed. The library file stays as it is, and the health check its missing articles ask for still replaces it through the Arr.
+- Read-ahead PAR2 repair runs first, as for every failover.
+- The setting is the number of searches allowed per hour, because each attempt costs indexer hits.
+
+It moves once per open file, and a stalled read starts no search.
+
 ## A play token keeps its release
 
 Every request on a play URL used to resolve the click again, so a seek could land on another release than the one that was playing: a mark set between two requests (a stall of another stream, the abandonment below, an expired NZB) moved the next `Range` request to the next candidate, with another length and another `ETag` (#656).

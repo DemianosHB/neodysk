@@ -226,7 +226,7 @@ export function PlaySettings({ title, description }: SectionProps) {
   const p = draft.play;
   const patch = (next: Partial<typeof p>) => patchDraft("play", next);
   const num =
-    (key: "verifySampleCount" | "totalBudgetSeconds" | "archiveInspectTimeoutSeconds" | "archiveInspectTimeoutSecondsPerGb" | "nzbFetchTimeoutSeconds" | "hedgeDelaySeconds" | "maxCandidates" | "maxConnectionsPerStream" | "maxAttempts" | "stallNegativeMarkingMinutes" | "candidateNegativeCacheMinutes" | "resolutionCacheTtlHours") =>
+    (key: "verifySampleCount" | "totalBudgetSeconds" | "archiveInspectTimeoutSeconds" | "archiveInspectTimeoutSecondsPerGb" | "nzbFetchTimeoutSeconds" | "hedgeDelaySeconds" | "maxCandidates" | "maxConnectionsPerStream" | "maxAttempts" | "stallNegativeMarkingMinutes" | "candidateNegativeCacheMinutes" | "resolutionCacheTtlHours" | "libraryFailoverPerHour") =>
     (value: number) =>
       patch({ [key]: value } as Partial<typeof p>);
   const numField = (
@@ -405,6 +405,16 @@ export function PlaySettings({ title, description }: SectionProps) {
         1,
         200,
         p.maxAttempts,
+      )}
+      {numField(
+        "play-library-failover",
+        "play.libraryFailoverPerHour",
+        t("settings.play.library_failover.label"),
+        t("settings.play.library_failover.hint"),
+        "libraryFailoverPerHour",
+        0,
+        60,
+        p.libraryFailoverPerHour,
       )}
       <Toggle
         id="play-stall-marking"

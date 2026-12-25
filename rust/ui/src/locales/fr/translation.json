@@ -4177,6 +4177,10 @@
         "hint": "Temps d'inspection supplémentaire par Go déclaré du NZB : 0–60, 2 par défaut.",
         "label": "Secondes d'inspection d'archive par Go"
       },
+      "library_failover": {
+        "hint": "Quand un fichier de la bibliothèque échoue pendant la lecture, neodysk cherche jusqu'à ce nombre de fois par heure une autre release de taille strictement identique et poursuit dans le lecteur ouvert. 0 désactive. Chaque tentative coûte des requêtes aux indexeurs.",
+        "label": "Recherches de secours de la bibliothèque par heure"
+      },
       "max_attempts": {
         "label": "Tentatives max",
         "hint_v2": "Releases qu’un clic peut essayer au total. Davantage franchit une série de releases mortes ; moins, l’échec arrive plus tôt : 1–200, 10 par défaut."
