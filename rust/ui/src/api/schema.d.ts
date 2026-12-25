@@ -7272,6 +7272,52 @@ export interface components {
              * @default false
              */
             requireAddonConfiguration: boolean;
+            /**
+             * @description What the profile requires, prefers and leaves out (#1256).
+             * @default {
+             *       "audio": {
+             *         "exclude": [],
+             *         "prefer": [],
+             *         "require": []
+             *       },
+             *       "episodeSize": {
+             *         "maxMb": 0,
+             *         "minMb": 0
+             *       },
+             *       "group": {
+             *         "exclude": [],
+             *         "prefer": [],
+             *         "require": []
+             *       },
+             *       "hdr": {
+             *         "exclude": [],
+             *         "prefer": [],
+             *         "require": []
+             *       },
+             *       "maxPerResolution": 0,
+             *       "movieSize": {
+             *         "maxMb": 0,
+             *         "minMb": 0
+             *       },
+             *       "resolution": {
+             *         "exclude": [],
+             *         "prefer": [],
+             *         "require": []
+             *       },
+             *       "sortOrder": [],
+             *       "source": {
+             *         "exclude": [],
+             *         "prefer": [],
+             *         "require": []
+             *       },
+             *       "videoCodec": {
+             *         "exclude": [],
+             *         "prefer": [],
+             *         "require": []
+             *       }
+             *     }
+             */
+            rules: components["schemas"]["Rules"];
             /** @default  */
             token: string;
             /** @default Off */
@@ -7332,7 +7378,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2ac50-f0c7-7760-8f6d-e9aea081ab27
+             * @default 01a2ac63-13eb-70e5-8925-b7d35074d8d2
              */
             id: string;
             /**
@@ -8370,6 +8416,137 @@ export interface components {
         RollbackDatabase: "previous_sqlite" | "cutover" | "undo";
         /** @enum {string} */
         Route: "direct" | "socks5";
+        /** @description What one attribute must, should or must not be. Empty lists say nothing. */
+        Rule_Audio: {
+            /** @description The release must have none of these. */
+            exclude: ("atmos" | "truehd" | "dtshd" | "flac" | "ddp" | "dts" | "dd" | "aac")[];
+            /** @description Releases with one of these are listed first. */
+            prefer: ("atmos" | "truehd" | "dtshd" | "flac" | "ddp" | "dts" | "dd" | "aac")[];
+            /** @description The release must have one of these. */
+            require: ("atmos" | "truehd" | "dtshd" | "flac" | "ddp" | "dts" | "dd" | "aac")[];
+        };
+        /** @description What one attribute must, should or must not be. Empty lists say nothing. */
+        Rule_Codec: {
+            /** @description The release must have none of these. */
+            exclude: ("av1" | "hevc" | "avc" | "vc1" | "mpeg2")[];
+            /** @description Releases with one of these are listed first. */
+            prefer: ("av1" | "hevc" | "avc" | "vc1" | "mpeg2")[];
+            /** @description The release must have one of these. */
+            require: ("av1" | "hevc" | "avc" | "vc1" | "mpeg2")[];
+        };
+        /** @description What one attribute must, should or must not be. Empty lists say nothing. */
+        Rule_Hdr: {
+            /** @description The release must have none of these. */
+            exclude: ("dv" | "hdr10plus" | "hdr10" | "hdr" | "sdr")[];
+            /** @description Releases with one of these are listed first. */
+            prefer: ("dv" | "hdr10plus" | "hdr10" | "hdr" | "sdr")[];
+            /** @description The release must have one of these. */
+            require: ("dv" | "hdr10plus" | "hdr10" | "hdr" | "sdr")[];
+        };
+        /** @description What one attribute must, should or must not be. Empty lists say nothing. */
+        Rule_Resolution: {
+            /** @description The release must have none of these. */
+            exclude: ("4320p" | "2160p" | "1080p" | "720p" | "sd" | "unknown")[];
+            /** @description Releases with one of these are listed first. */
+            prefer: ("4320p" | "2160p" | "1080p" | "720p" | "sd" | "unknown")[];
+            /** @description The release must have one of these. */
+            require: ("4320p" | "2160p" | "1080p" | "720p" | "sd" | "unknown")[];
+        };
+        /** @description What one attribute must, should or must not be. Empty lists say nothing. */
+        Rule_Source: {
+            /** @description The release must have none of these. */
+            exclude: ("remux" | "bluray" | "webdl" | "webrip" | "hdtv" | "dvd" | "cam")[];
+            /** @description Releases with one of these are listed first. */
+            prefer: ("remux" | "bluray" | "webdl" | "webrip" | "hdtv" | "dvd" | "cam")[];
+            /** @description The release must have one of these. */
+            require: ("remux" | "bluray" | "webdl" | "webrip" | "hdtv" | "dvd" | "cam")[];
+        };
+        /** @description What one attribute must, should or must not be. Empty lists say nothing. */
+        Rule_String: {
+            /** @description The release must have none of these. */
+            exclude: string[];
+            /** @description Releases with one of these are listed first. */
+            prefer: string[];
+            /** @description The release must have one of these. */
+            require: string[];
+        };
+        /** @description The release rules of one search profile. */
+        Rules: {
+            /**
+             * @default {
+             *       "exclude": [],
+             *       "prefer": [],
+             *       "require": []
+             *     }
+             */
+            audio: components["schemas"]["Rule_Audio"];
+            /**
+             * @default {
+             *       "maxMb": 0,
+             *       "minMb": 0
+             *     }
+             */
+            episodeSize: components["schemas"]["SizeRange"];
+            /**
+             * @description Group names, compared without case.
+             * @default {
+             *       "exclude": [],
+             *       "prefer": [],
+             *       "require": []
+             *     }
+             */
+            group: components["schemas"]["Rule_String"];
+            /**
+             * @default {
+             *       "exclude": [],
+             *       "prefer": [],
+             *       "require": []
+             *     }
+             */
+            hdr: components["schemas"]["Rule_Hdr"];
+            /**
+             * Format: int32
+             * @description Most releases listed per resolution; `0` is no cap.
+             * @default 0
+             */
+            maxPerResolution: number;
+            /**
+             * @default {
+             *       "maxMb": 0,
+             *       "minMb": 0
+             *     }
+             */
+            movieSize: components["schemas"]["SizeRange"];
+            /**
+             * @default {
+             *       "exclude": [],
+             *       "prefer": [],
+             *       "require": []
+             *     }
+             */
+            resolution: components["schemas"]["Rule_Resolution"];
+            /**
+             * @description Empty keeps the profile's quality sort.
+             * @default []
+             */
+            sortOrder: components["schemas"]["SortKey"][];
+            /**
+             * @default {
+             *       "exclude": [],
+             *       "prefer": [],
+             *       "require": []
+             *     }
+             */
+            source: components["schemas"]["Rule_Source"];
+            /**
+             * @default {
+             *       "exclude": [],
+             *       "prefer": [],
+             *       "require": []
+             *     }
+             */
+            videoCodec: components["schemas"]["Rule_Codec"];
+        };
         /** @description One provider's part of a job. */
         Run: {
             applied: boolean;
@@ -9199,6 +9376,19 @@ export interface components {
          * @enum {string}
          */
         Severity: "info" | "warning";
+        /** @description Decimal megabytes; `0` is no limit. */
+        SizeRange: {
+            /**
+             * Format: int64
+             * @default 0
+             */
+            maxMb: number;
+            /**
+             * Format: int64
+             * @default 0
+             */
+            minMb: number;
+        };
         /**
          * @description Why a file was left alone.
          * @enum {string}
@@ -9209,6 +9399,11 @@ export interface components {
             files: number;
             reason: components["schemas"]["SkipReason"];
         };
+        /**
+         * @description One step of a profile's own sort order, best first.
+         * @enum {string}
+         */
+        SortKey: "resolution" | "source" | "hdr" | "videoCodec" | "audio" | "size" | "smallest" | "grabs" | "age" | "group";
         Speed: {
             /** Format: int64 */
             at: number;

@@ -17,12 +17,25 @@ A **search profile** is your rule set for search: which indexers to ask, and wha
 - a **name** and an automatically generated **token** — the token is the secret in the addon and adapter URLs, so keep it private ([Accounts and access](Accounts-and-Access))
 - the **indexers** to search (leave all unchecked to use every enabled indexer)
 - **quality sort** and **preferred audio languages**
+- **release rules**: what to require, prefer and leave out ([below](#release-rules))
 - **query fallbacks** and **external-ID resolvers** — content ids with the prefixes `tt` (IMDb), `tmdb`, `tvdb`, `kitsu`, `mal` and `anilist` resolve to a searchable title
 - **adapters**: `enabledAdapters` empty/null enables both the Stremio `addon` and the `newznab` adapter; restrict to one with `["addon"]` or `["newznab"]`
 
 Three more rules are not part of a profile and apply to every profile: **exclude patterns** (`search.exclude_patterns`) are global, while **strict matching** and the **hit and rate limits** are set per indexer.
 
 The same profile serves the **Search page**, the **Stremio addon** ([Stremio addons](Stremio-Addons)), the **Newznab adapter** for Prowlarr, and **Watchtower** ([Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)).
+
+### Release rules
+
+Release rules narrow and order what a profile lists. A new profile has none and lists whatever the indexers return. neodysk reads the values from the release name, the way the quality sort does, so a name that states nothing counts as that: no resolution is **Not stated**, and no dynamic range tag is SDR.
+
+- **Resolution, source, dynamic range, video codec, audio format:** each value is **Any**, **Prefer**, **Require** or **Exclude**. With one or more values on **Require**, a release must have one of them. A release with an excluded value is left out.
+- **Release groups:** the same three lists, compared without case. The group is the name's `-GROUP` ending or `[GROUP]` start.
+- **Size:** a smallest and largest size in MB (1 MB = 1,000,000 bytes), separately for movies and episodes. Season packs have no size limit, and neither has a release whose indexer reports no size.
+- **Most per resolution:** how many releases of each resolution are listed.
+- **Sort order:** resolution, source, dynamic range, codec, audio format, release group (your preferred groups, in the order you listed them), size, download count or age, in the order you add them; the best value comes first. Preferred audio languages rank first, then releases that match more **Prefer** values, then the sort order, then the quality sort.
+
+The rules also decide which releases a [fallback query](#search-profiles) counts, and in which order playback tries other releases when one fails. On the Search page, releases a profile leaves out are listed under the results with the reason. Because a search result is cached for a few minutes, a changed rule can take that long to show in the addon.
 
 ## Find releases by title
 

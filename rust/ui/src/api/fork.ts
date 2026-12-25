@@ -226,6 +226,8 @@ export type SearchResult = {
 export type SearchIndexersData = {
   status: boolean;
   results: SearchResult[];
+  /** What the chosen profile's rules leave out. */
+  leftOut?: (SearchResult & { reason: LeftOutReason })[];
   indexers: { name: string; ok: boolean; resultCount: number; error: string | null; elapsedMs: number }[];
 };
 
@@ -321,6 +323,14 @@ export function forkSettings(settings: unknown): ForkSettings {
 }
 
 // --- Full fork sections of the settings document (`/api/v1/settings`) ---
+/** The release rules of one search profile. */
+export type ProfileRules = Schemas["Rules"];
+
+export type LeftOutReason =
+  | { rule: "excluded"; field: string; value: string }
+  | { rule: "notRequired"; field: string }
+  | { rule: "tooSmall" | "tooLarge" | "overLimit" };
+
 // Casing mirrors each Rust struct's serde attribute: `watchtower`/`warden`/`indexers`/
 // `profiles` are camelCase, `prowlarr` is snake_case.
 
@@ -368,6 +378,7 @@ export type ForkDoc = {
       movieFallbackMinResults: number;
       tvFallbackMinResults: number;
       requireAddonConfiguration: boolean;
+      rules: ProfileRules;
     }[];
   };
   proxy: {

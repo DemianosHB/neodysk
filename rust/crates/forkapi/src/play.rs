@@ -75,6 +75,7 @@ use infinidysk_profiles::preferred::{self, PreferredOrderStore};
 use infinidysk_queue::import as qimport;
 use infinidysk_queue::nzb;
 use infinidysk_queue::{Queue, Submission};
+use infinidysk_search::rules::{Kind, Rule, Rules};
 use infinidysk_search::sorter::QualitySortMode;
 use infinidysk_search::{audio, language, quality};
 use infinidysk_settings::Play as PlaySettings;
@@ -2228,13 +2229,14 @@ async fn leader_body(
             .as_ref()
             .and_then(|p| p.preferred_audio_languages.as_deref()),
     );
-    let quality_sort = profile.map_or_default(|p| p.quality_sort);
+    let (quality_sort, rules) = profile.map_or_default(|p| (p.quality_sort, p.rules));
     let mut fallback_queue = build_fallback_queue(
         entry,
         preferred_order.as_deref(),
         play.prefer_subtitles,
         &preferred_audio,
         quality_sort,
+        &rules,
     );
     let mark_stalled = play.stall_negative_marking_enabled;
     let is_dead = |c: &Candidate| warden_lists_dead(state, c);
@@ -2459,6 +2461,7 @@ pub(crate) fn build_fallback_queue(
     prefer_subtitles: bool,
     preferred_audio: &[String],
     quality_sort: QualitySortMode,
+    rules: &Rules,
 ) -> Vec<Candidate> {
     let primary = entry.primary().clone();
     let mut queue = vec![primary.clone()];
@@ -2535,8 +2538,47 @@ pub(crate) fn build_fallback_queue(
         });
     }
 
+    // The profile's own preferences and sort order rank above the base order. The list was
+    // filtered and capped by the search, so only the order is taken here.
+    if rules.orders() {
+        let order = Rules {
+            sort_order: rules.sort_order.clone(),
+            resolution: prefer_only(&rules.resolution),
+            source: prefer_only(&rules.source),
+            hdr: prefer_only(&rules.hdr),
+            video_codec: prefer_only(&rules.video_codec),
+            audio: prefer_only(&rules.audio),
+            group: prefer_only(&rules.group),
+            ..Rules::default()
+        };
+        ordered = order
+            .apply(
+                ordered,
+                |c| c.title.as_str(),
+                |c| c.size,
+                |c| c.posted,
+                |c| {
+                    if preferred_audio.is_empty() {
+                        0
+                    } else {
+                        audio::rank(preferred_audio, c.language.as_deref(), Some(&c.title))
+                    }
+                },
+                |c| c.grabs.unwrap_or(0),
+                |c| Kind::of_name(&c.title),
+            )
+            .kept;
+    }
+
     queue.extend(ordered);
     queue
+}
+
+fn prefer_only<T: Clone>(rule: &Rule<T>) -> Rule<T> {
+    Rule {
+        prefer: rule.prefer.clone(),
+        ..Rule::default()
+    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "v1 RunBatchAsync shape")]
@@ -5407,13 +5449,14 @@ async fn fallback_candidates(
             .as_ref()
             .and_then(|p| p.preferred_audio_languages.as_deref()),
     );
-    let quality_sort = profile.map_or_default(|p| p.quality_sort);
+    let (quality_sort, rules) = profile.map_or_default(|p| (p.quality_sort, p.rules));
     let fallback_queue = build_fallback_queue(
         entry,
         preferred_order.as_deref(),
         play.prefer_subtitles,
         &preferred_audio,
         quality_sort,
+        &rules,
     );
     let neg_ttl = negative_ttl(settings);
     let stall_ttl = stall_ttl(settings);
@@ -6967,7 +7010,14 @@ mod tests {
             ],
             0,
         );
-        let q = build_fallback_queue(&e, None, false, &[], QualitySortMode::Off);
+        let q = build_fallback_queue(
+            &e,
+            None,
+            false,
+            &[],
+            QualitySortMode::Off,
+            &Rules::default(),
+        );
         let urls: Vec<&str> = q.iter().map(|c| c.nzb_url.as_str()).collect();
         assert_eq!(urls, ["u1", "u2", "u4", "u3"]);
     }
@@ -7097,7 +7147,14 @@ mod tests {
             preferred::release_identity_key(800, None, None, Some("u3")),
             preferred::release_identity_key(900, None, None, Some("u2")),
         ];
-        let q = build_fallback_queue(&e, Some(&order), false, &[], QualitySortMode::Off);
+        let q = build_fallback_queue(
+            &e,
+            Some(&order),
+            false,
+            &[],
+            QualitySortMode::Off,
+            &Rules::default(),
+        );
         let urls: Vec<&str> = q.iter().map(|c| c.nzb_url.as_str()).collect();
         assert_eq!(urls, ["u1", "u3", "u2"]);
     }
@@ -7112,9 +7169,34 @@ mod tests {
         with_en.subs = Some("en".into());
         let plain = candidate("D", 700, "u4");
         let e = entry(vec![primary, with_de, with_en, plain], 0);
-        let q = build_fallback_queue(&e, None, true, &[], QualitySortMode::Off);
+        let q = build_fallback_queue(&e, None, true, &[], QualitySortMode::Off, &Rules::default());
         let urls: Vec<&str> = q.iter().map(|c| c.nzb_url.as_str()).collect();
         assert_eq!(urls, ["u1", "u2", "u3", "u4"]);
+    }
+
+    /// #1256: what the profile's rules prefer is tried first; the base order breaks ties.
+    #[test]
+    fn fallback_queue_follows_the_profile_rules() {
+        let e = entry(
+            vec![
+                candidate("Title.720p", 1000, "u1"),
+                candidate("Title.1080p.x264", 990, "u2"),
+                candidate("Title.1080p.x265", 500, "u3"),
+                candidate("Title.2160p", 400, "u4"),
+            ],
+            0,
+        );
+        let rules = Rules {
+            video_codec: Rule {
+                prefer: vec![infinidysk_search::rules::Codec::Hevc],
+                ..Rule::default()
+            },
+            sort_order: vec![infinidysk_search::rules::SortKey::Resolution],
+            ..Rules::default()
+        };
+        let q = build_fallback_queue(&e, None, false, &[], QualitySortMode::Off, &rules);
+        let urls: Vec<&str> = q.iter().map(|c| c.nzb_url.as_str()).collect();
+        assert_eq!(urls, ["u1", "u3", "u4", "u2"]);
     }
 
     #[test]
@@ -7132,7 +7214,14 @@ mod tests {
         let mut e = e;
         Arc::get_mut(&mut e.candidates).unwrap()[1].language = Some("en".into());
         Arc::get_mut(&mut e.candidates).unwrap()[2].language = Some("de".into());
-        let q = build_fallback_queue(&e, None, false, &["de".to_owned()], QualitySortMode::Off);
+        let q = build_fallback_queue(
+            &e,
+            None,
+            false,
+            &["de".to_owned()],
+            QualitySortMode::Off,
+            &Rules::default(),
+        );
         let urls: Vec<&str> = q.iter().map(|c| c.nzb_url.as_str()).collect();
         assert_eq!(urls, ["u1", "u3", "u2"]);
     }

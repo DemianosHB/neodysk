@@ -1,5 +1,5 @@
 // The first-run wizard's helpers, pure so `npm test` can run them without a DOM (#582).
-import type { ForkIndexer } from "./api/fork";
+import type { ForkIndexer, ProfileRules } from "./api/fork";
 import type { Schemas } from "./api/client";
 import type { Settings } from "./settings";
 
@@ -235,6 +235,22 @@ export function newProfileToken(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+const noValues = () => ({ require: [], prefer: [], exclude: [] });
+
+/** A new profile's rules: nothing required, preferred or left out. */
+export const NO_RULES: ProfileRules = {
+  resolution: noValues(),
+  source: noValues(),
+  hdr: noValues(),
+  videoCodec: noValues(),
+  audio: noValues(),
+  group: noValues(),
+  movieSize: { minMb: 0, maxMb: 0 },
+  episodeSize: { minMb: 0, maxMb: 0 },
+  sortOrder: [],
+  maxPerResolution: 0,
+};
+
 /** The default search profile the wizard creates when the install has none. */
 export function profileFromName(name: string, token: string): SetupProfile {
   return {
@@ -250,5 +266,6 @@ export function profileFromName(name: string, token: string): SetupProfile {
     tvFallbackMinResults: 3,
     queryFallbackMinResults: null,
     requireAddonConfiguration: false,
+    rules: NO_RULES,
   };
 }
