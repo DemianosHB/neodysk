@@ -739,7 +739,7 @@ async fn nzb_proxy_counts_one_download_hit_per_transfer() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|t| t.ends_with("/get/dune.nzb"))
+        .filter(|t| t.ends_with(".nzb"))
         .count();
     assert_eq!(transfers, 1);
     assert_eq!(download_hits(&state).await, 1);
