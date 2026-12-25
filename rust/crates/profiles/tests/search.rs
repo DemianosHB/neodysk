@@ -704,6 +704,7 @@ fn warm_candidate(nzb_url: &str) -> Candidate {
         subs: None,
         info_hash: None,
         verified_available: false,
+        details_url: None,
     }
 }
 

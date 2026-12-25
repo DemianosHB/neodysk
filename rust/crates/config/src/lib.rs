@@ -242,6 +242,15 @@ pub struct Search {
     /// The user's TMDB key (API key or read access token) for the title search (#1140).
     /// Empty turns the title search off, and nothing is sent to TMDB.
     pub tmdb_api_key: Secret,
+    /// Ask the shared availability service `AvailNZB` about a title and use the answer to
+    /// order stream lists (#1258). Off by default.
+    pub availability_read: bool,
+    /// Tell that service which releases were complete or dead. Off by default.
+    pub availability_report: bool,
+    /// The service key; it asks for one to read and to report.
+    pub availability_api_key: Secret,
+    /// The address of the service.
+    pub availability_url: String,
 }
 
 /// `search.result_cache_seconds` default and clamp (#761).
@@ -268,6 +277,10 @@ impl Default for Search {
             resolvers_enabled: true,
             result_cache_seconds: DEFAULT_SEARCH_RESULT_CACHE_SECONDS,
             tmdb_api_key: Secret::default(),
+            availability_read: false,
+            availability_report: false,
+            availability_api_key: Secret::default(),
+            availability_url: "https://snzb.stream".to_owned(),
         }
     }
 }
@@ -3006,6 +3019,7 @@ impl Settings {
             f.url = f.url.masked();
         }
         out.search.tmdb_api_key = out.search.tmdb_api_key.masked();
+        out.search.availability_api_key = out.search.availability_api_key.masked();
         for w in &mut out.watchlists {
             w.trakt_client_secret = w.trakt_client_secret.masked();
             w.mdblist_api_key = w.mdblist_api_key.masked();
@@ -3139,6 +3153,9 @@ impl Settings {
         self.search
             .tmdb_api_key
             .restore(&current.search.tmdb_api_key);
+        self.search
+            .availability_api_key
+            .restore(&current.search.availability_api_key);
         for w in &mut self.watchlists {
             if let Some(c) = current
                 .watchlists
@@ -3360,6 +3377,23 @@ impl Settings {
                     self.mount.dir,
                     config_dir.display()
                 ),
+            ));
+        }
+        if self.search.availability_read || self.search.availability_report {
+            let url = reqwest::Url::parse(self.search.availability_url.trim()).ok();
+            if !url.is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host()) {
+                return Err(invalid(
+                    "search.availability_url",
+                    "Enter the service's http(s) address".to_owned(),
+                ));
+            }
+        }
+        if (self.search.availability_read || self.search.availability_report)
+            && self.search.availability_api_key.0.trim().is_empty()
+        {
+            return Err(invalid(
+                "search.availability_api_key",
+                "The service needs your key".to_owned(),
             ));
         }
         if self.webdav.user.trim().is_empty() {
@@ -4163,6 +4197,12 @@ impl ConfigStore {
     /// Dotted paths fixed by environment variables.
     pub fn locked(&self) -> impl Iterator<Item = String> + '_ {
         self.env.iter().map(|o| o.path.join("."))
+    }
+
+    /// Whether the environment sets `search.availability_api_key`, so no save can.
+    #[must_use]
+    pub fn availability_key_is_locked(&self) -> bool {
+        self.env_sets(["search", "availability_api_key"])
     }
 
     fn env_sets(&self, path: [&str; 2]) -> bool {

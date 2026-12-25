@@ -2492,6 +2492,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/search/availability-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Asks `AvailNZB` for a key and saves it. A key that is already set is never replaced. */
+        post: operations["post_availability_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/security/ip-blocks": {
         parameters: {
             query?: never;
@@ -7437,7 +7454,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2ad1a-0e7b-7077-a385-f886eebb0444
+             * @default 01a2ad3f-402f-76e5-9a76-3b94203ac09f
              */
             id: string;
             /**
@@ -8817,6 +8834,27 @@ export interface components {
          */
         Search: {
             /**
+             * @description The service key; it asks for one to read and to report.
+             * @default
+             */
+            availability_api_key: components["schemas"]["Secret"];
+            /**
+             * @description Ask the shared availability service `AvailNZB` about a title and use the answer to
+             *     order stream lists (#1258). Off by default.
+             * @default false
+             */
+            availability_read: boolean;
+            /**
+             * @description Tell that service which releases were complete or dead. Off by default.
+             * @default false
+             */
+            availability_report: boolean;
+            /**
+             * @description The address of the service.
+             * @default https://snzb.stream
+             */
+            availability_url: string;
+            /**
              * @description One exclude regex per line (bare .NET body or `/body/flags`); matching titles drop.
              * @default
              */
@@ -9315,6 +9353,10 @@ export interface components {
             /**
              * @description v1-fork search settings: exclude patterns and user agents (`search.*`, `api.*-user-agent`).
              * @default {
+             *       "availability_api_key": "",
+             *       "availability_read": false,
+             *       "availability_report": false,
+             *       "availability_url": "https://snzb.stream",
              *       "exclude_patterns": "",
              *       "resolvers_enabled": true,
              *       "result_cache_seconds": 30,
@@ -15293,6 +15335,34 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    post_availability_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsView"];
+                };
+            };
+            /** @description A key is set, or the service gave none */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };

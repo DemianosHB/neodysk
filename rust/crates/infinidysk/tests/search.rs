@@ -628,6 +628,7 @@ async fn nzb_proxy_answers_for_an_addon_only_profile() {
             subs: None,
             info_hash: None,
             verified_available: false,
+            details_url: None,
         }],
         "movie",
         "tok",
