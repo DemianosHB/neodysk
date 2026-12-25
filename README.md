@@ -36,7 +36,7 @@ This repository is the **DemianosHB fork** of [infinidysk/infinidysk](https://gi
 - **No download.** The library streams straight from your Usenet providers, so it takes no disk space.
 - **One container.** A single Rust binary with a built-in FUSE mount. There is no rclone sidecar.
 - **Drop-in SABnzbd replacement.** Arr apps add it as a SABnzbd download client. No plugin is needed.
-- **Files stay playable.** Health checks find damaged files over time and ask the Arr for a replacement. PAR2 repair can be turned on; it is off by default.
+- **Files stay playable.** Health checks find damaged files over time and ask the Arr for a replacement. PAR2 repair can be turned on; it is off by default. Each category can have its own health rules.
 - **Playback first.** Throughput and prefetch have priority over memory usage.
 - **Problems you can fix from the UI.** A failure shows one clear reason and a next step, and a read trace shows where playback stalled.
 

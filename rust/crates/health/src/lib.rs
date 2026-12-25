@@ -113,6 +113,8 @@ pub struct Settings {
     pub unowned_action: UnownedAction,
     /// Analyze good files' media automatically, and again as they age.
     pub media_probe: bool,
+    /// Days until a healthy file is checked again; `None` follows its age.
+    pub recheck_days: Option<u32>,
 }
 
 impl Default for Settings {
@@ -124,9 +126,38 @@ impl Default for Settings {
             degraded_tolerance: true,
             unowned_action: UnownedAction::Delete,
             media_probe: true,
+            recheck_days: None,
         }
     }
 }
+
+/// What one category does differently from [`Settings`] (#1263); `None` follows them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CategoryRule {
+    pub sample_percent: Option<u8>,
+    pub auto_repair: Option<bool>,
+    /// `false` turns PAR2 repair off; a rule cannot turn it on.
+    pub par2_repair: Option<bool>,
+    pub unowned_action: Option<UnownedAction>,
+    pub recheck_days: Option<u32>,
+}
+
+impl Settings {
+    /// These settings with `rule` applied over them.
+    #[must_use]
+    pub fn with_rule(self, rule: CategoryRule) -> Self {
+        Self {
+            sample_percent: rule.sample_percent.unwrap_or(self.sample_percent),
+            auto_repair: rule.auto_repair.unwrap_or(self.auto_repair),
+            unowned_action: rule.unowned_action.unwrap_or(self.unowned_action),
+            recheck_days: rule.recheck_days.filter(|days| *days > 0),
+            ..self
+        }
+    }
+}
+
+/// The rule of a category folder, if it has one.
+type CategoryRules = Box<dyn Fn(&str) -> Option<CategoryRule> + Send + Sync>;
 
 /// What happens to a broken file no Arr imported.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -176,6 +207,7 @@ type CategoryOwner = Box<dyn Fn(&Arr, &str) -> CategoryMatch + Send + Sync>;
 
 pub struct Health {
     category_owner: CategoryOwner,
+    category_rules: CategoryRules,
     db: Db,
     client: Arc<Client>,
     arr: watch::Receiver<Vec<Arr>>,
@@ -254,6 +286,7 @@ impl Health {
             arr,
             settings,
             category_owner: Box::new(|_, _| CategoryMatch::Other),
+            category_rules: Box::new(|_| None),
             importing: Box::new(|| false),
             streaming: Arc::new(|| false),
             repair_delay: Box::new(|_, _| None),
@@ -276,6 +309,30 @@ impl Health {
     pub fn with_benchmark_gate(mut self, gate: BenchmarkGate) -> Self {
         self.benchmark = gate;
         self
+    }
+
+    /// Looks up the health rule of a category folder, the first one below `/content`.
+    #[must_use]
+    pub fn with_category_rules(
+        mut self,
+        lookup: impl Fn(&str) -> Option<CategoryRule> + Send + Sync + 'static,
+    ) -> Self {
+        self.category_rules = Box::new(lookup);
+        self
+    }
+
+    /// The rule of the category `item` was downloaded into.
+    fn rule_for(&self, item: &Item) -> Option<CategoryRule> {
+        let (category, _) = item.path.strip_prefix("/content/")?.split_once('/')?;
+        (self.category_rules)(category)
+    }
+
+    /// Whether PAR2 repair may run for `item`.
+    fn par2_for(&self, item: &Item) -> bool {
+        self.par2
+            && self
+                .rule_for(item)
+                .is_none_or(|rule| rule.par2_repair != Some(false))
     }
 
     /// Checks whether a verified client uses the given category folder.
@@ -498,6 +555,9 @@ impl Health {
             return Ok(false);
         };
         let request = status.repair_request;
+        let settings = self
+            .rule_for(&item)
+            .map_or(settings, |rule| settings.with_rule(rule));
         let work = async {
             match status.state {
                 HealthState::Repairing => self.repair(&item, status, &settings, &mut writing).await,
@@ -900,8 +960,10 @@ impl Health {
                     next.state = state;
                     next.repair_attempts = 0;
                     next.hidden_until = None;
-                    next.next_check =
-                        Some(cadence(item.release_date.unwrap_or(item.created_at), now));
+                    next.next_check = Some(settings.recheck_days.map_or_else(
+                        || cadence(item.release_date.unwrap_or(item.created_at), now),
+                        |days| now + i64::from(days) * DAY_MS,
+                    ));
                     history = Some(history_row(item, result, Repair::None, message));
                     kept = Some(result);
                     HEALTHY
@@ -915,7 +977,7 @@ impl Health {
         // absent. Start verification now. The normal confirmation deadline still applies.
         let wants_par2 = (kept == Some(HealthResult::Degraded)
             || (misplaced && next.state == HealthState::Suspect))
-            && self.par2
+            && self.par2_for(item)
             && settings.auto_repair
             && item.nzb_blob.is_some();
         // Analysis commits with the verdict. PAR2 admission follows it, so keep a
@@ -1144,12 +1206,12 @@ impl Health {
             return self.give_up(item, status, "automatic repair is off").await;
         }
         let exhausted = status.repair_attempts >= REPAIR_BUDGET;
-        if !self.par2 && exhausted && status.hidden_until.is_none() {
+        if !self.par2_for(item) && exhausted && status.hidden_until.is_none() {
             return self.give_up(item, status, BUDGET_SPENT).await;
         }
         let now = now_ms();
         // PAR2 repair keeps the file in place, so only the destructive paths wait.
-        if !self.par2
+        if !self.par2_for(item)
             && let Some(until) = self.playback_retry(item, status)
         {
             return self.defer_repair(item, status, until).await;
@@ -1559,7 +1621,7 @@ impl Health {
 
     /// Whether the PAR2 fallback scheduled another step for the file.
     async fn try_par2(&self, item: &Item, status: HealthStatus) -> Result<bool, Error> {
-        if !self.par2 {
+        if !self.par2_for(item) {
             return Ok(false);
         }
         let now = now_ms();
@@ -1914,7 +1976,7 @@ impl Health {
             next.next_check = Some(now + ARR_RETRY_MS);
         } else {
             next.repair_attempts += 1;
-            if next.repair_attempts >= REPAIR_BUDGET && !self.par2 {
+            if next.repair_attempts >= REPAIR_BUDGET && !self.par2_for(item) {
                 return self.give_up(item, next, message).await;
             }
             if next.repair_attempts >= REPAIR_BUDGET {
@@ -2036,7 +2098,7 @@ impl Health {
             ) => {}
             _ if status.hidden_until.is_some_and(|t| now >= t) => {
                 let exhausted = status.repair_attempts >= REPAIR_BUDGET;
-                if exhausted && !(self.par2 && settings.auto_repair) {
+                if exhausted && !(self.par2_for(item) && settings.auto_repair) {
                     return self
                         .give_up(
                             item,

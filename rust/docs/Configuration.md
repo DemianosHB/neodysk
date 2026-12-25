@@ -140,6 +140,21 @@ On the mount, embedded subtitle tracks of MKV/WebM videos are exposed as virtual
 
 Indexers (Newznab, or Prowlarr via pull-sync) are managed in **Settings → Extras → Indexers**. Each entry has a name, URL and API key; the settings document (`/api/v1/settings`) additionally carries `indexers.indexers[].skipTlsVerification` (off by default). That flag disables TLS certificate validation for the indexer — a documented [accepted risk](https://github.com/DemianosHB/neodysk/blob/rust/SECURITY.md#accepted-risks) meant only for self-signed indexers on a trusted LAN. When an indexer with an API key has the flag on, the settings page shows a warning and every request to that indexer logs a warning.
 
+## Health rules per category
+
+**Settings → Automation → Health monitoring → Rules per category** (`health.categories`) lets one category check and repair its files its own way, such as keeping rare audiobooks that the global settings would replace or delete. The category is the folder under `/content`, the one the release was downloaded into. A category without a rule, and every field a rule leaves empty, follows the global settings. The Health page marks files of a category with its own rule.
+
+| Field | What it does |
+|---|---|
+| `category` | The category name, compared without case. |
+| `auto_repair` | Off only reports: nothing is replaced, repaired or deleted, and the file moves to **Needs action** until you decide. |
+| `unowned_action` | What happens to a broken file no Arr imported: `delete` or `action_needed`. |
+| `par2_repair` | `false` turns PAR2 repair off. A rule cannot turn it on. |
+| `check_percent` | Share of segments a check reads, 5 to 100. |
+| `recheck_days` | Days between checks of a healthy file, instead of by the file's age. It applies from the next check. |
+
+Whether routine checks run at all, the import check and the gap tolerance stay global. In the environment, use `INFINIDYSK__HEALTH__CATEGORIES` as JSON.
+
 ## PAR2 repair
 
 PAR2 repair is off by default. Turn it on under **Settings → Automation → Health monitoring** (`health.par2_repair`) and restart. It rebuilds damaged files from their PAR2 recovery data when no Arr replacement is found; read-ahead repair while streaming also needs it, plus `repair.readahead_enabled` (repair first, provider failover second; see [Features](Features)). Saved repair articles live in `repairs/` inside the config folder, capped at 4 GB. Limits are fixed: one repair runs at a time, with 256 MB working memory, 100 GB decoded source reads and one hour per attempt, and release sets up to 16 GB. A failed attempt retries after six hours, up to three attempts; an attempt cut short by a crash, or because the files changed under it, counts too, while a normal stop costs none. A repair that succeeded runs again for the same library file at most once every six hours, unless you ask for it. neodysk opens the repair folder before it reads from providers, so a folder it cannot use holds the job instead of downloading for nothing; files of other programs in that folder are left alone. A file found damaged beyond repair is not retried, and unsupported compression and missing passwords fail directly. Every reconstructed source passes full checksum verification before neodysk publishes it, and all sets of one job publish together.

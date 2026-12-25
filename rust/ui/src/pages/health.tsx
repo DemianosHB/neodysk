@@ -46,6 +46,14 @@ function parts(path: string) {
   return { name: path.slice(path.lastIndexOf("/") + 1), category: path.split("/")[2] };
 }
 
+/** The category, saying so when it has health rules of its own. */
+function Category({ name }: { name: string }) {
+  const { t } = useTranslation();
+  const rules = useSettings().data?.settings.health.categories;
+  const own = rules?.some((rule) => rule.category.toLowerCase() === name.toLowerCase());
+  return <div className="text-muted-foreground truncate text-xs">{own ? t("health.category_rule", { category: name }) : name}</div>;
+}
+
 /**
  * The file's name, linked to it in the explorer when `id` is set, over its category.
  * Without a link the name is the only place to read it, so it wraps instead of truncating: a `title` needs a hover.
@@ -66,7 +74,7 @@ function Item({ name, category, id, children }: { name: string; category?: strin
           <ReleaseName name={name} />
         </div>
       )}
-      {category && <div className="text-muted-foreground truncate text-xs">{category}</div>}
+      {category && <Category name={category} />}
       {children}
     </TableCell>
   );
@@ -447,7 +455,12 @@ function Attention() {
   // Each is `undefined` until the settings load, and stays so if they fail: no action guesses the policy.
   const settings = useSettings().data?.settings;
   const autoRepair = settings?.health.auto_repair;
-  const deletesUnowned = settings && settings.health.auto_repair && settings.health.unowned_action === "delete";
+  // A category rule may delete where the global setting does not.
+  const deletesUnowned =
+    settings &&
+    [{ auto_repair: null, unowned_action: null }, ...settings.health.categories].some(
+      (rule) => (rule.auto_repair ?? settings.health.auto_repair) && (rule.unowned_action ?? settings.health.unowned_action) === "delete",
+    );
   const removesDeadLinks = settings?.maintenance.scheduled.includes("remove-dead-links");
   const [offset, setOffset] = useState(0);
   const [selected, setSelectedState] = useState<Set<string>>(() => new Set());
