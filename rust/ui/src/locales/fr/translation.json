@@ -5315,6 +5315,8 @@
     },
     "samples": {
       "bar": "{{at}} : {{ready, number}} prêts, {{in_flight, number}} en téléchargement sur une fenêtre de {{window, number}} segments, {{idle, number}} connexions inactives sur {{connections, number}}, {{permits, number}} permis libres, budget libre {{budget}}",
+      "gaps_one": "{{count, number}} interruption des mesures, la plus longue de {{length}} à partir de {{at}}. Une interruption ne prouve ni un blocage ni l’absence de segment prêt : le lecteur n’est mesuré que pendant la lecture, un lecteur vidéo en pause en laisse donc une aussi.",
+      "gaps_other": "{{count, number}} interruptions des mesures, la plus longue de {{length}} à partir de {{at}}. Une interruption ne prouve ni un blocage ni l’absence de segment prêt : le lecteur n’est mesuré que pendant la lecture, un lecteur vidéo en pause en laisse donc une aussi.",
       "interval": "De {{from}} à {{to}} : au moins {{ready, number}} prêts, au plus {{held, number}} prêts ou en téléchargement",
       "next": "Échantillon suivant",
       "previous": "Échantillon précédent",

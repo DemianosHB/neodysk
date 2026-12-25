@@ -326,7 +326,7 @@ Rescue reasons in Stats (`pages/stats.tsx`): one color per reason on every windo
 
 The logs list (`pages/system.tsx`) sets one timestamp width for all rows, the longest in characters, so the level and message columns line up.
 
-The read-ahead chart on a trace page shows the whole recording in at most 96 equal time spans (`lib/samples.ts`): solid is the fewest segments ready, faint reaches the most ready or downloading, a span with nothing ready is `destructive`, and a pause is left empty (a dashed edge marks one shorter than a span). Below it a slider with previous and next buttons reaches every sample and shows its exact values as text, so nothing depends on hover.
+The read-ahead chart on a trace page shows the whole recording in at most 96 equal time spans (`lib/samples.ts`): solid is the fewest segments ready, faint reaches the most ready or downloading, a span with nothing ready is `destructive`, and a pause is left empty (a dashed edge marks one shorter than a span). A gap in sampling of more than 2 s also gets a gray mark in a thin lane under every span it touches, with a muted caption giving the number of gaps, the longest one and that a gap proves neither a stall nor an empty buffer. Below it a slider with previous and next buttons reaches every sample and shows its exact values as text, so nothing depends on hover.
 
 - Stall and backbone colors are the same in both themes. On light cards several sit below 3:1, so they never carry meaning alone: each comes with a label or legend.
 

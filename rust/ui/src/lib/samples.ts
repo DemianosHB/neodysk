@@ -3,6 +3,8 @@ const COLUMNS = 96;
 const SECOND = 1e9;
 /** Samples are taken once a second, so a longer silence than this is a pause, not timing drift. */
 const PAUSE = 2.5 * SECOND;
+/** A longer silence than this is reported as a gap in sampling. */
+const GAP = 2 * SECOND;
 
 /** One span of time in the chart. A column without samples is part of a pause. */
 export type Column = {
@@ -15,7 +17,17 @@ export type Column = {
   peak?: number;
   /** A pause too short for a column of its own ended in this span. */
   paused?: boolean;
+  /** A gap in sampling touches this span, with or without samples in it. */
+  gapped?: boolean;
 };
+
+/** Where sampling stopped for longer than `GAP`, and for how long. */
+export function gaps(samples: readonly { at_ns: number }[]): { from_ns: number; length_ns: number }[] {
+  return samples.slice(1).flatMap((s, i) => {
+    const from_ns = samples[i]!.at_ns;
+    return s.at_ns - from_ns > GAP ? [{ from_ns, length_ns: s.at_ns - from_ns }] : [];
+  });
+}
 
 /** The whole recording as at most `COLUMNS` equal spans of time, keeping the lows, the peaks and the pauses. */
 export function columns(samples: readonly { at_ns: number; ready: number; in_flight: number }[]): Column[] {
@@ -25,9 +37,12 @@ export function columns(samples: readonly { at_ns: number; ready: number; in_fli
   const slots = Math.min(COLUMNS, Math.floor(span / SECOND) + 1);
   const width = span / slots || SECOND;
   const out: Column[] = [];
+  const missing = gaps(samples);
   let i = 0;
   for (let slot = 0; slot < slots; slot++) {
     const column: Column = {};
+    const from = start + slot * width;
+    if (missing.some((g) => g.from_ns < from + width && g.from_ns + g.length_ns > from)) column.gapped = true;
     for (; i < samples.length && Math.min(slots - 1, Math.floor((samples[i]!.at_ns - start) / width)) === slot; i++) {
       const s = samples[i]!;
       column.first ??= i;

@@ -8,7 +8,7 @@ import { api, body, type Schemas } from "../api/client";
 import { ago, bytes, fixed, mbps, nanos, num, pct, stamp, time } from "../format";
 import type { MessageKey } from "../i18n";
 import { deliveryLabel } from "../lib/delivery";
-import { columns } from "../lib/samples";
+import { columns, gaps } from "../lib/samples";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
@@ -701,6 +701,8 @@ function Samples({ samples }: { samples: Sample[] }) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState(0);
   const spans = useMemo(() => columns(samples), [samples]);
+  const missing = useMemo(() => gaps(samples), [samples]);
+  const longest = [...missing].sort((a, b) => b.length_ns - a.length_ns)[0];
   const peak = Math.max(1, ...spans.map((c) => c.peak ?? 0));
   const low = samples.reduce((a, b) => (b.ready < a.ready ? b : a));
   const at = Math.min(selected, samples.length - 1);
@@ -749,6 +751,19 @@ function Samples({ samples }: { samples: Sample[] }) {
           );
         })}
       </div>
+      {missing.length > 0 && (
+        <>
+          {/* As wide as the chart inside its border and padding, so each mark sits under its column. */}
+          <div className="mt-0.5 flex h-1 px-[5px]" aria-hidden>
+            {spans.map((c, i) => (
+              <div key={i} data-sample-gap={!!c.gapped} className={cn("min-w-0 flex-1", c.gapped && "bg-muted-foreground")} />
+            ))}
+          </div>
+          <p className="text-muted-foreground mt-1 text-xs" data-testid="sample-gaps">
+            {t("traces.samples.gaps", { count: missing.length, length: nanos(longest!.length_ns), at: nanos(longest!.from_ns) })}
+          </p>
+        </>
+      )}
       <div className="mt-2 flex items-center gap-3">
         <IconButton variant="outline" size="icon" label={t("traces.samples.previous")} disabled={at === 0} onClick={() => setSelected(at - 1)}>
           <ChevronLeft />

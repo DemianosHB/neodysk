@@ -89,4 +89,18 @@ test("a continuous read with timing drift has no false gaps", async ({ page }) =
   await open(page, drifting);
   await expect(page.locator("[data-sample-column]").first()).toBeVisible();
   await expect(page.locator("[data-sample-column=gap]")).toHaveCount(0);
+  await expect(page.getByTestId("sample-gaps")).toHaveCount(0);
 });
+
+for (const width of [360, 1280]) {
+  test(`a gap in sampling is marked and counted at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    // 3000 one-second samples with a ten-second gap, shorter than a column.
+    const gapped = Array.from({ length: 3000 }, (_, i) => ({ ...samples[0]!, at_ns: (i + 1 + (i >= 1500 ? 10 : 0)) * SECOND }));
+    await open(page, gapped);
+    await expect(page.locator("[data-sample-gap=true]").first()).toBeVisible();
+    await expect(page.getByTestId("sample-gaps")).toContainText("1 gap in sampling");
+    await expect(page.getByTestId("sample-gaps")).toContainText("11.0 s");
+    expect(await overflow(page)).toBe(0);
+  });
+}
