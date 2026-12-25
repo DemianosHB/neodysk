@@ -992,3 +992,113 @@ async fn zero_ttl_turns_the_search_cache_off() {
     cached_search(&svc, "tt1:1:1").await;
     assert_eq!(requests.targets().len(), 2);
 }
+
+/// #1256: the profile's rules decide what a search lists and in which order.
+#[tokio::test]
+async fn profile_rules_filter_and_order_the_results() {
+    let (addr, _requests) = serve_newznab(Arc::new(|_| {
+        rss(&lit(&[
+            (
+                "Title.2024.2160p.DV.HEVC-a",
+                "http://nzb.example/dv.nzb",
+                9_000_000_000,
+            ),
+            (
+                "Title.2024.720p.x264-b",
+                "http://nzb.example/720.nzb",
+                2_000_000_000,
+            ),
+            (
+                "Title.2024.1080p.x264-c",
+                "http://nzb.example/1080.nzb",
+                4_000_000_000,
+            ),
+            (
+                "Title.2024.1080p.x265-d",
+                "http://nzb.example/hevc.nzb",
+                3_000_000_000,
+            ),
+        ]))
+    }))
+    .await;
+    let mut p = profile("tok", vec![]);
+    p.rules = serde_json::from_str(
+        r#"{"hdr":{"exclude":["dv"]},"videoCodec":{"prefer":["hevc"]},"sortOrder":["resolution"]}"#,
+    )
+    .expect("rules");
+    let svc = service(
+        ProfileConfig { profiles: vec![p] },
+        IndexerConfig {
+            indexers: vec![indexer("a", format!("http://{addr}/api"))],
+            ..Default::default()
+        },
+        "",
+    );
+    let out = svc
+        .search(
+            "tok",
+            "movie",
+            "tt1",
+            &query(&[("t", "movie"), ("imdbid", "1")]),
+            &CancellationToken::new(),
+            None,
+            false,
+            false,
+        )
+        .await
+        .expect("outcome");
+    let titles: Vec<&str> = out.candidates.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Title.2024.1080p.x265-d",
+            "Title.2024.1080p.x264-c",
+            "Title.2024.720p.x264-b",
+        ]
+    );
+}
+
+/// #1256: results the rules leave out do not count towards the fallback threshold.
+#[tokio::test]
+async fn rules_that_leave_too_little_run_the_fallback_query() {
+    let (addr, requests) = serve_newznab(Arc::new(|target| {
+        if query_param(target, "q").is_none() {
+            rss(&items("Show.S01E01.720p", 5))
+        } else {
+            rss(&items("Show.S01E01.1080p", 3))
+        }
+    }))
+    .await;
+    let mut p = profile("tok", vec![]);
+    p.tv_fallback = FallbackMode::Broad;
+    p.tv_fallback_min_results = 3;
+    p.rules = serde_json::from_str(r#"{"resolution":{"require":["1080p"]}}"#).expect("rules");
+    let svc = service(
+        ProfileConfig { profiles: vec![p] },
+        IndexerConfig {
+            indexers: vec![indexer("a", format!("http://{addr}/api"))],
+            ..Default::default()
+        },
+        "",
+    );
+    let out = svc
+        .search(
+            "tok",
+            "series",
+            "tt1:1:1",
+            &query(&[("t", "tvsearch"), ("season", "1"), ("ep", "1")]),
+            &CancellationToken::new(),
+            Some("Show"),
+            false,
+            false,
+        )
+        .await
+        .expect("outcome");
+    assert!(
+        requests
+            .targets()
+            .iter()
+            .any(|t| query_param(t, "q").is_some())
+    );
+    assert_eq!(out.candidates.len(), 3);
+}

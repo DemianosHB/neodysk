@@ -35,6 +35,7 @@ use crate::identity::{self, ExpectedIdentity};
 use crate::ratelimit::RateLimiter;
 use crate::resolvers::Resolvers;
 use crate::selection::AddonSelections;
+use infinidysk_search::rules::{Arranged, Kind};
 
 /// Newznab caps a single request at 100 results (v1 `SearchPageSize`).
 const SEARCH_PAGE_SIZE: usize = 100;
@@ -347,12 +348,13 @@ impl SearchService {
     }
 
     /// `hits` as the profile `token` lists them: excluded names dropped, one entry per NZB,
-    /// in the profile's order. `None` for an unknown token.
+    /// in the profile's order, with what its rules leave out listed apart. `None` for an
+    /// unknown token.
     pub async fn arrange_for_profile(
         &self,
         token: &str,
         hits: &[Vec<IndexerHit>],
-    ) -> Option<Vec<IndexerHit>> {
+    ) -> Option<Arranged<IndexerHit>> {
         let (profile, indexers) = {
             let s = self.settings.read().await;
             let profile = s.profiles.find_by_token(token)?.clone();
@@ -367,16 +369,23 @@ impl SearchService {
                 .is_some_and(|f| f.enabled && f.prefer_downloaded)
         });
         let audio = audio::normalize_preferred(profile.preferred_audio_languages.as_deref());
-        Some(
-            dedupe_and_sort(
-                hits,
-                &exclude,
-                profile.quality_sort,
-                prefer_downloaded,
-                &audio,
-            )
-            .await,
+        let sorted = dedupe_and_sort(
+            hits,
+            &exclude,
+            profile.quality_sort,
+            prefer_downloaded,
+            &audio,
         )
+        .await;
+        Some(profile.rules.apply(
+            sorted,
+            |h| h.item.title.as_str(),
+            |h| h.item.size,
+            |h| h.item.posted,
+            |h| language_tier(&audio, h.item.language.as_deref(), &h.item.title),
+            |h| h.item.grabs.unwrap_or(0),
+            |h| Kind::of_name(&h.item.title),
+        ))
     }
 
     pub async fn get_profile(&self, token: &str) -> Option<Profile> {
@@ -942,9 +951,15 @@ impl SearchService {
         let already_textual = param(query_params, "q").is_some()
             && param(query_params, "imdbid").is_none()
             && param(query_params, "tvdbid").is_none();
+        let kept_by_rules = |h: &IndexerHit| {
+            profile
+                .rules
+                .rejects(&h.item.title, h.item.size, kind_for(r#type, &h.item.title))
+                .is_none()
+        };
         if !already_textual
             && fallback_mode != FallbackMode::Off
-            && deduped.len() < fallback_threshold
+            && deduped.iter().filter(|h| kept_by_rules(h)).count() < fallback_threshold
         {
             let variants = self
                 .build_fallback_queries(r#type, query_params, client_query, fallback_mode, ct)
@@ -978,6 +993,7 @@ impl SearchService {
                         if h.item.nzb_url.trim().is_empty()
                             || exclude::matches_any(Some(&h.item.title), &exclude).await
                             || !episode_ok(h)
+                            || !kept_by_rules(h)
                         {
                             continue;
                         }
@@ -1075,6 +1091,26 @@ impl SearchService {
             add_warmed_exact(&mut candidates, r#type, id, &warmer, ct).await;
             add_warmed_season_bundle(&mut candidates, r#type, id, &warmer, ct).await;
         }
+
+        // The warmed (verified) picks stay ahead of whatever the rules order.
+        candidates = profile
+            .rules
+            .apply(
+                candidates,
+                |c| c.title.as_str(),
+                |c| c.size,
+                |c| c.posted,
+                |c| {
+                    if c.verified_available {
+                        0
+                    } else {
+                        1 + language_tier(&preferred_audio, c.language.as_deref(), &c.title)
+                    }
+                },
+                |c| c.grabs.unwrap_or(0),
+                |c| kind_for(r#type, &c.title),
+            )
+            .kept;
 
         if candidates.is_empty() {
             return Some(empty_outcome(profile_token, r#type, id));
@@ -1643,6 +1679,25 @@ fn merge_category_list(base_list: Option<&str>, extras: &str) -> String {
     add_all(base_list);
     add_all(Some(extras));
     result.join(",")
+}
+
+/// The preferred-audio rank of one release; `0` when the profile states no preference.
+fn language_tier(preferred: &[String], language: Option<&str>, title: &str) -> usize {
+    if preferred.is_empty() {
+        0
+    } else {
+        audio::rank(preferred, language, Some(title))
+    }
+}
+
+/// The size limits a release falls under in a search of `type`.
+fn kind_for(r#type: &str, title: &str) -> Kind {
+    match (r#type, Kind::of_name(title)) {
+        ("movie", _) => Kind::Movie,
+        // Absolute numbering (`Title - 05`) is still one episode of a series.
+        ("series", Kind::Movie) => Kind::Episode,
+        (_, kind) => kind,
+    }
 }
 
 /// v1 `DedupeAndSort`: drop blank `NzbUrl` + exclude-pattern matches, group by `NzbUrl`

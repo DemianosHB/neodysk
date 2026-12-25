@@ -3383,6 +3383,16 @@
       "title": "Noch einmal einreihen?",
       "message": "Ein Auftrag mit diesem Namen ist schon in der Warteschlange oder im Verlauf.",
       "confirm": "Erneut einreihen"
+    },
+    "left_out": {
+      "title_one": "{{count}} Release durch die Profilregeln ausgelassen",
+      "title_other": "{{count}} Releases durch die Profilregeln ausgelassen",
+      "excluded": "{{rule}} ist ausgeschlossen",
+      "not_required": "{{rule}} ist keiner der verlangten Werte des Profils",
+      "too_small": "Kleiner als vom Profil erlaubt",
+      "too_large": "Größer als vom Profil erlaubt",
+      "over_limit": "Mehr von dieser Auflösung, als das Profil listet",
+      "group": "Gruppe"
     }
   },
   "settings": {
@@ -4221,6 +4231,51 @@
         "title": "Profil „{{name}}“ entfernen?",
         "watchlists": "Diese Watchlists nutzen es und finden danach nichts mehr: {{names}}.",
         "watchtower": "Watchtower sucht mit diesem Profil und nutzt danach das erste verbleibende."
+      },
+      "rules": {
+        "title": "Release-Regeln",
+        "hint": "Steht alles auf Beliebig, wird gelistet, was die Indexer liefern. Die Werte stammen aus dem Release-Namen.",
+        "resolution": "Auflösung",
+        "source": "Quelle",
+        "hdr": "Dynamikumfang",
+        "video_codec": "Videocodec",
+        "audio": "Tonformat",
+        "set_one": "{{count}} gesetzt",
+        "set_other": "{{count}} gesetzt",
+        "value": "{{attribute}}: {{value}}",
+        "mode": {
+          "any": "Beliebig",
+          "prefer": "Bevorzugen",
+          "require": "Verlangen",
+          "exclude": "Ausschließen"
+        },
+        "group": {
+          "require": "Verlangte Release-Gruppen",
+          "prefer": "Bevorzugte Release-Gruppen",
+          "exclude": "Ausgeschlossene Release-Gruppen"
+        },
+        "limits": "Größe und Anzahl (MB, leer ist keine Grenze)",
+        "movie_min": "Film, mindestens",
+        "movie_max": "Film, höchstens",
+        "episode_min": "Folge, mindestens",
+        "episode_max": "Folge, höchstens",
+        "per_resolution": "Höchstzahl je Auflösung",
+        "sort": {
+          "title": "Sortierreihenfolge",
+          "hint": "Leer nutzt die Qualitätssortierung oben. Bevorzugte Releases und Tonsprachen bleiben vorn.",
+          "resolution": "Auflösung",
+          "source": "Quelle",
+          "hdr": "Dynamikumfang",
+          "video_codec": "Videocodec",
+          "audio": "Tonformat",
+          "largest": "Größte zuerst",
+          "smallest": "Kleinste zuerst",
+          "grabs": "Am häufigsten geladen",
+          "newest": "Neueste zuerst",
+          "step": "Sortierstufe {{step}}",
+          "remove": "Sortierstufe {{step}} entfernen",
+          "add": "Sortierstufe hinzufügen"
+        }
       }
     },
     "prowlarr": {
