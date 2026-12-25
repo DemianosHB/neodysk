@@ -2049,15 +2049,16 @@
         "avg_time": "Temps moyen",
         "bytes": "Octets",
         "completed": "Terminés",
+        "direct_plays": "Direct",
         "failed": "Échoués",
         "indexer": "Indexeur",
         "success": "Réussite"
       },
       "scoreboard": {
-        "description": "Téléchargements terminés vs échoués, 30 derniers jours",
         "failed_one": "{{count, number}} téléchargement échoué — vérifiez les paramètres de l'indexeur",
         "failed_other": "{{count, number}} téléchargements échoués — vérifiez les paramètres de l'indexeur",
         "settings": "Paramètres de l'indexeur",
+        "summary": "Lectures directes et téléchargements de la file d'attente, 30 derniers jours",
         "title": "Téléchargements par indexeur"
       },
       "title": "Indexeurs",

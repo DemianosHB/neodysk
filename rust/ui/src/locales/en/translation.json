@@ -2019,15 +2019,16 @@
         "avg_time": "Avg time",
         "bytes": "Bytes",
         "completed": "Completed",
+        "direct_plays": "Direct",
         "failed": "Failed",
         "indexer": "Indexer",
         "success": "Success"
       },
       "scoreboard": {
-        "description": "Completed vs failed downloads, last 30 days",
         "failed_one": "{{count, number}} failed download — review indexer settings",
         "failed_other": "{{count, number}} failed downloads — review indexer settings",
         "settings": "Indexer settings",
+        "summary": "Direct plays and queued downloads, last 30 days",
         "title": "Downloads by indexer"
       },
       "title": "Indexers",
