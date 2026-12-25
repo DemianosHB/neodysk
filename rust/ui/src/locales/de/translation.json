@@ -5123,6 +5123,8 @@
     },
     "samples": {
       "bar": "{{at}}: {{ready, number}} bereit, {{in_flight, number}} im Download bei einem Fenster von {{window, number}} Segmenten, {{idle, number}} von {{connections, number}} Verbindungen im Leerlauf, {{permits, number}} Slots frei, {{budget}} Budget frei",
+      "gaps_one": "{{count, number}} Lücke in der Messung, die längste {{length}} ab {{at}}. Eine Lücke belegt weder ein Stocken noch null bereite Segmente: Gemessen wird nur, während gelesen wird, daher hinterlässt auch ein pausierter Player eine.",
+      "gaps_other": "{{count, number}} Lücken in der Messung, die längste {{length}} ab {{at}}. Eine Lücke belegt weder ein Stocken noch null bereite Segmente: Gemessen wird nur, während gelesen wird, daher hinterlässt auch ein pausierter Player eine.",
       "interval": "{{from}} bis {{to}}: mindestens {{ready, number}} bereit, höchstens {{held, number}} bereit oder im Download",
       "next": "Nächster Messpunkt",
       "previous": "Vorheriger Messpunkt",

@@ -5245,6 +5245,8 @@
     },
     "samples": {
       "bar": "{{at}}: {{ready, number}} ready, {{in_flight, number}} downloading of a {{window, number}}-segment window, {{idle, number}} of {{connections, number}} connections idle, {{permits, number}} permits free, {{budget}} budget free",
+      "gaps_one": "{{count, number}} gap in sampling, the longest {{length}} from {{at}}. A gap proves neither a stall nor zero ready segments: the reader is only sampled while it is read, so a paused player leaves one too.",
+      "gaps_other": "{{count, number}} gaps in sampling, the longest {{length}} from {{at}}. A gap proves neither a stall nor zero ready segments: the reader is only sampled while it is read, so a paused player leaves one too.",
       "interval": "{{from}} to {{to}}: at least {{ready, number}} ready, at most {{held, number}} ready or downloading",
       "next": "Next sample",
       "previous": "Previous sample",
