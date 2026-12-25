@@ -3924,7 +3924,7 @@
         "title_view": "{{name}}",
         "tv_categories": "Extra TV categories",
         "user_agent": "User agent for both",
-        "username_hint": "Leave empty for a Newznab indexer. With a user name the entry is an Easynews account: use https://members.easynews.com as URL and the account password below."
+        "username_hint": "Leave empty for a Newznab indexer. With a login the entry is an Easynews account: use https://members.easynews.com as URL and the account password below."
       },
       "empty": "No indexers — add one below or sync from Prowlarr.",
       "enable": "Enable {{name}}",
@@ -3933,7 +3933,7 @@
         "name": "Name",
         "password": "Password",
         "url": "URL",
-        "username": "Easynews user name (experimental)"
+        "username": "Easynews login (experimental)"
       },
       "key_state": "Key: {{key}}",
       "managed": "Managed by Prowlarr sync",

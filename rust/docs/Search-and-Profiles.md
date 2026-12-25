@@ -15,7 +15,7 @@ How the indexers are doing shows on the **Overview**: *Downloads by indexer* cov
 
 ### Easynews (experimental)
 
-An entry with an **Easynews user name** is an Easynews account instead of a Newznab indexer: URL `https://members.easynews.com`, the account password in the field below the name. It is searched, limited and picked into profiles like an indexer, and a result's NZB goes through the same import, preflight, play and failover.
+An entry with an **Easynews login** is an Easynews account instead of a Newznab indexer: URL `https://members.easynews.com`, the account password in the field below it. It is searched, limited and picked into profiles like an indexer, and a result's NZB goes through the same import, preflight, play and failover.
 
 It is experimental: the protocol was read from a public client and tested against a stub only, and the terms of Easynews were not checked. Know what it does differently:
 
