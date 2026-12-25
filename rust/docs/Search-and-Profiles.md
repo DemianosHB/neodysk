@@ -45,12 +45,14 @@ It needs your own TMDB key: create a free account at [themoviedb.org](https://ww
 
 ## Shared availability data
 
-Optional, off by default, and **experimental**: it was written against the protocol of a public client and tested against a stub, not against the live service.
+Optional, off by default, and **experimental**: it was written against the service's [API description](https://snzb.stream/docs/) and tested against a stub, not against the live service.
 
 [AvailNZB](https://snzb.stream) collects from its users which releases are complete on which backbone. **Settings → Extras → Search** has a switch for each direction:
 
-- **Read** (`search.availability_read`, no key needed): a release the service lists as incomplete on every backbone of your providers moves to the end of the stream list, and a confirmed one moves ahead of others of the same resolution. Nothing is hidden, and the usual local checks still decide before playback. The lookup runs next to the search and is never waited for, so it counts from the next list on.
-- **Report** (`search.availability_report`, needs your key): a release the pre-play check finds missing on every provider is reported as dead, and one that a direct-play stream has delivered for a while is reported as complete. Queue-mode playback reports only dead releases.
+Both directions need your own key for the service (`search.availability_api_key`), which its documentation page creates.
+
+- **Read** (`search.availability_read`): a release the service lists as incomplete on every backbone of your providers moves to the end of the stream list, and a confirmed one moves ahead of others of the same resolution. Nothing is hidden, and the usual local checks still decide before playback. The lookup runs next to the search and is never waited for, so it counts from the next list on.
+- **Report** (`search.availability_report`): a release the pre-play check finds missing on every provider is reported as dead, and one that a direct-play stream has delivered for a while is reported as complete. Queue-mode playback reports only dead releases.
 
 What leaves your server is listed under [security and responsible use](Security-and-Responsible-Use#shared-availability-data).
 

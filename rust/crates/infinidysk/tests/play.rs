@@ -542,6 +542,7 @@ async fn a_release_the_availability_service_lists_as_dead_moves_behind_the_other
         PROFILES,
         &[
             ("INFINIDYSK__SEARCH__AVAILABILITY_READ", "true"),
+            ("INFINIDYSK__SEARCH__AVAILABILITY_API_KEY", "service-key"),
             ("INFINIDYSK__SEARCH__AVAILABILITY_URL", &url),
             (
                 "INFINIDYSK__PROVIDERS",
@@ -578,10 +579,11 @@ async fn a_release_the_availability_service_lists_as_dead_moves_behind_the_other
 
     assert_eq!(names, ["Dune.1984.1080p.BluRay", "Dune.2024.2160p.WEB-DL"]);
     let sent = seen.lock().unwrap().join("\n").to_ascii_lowercase();
-    for secret in ["x-api-key", "news.known.example", "adminkey", "nzb.example"] {
+    assert!(sent.contains("x-api-key: service-key"), "{sent}");
+    for secret in ["news.known.example", "adminkey", "nzb.example"] {
         assert!(
             !sent.contains(secret),
-            "a lookup sends only the title id: {secret}"
+            "a lookup sends only the title id and the key: {secret}"
         );
     }
 }
@@ -620,6 +622,8 @@ async fn a_release_missing_everywhere_is_reported_with_known_hosts_only() {
         2800,
     );
     dead.details_url = Some("https://indexer.example/details/abc".to_owned());
+    dead.poster = Some("uploader@example".to_owned());
+    dead.usenet_date = Some(Timestamp::from_second(1_700_000_000).unwrap());
     let tokens = play.search.service.cache().add_group(
         vec![dead],
         "movie",
@@ -666,6 +670,8 @@ async fn a_release_missing_everywhere_is_reported_with_known_hosts_only() {
             "status": false,
             "imdb_id": "tt564",
             "provider_url": "news.known.example",
+            "poster": "uploader@example",
+            "usenet_date": 1_700_000_000,
         })
     );
     assert!(!report.contains("indexer-key") && !report.contains("my-home"));

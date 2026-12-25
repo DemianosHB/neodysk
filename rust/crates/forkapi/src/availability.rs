@@ -1,6 +1,6 @@
 //! The shared availability service `AvailNZB` (#1258), off by default.
 //!
-//! Reading asks for one title by its `IMDb` id and only reorders a stream list: a local
+//! Reading asks, with the service key, for one title by its `IMDb` id and only reorders a stream list: a local
 //! check still decides before playback. Reporting is a second switch. Neither ever
 //! sends an indexer download URL, a file name, an account name or a key of anything but
 //! the service itself, and a provider host leaves only when the service's own public
@@ -123,9 +123,17 @@ fn client(url: &str) -> Option<reqwest::Client> {
     .ok()
 }
 
-async fn get<T: serde::de::DeserializeOwned>(base: &str, path: &str) -> Option<T> {
+async fn get<T: serde::de::DeserializeOwned>(
+    base: &str,
+    path: &str,
+    key: Option<&str>,
+) -> Option<T> {
     let url = format!("{base}/api/v1{path}");
-    let response = client(&url)?.get(&url).timeout(TIMEOUT).send().await.ok()?;
+    let mut request = client(&url)?.get(&url).timeout(TIMEOUT);
+    if let Some(key) = key {
+        request = request.header("X-API-Key", key);
+    }
+    let response = request.send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -146,7 +154,7 @@ impl Availability {
         {
             return Some(Arc::clone(hosts));
         }
-        let listed: Backbones = get(base, "/backbones").await?;
+        let listed: Backbones = get(base, "/backbones", None).await?;
         let hosts: Arc<Hosts> = Arc::new(
             listed
                 .provider_hostnames
@@ -172,7 +180,9 @@ impl Availability {
             .unwrap_or_else(PoisonError::into_inner)
             .get(imdb)
             .is_some_and(|(at, _)| at.elapsed() < LIST_TTL);
-        if fresh
+        // The service answers a title only with a key.
+        if view.api_key.is_empty()
+            || fresh
             || !self
                 .fetching
                 .lock()
@@ -182,9 +192,10 @@ impl Availability {
             return;
         }
         let (this, base, imdb) = (Arc::clone(self), view.url.clone(), imdb.to_owned());
+        let key = view.api_key.clone();
         tokio::spawn(async move {
             this.hosts(&base).await;
-            let listed: Option<Releases> = get(&base, &format!("/status/imdb/{imdb}")).await;
+            let listed: Option<Releases> = get(&base, &format!("/status/imdb/{imdb}"), Some(&key)).await;
             // A failed lookup is kept as empty, so a service that is down is not asked
             // again for every list.
             let known = listed
@@ -308,6 +319,11 @@ impl Availability {
             "status": complete,
             "imdb_id": imdb,
         });
+        // With the size these make the service's release fingerprint; one alone does not.
+        if let (Some(poster), Some(date)) = (&candidate.poster, candidate.usenet_date) {
+            body["poster"] = json!(poster);
+            body["usenet_date"] = json!(date.as_second());
+        }
         tokio::spawn(async move {
             let Some(hosts) = this.hosts(&view.url).await else {
                 return;

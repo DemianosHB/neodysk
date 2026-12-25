@@ -30,8 +30,8 @@ If you believe material in this repository infringes your rights, report it via 
 
 Both switches are off until you turn them on.
 
-- **Reading** sends the IMDb id of the title, and fetches the service's public list of provider hosts. No key.
-- **Reporting** sends your service key and, per release: its name, size, the indexer's details page, the IMDb id, whether it was complete, and the hostname of the provider. A hostname is sent only when the service's public list already contains it, so a private host or local proxy never leaves; then nothing is reported for it. A details page whose address carries a key or a user name is not sent either.
+- **Reading** sends your service key and the IMDb id of the title, and fetches the service's public list of provider hosts.
+- **Reporting** sends your service key and, per release: its name, size, the indexer's details page, the IMDb id, the name of the poster and the post date the indexer lists, whether it was complete, and the hostname of the provider. A hostname is sent only when the service's public list already contains it, so a private host or local proxy never leaves; then nothing is reported for it. A details page whose address carries a key or a user name is not sent either.
 
 Never sent: NZB download links, indexer keys, provider user names, passwords or ports, file names.
 

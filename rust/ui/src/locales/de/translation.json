@@ -4442,16 +4442,16 @@
       },
       "availability_read": {
         "label": "Geteilte Verfügbarkeit: lesen",
-        "hint": "Fragt den Dienst AvailNZB zu einem Titel und stellt Releases, die er auf deinen Backbones als unvollständig führt, hinten an. Gesendet wird nur die IMDb-ID. Eine Streamliste wartet nie darauf."
+        "hint": "Fragt den Dienst AvailNZB zu einem Titel und stellt Releases, die er auf deinen Backbones als unvollständig führt, hinten an. Gesendet werden dein Dienst-Schlüssel und die IMDb-ID. Eine Streamliste wartet nie darauf."
       },
       "availability_report": {
         "label": "Geteilte Verfügbarkeit: melden",
-        "hint": "Meldet AvailNZB, welche Releases vollständig waren oder fehlten. Gesendet werden der Release-Name, seine Größe, die Detailseite des Indexers, die IMDb-ID und der Provider-Host, und nur Hosts aus der öffentlichen Liste des Dienstes. Keine Kontonamen, Schlüssel oder Download-Links."
+        "hint": "Meldet AvailNZB, welche Releases vollständig waren oder fehlten. Gesendet werden der Release-Name, seine Größe, die Detailseite des Indexers, die IMDb-ID, Name des Posters und Post-Datum und der Provider-Host, und nur Hosts aus der öffentlichen Liste des Dienstes. Keine Kontonamen, Schlüssel oder Download-Links."
       },
       "availability_key": {
         "label": "AvailNZB-Schlüssel",
         "copy": "AvailNZB-Schlüssel kopieren",
-        "hint": "Dein Schlüssel für den Dienst. Nur das Melden braucht ihn."
+        "hint": "Dein Schlüssel für den Dienst, von dessen Doku-Seite. Lesen und Melden brauchen ihn."
       },
       "availability_url": {
         "label": "Adresse des Verfügbarkeitsdienstes",

@@ -247,7 +247,7 @@ pub struct Search {
     pub availability_read: bool,
     /// Tell that service which releases were complete or dead. Off by default.
     pub availability_report: bool,
-    /// The service key reporting needs.
+    /// The service key; it asks for one to read and to report.
     pub availability_api_key: Secret,
     /// The address of the service.
     pub availability_url: String,
@@ -3371,10 +3371,12 @@ impl Settings {
                 ));
             }
         }
-        if self.search.availability_report && self.search.availability_api_key.0.trim().is_empty() {
+        if (self.search.availability_read || self.search.availability_report)
+            && self.search.availability_api_key.0.trim().is_empty()
+        {
             return Err(invalid(
                 "search.availability_api_key",
-                "Reporting needs your key for the service".to_owned(),
+                "The service needs your key".to_owned(),
             ));
         }
         if self.webdav.user.trim().is_empty() {

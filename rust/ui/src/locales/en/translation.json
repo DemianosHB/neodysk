@@ -4601,15 +4601,15 @@
     "search": {
       "availability_key": {
         "copy": "Copy AvailNZB key",
-        "hint": "Your key for the service. Only reporting needs it.",
+        "hint": "Your key for the service, from its documentation page. Reading and reporting need it.",
         "label": "AvailNZB key"
       },
       "availability_read": {
-        "hint": "Asks the AvailNZB service about a title and moves releases it lists as incomplete on your backbones behind the others. Sends only the IMDb id. A stream list never waits for it.",
+        "hint": "Asks the AvailNZB service about a title and moves releases it lists as incomplete on your backbones behind the others. Sends your service key and the IMDb id. A stream list never waits for it.",
         "label": "Shared availability: read"
       },
       "availability_report": {
-        "hint": "Tells AvailNZB which releases were complete or missing. Sends the release name, its size, the indexer's details page, the IMDb id and the provider host, and only hosts on the service's public list. No account names, keys or download links.",
+        "hint": "Tells AvailNZB which releases were complete or missing. Sends the release name, its size, the indexer's details page, the IMDb id, the poster name and post date and the provider host, and only hosts on the service's public list. No account names, keys or download links.",
         "label": "Shared availability: report"
       },
       "availability_url": {
