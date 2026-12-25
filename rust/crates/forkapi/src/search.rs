@@ -907,7 +907,7 @@ async fn manifest(State(state): State<Arc<Search>>, Path(url_token): Path<String
         return StatusCode::NOT_FOUND.into_response();
     }
     let name = if profile.name.trim().is_empty() {
-        "InfiniDysk Search Profile".to_owned()
+        "neodysk search profile".to_owned()
     } else {
         profile.name.clone()
     };
@@ -930,8 +930,8 @@ async fn manifest(State(state): State<Arc<Search>>, Path(url_token): Path<String
         id: format!("nzbdav.profile.{url_token}"),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         name,
-        description: "Playable Usenet streams and a searchable catalog from this InfiniDysk \
-                      Search Profile's configured indexers."
+        description: "Playable Usenet streams and a searchable catalog from this neodysk search \
+                      profile's configured indexers."
             .to_owned(),
         logo: ADDON_LOGO.to_owned(),
         resources: vec![

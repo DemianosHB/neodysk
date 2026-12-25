@@ -6,7 +6,7 @@
 //! so the check on every sign-in is a lookup, and writes each block through to the database.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -144,10 +144,7 @@ pub struct IpBlocker {
 /// sign-in throttle, since one host usually holds a whole /64.
 #[must_use]
 pub fn block_key(ip: IpAddr) -> IpAddr {
-    match ip.to_canonical() {
-        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1))),
-        v4 @ IpAddr::V4(_) => v4,
-    }
+    infinidysk_core::throttle::client_key(ip)
 }
 
 /// How a key is stored and shown: the address, plus `/64` for an IPv6 network.

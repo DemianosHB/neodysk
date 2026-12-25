@@ -11,7 +11,7 @@ import Marketing from "../layouts/Marketing.astro";
       <h1>neodysk vs <span class="grad">infinidysk</span></h1>
       <p class="lead">
         neodysk is a fork of <a href="https://github.com/infinidysk/infinidysk">infinidysk</a>.
-        It keeps the same streaming core and adds the features upstream 2.x does not plan.
+        It keeps the same streaming core and adds search, a Stremio addon, a wanted list and more in the same container.
       </p>
 
       <h2 style="margin-top:2.5rem">The short version</h2>
@@ -28,27 +28,27 @@ import Marketing from "../layouts/Marketing.astro";
         <table>
           <thead><tr><th>Area</th><th>infinidysk 2.x</th><th>neodysk</th></tr></thead>
           <tbody>
-            <tr><td>Indexer search, Prowlarr sync, search profiles</td><td class="no">Not planned</td><td class="yes">Included</td></tr>
-            <tr><td>Stremio-compatible addon, with a searchable catalog and subtitles</td><td class="no">Not planned</td><td class="yes">Included</td></tr>
-            <tr><td>Watchtower, Preflight and Warden: a wanted list with automatic grabs and background checks</td><td class="no">Not planned</td><td class="yes">Included</td></tr>
+            <tr><td>Indexer search, Prowlarr sync, search profiles</td><td class="no">Not yet</td><td class="yes">Included</td></tr>
+            <tr><td>Stremio-compatible addon, with a searchable catalog and subtitles</td><td class="no">Not yet</td><td class="yes">Included</td></tr>
+            <tr><td>Watchtower, Preflight and Warden: a wanted list with automatic grabs and background checks</td><td class="no">Not yet</td><td class="yes">Included</td></tr>
             <tr><td>Read-ahead PAR2 repair while streaming</td><td>PAR2 repair as a setting, without read-ahead</td><td>Included with its own switch, off by default</td></tr>
             <tr><td>Indexer RSS feeds per category, with filters and one-click enqueue of new releases</td><td>Not listed</td><td class="yes">Included</td></tr>
             <tr><td>Watchlist sync: titles on a Trakt, MDBList or Plex watchlist and approved Overseerr/Jellyseerr requests are searched and prepared for streaming</td><td>Not listed</td><td class="yes">Included</td></tr>
-            <tr><td>Manual library-wide availability scan</td><td class="no">Not planned</td><td class="yes">Included</td></tr>
-            <tr><td>SOCKS5 outbound proxy with a bypass list</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Manual library-wide availability scan</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>SOCKS5 outbound proxy for providers, indexers and NZB downloads, with a bypass list</td><td>For provider connections, no bypass list</td><td class="yes">Included</td></tr>
             <tr><td>Subtitles served next to the video on the mount</td><td>Not listed</td><td class="yes">Included</td></tr>
             <tr><td>Season packs handed off episode by episode</td><td>Not listed</td><td class="yes">Included</td></tr>
             <tr><td>Click to play without queueing: the winning release streams straight from Usenet and fails over to another release if it stalls</td><td>Not listed</td><td class="yes">Included</td></tr>
-            <tr><td>Pin files to the disk cache from the Explorer, so they play from disk and survive restarts</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Pin files or whole folders to the disk cache from the Explorer, so they play from disk and survive restarts</td><td>Single files</td><td class="yes">Included</td></tr>
             <tr><td>Archived NZB uploads (a ZIP, RAR or 7z that holds NZBs) and an NZB preview that shows what an import would publish</td><td>Not listed</td><td class="yes">Included</td></tr>
             <tr><td>Hand off symlinks and STRM files from the same import, so Plex and Jellyfin can run side by side</td><td>Not listed</td><td class="yes">Included</td></tr>
             <tr><td>STRM media info on import (ffprobe, plus a Kodi <code>.nfo</code> file)</td><td>Not listed</td><td class="yes">Included</td></tr>
             <tr><td>Forward NZBs that cannot be streamed, such as full disc images, to a second SABnzbd</td><td>Not listed</td><td class="yes">Included</td></tr>
             <tr><td>Remove Arr queue entries that can never be imported</td><td>Not listed</td><td class="yes">Included</td></tr>
-            <tr><td>Dead library links found and sent to <em>Search again</em> instead of being removed</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Dead library links found and sent to <em>Search again</em> instead of being removed</td><td>Found and removed</td><td class="yes">Included</td></tr>
             <tr><td>Refused writes on the read-only mount and WebDAV are logged and notified</td><td>Not listed</td><td class="yes">Included</td></tr>
             <tr><td>Monitoring endpoint for Home Assistant and uptime monitors</td><td>Not listed</td><td class="yes">Included</td></tr>
-            <tr><td>Serve neodysk below a URL subfolder behind a reverse proxy</td><td>Not listed</td><td class="yes">Included</td></tr>
+            <tr><td>Serve neodysk below a URL subfolder behind a reverse proxy</td><td class="no">No, needs its own host name</td><td class="yes">Included</td></tr>
             <tr><td>Handoff file permissions you can configure</td><td>Fixed modes that left no group write access</td><td class="yes">Configurable with a umask</td></tr>
           </tbody>
         </table>

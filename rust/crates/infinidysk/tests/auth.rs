@@ -1384,6 +1384,33 @@ async fn repeated_failures_block_the_real_client_until_an_admin_unblocks_it() {
 }
 
 #[tokio::test]
+async fn guesses_from_many_addresses_do_not_lock_the_owner_out() {
+    let path = std::env::temp_dir().join(format!("infinidysk-auth-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let app = blocking_app(&db).await;
+    let setup = r#"{"username":"admin","password":"password1"}"#;
+    assert_eq!(
+        send(&app, "POST", "/api/v1/auth/setup", None, setup)
+            .await
+            .code,
+        StatusCode::NO_CONTENT
+    );
+    // One wrong password each from enough addresses to trip the global lockout.
+    for i in 1..=infinidysk_core::throttle::LOGIN_GLOBAL_MAX {
+        let (code, _) = login_from(&app, &format!("198.51.100.{i}"), None, "wrong-password").await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+    // An address that guessed has to wait, even with the right password.
+    let (code, _) = login_from(&app, "198.51.100.1", None, "password1").await;
+    assert_eq!(code, StatusCode::TOO_MANY_REQUESTS);
+    // The owner's address never guessed, so the sign-in goes through.
+    let (code, _) = login_from(&app, "203.0.113.7", None, "password1").await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
 async fn an_ipv6_network_is_unblocked_with_its_slash_encoded() {
     let path = std::env::temp_dir().join(format!("infinidysk-auth-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))

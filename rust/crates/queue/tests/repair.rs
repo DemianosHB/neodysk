@@ -4947,6 +4947,62 @@ async fn a_first_article_changed_since_a_listed_repair_is_not_published() {
     .await;
 }
 
+/// Turning PAR2 off keeps saved repairs in use, so they are still checked.
+#[tokio::test]
+async fn a_listed_repair_is_still_proven_after_par2_is_turned_off() {
+    repair_duplicate(
+        Duplicate::Listed,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::ChangedPar2Off,
+    )
+    .await;
+}
+
+/// An intact file still imports with PAR2 turned off.
+#[tokio::test]
+async fn an_intact_listed_repair_imports_with_par2_turned_off() {
+    repair_duplicate(
+        Duplicate::Listed,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::Par2Off,
+    )
+    .await;
+}
+
+/// Descriptions posted later are no proof: the repair names the file it was saved for.
+#[tokio::test]
+async fn a_listed_repair_is_checked_against_the_file_it_was_saved_for() {
+    repair_duplicate(
+        Duplicate::Listed,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::Rewritten,
+    )
+    .await;
+}
+
+/// The recovery volume of the repair's set describes the file as the index did.
+#[tokio::test]
+async fn a_listed_repair_reads_its_sets_volume_when_the_index_is_gone() {
+    repair_duplicate(
+        Duplicate::Listed,
+        None,
+        20_000,
+        100_000,
+        40_000,
+        Fault::IndexGone,
+    )
+    .await;
+}
+
 /// Nor is one whose repair covers an article the NZB omits.
 #[tokio::test]
 async fn an_omitted_repair_without_readable_descriptions_is_not_published() {
@@ -4974,6 +5030,14 @@ enum Fault {
     LostAndChanged,
     /// [`Self::Changed`], in the article that starts the file.
     ChangedFirst,
+    /// [`Self::Changed`], with PAR2 turned off before the retry.
+    ChangedPar2Off,
+    /// PAR2 is turned off before an unchanged retry.
+    Par2Off,
+    /// [`Self::ChangedFirst`], and the PAR2 files now describe the changed bytes.
+    Rewritten,
+    /// The NZB also lists another set, and the repair's index is gone.
+    IndexGone,
 }
 
 #[tokio::test]
@@ -5122,18 +5186,33 @@ async fn repair_duplicate(
         served.push(listing[duplicate].clone());
     }
     let index = post("p", "set.par2", &set.index, 20_000);
-    let rows = post("r", "set.vol0+5.par2", &set.recovery.concat(), 20_000);
+    // As posted volumes do, this one repeats the index's packets when the index will go.
+    let mut volume = set.recovery.concat();
+    if fault == Fault::IndexGone {
+        volume.extend_from_slice(&set.index);
+    }
+    let rows = post("r", "set.vol0+5.par2", &volume, 20_000);
+    let other_set = (fault == Fault::IndexGone).then(|| {
+        let set = build_set(&[("notes.bin", vec![data(4000)])], 1, &[0]);
+        post("o", "other.par2", &set.index, 20_000)
+    });
     let subject = if padding.is_some() && offset == 0 {
         "source.bin"
     } else {
         name
     };
-    let mut xml = document_xml(&[
-        (subject, &listing),
-        ("set.par2", &index),
-        ("set.vol0+5.par2", &rows),
-    ]);
-    for article in listing.iter().chain(&index).chain(&rows) {
+    let mut documents = vec![
+        (subject, &listing[..]),
+        ("set.par2", &index[..]),
+        ("set.vol0+5.par2", &rows[..]),
+    ];
+    if let Some(other) = &other_set {
+        documents.push(("other.par2", &other[..]));
+    }
+    let mut xml = document_xml(&documents);
+    drop(documents);
+    let other_set = other_set.unwrap_or_default();
+    for article in listing.iter().chain(&index).chain(&rows).chain(&other_set) {
         xml = xml.replacen(
             "bytes=\"1\"",
             &format!("bytes=\"{}\"", article.wire.len()),
@@ -5153,11 +5232,16 @@ async fn repair_duplicate(
     // For `Fault::Changed`: the providers as they are, with one article's bytes replaced.
     let altered = matches!(
         fault,
-        Fault::Changed | Fault::Undescribed | Fault::LostAndChanged | Fault::ChangedFirst
+        Fault::Changed
+            | Fault::Undescribed
+            | Fault::LostAndChanged
+            | Fault::ChangedFirst
+            | Fault::ChangedPar2Off
+            | Fault::Rewritten
     )
     .then(|| {
         let mut bytes = posted.clone();
-        let changed = if fault == Fault::ChangedFirst {
+        let changed = if matches!(fault, Fault::ChangedFirst | Fault::Rewritten) {
             0
         } else {
             (gap + 1) % (length / size)
@@ -5165,7 +5249,17 @@ async fn repair_duplicate(
         bytes[changed * size + 7] ^= 1;
         let article = post("a", name, &bytes, size).swap_remove(changed);
         let mut altered = served.clone();
-        if fault != Fault::Undescribed {
+        if fault == Fault::Rewritten {
+            let blocks = bytes
+                .as_chunks::<4000>()
+                .0
+                .iter()
+                .map(|block| block.to_vec())
+                .collect();
+            let set = build_set(&[(name, blocks)], 1, &[0, 1, 2, 3, 4]);
+            altered.extend(post("p", "set.par2", &set.index, 20_000));
+            altered.extend(post("r", "set.vol0+5.par2", &set.recovery.concat(), 20_000));
+        } else if fault != Fault::Undescribed {
             altered.extend(index.iter().chain(&rows).cloned());
         }
         for held in altered
@@ -5176,9 +5270,16 @@ async fn repair_duplicate(
         }
         altered
     });
-    let server = LoopbackServer::start(served.into_iter().chain(index).chain(rows))
-        .await
-        .unwrap();
+    // The providers once the index is gone: everything but it.
+    let without_index = (fault == Fault::IndexGone).then(|| {
+        let mut left = served.clone();
+        left.extend(rows.iter().chain(&other_set).cloned());
+        left
+    });
+    let server =
+        LoopbackServer::start(served.into_iter().chain(index).chain(rows).chain(other_set))
+            .await
+            .unwrap();
     let root = std::env::temp_dir().join(format!("infinidysk-omitted-{}", ItemId::new()));
     std::fs::create_dir(&root).unwrap();
     let _cleanup = Cleanup(root.clone());
@@ -5201,7 +5302,11 @@ async fn repair_duplicate(
                 RepairKey::Article(id) => {
                     let source = known.get().cloned()?;
                     let (db, store, id) = (db.clone(), store.clone(), id.to_owned());
+                    let down = down.load(std::sync::atomic::Ordering::Relaxed);
                     return Some(Box::pin(async move {
+                        if down {
+                            return Err(infinidysk_nntp::Error::RepairUnavailable);
+                        }
                         let patch = db.article_patch(&source, &id).await.unwrap();
                         Ok(patch.map(|patch| store.read(&patch).unwrap()))
                     }));
@@ -5366,7 +5471,9 @@ async fn repair_duplicate(
         );
         install(&pool, &db, store.clone());
         let queue = Queue::new(db.clone(), pool);
-        queue.enable_par2();
+        if fault != Fault::ChangedPar2Off {
+            queue.enable_par2();
+        }
         assert!(queue.process_next().await);
         let history = db.history_entry(id).await.unwrap().unwrap();
         assert_eq!(
@@ -5377,6 +5484,23 @@ async fn repair_duplicate(
         return;
     }
     lost.store(fault == Fault::Lost, std::sync::atomic::Ordering::Relaxed);
+    let (server, pool, queue) = match without_index {
+        Some(left) => {
+            drop((server, pool, queue));
+            let server = LoopbackServer::start(left).await.unwrap();
+            let pool = client(&server);
+            install(&pool, &db, store.clone());
+            let queue = Queue::new(db.clone(), Arc::clone(&pool));
+            queue.enable_par2();
+            (server, pool, queue)
+        }
+        None if fault == Fault::Par2Off => {
+            drop(queue);
+            let queue = Queue::new(db.clone(), Arc::clone(&pool));
+            (server, pool, queue)
+        }
+        None => (server, pool, queue),
+    };
     if !after_import {
         // Unreadable repairs hold the import before it downloads the release again.
         down.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -5443,7 +5567,7 @@ async fn check_header_retry(
             Some((key.nzb, generation)),
             true,
             &[key],
-            std::collections::HashSet::new(),
+            std::collections::HashMap::new(),
         )
         .await
     };
@@ -5756,4 +5880,147 @@ async fn a_damaged_stored_repair_leaves_the_answer_to_the_providers() {
         };
         assert_eq!(history, Some(expected), "article {broken}, served {served}");
     }
+}
+
+/// A repair saved while an import runs has not been checked by it, so the job runs again.
+#[tokio::test]
+async fn a_repair_saved_during_an_import_sends_the_job_back_to_the_queue() {
+    use infinidysk_core::{
+        ByteRange, PatchId,
+        repair::{Patch, Source},
+    };
+    use infinidysk_db::FirstCheck;
+    use infinidysk_db::{Db, JobStatus, repair::Owner};
+    use infinidysk_nntp::Articles;
+    use infinidysk_nntp::patch::Store;
+    use infinidysk_queue::import::{Error, Output, Verifier};
+    use infinidysk_queue::{Queue, Submission};
+    use sha2::{Digest as _, Sha256};
+
+    /// Saves a repair from inside the import's health check.
+    struct Saves {
+        db: Db,
+        store: Store,
+        owner: std::sync::OnceLock<Owner>,
+        patch: Patch,
+        payload: Vec<u8>,
+    }
+    impl Verifier for Saves {
+        fn verify<'a>(
+            &'a self,
+            _: &'a dyn Articles,
+            _: &'a Output,
+            _: Option<i64>,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<Option<FirstCheck>, Error>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                let owner = *self.owner.get().unwrap();
+                let source = self.db.repair_source(owner).await.unwrap().unwrap();
+                let receipt = self
+                    .store
+                    .write(&self.patch, &self.payload, || false)
+                    .unwrap();
+                let patches = std::slice::from_ref(&self.patch);
+                assert!(
+                    self.db
+                        .publish_patches(receipt, &source, patches)
+                        .await
+                        .unwrap()
+                );
+                Ok(None)
+            })
+        }
+    }
+
+    let mut bytes = data(100_000);
+    bytes[..4].copy_from_slice(&[0x1a, 0x45, 0xdf, 0xa3]);
+    let blocks = bytes
+        .as_chunks::<4000>()
+        .0
+        .iter()
+        .map(|block| block.to_vec())
+        .collect();
+    let set = build_set(&[("clip.mkv", blocks)], 1, &[0]);
+    let mut reader = Reader::default();
+    reader.push(&set.index);
+    let described = reader.index();
+    let parts = post("a", "clip.mkv", &bytes, 20_000);
+    let index = post("p", "set.par2", &set.index, 20_000);
+    let mut xml = document_xml(&[("clip.mkv", &parts), ("set.par2", &index)]);
+    for article in parts.iter().chain(&index) {
+        xml = xml.replacen(
+            "bytes=\"1\"",
+            &format!("bytes=\"{}\"", article.wire.len()),
+            1,
+        );
+    }
+    let payload = bytes[40_000..60_000].to_vec();
+    let patch = Patch {
+        id: PatchId::new(),
+        source: Source {
+            set: described.set_id.unwrap(),
+            file: described.files[0].id,
+            range: ByteRange {
+                start: 40_000,
+                end: 60_000,
+            },
+            file_length: 100_000,
+            message_id: Some(parts[2].message_id.clone()),
+            part: Some(3),
+            total: Some(5),
+        },
+        sha256: Sha256::digest(&payload).into(),
+    };
+
+    let server = LoopbackServer::start(parts.into_iter().chain(index))
+        .await
+        .unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "infinidysk-saved-{}",
+        infinidysk_core::ItemId::new()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = Cleanup(root.clone());
+    let db = Db::connect(&format!("sqlite:{}", root.join("data.sqlite").display()))
+        .await
+        .unwrap();
+    let saves = Arc::new(Saves {
+        db: db.clone(),
+        store: Store::open(&root.join("store"), 1_000_000).unwrap(),
+        owner: std::sync::OnceLock::new(),
+        patch,
+        payload,
+    });
+    let queue = Queue::new(db.clone(), client(&server));
+    queue.enable_par2();
+    queue.update_rules(|rules| rules.check_percent = 100);
+    queue.set_verifier(Arc::clone(&saves) as Arc<dyn Verifier>);
+    let submission = Submission {
+        file_name: "input.nzb",
+        category: "tv",
+        priority: 0,
+        post_processing: 0,
+        indexer_name: None,
+    };
+    let id = queue.enqueue(&submission, xml.as_bytes()).await.unwrap();
+    assert!(saves.owner.set(Owner::Queue(id)).is_ok());
+
+    assert!(queue.process_next().await);
+    assert!(
+        db.history_entry(id).await.unwrap().is_none(),
+        "queued again"
+    );
+
+    let queue = Queue::new(db.clone(), client(&server));
+    queue.enable_par2();
+    db.retry_job(id, 0, "test").await.unwrap();
+    assert!(queue.process_next().await);
+    let history = db.history_entry(id).await.unwrap().unwrap();
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    db.close().await;
 }

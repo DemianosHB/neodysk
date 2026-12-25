@@ -13,8 +13,8 @@
 # database, and going back means restoring that folder.
 #
 # Pin a release tag for production (`NEODYSK_TAG=vX.Y.Z` in .env) instead of letting an
-# updater follow `latest`: `latest` moves with every release, pre-releases included, so an
-# automatic update on `latest` installs betas. With a pin the updater installs nothing
+# updater follow `latest`: `latest` moves with every stable release, major versions
+# included, so an automatic update can bring one overnight. With a pin the updater installs nothing
 # until you move the pin yourself, and the sidebar's "vX.Y.Z available" hint tells you
 # when to move it.
 #

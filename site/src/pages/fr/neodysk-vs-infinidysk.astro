@@ -11,7 +11,7 @@ import Marketing from "../../layouts/Marketing.astro";
       <h1>neodysk vs <span class="grad">infinidysk</span></h1>
       <p class="lead">
         neodysk est un fork d'<a href="https://github.com/infinidysk/infinidysk">infinidysk</a>.
-        Il garde le même cœur de streaming et ajoute les fonctionnalités qu'upstream 2.x ne prévoit pas.
+        Il garde le même cœur de streaming et ajoute la recherche, un addon Stremio, une liste de souhaits et plus dans le même conteneur.
       </p>
 
       <h2 style="margin-top:2.5rem">En bref</h2>
@@ -29,27 +29,27 @@ import Marketing from "../../layouts/Marketing.astro";
         <table>
           <thead><tr><th>Domaine</th><th>infinidysk 2.x</th><th>neodysk</th></tr></thead>
           <tbody>
-            <tr><td>Recherche d'indexeurs, synchro Prowlarr, profils de recherche</td><td class="no">Non prévu</td><td class="yes">Inclus</td></tr>
-            <tr><td>Addon compatible Stremio, avec catalogue consultable et sous-titres</td><td class="no">Non prévu</td><td class="yes">Inclus</td></tr>
-            <tr><td>Watchtower, Preflight et Warden : une liste de souhaits avec grabs automatiques et vérifications en arrière-plan</td><td class="no">Non prévu</td><td class="yes">Inclus</td></tr>
+            <tr><td>Recherche d'indexeurs, synchro Prowlarr, profils de recherche</td><td class="no">Pas encore</td><td class="yes">Inclus</td></tr>
+            <tr><td>Addon compatible Stremio, avec catalogue consultable et sous-titres</td><td class="no">Pas encore</td><td class="yes">Inclus</td></tr>
+            <tr><td>Watchtower, Preflight et Warden : une liste de souhaits avec grabs automatiques et vérifications en arrière-plan</td><td class="no">Pas encore</td><td class="yes">Inclus</td></tr>
             <tr><td>Réparation PAR2 en lecture anticipée pendant le streaming</td><td>Réparation PAR2 comme réglage, sans lecture anticipée</td><td>Inclus avec son propre réglage, désactivé par défaut</td></tr>
             <tr><td>Flux RSS d'indexeurs par catégorie, avec filtres et mise en file en un clic des nouvelles releases</td><td>Non listé</td><td class="yes">Inclus</td></tr>
             <tr><td>Synchro de watchlist : les titres d'une watchlist Trakt, MDBList ou Plex et les demandes approuvées d'Overseerr/Jellyseerr sont recherchés et préparés pour le streaming</td><td>Non listé</td><td class="yes">Inclus</td></tr>
-            <tr><td>Scan manuel de disponibilité sur toute la médiathèque</td><td class="no">Non prévu</td><td class="yes">Inclus</td></tr>
-            <tr><td>Proxy sortant SOCKS5 avec liste de contournement</td><td>Non listé</td><td class="yes">Inclus</td></tr>
+            <tr><td>Scan manuel de disponibilité sur toute la médiathèque</td><td>Non listé</td><td class="yes">Inclus</td></tr>
+            <tr><td>Proxy sortant SOCKS5 pour les fournisseurs, les indexeurs et le téléchargement des NZB, avec liste de contournement</td><td>Pour les connexions aux fournisseurs, sans liste de contournement</td><td class="yes">Inclus</td></tr>
             <tr><td>Sous-titres servis à côté de la vidéo sur le montage</td><td>Non listé</td><td class="yes">Inclus</td></tr>
             <tr><td>Packs de saison remis épisode par épisode</td><td>Non listé</td><td class="yes">Inclus</td></tr>
             <tr><td>Lecture sans file d'attente : la release gagnante streame directement depuis Usenet et bascule sur une autre release en cas de blocage</td><td>Non listé</td><td class="yes">Inclus</td></tr>
-            <tr><td>Épingler des fichiers sur le cache disque depuis l'Explorateur, pour qu'ils jouent depuis le disque et survivent aux redémarrages</td><td>Non listé</td><td class="yes">Inclus</td></tr>
+            <tr><td>Épingler des fichiers ou des dossiers entiers sur le cache disque depuis l'Explorateur, pour qu'ils jouent depuis le disque et survivent aux redémarrages</td><td>Fichiers individuels</td><td class="yes">Inclus</td></tr>
             <tr><td>Uploads de NZB archivés (ZIP, RAR ou 7z contenant des NZB) et aperçu de NZB montrant ce qu'un import publierait</td><td>Non listé</td><td class="yes">Inclus</td></tr>
             <tr><td>Remise de liens symboliques et de fichiers STRM depuis le même import, pour que Plex et Jellyfin tournent côte à côte</td><td>Non listé</td><td class="yes">Inclus</td></tr>
             <tr><td>Infos média STRM à l'import (ffprobe, plus un fichier Kodi <code>.nfo</code>)</td><td>Non listé</td><td class="yes">Inclus</td></tr>
             <tr><td>Transmettre les NZB non streamables, comme les images de disque complet, à un second SABnzbd</td><td>Non listé</td><td class="yes">Inclus</td></tr>
             <tr><td>Retirer les entrées de file d'attente d'Arr qui ne pourront jamais être importées</td><td>Non listé</td><td class="yes">Inclus</td></tr>
-            <tr><td>Liens morts de médiathèque trouvés et envoyés à <em>Rechercher à nouveau</em> au lieu d'être supprimés</td><td>Non listé</td><td class="yes">Inclus</td></tr>
+            <tr><td>Liens morts de médiathèque trouvés et envoyés à <em>Rechercher à nouveau</em> au lieu d'être supprimés</td><td>Trouvés et supprimés</td><td class="yes">Inclus</td></tr>
             <tr><td>Écritures refusées sur le montage et WebDAV en lecture seule journalisées et notifiées</td><td>Non listé</td><td class="yes">Inclus</td></tr>
             <tr><td>Point de supervision pour Home Assistant et les moniteurs d'uptime</td><td>Non listé</td><td class="yes">Inclus</td></tr>
-            <tr><td>Servir neodysk sous un sous-dossier d'URL derrière un proxy inverse</td><td>Non listé</td><td class="yes">Inclus</td></tr>
+            <tr><td>Servir neodysk sous un sous-dossier d'URL derrière un proxy inverse</td><td class="no">Non, il faut un nom d'hôte dédié</td><td class="yes">Inclus</td></tr>
             <tr><td>Permissions des fichiers remis configurables</td><td>Modes fixes sans accès écriture au groupe</td><td class="yes">Configurable via un umask</td></tr>
           </tbody>
         </table>

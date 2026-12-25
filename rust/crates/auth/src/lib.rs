@@ -2178,7 +2178,7 @@ fn peer(extensions: &Extensions) -> Option<IpAddr> {
 }
 
 /// The client's address: the peer, or what a trusted proxy forwarded for it. Falls back to
-/// the unspecified address when the peer is unknown, so the global limit still applies.
+/// the unspecified address when the peer is unknown, so those clients are throttled as one.
 fn client_ip(headers: &HeaderMap, extensions: &Extensions, settings: &Settings) -> IpAddr {
     let trusted = trusted_proxies(settings);
     peer(extensions).map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |p| {

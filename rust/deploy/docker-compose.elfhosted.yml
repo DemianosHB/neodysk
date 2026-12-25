@@ -14,7 +14,7 @@
 #
 #   NEODYSK_PORT=3000 docker compose -f docker-compose.elfhosted.yml up -d
 #
-# The image tag defaults to `latest`, which every release moves. Pin a release with
+# The image tag defaults to `latest`, the newest stable release. Pin a release with
 # NEODYSK_TAG instead — the current version is in rust/version.txt:
 #
 #   NEODYSK_TAG=vX.Y.Z NEODYSK_PORT=3000 docker compose -f docker-compose.elfhosted.yml up -d

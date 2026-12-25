@@ -220,6 +220,11 @@ async fn manifest_requires_known_token_and_addon_adapter_with_cors() {
     assert_eq!(m["id"], "nzbdav.profile.tok");
     assert_eq!(m["name"], "My Profile");
     assert_eq!(
+        m["description"],
+        "Playable Usenet streams and a searchable catalog from this neodysk search profile's \
+         configured indexers."
+    );
+    assert_eq!(
         m["resources"],
         serde_json::json!(["stream", "subtitles", "catalog"])
     );

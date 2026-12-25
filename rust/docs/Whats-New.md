@@ -20,7 +20,7 @@ Every release on the [`rust` branch](https://github.com/DemianosHB/neodysk/tree/
 
 - **Bump rules are standard SemVer:** `feat` bumps minor, `fix`/`perf` bump patch, a breaking change (`!` or `BREAKING CHANGE:`) bumps major.
 - **Tags:** stable `vX.Y.Z`, pre-releases `vX.Y.Z-beta.N` (marked as pre-release on GitHub). The older short `v2-beta.NN` and `v2.0.0-beta.11-DemianosN` tags predate release-please and stay as they are.
-- **Images:** every Rust-line tag (major version 2 and up) builds and pushes `ghcr.io/demianoshb/neodysk-rust:<tag>` (amd64 and arm64) **and moves `latest`** — a published pre-release moves `latest` too. Pin an exact `vX.Y.Z` tag when you want to stay on stable releases only.
+- **Images:** every Rust-line tag (major version 2 and up) builds and pushes `ghcr.io/demianoshb/neodysk-rust:<tag>` (amd64 and arm64). `latest` moves only to the newest **stable** release: a pre-release, or a rebuild of an older release, leaves it where it is. Pin an exact `vX.Y.Z` tag when you want to decide about every update.
 - **`rust-dev`** is a development build from a manual workflow run on `rust` — not for daily use.
 - The tag build stamps the version into the binary (shown on the System page and in `/api/v1/status`) and embeds the release notes of every Rust-line tag ahead of the upstream changelog in `/api/v1/release-notes`; `rust/version.txt` is the fallback for local builds.
 

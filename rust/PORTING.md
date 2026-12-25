@@ -56,10 +56,10 @@ cargo clippy --workspace --all-targets -- -D warnings   # full gate, or per PR C
 | v1-fork web UI pages (Watchtower, Watchdog, Search, Warden/Indexers/Profiles/Prowlarr settings) | v1 `frontend/app/routes/{watchtower,watchdog,search}` + `settings/{watchtower,watchdog,warden,indexers,profiles}` | **Ported (Phase 4)** — `rust/ui/src/pages/watchtower.tsx`, `watchdog.tsx`, `search.tsx`, `warden.tsx`, `fork-settings.tsx` + `src/api/fork.ts` (typed fetch for the v1-style API-key-gated routes, which are not in the generated OpenAPI). Backend additions: `GET /api/get-watchdog-entries`, `POST /api/clear-watchdog-entries` (`crates/infinidysk/src/watchdog.rs`, provider nicknames resolved from current config like v1), `POST /api/v1/queue/from-url` (search page "Queue", like SAB `addurl`). Layout stays responsive: sidebar at `lg+`, hamburger sheet below; all new pages use the scrollable `Table` (overflow-x) and wrap forms in flex rows, so they work on phones. |
 
 
-## v1 features upstream 2.x does not plan (the reason this fork ports them here)
+## v1 features upstream 2.x does not have yet (the reason this fork ports them here)
 
 Search, indexers and Prowlarr; Watchtower, Preflight and Warden; Addon routes — all
-"not planned" in upstream 2.x (see its AGENTS.md scope rule and the feature comparison).
+"Not yet" in upstream 2.x (see its feature comparison and its AGENTS.md scope rule).
 The v1 C# code archived on tag `v1-archive` is the only specification for them:
 `backend/Api/Controllers/SearchIndexers`, `Profiles`, `ProwlarrSync`,
 `backend/Services/SearchProfileService.cs`, `ProwlarrIndexerSync.cs`,
@@ -124,8 +124,8 @@ tree, so `stream_direct` registers the content-group link in memory (`Failover::
   `lucide-react` 1.84.0 in `ui/`, `ipnet` 2.12.3.
 - [infinidysk#2001](https://github.com/infinidysk/infinidysk/issues/2001) — repeated wrong
   passwords slow down sign-in from that client: already implemented in this fork
-  (`LoginThrottle` in `crates/infinidysk/src/auth.rs`: per-client progressive lockout, global
-  lockout, HTTP 429 with `Retry-After`), no port needed.
+  (`LoginThrottle` in `crates/infinidysk/src/auth.rs`: per-client progressive lockout, a global
+  lockout for clients that guessed, HTTP 429 with `Retry-After`), no port needed.
 - [infinidysk#2007](https://github.com/infinidysk/infinidysk/issues/2007) — a restart no longer
   blocklists a repair's release again in its Arr: the blocklist marker moved from the fork's
   `search_arr`/`search_since` columns to upstream's `blocklist_arr`/`blocklist_since` columns

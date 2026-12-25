@@ -4939,7 +4939,7 @@ async fn run_inspection(job: Inspection) -> Found {
             None,
             false,
             &[],
-            std::collections::HashSet::new(),
+            std::collections::HashMap::new(),
         ),
     )
     .await;

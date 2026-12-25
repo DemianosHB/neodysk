@@ -722,7 +722,9 @@ async fn a_read_failure_mid_body_logs_one_warning() {
     let data: Vec<u8> = (0..3 * ARTICLE)
         .map(|i| u8::try_from(i % 251).unwrap())
         .collect();
-    let (server, app, _, _, _, _) = setup_timed(&data, Duration::from_millis(200)).await;
+    // The timeout also bounds the requests that must succeed, so it leaves a loaded runner
+    // room; only the stalled article below is meant to exceed it.
+    let (server, app, _, _, _, _) = setup_timed(&data, Duration::from_secs(2)).await;
     let last = post("a", "a.mkv", &data, ARTICLE).pop().unwrap().message_id;
     server.stall_article(&last, usize::MAX, Duration::from_secs(30));
     let path = "/content/tv/my%20job/a.mkv";
