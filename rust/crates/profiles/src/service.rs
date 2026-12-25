@@ -160,6 +160,28 @@ impl CachedSearch {
     }
 }
 
+/// Frees a place in a full result cache: what expired, else the oldest entry, a held one
+/// only when all are held.
+fn make_room(cache: &mut HashMap<String, CachedSearch>, ttl: Duration) {
+    if cache.len() < RESULT_CACHE_MAX_ENTRIES {
+        return;
+    }
+    cache.retain(|_, c| c.is_fresh(ttl));
+    if cache.len() >= RESULT_CACHE_MAX_ENTRIES
+        && let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, c)| {
+                let held = c
+                    .held_until
+                    .is_some_and(|until| until > std::time::Instant::now());
+                (held, c.stored_at)
+            })
+            .map(|(k, _)| k.clone())
+    {
+        cache.remove(&oldest);
+    }
+}
+
 impl SearchService {
     #[must_use]
     pub fn new(settings: SearchSettings, resolvers: Resolvers) -> Self {
@@ -839,17 +861,7 @@ impl SearchService {
                 .result_cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if cache.len() >= RESULT_CACHE_MAX_ENTRIES {
-                cache.retain(|_, c| c.is_fresh(ttl));
-                if cache.len() >= RESULT_CACHE_MAX_ENTRIES
-                    && let Some(oldest) = cache
-                        .iter()
-                        .min_by_key(|(_, c)| c.stored_at)
-                        .map(|(k, _)| k.clone())
-                {
-                    cache.remove(&oldest);
-                }
-            }
+            make_room(&mut cache, ttl);
             cache.insert(
                 key,
                 CachedSearch {
@@ -1940,5 +1952,30 @@ mod resolve_tests {
         let (_, secret) = service.access().create("Anna", "shared", 1).await.unwrap();
         assert_eq!(service.resolve("shared").await, None);
         assert!(service.resolve(&secret).await.is_some());
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    /// A held result (#1259) outlives newer unheld ones in a full cache.
+    #[test]
+    fn a_full_cache_evicts_an_unheld_entry_before_a_held_one() {
+        let start = std::time::Instant::now();
+        let entry = |at: u64, held: bool| CachedSearch {
+            stored_at: start + Duration::from_secs(at),
+            outcome: Arc::new(empty_outcome("tok", "series", "id")),
+            preflight_started: Arc::new(AtomicBool::new(false)),
+            held_until: held.then(|| start + Duration::from_mins(45)),
+        };
+        let mut cache: HashMap<String, CachedSearch> = (0..RESULT_CACHE_MAX_ENTRIES - 2)
+            .map(|i| (i.to_string(), entry(30, false)))
+            .collect();
+        cache.insert("held".to_owned(), entry(1, true));
+        cache.insert("old".to_owned(), entry(10, false));
+        make_room(&mut cache, Duration::from_mins(1));
+        assert!(cache.contains_key("held"));
+        assert!(!cache.contains_key("old"));
     }
 }
