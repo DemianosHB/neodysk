@@ -13,6 +13,16 @@ How the indexers are doing shows on the **Overview**: *Downloads by indexer* cov
 - **Direct** counts the direct plays: plays that were streamed straight from Usenet (`play.stream_mode=direct`), once per click. Nothing is downloaded for them, so the other columns leave them out. The count comes from the play watchdog log: clearing that log also resets this column.
 - **Downloads** in *Indexer API usage* counts every NZB the indexer sent to neodysk: for a play, Watchtower, preflight, a queued URL, and the NZB links that neodysk hands to other apps (the Newznab adapter and the `nzbUrl` streams). An NZB that comes from neodysk's own cache does not count again. With `play.nzb_url_source=indexer` the player loads the NZB from the indexer itself, so neodysk cannot count it.
 
+### Easynews (experimental)
+
+An entry with an **Easynews login** is an Easynews account instead of a Newznab indexer: URL `https://members.easynews.com`, the account password in the field below it. It is searched, limited and picked into profiles like an indexer, and a result's NZB goes through the same import, preflight, play and failover.
+
+It is experimental: the protocol was read from a public client and tested against a stub only, and the terms of Easynews were not checked. Know what it does differently:
+
+- Easynews knows no IMDb or TVDB ids, so neodysk searches by title and needs the external-ID resolvers for a request by id. Its hits are always checked against that title, as with strict matching.
+- Only one page of up to 250 videos is read per query. Password-protected, flagged, sample and very small files are left out.
+- A result has no details page, so it is never reported to AvailNZB.
+
 ## Search profiles
 
 A **search profile** is your rule set for search: which indexers to ask, and what quality and languages to prefer. Manage profiles under **Settings → Extras → Profiles**. Each profile has:

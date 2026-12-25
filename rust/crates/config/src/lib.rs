@@ -2996,6 +2996,12 @@ impl Settings {
         for p in &mut out.providers {
             p.password = p.password.masked();
         }
+        // An Easynews password is a login like a provider's; indexer keys stay readable.
+        for x in &mut out.indexers.indexers {
+            if x.account().is_some() && !x.api_key.is_empty() {
+                MASK.clone_into(&mut x.api_key);
+            }
+        }
         for a in &mut out.arr_instances {
             a.api_key = a.api_key.masked();
         }
@@ -3160,6 +3166,17 @@ impl Settings {
                 w.mdblist_api_key.restore(&c.mdblist_api_key);
                 w.seerr_api_key.restore(&c.seerr_api_key);
                 w.hook_token.restore(&c.hook_token);
+            }
+        }
+        // Only for the same login at the same address, so it cannot be sent elsewhere.
+        for x in &mut self.indexers.indexers {
+            if x.api_key == MASK
+                && let Some(c) =
+                    current.indexers.indexers.iter().find(|c| {
+                        c.account().is_some() && c.url == x.url && c.account() == x.account()
+                    })
+            {
+                x.api_key.clone_from(&c.api_key);
             }
         }
         for p in &mut self.providers {
@@ -3406,6 +3423,17 @@ impl Settings {
             &WEBDAV_IDLE_TIMEOUT_SECONDS,
         )?;
         self.rclone_rc.validate()?;
+        if self
+            .indexers
+            .indexers
+            .iter()
+            .any(|x| x.account().is_some() && x.api_key == MASK)
+        {
+            return Err(invalid(
+                "indexers.indexers",
+                "Enter the Easynews password again for a new address or login".to_owned(),
+            ));
+        }
         if self.sab.manual_category.trim().is_empty() {
             return Err(invalid(
                 "sab.manual_category",
@@ -4451,6 +4479,21 @@ impl ConfigStore {
 /// Publishes the outbound proxy settings to the process-wide state that connections read
 /// per connect, so a save applies to new connections.
 pub fn publish_proxy(settings: &Settings) {
+    infinidysk_http::set_accounts(
+        settings
+            .indexers
+            .indexers
+            .iter()
+            .filter(|x| x.enabled)
+            .filter_map(|x| {
+                Some(infinidysk_http::Account {
+                    url: x.url.clone(),
+                    user: x.account()?.to_owned(),
+                    password: x.api_key.clone(),
+                })
+            })
+            .collect(),
+    );
     infinidysk_proxy::set_global(infinidysk_proxy::OutboundProxy::new(
         Some(settings.proxy.socks5.as_str()),
         Some(settings.proxy.socks5_bypass.as_str()),
@@ -5001,6 +5044,39 @@ mod backup_settings_tests {
         saved.restore_secrets(&s);
         assert_eq!(saved.maintenance.backup.passphrase.0, "correct horse");
         assert_eq!(saved.maintenance.backup.remote.s3.secret_key.0, "s3-secret");
+    }
+}
+
+#[cfg(test)]
+mod easynews_secret_tests {
+    use super::*;
+
+    #[test]
+    fn an_account_password_is_masked_and_comes_back_only_for_the_same_account() {
+        let mut s = Settings::default();
+        let account = infinidysk_indexer::models::ConnectionDetails {
+            name: "e".to_owned(),
+            url: "https://news.example".to_owned(),
+            username: Some("someone".to_owned()),
+            api_key: "account-pass".to_owned(),
+            ..infinidysk_indexer::models::ConnectionDetails::default()
+        };
+        s.indexers.indexers.push(account);
+
+        let masked = s.masked();
+        assert_eq!(masked.indexers.indexers[0].api_key, MASK);
+        assert!(s.secrets().iter().any(|x| x == "account-pass"));
+
+        let mut saved = masked.clone();
+        saved.indexers.indexers[0].name = "renamed".to_owned();
+        saved.restore_secrets(&s);
+        assert_eq!(saved.indexers.indexers[0].api_key, "account-pass");
+
+        // Another address does not get the password.
+        let mut moved = masked;
+        moved.indexers.indexers[0].url = "https://other.example".to_owned();
+        moved.restore_secrets(&s);
+        assert_eq!(moved.indexers.indexers[0].api_key, MASK);
     }
 }
 

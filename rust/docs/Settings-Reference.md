@@ -299,7 +299,7 @@ Needs the `par2-bucket` experiment ([Configuration → Experiments](Configuratio
 | `indexers.timeoutSeconds` | Unset | `INFINIDYSK__INDEXERS__TIMEOUT_SECONDS` | Default request timeout for indexers without their own. |  |
 | `indexers.searchResultLimit` | Unset | `INFINIDYSK__INDEXERS__SEARCH_RESULT_LIMIT` | Default cap on results per indexer search. |  |
 | `indexers.maxResponseBytes` | Unset | `INFINIDYSK__INDEXERS__MAX_RESPONSE_BYTES` | Largest indexer response body read. |  |
-| `indexers.indexers` | Empty list | `INFINIDYSK__INDEXERS__INDEXERS` | The Newznab indexers (managed by hand or by Prowlarr sync). | [Configuration](Configuration) |
+| `indexers.indexers` | Empty list | `INFINIDYSK__INDEXERS__INDEXERS` | The Newznab indexers (managed by hand or by Prowlarr sync). An entry with a `username` is an Easynews account, with its password in `apiKey` (experimental). | [Configuration](Configuration) |
 
 ## `profiles`
 

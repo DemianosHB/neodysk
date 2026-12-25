@@ -11,11 +11,13 @@
 //!
 //! Errors never carry the request URL: it can hold an API key in its query string.
 
+mod accounts;
 mod body;
 mod clients;
 mod policed;
 pub mod policy;
 
+pub use accounts::{Account, is_account_link, nzb_request, set_accounts};
 pub use body::{read_bounded, read_complete};
 pub use clients::{Options, client};
 pub use policed::{PolicedGet, get_policed};

@@ -2315,6 +2315,7 @@ version = "0.0.0"
 dependencies = [
  "infinidysk-core",
  "infinidysk-db",
+ "infinidysk-http",
  "infinidysk-indexer",
  "infinidysk-nntp",
  "infinidysk-proxy",

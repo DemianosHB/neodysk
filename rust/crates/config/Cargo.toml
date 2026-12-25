@@ -13,6 +13,7 @@ infinidysk-core.workspace = true
 infinidysk-db.workspace = true
 infinidysk-indexer.workspace = true
 infinidysk-nntp.workspace = true
+infinidysk-http.workspace = true
 infinidysk-proxy.workspace = true
 infinidysk-search.workspace = true
 infinidysk-settings.workspace = true

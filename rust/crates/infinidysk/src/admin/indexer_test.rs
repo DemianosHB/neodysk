@@ -108,7 +108,11 @@ pub(super) async fn post_indexer_test(
         indexer.api_key = indexers
             .indexers
             .iter()
-            .find(|x| x.name == indexer.name)
+            // An account's password goes only where it was saved for.
+            .find(|x| match indexer.account() {
+                Some(account) => x.url == indexer.url && x.account() == Some(account),
+                None => x.name == indexer.name,
+            })
             .map(|x| x.api_key.clone())
             .ok_or_else(|| Fail::Bad("no saved API key for this indexer".to_owned()))?;
     }
@@ -127,7 +131,8 @@ pub(super) async fn post_indexer_test(
         indexer.skip_tls_verification,
     )
     .map_err(|error| Fail::Bad(error.to_string()))?
-    .with_proxy(proxy);
+    .with_proxy(proxy)
+    .with_account(indexer.url.trim(), indexer.account());
     let mut found = probe(&client, &admin.cancel.child_token()).await;
     if !indexer.api_key.is_empty() {
         found.detail = found

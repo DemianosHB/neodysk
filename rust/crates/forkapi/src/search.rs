@@ -336,7 +336,7 @@ async fn search_indexers(
                 std::time::Duration::from_secs(timeout),
                 x.skip_tls_verification,
             ) {
-                Ok(c) => c.with_proxy(proxy.clone()),
+                Ok(c) => c.with_proxy(proxy.clone()).with_account(&x.url, x.account()),
                 Err(e) => {
                     tracing::warn!(reason = %e, indexer = %x.name, "Indexer search failed: invalid indexer configuration.");
                     return (
@@ -398,7 +398,10 @@ async fn search_indexers(
                 .await;
             let mapped: Vec<IndexerHit> = items
                 .into_iter()
-                .filter(|i| !x.enable_strict_matching || filename::matches(Some(&q), Some(&i.title)))
+                .filter(|i| {
+                    let strict = x.enable_strict_matching || x.account().is_some();
+                    !strict || filename::matches(Some(&q), Some(&i.title))
+                })
                 .map(|item| IndexerHit {
                     indexer_name: x.name.clone(),
                     indexer_user_agent: ua.clone(),

@@ -156,14 +156,13 @@ impl Fetcher {
             }
             audit(&url, true, "allowed");
             let http = http_client(host, policy.allow_private).map_err(|e| e.to_string())?;
-            let mut response = http
-                .get(url.clone())
+            let mut response = infinidysk_http::nzb_request(&http, &url)
                 .header(reqwest::header::USER_AGENT, USER_AGENT)
                 .send()
                 .await
                 .map_err(|e| refusal_reason(&e).unwrap_or_else(|| reason(&e)))?;
             let status = response.status();
-            if status.is_redirection() {
+            if status.is_redirection() && !infinidysk_http::is_account_link(&url) {
                 let location = response
                     .headers()
                     .get(LOCATION)

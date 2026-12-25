@@ -457,6 +457,11 @@ fn masked_copy(settings: &Settings) -> Settings {
         mask(&mut p.username);
     }
     mask(&mut settings.webdav.user);
+    for x in &mut settings.indexers.indexers {
+        if let Some(username) = &mut x.username {
+            mask(username);
+        }
+    }
     let rc = &mut settings.rclone_rc;
     for value in [&mut rc.user, &mut rc.url, &mut rc.fs] {
         mask(value);
@@ -717,6 +722,13 @@ impl Redactor {
             .into_iter()
             .chain(settings.providers.iter().map(|p| p.username.clone()))
             .chain([settings.rclone_rc.user.clone()])
+            .chain(
+                settings
+                    .indexers
+                    .indexers
+                    .iter()
+                    .filter_map(|x| x.account().map(str::to_owned)),
+            )
             .chain(bucket_identifiers(&settings.par2_bucket))
             .filter(|s| s.chars().count() >= 4)
             .flat_map(|s| {
