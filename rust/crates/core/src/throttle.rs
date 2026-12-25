@@ -3,7 +3,7 @@
 //! the other surface out.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -19,8 +19,23 @@ pub const LOCKOUT_MAX: Duration = Duration::from_mins(15);
 /// Cap on remembered client addresses, so a scan cannot grow the map without bound.
 pub const MAX_REMEMBERED_IPS: usize = 4096;
 
-/// Failed sign-ins per client address and overall, within [`LOGIN_WINDOW`], with a
-/// progressive lockout per address and one global.
+/// The address a client is counted under: IPv6 by its /64 network, since one host usually
+/// holds a whole /64 and could otherwise rotate through it.
+#[must_use]
+pub fn client_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1))),
+        v4 @ IpAddr::V4(_) => v4,
+    }
+}
+
+/// Failed sign-ins per client ([`client_key`]) and overall, within [`LOGIN_WINDOW`], with a
+/// progressive lockout per client and one global.
+///
+/// The global lockout only stops clients with failures of their own in the window. A client
+/// with the right password (the owner signing in, a player on `WebDAV`) is never locked out
+/// by other addresses' guesses, while each fresh address of an attacker gets one guess
+/// before the global lockout stops it too.
 #[derive(Debug, Default)]
 pub struct LoginThrottle {
     per_ip: HashMap<IpAddr, VecDeque<Instant>>,
@@ -29,24 +44,10 @@ pub struct LoginThrottle {
     global_lockout: Option<Instant>,
     /// The latest end of any lockout, so "is one running" is O(1).
     latest_lockout: Option<Instant>,
-    /// The global lockout only stops addresses with failures of their own in the window.
-    /// For surfaces that must stay usable under attack (`WebDAV` playback): a client with the
-    /// right password is never locked out by other addresses' guesses, while each fresh
-    /// address of an attacker gets one guess before the global lockout stops it too.
-    global_spares_clean: bool,
 }
 
 impl LoginThrottle {
-    /// A throttle whose global lockout spares addresses without failures of their own.
-    #[must_use]
-    pub fn sparing_clean_addresses() -> Self {
-        Self {
-            global_spares_clean: true,
-            ..Self::default()
-        }
-    }
-
-    /// Whether `ip` failed within the window.
+    /// Whether the client `ip` (a [`client_key`]) failed within the window.
     fn failed_recently(&self, ip: IpAddr, now: Instant) -> bool {
         self.per_ip
             .get(&ip)
@@ -65,10 +66,11 @@ impl LoginThrottle {
 
     /// How long the client must wait before another sign-in, if it is locked out.
     pub fn check(&mut self, ip: IpAddr, now: Instant) -> Option<Duration> {
+        let ip = client_key(ip);
         Self::prune(&mut self.global, now);
         if let Some(until) = self.global_lockout
             && now < until
-            && (!self.global_spares_clean || self.failed_recently(ip, now))
+            && self.failed_recently(ip, now)
         {
             return Some(until - now);
         }
@@ -81,8 +83,9 @@ impl LoginThrottle {
     }
 
     /// Records a failed sign-in; enough of them within the window lock the address out,
-    /// progressively, and enough overall lock out every address.
+    /// progressively, and enough overall lock out every address that guessed.
     pub fn failure(&mut self, ip: IpAddr, now: Instant) {
+        let ip = client_key(ip);
         Self::prune(&mut self.global, now);
         self.global.push_back(now);
         let entry = self.per_ip.entry(ip).or_default();
@@ -118,6 +121,7 @@ impl LoginThrottle {
 
     /// A successful sign-in forgets the address's failures.
     pub fn success(&mut self, ip: IpAddr) {
+        let ip = client_key(ip);
         self.per_ip.remove(&ip);
         self.lockouts.remove(&ip);
     }
@@ -136,23 +140,11 @@ fn lockout_for(extra: u32) -> Duration {
 /// A [`LoginThrottle`] for a request hot path. While nothing is locked out, [`Self::check`]
 /// is one atomic load: no lock, no allocation. The lock is only taken on a failed attempt, a
 /// success that follows a lockout, and while a lockout is running.
-///
-/// Its global lockout spares addresses without failures of their own
-/// ([`LoginThrottle::sparing_clean_addresses`]).
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct SharedThrottle {
     /// True while some lockout may still be running. Cleared lazily by [`Self::check`].
     active: AtomicBool,
     inner: Mutex<LoginThrottle>,
-}
-
-impl Default for SharedThrottle {
-    fn default() -> Self {
-        Self {
-            active: AtomicBool::new(false),
-            inner: Mutex::new(LoginThrottle::sparing_clean_addresses()),
-        }
-    }
 }
 
 impl SharedThrottle {
@@ -230,49 +222,46 @@ mod tests {
     }
 
     #[test]
-    fn login_global_lockout_covers_every_address() {
+    fn a_global_lockout_stops_only_addresses_that_guessed() {
         let mut t = LoginThrottle::default();
-        let start = Instant::now();
-        for i in 0..LOGIN_GLOBAL_MAX {
-            t.failure(ip(u8::try_from(i + 1).unwrap_or(u8::MAX)), start);
-        }
-        assert_eq!(
-            t.check(ip(200), start + Duration::from_secs(1)),
-            Some(LOCKOUT_BASE.saturating_sub(Duration::from_secs(1)))
-        );
-        assert_eq!(
-            t.check(ip(200), start + LOCKOUT_BASE + Duration::from_secs(1)),
-            None
-        );
-    }
-
-    #[test]
-    fn a_sparing_global_lockout_stops_only_addresses_that_guessed() {
-        let mut t = LoginThrottle::sparing_clean_addresses();
         let start = Instant::now();
         // One guess each from many addresses trips the global lockout.
         for i in 0..LOGIN_GLOBAL_MAX {
             t.failure(ip(u8::try_from(i + 1).unwrap_or(u8::MAX)), start);
         }
         let at = start + Duration::from_secs(1);
-        // An address that guessed is stopped, a clean one (a player) is not.
-        assert!(t.check(ip(1), at).is_some());
+        // An address that guessed is stopped, a clean one (the owner, a player) is not.
+        assert_eq!(
+            t.check(ip(1), at),
+            Some(LOCKOUT_BASE.saturating_sub(at - start))
+        );
         assert_eq!(t.check(ip(200), at), None);
         // A fresh attacker address gets one guess, then the global lockout stops it.
         t.failure(ip(201), at);
         assert!(t.check(ip(201), at).is_some());
-        // The plain throttle (admin login) still stops everyone.
-        let mut plain = LoginThrottle::default();
-        for i in 0..LOGIN_GLOBAL_MAX {
-            plain.failure(ip(u8::try_from(i + 1).unwrap_or(u8::MAX)), start);
+    }
+
+    #[test]
+    fn an_ipv6_network_counts_as_one_client() {
+        let mut t = LoginThrottle::default();
+        let start = Instant::now();
+        let host = |net: u128, host: u128| {
+            IpAddr::V6(Ipv6Addr::from((0x2001_0db8 << 96) | (net << 64) | host))
+        };
+        // Every guess comes from another address of the same /64.
+        for i in 0..LOGIN_MAX_FAILURES {
+            t.failure(host(1, i as u128), start);
         }
-        assert!(plain.check(ip(200), at).is_some());
+        assert!(t.check(host(1, 999), start).is_some(), "same /64");
+        assert_eq!(t.check(host(2, 0), start), None, "another /64");
+        // A sign-in from the network forgets its failures, whichever address it uses.
+        t.success(host(1, 1000));
+        assert_eq!(t.check(host(1, 0), start), None);
     }
 
     #[test]
     fn a_running_lockout_survives_the_address_cap() {
-        // Sparing, so the global lockout the scan trips does not hide the per-address one.
-        let mut t = LoginThrottle::sparing_clean_addresses();
+        let mut t = LoginThrottle::default();
         let start = Instant::now();
         let a = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
         for _ in 0..LOGIN_MAX_FAILURES + 4 {
@@ -282,7 +271,8 @@ mod tests {
         // fresh addresses then crosses the cap and prunes stale failures.
         let later = start + LOGIN_WINDOW + Duration::from_secs(1);
         for i in 0..=MAX_REMEMBERED_IPS {
-            let v6 = std::net::Ipv6Addr::from(u128::try_from(i).unwrap() + 1);
+            // One address per /64: a whole /64 counts as one client.
+            let v6 = Ipv6Addr::from((u128::try_from(i).unwrap() + 1) << 64);
             t.failure(IpAddr::V6(v6), later);
         }
         assert!(t.check(a, later).is_some(), "still locked out");
