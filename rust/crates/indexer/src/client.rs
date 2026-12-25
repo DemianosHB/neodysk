@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use infinidysk_search::result::SearchResult;
 
 use crate::Error;
+use crate::easynews;
 use crate::http;
 use crate::xml::{self, Element};
 
@@ -28,6 +29,8 @@ pub struct NewznabClient {
     max_response_bytes: u64,
     skip_tls_verification: bool,
     proxy: Option<String>,
+    /// The Easynews user name and address, when this is an account and not an indexer.
+    account: Option<(String, String)>,
 }
 
 impl NewznabClient {
@@ -65,6 +68,7 @@ impl NewznabClient {
             max_response_bytes,
             skip_tls_verification,
             proxy: None,
+            account: None,
         })
     }
 
@@ -76,8 +80,56 @@ impl NewznabClient {
         self
     }
 
+    /// Makes this client an Easynews account at `base_url` when `username` is set; the
+    /// key is then its password.
+    #[must_use]
+    pub fn with_account(mut self, base_url: &str, username: Option<&str>) -> Self {
+        self.account = username.map(|u| (u.to_owned(), base_url.trim().to_owned()));
+        self
+    }
+
+    /// One Easynews title search.
+    async fn easynews(
+        &self,
+        user: &str,
+        base: &str,
+        text: &str,
+        limit: u32,
+        ct: &CancellationToken,
+    ) -> Result<Vec<SearchResult>, Error> {
+        http::with_timeout(self.timeout, ct, async {
+            let url = easynews::search_url(base, text, limit)?;
+            let host = url.host_str().unwrap_or_default();
+            let client = http::build_client_with_proxy(
+                self.skip_tls_verification,
+                host,
+                self.proxy.as_deref(),
+            )?;
+            let resp = client
+                .get(url.clone())
+                .basic_auth(user, Some(&self.api_key))
+                .header(reqwest::header::USER_AGENT, &self.user_agent)
+                .send()
+                .await
+                .map_err(|_| Error::Transport)?;
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(Error::Status(status));
+            }
+            let content_type = http::safe_media_type(resp.headers());
+            let body = http::read_bounded(resp, self.max_response_bytes).await?;
+            easynews::parse(base, &body)
+                .ok_or_else(|| Error::format(status.as_u16(), &content_type, body.len(), 0))
+        })
+        .await
+    }
+
     /// `t=caps`: true when the indexer answers 2xx with a `<caps>` document.
     pub async fn test(&self, ct: &CancellationToken) -> Result<bool, Error> {
+        if let Some((user, base)) = &self.account {
+            self.easynews(user, base, "1080p", 1, ct).await?;
+            return Ok(true);
+        }
         let params = [("t", "caps"), ("apikey", self.api_key.as_str())];
         http::with_timeout(self.timeout, ct, async {
             let url = self.build_url(&params);
@@ -114,6 +166,14 @@ impl NewznabClient {
         params: &[(&str, &str)],
         ct: &CancellationToken,
     ) -> Result<Vec<SearchResult>, Error> {
+        if let Some((user, base)) = &self.account {
+            // Easynews pages differently and knows no ids: one page, by title only.
+            let offset = params.iter().any(|(k, v)| *k == "offset" && *v != "0");
+            return match easynews::search_text(params) {
+                Some(text) if !offset => self.easynews(user, base, &text, 250, ct).await,
+                _ => Ok(Vec::new()),
+            };
+        }
         let mut extra: Vec<(&str, &str)> =
             vec![("apikey", self.api_key.as_str()), ("extended", "1")];
         extra.extend_from_slice(params);

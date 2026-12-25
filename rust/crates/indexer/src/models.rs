@@ -125,6 +125,16 @@ impl IndexerConfig {
     }
 }
 
+impl ConnectionDetails {
+    /// The user name, when this entry is an Easynews account.
+    pub fn account(&self) -> Option<&str> {
+        self.username
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+    }
+}
+
 fn first_non_blank(a: Option<&str>, b: Option<&str>) -> Option<String> {
     let pick = |v: Option<&str>| v.filter(|s| !s.trim().is_empty()).map(str::to_owned);
     pick(a).or_else(|| pick(b))
@@ -141,6 +151,9 @@ pub struct ConnectionDetails {
     pub name: String,
     pub url: String,
     pub api_key: String,
+    /// Set for an Easynews account instead of a Newznab indexer (experimental, #1262);
+    /// `apiKey` is then its password.
+    pub username: Option<String>,
     pub enabled: bool,
     pub user_agent: Option<String>,
     pub search_user_agent: Option<String>,
@@ -169,6 +182,7 @@ impl Default for ConnectionDetails {
             name: String::new(),
             url: String::new(),
             api_key: String::new(),
+            username: None,
             enabled: true,
             user_agent: None,
             search_user_agent: None,

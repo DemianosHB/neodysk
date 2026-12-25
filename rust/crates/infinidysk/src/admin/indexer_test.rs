@@ -127,7 +127,8 @@ pub(super) async fn post_indexer_test(
         indexer.skip_tls_verification,
     )
     .map_err(|error| Fail::Bad(error.to_string()))?
-    .with_proxy(proxy);
+    .with_proxy(proxy)
+    .with_account(indexer.url.trim(), indexer.account());
     let mut found = probe(&client, &admin.cancel.child_token()).await;
     if !indexer.api_key.is_empty() {
         found.detail = found

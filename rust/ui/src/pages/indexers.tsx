@@ -69,7 +69,7 @@ const isHttpUrl = (value: string) => URL.canParse(value) && /^https?:$/.test(new
 
 /** What a test result stands for: another value here needs another test. */
 const connectionOf = (ix: Indexer) =>
-  JSON.stringify([ix.url, ix.apiKey, ix.proxyUrl, ix.skipTlsVerification, ix.searchUserAgent, ix.userAgent, ix.timeoutSeconds]);
+  JSON.stringify([ix.url, ix.username, ix.apiKey, ix.proxyUrl, ix.skipTlsVerification, ix.searchUserAgent, ix.userAgent, ix.timeoutSeconds]);
 
 export function IndexersPanel({ title, description }: { title: string; description: string }) {
   const { t } = useTranslation();
@@ -375,7 +375,19 @@ function IndexerSheet({
         <Field id="ix-url" label={t("settings.indexers.field.url")} error={problems.url}>
           <Input id="ix-url" inputMode="url" value={draft.url} onChange={(e) => set({ url: e.target.value })} {...notAPassword} />
         </Field>
-        <Field id="ix-key" label={t("settings.indexers.field.api_key")}>
+        <Field id="ix-user" label={t("settings.indexers.field.username")}>
+          <Input
+            id="ix-user"
+            value={draft.username ?? ""}
+            onChange={(e) => set({ username: e.target.value || null })}
+            aria-describedby="ix-user-hint"
+            {...notAPassword}
+          />
+          <p id="ix-user-hint" className="text-muted-foreground text-xs">
+            {t("settings.indexers.editor.username_hint")}
+          </p>
+        </Field>
+        <Field id="ix-key" label={draft.username ? t("settings.indexers.field.password") : t("settings.indexers.field.api_key")}>
           <div className="flex gap-2">
             <Input
               id="ix-key"

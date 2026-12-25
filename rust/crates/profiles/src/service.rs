@@ -949,7 +949,8 @@ impl SearchService {
 
         let strict_indexers: HashSet<String> = indexers
             .iter()
-            .filter(|x| x.enable_strict_matching)
+            // An account's search is by relevance, so its hits are always checked.
+            .filter(|x| x.enable_strict_matching || x.account().is_some())
             .map(|x| x.name.clone())
             .collect();
         let strict_identity = if strict_indexers.is_empty() {
@@ -1281,13 +1282,18 @@ impl SearchService {
             timeout,
             x.skip_tls_verification,
         ) {
-            Ok(c) => c.with_proxy(proxy.clone()),
+            Ok(c) => c
+                .with_proxy(proxy.clone())
+                .with_account(&x.url, x.account()),
             Err(e) => {
                 tracing::warn!("Indexer {} search failed: {e}", x.name);
                 return Vec::new();
             }
         };
-        let base_query = apply_indexer_category_overrides(query_params, x);
+        let mut base_query = apply_indexer_category_overrides(query_params, x);
+        if x.account().is_some() && !self.name_the_title(&mut base_query, ct).await {
+            return Vec::new();
+        }
 
         // Page through the indexer (offset += 100) until we've gathered `target` results,
         // the indexer runs dry (a short page), or we hit the safety cap.
@@ -1367,6 +1373,39 @@ impl SearchService {
     }
 
     /// v1 `BuildFallbackQueriesAsync`.
+    /// Easynews knows no ids, so an id query gets the title as its text. False when no
+    /// title is known.
+    async fn name_the_title(
+        &self,
+        query: &mut Vec<(String, String)>,
+        ct: &CancellationToken,
+    ) -> bool {
+        if param(query, "q").is_some() {
+            return true;
+        }
+        let kind = if param(query, "t") == Some("movie") {
+            "movie"
+        } else {
+            "series"
+        };
+        let imdb = param(query, "imdbid").map(str::to_owned);
+        let tvdb = param(query, "tvdbid").and_then(|s| s.parse::<i32>().ok());
+        let found = self
+            .resolvers
+            .title
+            .get_metadata(kind, imdb.as_deref(), tvdb, ct)
+            .await;
+        let Some(found) = found.filter(|m| !m.title.trim().is_empty()) else {
+            return false;
+        };
+        let text = match found.year.filter(|_| kind == "movie") {
+            Some(year) => format!("{} {year}", found.title),
+            None => found.title,
+        };
+        query.push(("q".into(), text));
+        true
+    }
+
     async fn build_fallback_queries(
         &self,
         r#type: &str,

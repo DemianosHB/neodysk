@@ -4252,6 +4252,12 @@ export interface components {
             url: string;
             /** @default null */
             userAgent: string | null;
+            /**
+             * @description Set for an Easynews account instead of a Newznab indexer (experimental, #1262);
+             *     `apiKey` is then its password.
+             * @default null
+             */
+            username: string | null;
         };
         /** @enum {string} */
         ConnectionState: "connected" | "waiting" | "paused" | "failing" | "login_rejected";
@@ -7415,7 +7421,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2ac63-13eb-70e5-8925-b7d35074d8d2
+             * @default 01a2acfe-97f3-73fe-a679-f1db7464c38d
              */
             id: string;
             /**

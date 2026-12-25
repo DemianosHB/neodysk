@@ -4411,6 +4411,21 @@ impl ConfigStore {
 /// Publishes the outbound proxy settings to the process-wide state that connections read
 /// per connect, so a save applies to new connections.
 pub fn publish_proxy(settings: &Settings) {
+    infinidysk_http::set_accounts(
+        settings
+            .indexers
+            .indexers
+            .iter()
+            .filter(|x| x.enabled)
+            .filter_map(|x| {
+                Some(infinidysk_http::Account {
+                    url: x.url.clone(),
+                    user: x.account()?.to_owned(),
+                    password: x.api_key.clone(),
+                })
+            })
+            .collect(),
+    );
     infinidysk_proxy::set_global(infinidysk_proxy::OutboundProxy::new(
         Some(settings.proxy.socks5.as_str()),
         Some(settings.proxy.socks5_bypass.as_str()),

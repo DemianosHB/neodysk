@@ -72,14 +72,17 @@ async fn follow(request: &PolicedGet<'_>, mut url: Url) -> Result<Option<Vec<u8>
             proxy: request.proxy,
             guard: Some(policy.allow_private),
         })?;
-        let response = http
-            .get(url.clone())
+        let response = crate::nzb_request(&http, &url)
             .header(USER_AGENT, request.user_agent)
             .send()
             .await
             .map_err(|e| refusal_reason(&e).map_or(Error::Transport, Error::Refused))?;
         let status = response.status();
         if status.is_redirection() {
+            // The account's POST would arrive elsewhere as something else.
+            if crate::is_account_link(&url) {
+                return Err(Error::Redirect);
+            }
             let location = response
                 .headers()
                 .get(LOCATION)

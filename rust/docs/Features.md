@@ -35,6 +35,7 @@ Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com
 | Feature | Where |
 |---|---|
 | Indexer search over Newznab (`/api/search-indexers`) | `crates/indexer`, `crates/profiles` |
+| Easynews accounts as a search source next to the indexers, experimental (#1262) | `crates/indexer` (`easynews.rs`), `crates/http` (`accounts.rs`) |
 | Prowlarr pull-sync of indexers and profiles | `crates/indexer` (`prowlarr.rs`, `sync.rs`) |
 | Search profiles (release rules, quality/language sorting, fallback queries, external-ID resolvers), plus exclude patterns for every search and strict matching per indexer | `crates/search`, `crates/profiles` |
 | Stremio addon + Newznab adapter routes (`/adapters/…`) and play routes (`/api/search/…/nzb/…nzb`, `play/…mkv`) — stream entries carry release name, size, parsed quality, `fileIdx`, availability and PAR2 info for AIOStreams/Nuvio labels, and an opt-in `nzbUrl` variant (`play.emit_nzb_url`) for players with their own Usenet engine, play URLs honor `play.base_url` behind a reverse proxy, and live sessions are inspectable via **System → Sessions** / `/api/v1/sessions` — see [Stremio addons](Stremio-Addons) | `crates/forkapi` (`search.rs`, `play.rs`), `crates/vfs` |
