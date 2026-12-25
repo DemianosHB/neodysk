@@ -77,7 +77,7 @@ test("playback and preflight keep the expert settings closed and say how many we
     await expect(form.getByRole("button", { name: "Advanced settings" })).toHaveAttribute("aria-expanded", "false");
     const shown = form.locator("input:not([aria-hidden=true]):visible, textarea:visible, [role=combobox]:visible, [role=switch]:visible");
     await expect(shown.first()).toBeVisible();
-    expect(await shown.evaluateAll((all) => all.map((e) => e.id || e.outerHTML.slice(0, 80)))).toHaveLength(slug === "play" ? 7 : 3);
+    expect(await shown.evaluateAll((all) => all.map((e) => e.id || e.outerHTML.slice(0, 80)))).toHaveLength(slug === "play" ? 8 : 3);
   }
   await page.goto("/settings/preflight");
   const advanced = page.getByRole("button", { name: "Advanced settings" });
