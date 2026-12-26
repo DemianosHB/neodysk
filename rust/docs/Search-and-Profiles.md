@@ -56,6 +56,8 @@ On the Search page, switch to **Titles**, type the name of a movie or series and
 
 It needs your own TMDB key: create a free account at [themoviedb.org](https://www.themoviedb.org/), copy the API key or read access token from the account's API settings, and enter it under **Settings → Extras → Search → TMDB key**. See [what is sent to TMDB](Security-and-Responsible-Use#title-search-and-tmdb). Without a key, or when TMDB is down, the release search works as before.
 
+For tests or a self-run mirror, the boot variables `INFINIDYSK_TMDB_URL` and `INFINIDYSK_TMDB_IMAGE_URL` replace the TMDB API and image base URLs. They keep the configured TMDB key and are process variables, not saved settings; set both to the mirror's API and image prefixes and restart neodysk.
+
 ## Shared availability data
 
 Optional, off by default, and **experimental**: it was written against the service's [API description](https://snzb.stream/docs/) and tested against a stub, not against the live service.
