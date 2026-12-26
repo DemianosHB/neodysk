@@ -13,11 +13,14 @@ Exit codes:
                caller must fail CLOSED, not proceed into a paid
                agent session.
 
-Reads the public REST API without a token (public repository) and
-follows pagination via the Link header.
+Reads the REST API and follows pagination via the Link header.
+Pass GITHUB_TOKEN in the environment for authenticated requests
+(5000/h instead of the shared 60/h unauthenticated limit); without a
+token the public API is used.
 """
 
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -30,6 +33,16 @@ RETRY_WAIT_SECONDS = 15
 MAX_PAGES = 20  # 20 pages x 100 comments is far beyond any real PR
 TIMEOUT_SECONDS = 30  # a stalled connection must not hold the
 # per-branch concurrency group until the 120-minute job timeout
+MAX_RATE_LIMIT_WAIT_SECONDS = 60  # honour reset hints, but never sleep hours
+TOKEN = os.environ.get("GITHUB_TOKEN") or None
+
+
+def request_headers() -> dict:
+    headers = {"Accept": "application/vnd.github+json"}
+    if TOKEN:
+        headers["Authorization"] = f"Bearer {TOKEN}"
+        headers["X-GitHub-Api-Version"] = "2022-11-28"
+    return headers
 
 
 def next_link(link_header: str) -> str | None:
@@ -45,7 +58,7 @@ def fetch_all_comments(pr: str) -> list:
     comments = []
     url = f"https://api.github.com/repos/{REPO}/pulls/{pr}/comments?per_page=100"
     for _ in range(MAX_PAGES):
-        req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
+        req = urllib.request.Request(url, headers=request_headers())
         with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
             comments.extend(json.load(resp))
             link = resp.headers.get("Link", "")
@@ -55,11 +68,32 @@ def fetch_all_comments(pr: str) -> list:
     raise RuntimeError(f"pagination exceeded {MAX_PAGES} pages; refusing to guess freshness")
 
 
+def retry_wait(exc: urllib.error.HTTPError) -> int:
+    """Longer backoff when GitHub reports an exhausted rate limit."""
+    if exc.code not in (403, 429):
+        return RETRY_WAIT_SECONDS
+    remaining = exc.headers.get("X-RateLimit-Remaining")
+    reset = exc.headers.get("X-RateLimit-Reset")
+    print(f"rate limit response: remaining={remaining} reset={reset}", file=sys.stderr)
+    if remaining == "0" and reset and reset.isdigit():
+        return max(
+            RETRY_WAIT_SECONDS,
+            min(int(reset) - int(time.time()), MAX_RATE_LIMIT_WAIT_SECONDS),
+        )
+    return RETRY_WAIT_SECONDS
+
+
 def fetch_with_retries(pr: str) -> list:
     last_error = None
     for attempt in range(1, ATTEMPTS + 1):
         try:
             return fetch_all_comments(pr)
+        except urllib.error.HTTPError as exc:
+            last_error = exc
+            wait = retry_wait(exc)
+            print(f"fetch attempt {attempt}/{ATTEMPTS} failed: HTTP {exc.code}", file=sys.stderr)
+            if attempt < ATTEMPTS:
+                time.sleep(wait)
         except (urllib.error.URLError, json.JSONDecodeError, RuntimeError, OSError) as exc:
             last_error = exc
             print(f"fetch attempt {attempt}/{ATTEMPTS} failed: {exc}", file=sys.stderr)
