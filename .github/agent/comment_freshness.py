@@ -1,11 +1,13 @@
 """Decide whether a follow-up agent turn is still needed.
 
 Exit codes:
-  0 (skip):    every top-level bot review comment on the PR already has
-               a reply from the session user, so a queued duplicate run
-               must not start another agent session.
-  3 (proceed): at least one top-level bot comment is unanswered, or
-               there are no bot comments at all.
+  0 (skip):    every bot review comment on the PR - top-level AND thread
+               replies - already has a later session-user reply in its
+               thread, so a queued duplicate run must not start another
+               agent session.
+  3 (proceed): at least one bot comment (top-level or reply) has no
+               later session-user reply in its thread, or there are no
+               bot comments at all.
   1 (error):   the GitHub API could not be queried (network, rate
                limit, malformed response) even after retries. The
                caller must fail CLOSED, not proceed into a paid
@@ -66,6 +68,11 @@ def fetch_with_retries(pr: str) -> list:
     raise last_error
 
 
+def thread_root(comment: dict) -> int:
+    """Thread root id of a comment (replies point at their root)."""
+    return comment.get("in_reply_to_id") or comment["id"]
+
+
 def main() -> int:
     try:
         comments = fetch_with_retries(sys.argv[1])
@@ -73,28 +80,29 @@ def main() -> int:
         print(f"freshness check failed: {exc}", file=sys.stderr)
         return 1
 
-    top = [
-        c
-        for c in comments
-        if not c.get("in_reply_to_id") and str(c["user"]["login"]).endswith("[bot]")
-    ]
-    if not top:
-        print("No top-level bot comments; proceeding.")
+    bot = [c for c in comments if str(c["user"]["login"]).endswith("[bot]")]
+    if not bot:
+        print("No bot comments; proceeding.")
         return 3
 
     def answered(c: dict) -> bool:
+        # A bot comment is answered only when the session user has
+        # replied in the SAME thread no earlier than the bot comment
+        # itself. A new bot finding inside an already-answered thread
+        # (a reply) therefore counts as unanswered until the session
+        # user responds to it.
         return any(
-            r.get("in_reply_to_id") == c["id"]
+            thread_root(r) == thread_root(c)
             and r["user"]["login"] == SESSION_USER
-            and r["created_at"] >= c["created_at"]
+            and r["created_at"] > c["created_at"]
             for r in comments
         )
 
-    unanswered = [c["id"] for c in top if not answered(c)]
+    unanswered = [c["id"] for c in bot if not answered(c)]
     if unanswered:
-        print(f"{len(unanswered)} unanswered bot comment(s); proceeding.")
+        print(f"{len(unanswered)} unanswered bot comment(s), incl. thread replies; proceeding.")
         return 3
-    print("Every bot comment already has a reply; skipping the agent turn.")
+    print("Every bot comment, incl. thread replies, already has a reply; skipping the agent turn.")
     return 0
 
 
