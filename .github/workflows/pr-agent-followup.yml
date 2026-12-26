@@ -29,22 +29,35 @@ on:
 # included, via their head_branch input.
 #
 # Top-level concurrency is evaluated BEFORE the job `if`: an event whose
-# job will be skipped anyway (the session user's own thread replies, human
-# inline comments) would otherwise REPLACE the single pending run for a
-# newly arrived bot finding in the same group. Ineligible comment events
-# therefore get a UNIQUE group keyed by run_id, so they never displace a
-# pending eligible run; every other event uses its per-branch key.
+# job will be skipped anyway would otherwise REPLACE the single pending
+# run for a newly arrived bot finding in the same group. The eligibility
+# test below therefore mirrors the job `if` EXACTLY (keep the two in
+# sync!): eligible events join the per-branch group; every ineligible
+# event (non-bot or session-user comments, human inline comments,
+# successful check runs, this workflow's own followup check runs,
+# off-target reviews) gets a UNIQUE group keyed by run_id and can
+# never displace a pending run.
 concurrency:
   group: >-
     ${{
-      (github.event_name == 'pull_request_review_comment' &&
-       (!endsWith(github.event.comment.user.login, '[bot]') ||
-        !startsWith(github.event.pull_request.head.ref, 'agent/') ||
-        github.event.pull_request.head.repo.full_name != 'DemianosHB/neodysk'))
-      && format('skipped-{0}', github.run_id)
-      || github.event.pull_request.head.ref
-      || github.event.check_run.check_suite.head_branch
-      || inputs.head_branch
+      (
+        (github.event_name == 'pull_request_review' &&
+         github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
+         startsWith(github.event.pull_request.head.ref, 'agent/'))
+        || (github.event_name == 'pull_request_review_comment' &&
+            github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
+            endsWith(github.event.comment.user.login, '[bot]') &&
+            startsWith(github.event.pull_request.head.ref, 'agent/'))
+        || (github.event_name == 'check_run' &&
+            github.event.check_run.conclusion == 'failure' &&
+            github.event.check_run.name != 'followup' &&
+            startsWith(github.event.check_run.check_suite.head_branch, 'agent/'))
+        || github.event_name == 'workflow_dispatch'
+      )
+      && (github.event.pull_request.head.ref
+          || github.event.check_run.check_suite.head_branch
+          || inputs.head_branch)
+      || format('skipped-{0}', github.run_id)
     }}
   cancel-in-progress: false
 
