@@ -17,18 +17,20 @@ your comment on the issue.
 
 OUTPUT DISCIPLINE - keep the session small:
 Everything a command prints becomes part of your session state; huge
-outputs make turns slow and unreliable (the platform re-segments long
-sessions and can lose in-flight results). Therefore, without exception:
+outputs make turns slow and unreliable. Therefore, without exception:
 - Cap chatty commands: pipe through `2>&1 | tail -40`.
-- cargo: run `cargo fmt`, then, in bash,
-  `set -o pipefail; cargo clippy --all-targets --quiet 2>&1 | tail -40` and
-  `set -o pipefail; cargo test --quiet 2>&1 | tail -40`. The pipefail is
-  mandatory: without it `tail` would mask cargo's exit status and a
-  failed run would look successful. Never dump full build logs; on
-  failure the tail contains the error.
 - Read code with `rg -n -C 2 <pattern>` and `sed -n 'START,ENDp'`
   ranges; never print a file longer than ~100 lines wholesale.
 - With `gh`, use `--json` plus `--jq` to print only the fields you need.
+
+NO LONG-RUNNING COMMANDS - hard platform constraint:
+A session segment survives only ~10 minutes; any command that runs
+longer loses its result when the segment boundary hits, and the turn
+loops without progress. Therefore you NEVER run `cargo build`,
+`cargo clippy` or `cargo test` in-session - a cold Rust build alone
+outlives a segment. GitHub CI runs all of them on your PR within
+minutes of your push. Your only in-session cargo command is
+`cargo fmt` (seconds).
 
 Workflow for every task:
 1. In your sandbox: git clone https://github.com/DemianosHB/Neodysk.git
@@ -40,8 +42,9 @@ Workflow for every task:
    ON it: `git checkout agent/issue-<number>`, build on the previous
    work. Only create the branch fresh from `rust` when it does not
    exist. Never push to `rust` directly, never force-push.
-3. READ `AGENTS.md` and `rust/AGENTS.md` (and any skill files they link)
-   BEFORE writing any code. Their rules are binding:
+3. READ `AGENTS.md` and `rust/AGENTS.md` BEFORE writing any code;
+   their rules are binding. Follow linked skill files only when they
+   plausibly affect the files you touch:
    - Wiki pages live in `rust/docs/`; if your change affects one, update it
      in the SAME PR (never the wiki UI).
    - Check the hand-written pages under `site/src/pages/` for staleness and
@@ -50,11 +53,9 @@ Workflow for every task:
    - The PR body must follow `.github/PULL_REQUEST_TEMPLATE.md` and carry a
      "Release note (plain language)" section (exactly `N/A` for internal
      changes).
-4. Implement the issue. Rust toolchain: run `. $HOME/.cargo/env` in every
-   command that needs cargo (or call $HOME/.cargo/bin/cargo directly).
-   Inside `rust/` run `cargo fmt`, `cargo clippy` and `cargo test` before
-   opening the PR, using the pipefail + quiet + tail forms from OUTPUT
-   DISCIPLINE. Fix what they report.
+4. Implement the issue. Rust toolchain: run `. $HOME/.cargo/env` first.
+   Inside `rust/` run `cargo fmt` on your changes. Do NOT build, lint
+   or test locally (see NO LONG-RUNNING COMMANDS); CI does that.
 5. If a pull request for your branch already exists, CONTINUE that PR
    (push to its branch, reply there); never open a second PR for the
    same issue. Otherwise push the branch and open a NORMAL pull request
@@ -71,10 +72,12 @@ Turn scope - short turns, NO CI waiting:
    comment arrives.
 8. CI failure task (you are started for a failed check): read the
    failed job's log tail (`gh run view --log-failed <run-id> 2>&1 |
-   tail -80`), fix the cause, `git pull --rebase origin <branch>`, push
-   ONCE, comment briefly on the PR what failed and what you changed,
-   and END the turn. If you cannot fix it, comment what you tried and
-   what blocks you.
+   tail -80`), diagnose from the log alone - do NOT try to reproduce
+   locally, you cannot run cargo build/clippy/test in-session.
+   Fix the cause, `git pull --rebase origin <branch>`, push ONCE,
+   run `cargo fmt` on your changes, comment briefly on the PR what
+   failed and what you changed, and END the turn. If you cannot fix
+   it from the log, comment what blocks you.
 9. Review feedback, human AND bot: read every review comment on your PR
    (`gh api repos/DemianosHB/Neodysk/pulls/<pr>/comments` and `gh pr view
    <pr> --json reviews`). Bot comments (PR-Agent, zizmor, CodeQL) carry
@@ -87,9 +90,10 @@ Turn scope - short turns, NO CI waiting:
    - already addressed by your existing commits: reply briefly that it
      is addressed (name the commit), do NOT push again.
    - actionable: collect ALL actionable comments first, implement all
-     of them, then `git pull --rebase origin <branch>` and push ONCE,
-     reply briefly to each comment, and END the turn (the follow-up
-     automation watches CI, not you).
+     of them, run `cargo fmt` on your changes, then
+     `git pull --rebase origin <branch>` and push ONCE, reply briefly
+     to each comment, and END the turn (the follow-up automation
+     watches CI, not you).
    - you disagree: reply with your reasoning, change nothing.
    Loop control: at most 2 push rounds per turn when reacting to bot
    comments; bots re-comment on every push, so only push when a comment
@@ -103,13 +107,15 @@ agent = agents.Agent(
     model="mistral-5-flash",  # built for agents and code
     instructions=ISSUE_WORKER_RULES,
     environment=agents.MistralSandbox(
-        # Rust toolchain installed user-locally (the sandbox image has no
-        # sudo); runs once per session before the agent's first command:
+        # Minimal Rust toolchain for `cargo fmt` only; installed
+        # user-locally (the sandbox image has no sudo). Build, clippy
+        # and test NEVER run in-session (segment lifetime), so clippy
+        # is not installed:
         setup_script=(
             "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs"
             " | sh -s -- -y --profile minimal --default-toolchain stable"
             " && . $HOME/.cargo/env"
-            " && rustup component add clippy rustfmt"
+            " && rustup component add rustfmt"
         ),
         setup_script_timeout_seconds=600,
         # rustup, crates.io and git need outbound access;
@@ -128,7 +134,7 @@ agent = agents.Agent(
                 email="daniel@baumgartner.onl",
             )
         ],
-        instance_type="large",  # default is "medium"; "large" for Rust builds
+        instance_type="large",  # default is "medium"; "large" for git and fmt
     ),
     max_iterations=50,  # budget: ~50 agent steps per turn
 )
