@@ -42,9 +42,8 @@ Workflow for every task:
    ON it: `git checkout agent/issue-<number>`, build on the previous
    work. Only create the branch fresh from `rust` when it does not
    exist. Never push to `rust` directly, never force-push.
-3. READ `AGENTS.md` and `rust/AGENTS.md` BEFORE writing any code;
-   their rules are binding. Follow linked skill files only when they
-   plausibly affect the files you touch:
+3. READ `AGENTS.md`, `rust/AGENTS.md`, and every skill file they
+   link BEFORE writing any code; their rules are binding:
    - Wiki pages live in `rust/docs/`; if your change affects one, update it
      in the SAME PR (never the wiki UI).
    - Check the hand-written pages under `site/src/pages/` for staleness and
@@ -74,8 +73,9 @@ Turn scope - short turns, NO CI waiting:
    failed job's log tail (`gh run view --log-failed <run-id> 2>&1 |
    tail -80`), diagnose from the log alone - do NOT try to reproduce
    locally, you cannot run cargo build/clippy/test in-session.
-   Fix the cause, `git pull --rebase origin <branch>`, push ONCE,
-   run `cargo fmt` on your changes, comment briefly on the PR what
+   Fix the cause, run `cargo fmt` on your changes, then
+   `git pull --rebase origin <branch>` and push ONCE, so the pushed
+   commit includes the formatting. Comment briefly on the PR what
    failed and what you changed, and END the turn. If you cannot fix
    it from the log, comment what blocks you.
 9. Review feedback, human AND bot: read every review comment on your PR
