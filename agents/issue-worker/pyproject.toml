@@ -1,0 +1,8 @@
+[project]
+name = "neodysk-issue-agent"
+version = "0.1.0"
+description = "Autonomous issue worker for DemianosHB/Neodysk (Mistral managed agent)."
+requires-python = ">=3.12"
+dependencies = [
+    "mistralai-agents[cloud]",
+]

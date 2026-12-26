@@ -1,0 +1,38 @@
+name: Deploy Issue Agent
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Make the local branch exist and track its upstream explicitly;
+      # a failure here must stop the deploy, not be swallowed.
+      - name: Set up the local branch with tracking
+        run: |
+          git checkout -B "$GITHUB_REF_NAME" "origin/$GITHUB_REF_NAME"
+          git branch --set-upstream-to="origin/$GITHUB_REF_NAME" "$GITHUB_REF_NAME"
+      # Release-pinned (MISTRAL_VERSION) and hash-verified installer; the
+      # installer additionally verifies the binary checksums itself.
+      - name: Install Mistral CLI (release-pinned, installer hash-verified)
+        run: |
+          curl -fsSL https://mistral.ai/cli/install.sh -o /tmp/install.sh
+          echo "a15b1ad4aa60a646ce69eeec29f8dc504b0da69fa4d1d66fc21a1b9e40346f88  /tmp/install.sh" | sha256sum -c -
+          bash /tmp/install.sh
+          echo "$HOME/.mistral/bin" >> "$GITHUB_PATH"
+        env:
+          MISTRAL_VERSION: "0.26.1"
+      - name: Deploy neodysk-issue-agent
+        working-directory: agents/issue-worker
+        run: mistral agents deploy --yes
+        env:
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
