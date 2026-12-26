@@ -80,11 +80,11 @@ jobs:
         run: sleep 360
       # A bot's comment batch queues one run per comment. After the first
       # turn answered everything, the queued duplicates must NOT start
-      # another agent session: skip the turn when every top-level bot
-      # comment on the PR already has a session-user reply. The script
-      # distinguishes skip (exit 0) from proceed (exit 3); any other exit
-      # is an API error and FAILS the job (fail-closed) instead of
-      # fail-open into a paid agent session.
+      # another agent session: skip the turn when every bot comment,
+      # top-level AND thread replies, already has a later session-user
+      # reply in its thread. The script distinguishes skip (exit 0) from
+      # proceed (exit 3); any other exit is an API error and FAILS the
+      # job (fail-closed) instead of fail-open into a paid agent session.
       - id: freshness
         name: Skip turn when every bot comment is already answered
         if: github.event_name == 'pull_request_review_comment'
