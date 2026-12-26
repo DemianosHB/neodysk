@@ -35,6 +35,9 @@ jobs:
           chmod 0755 "$HOME/.mistral/bin/mistral"
           "$HOME/.mistral/bin/mistral" --version
           echo "$HOME/.mistral/bin" >> "$GITHUB_PATH"
+      # `mistral agents deploy` drives the project build through uv.
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Deploy neodysk-issue-agent
         working-directory: agents/issue-worker
         run: mistral agents deploy --yes
