@@ -63,9 +63,11 @@ concurrency:
 
 permissions:
   contents: read
-  # Minimal scope for the freshness gate's authenticated REST calls
+  # Read-only scopes for the freshness gate's authenticated REST calls
   # (authenticated rate limit instead of the shared unauthenticated one).
   pull-requests: read
+  issues: read
+  checks: read
 
 jobs:
   followup:
@@ -126,14 +128,20 @@ jobs:
         run: sleep 360
       # A bot's comment batch queues one run per comment. After the first
       # turn answered everything, the queued duplicates must NOT start
-      # another agent session: skip the turn when every bot comment,
-      # top-level AND thread replies, already has a later session-user
-      # reply in its thread. The script distinguishes skip (exit 0) from
-      # proceed (exit 3); any other exit is an API error and FAILS the
-      # job (fail-closed) instead of fail-open into a paid agent session.
-      # The token is used ONLY by this step for the GitHub REST API.
+      # another agent session. The gate skips ONLY when there is no
+      # outstanding work of any kind: every bot comment (top-level AND
+      # thread replies) has a later session-user reply in its thread, no
+      # check run on the head commit is failing, and no submitted review
+      # is newer than the last session-user activity (reply, comment or
+      # push). That matters because review, comment and check_run events
+      # share one pending slot: a skip based only on comment replies
+      # could drop a displaced CI failure or review.
+      # The script distinguishes skip (exit 0) from proceed (exit 3);
+      # any other exit is an API error and FAILS the job (fail-closed)
+      # instead of fail-open into a paid agent session. The token is used
+      # ONLY by this step for the GitHub REST API.
       - id: freshness
-        name: Skip turn when every bot comment is already answered
+        name: Skip turn when no outstanding work remains
         if: github.event_name == 'pull_request_review_comment'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -158,6 +166,8 @@ jobs:
         env:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
           AGENT_TASK: followup
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
-          PR_URL: ${{ github.event.pull_request.html_url || format('https://github.com/DemianosHB/neodysk/pull/{0}', inputs.pr_number) }}
+          # check_run events carry no github.event.pull_request; resolve
+          # the PR through check_run.pull_requests instead.
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number || inputs.pr_number }}
+          PR_URL: ${{ github.event.pull_request.html_url || format('https://github.com/DemianosHB/neodysk/pull/{0}', github.event.check_run.pull_requests[0].number || inputs.pr_number) }}
           BRANCH: ${{ github.event.check_run.check_suite.head_branch || github.event.pull_request.head.ref || inputs.head_branch }}
