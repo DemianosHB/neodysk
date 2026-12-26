@@ -27,8 +27,25 @@ on:
 # The job waits for the agent's whole turn (trigger.py blocks), so this
 # group serializes follow-up sessions per agent branch - manual dispatches
 # included, via their head_branch input.
+#
+# Top-level concurrency is evaluated BEFORE the job `if`: an event whose
+# job will be skipped anyway (the session user's own thread replies, human
+# inline comments) would otherwise REPLACE the single pending run for a
+# newly arrived bot finding in the same group. Ineligible comment events
+# therefore get a UNIQUE group keyed by run_id, so they never displace a
+# pending eligible run; every other event uses its per-branch key.
 concurrency:
-  group: issue-agent-followup-${{ github.event.pull_request.head.ref || github.event.check_run.check_suite.head_branch || inputs.head_branch }}
+  group: >-
+    ${{
+      (github.event_name == 'pull_request_review_comment' &&
+       (!endsWith(github.event.comment.user.login, '[bot]') ||
+        !startsWith(github.event.pull_request.head.ref, 'agent/') ||
+        github.event.pull_request.head.repo.full_name != 'DemianosHB/neodysk'))
+      && format('skipped-{0}', github.run_id)
+      || github.event.pull_request.head.ref
+      || github.event.check_run.check_suite.head_branch
+      || inputs.head_branch
+    }}
   cancel-in-progress: false
 
 permissions:
