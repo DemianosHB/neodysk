@@ -34,13 +34,25 @@ def build_prompt() -> tuple[str, str]:
         # survives must cover BOTH the current CI state and every review
         # comment. No outstanding work may depend on the event type that
         # happened to trigger this turn.
-        number = os.environ["PR_NUMBER"]
-        url = os.environ["PR_URL"]
+        number = (os.environ.get("PR_NUMBER") or "").strip()
+        url = (os.environ.get("PR_URL") or "").strip()
         branch = os.environ.get("BRANCH") or "(the PR's head branch)"
+        resolve = ""
+        if not number:
+            # e.g. a check_run not associated with a PR in its payload:
+            # resolve the PR from the branch before doing anything else.
+            resolve = (
+                f"PR number/URL were not passed to this turn: FIRST resolve "
+                f"the pull request with `gh pr list --head {branch} --json "
+                f"number,url` and use that number and URL in every command "
+                f"below. "
+            )
+            number = "<pr-number>"
+            url = "<pr-url>"
         prompt = (
             f"Follow-up work arrived on your pull request #{number} ({url}), "
             f"branch `{branch}` - bot review comments and/or failed CI "
-            f"checks. Process ALL outstanding work in THIS one turn:\n"
+            f"checks. {resolve}Process ALL outstanding work in THIS one turn:\n"
             f"1) Current CI state: `gh pr list --head {branch} --json "
             f"number,url`, then `gh pr checks <pr>`. For each failing "
             f"check that a newer commit has not already fixed, read that "
@@ -61,10 +73,14 @@ def build_prompt() -> tuple[str, str]:
             f"'Fixed in <short sha>' or 'already addressed in <sha>'; these "
             f"thread replies are REQUIRED, because the follow-up automation "
             f"uses them to skip duplicate agent turns. Comments you "
-            f"disagree with get a brief reply with your reasons instead.\n"
+            f"disagree with get a brief reply with your reasons instead. "
+            f"If you processed work that has no inline thread (a human "
+            f"review, a CI failure), leave a short comment on the PR "
+            f"summarizing what you did - the automation also uses that "
+            f"activity to decide whether more work is outstanding.\n"
             f"Do NOT wait for CI; a separate automation starts another turn "
             f"for further failures or comments. If nothing is actionable "
-            f"anywhere, say so and stop."
+            f"anywhere, say so in a PR comment and stop."
         )
         return task, prompt
 
