@@ -9,20 +9,29 @@ concurrency:
   group: issue-agent-${{ github.event.issue.number }}
   cancel-in-progress: false
 
+# The job itself never writes to GitHub: it only checks out trigger.py
+# and calls the Mistral API. All repository writes happen in the agent's
+# sandbox, through the agent's own GitHub credential.
 permissions:
-  issues: write
+  contents: read
 
 jobs:
   trigger:
-    # Every new issue starts the agent; the label 'auto' re-triggers old issues.
+    # Anti-abuse on a public repo: only the owner's own new issues start
+    # the agent directly. Any other issue needs the 'auto' label from a
+    # maintainer - that label is the approval step.
     if: >-
-      github.event.action == 'opened' ||
+      (github.event.action == 'opened' && github.event.issue.user.login == 'DemianosHB') ||
       (github.event.action == 'labeled' && github.event.label.name == 'auto')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4  # only for trigger.py
-      - uses: astral-sh/setup-uv@v5
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Start Mistral issue agent
         run: uv run --with "mistralai-agents[cloud]" python .github/agent/trigger.py
         env:

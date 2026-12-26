@@ -11,11 +11,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Mistral CLI
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up branch tracking for the deploy
+        run: git branch --set-upstream-to=origin/"$GITHUB_REF_NAME" "$GITHUB_REF_NAME" || true
+      - name: Install Mistral CLI (release-pinned; installer verifies checksums)
         run: |
           curl -fsSL https://mistral.ai/cli/install.sh | bash
           echo "$HOME/.mistral/bin" >> "$GITHUB_PATH"
+        env:
+          MISTRAL_VERSION: "0.26.1"
       - name: Deploy neodysk-issue-agent
         working-directory: agents/issue-worker
         run: mistral agents deploy --yes
