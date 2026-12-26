@@ -26,6 +26,8 @@ SESSION_USER = "DemianosHB"
 ATTEMPTS = 3
 RETRY_WAIT_SECONDS = 15
 MAX_PAGES = 20  # 20 pages x 100 comments is far beyond any real PR
+TIMEOUT_SECONDS = 30  # a stalled connection must not hold the
+# per-branch concurrency group until the 120-minute job timeout
 
 
 def next_link(link_header: str) -> str | None:
@@ -42,7 +44,7 @@ def fetch_all_comments(pr: str) -> list:
     url = f"https://api.github.com/repos/{REPO}/pulls/{pr}/comments?per_page=100"
     for _ in range(MAX_PAGES):
         req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
-        with urllib.request.urlopen(req) as resp:
+        with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
             comments.extend(json.load(resp))
             link = resp.headers.get("Link", "")
         url = next_link(link)
