@@ -1,0 +1,33 @@
+name: Issue Agent
+
+on:
+  issues:
+    types: [opened, labeled]
+
+# One run per issue; a second trigger queues instead of racing.
+concurrency:
+  group: issue-agent-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+permissions:
+  issues: write
+
+jobs:
+  trigger:
+    # Every new issue starts the agent; the label 'auto' re-triggers old issues.
+    if: >-
+      github.event.action == 'opened' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'auto')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4  # only for trigger.py
+      - uses: astral-sh/setup-uv@v5
+      - name: Start Mistral issue agent
+        run: uv run --with "mistralai-agents[cloud]" python .github/agent/trigger.py
+        env:
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
