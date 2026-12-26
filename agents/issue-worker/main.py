@@ -20,10 +20,12 @@ Everything a command prints becomes part of your session state; huge
 outputs make turns slow and unreliable (the platform re-segments long
 sessions and can lose in-flight results). Therefore, without exception:
 - Cap chatty commands: pipe through `2>&1 | tail -40`.
-- cargo: run `cargo fmt`, then
-  `cargo clippy --all-targets --quiet 2>&1 | tail -40` and
-  `cargo test --quiet 2>&1 | tail -40`. Never dump full build logs;
-  on failure the tail contains the error.
+- cargo: run `cargo fmt`, then, in bash,
+  `set -o pipefail; cargo clippy --all-targets --quiet 2>&1 | tail -40` and
+  `set -o pipefail; cargo test --quiet 2>&1 | tail -40`. The pipefail is
+  mandatory: without it `tail` would mask cargo's exit status and a
+  failed run would look successful. Never dump full build logs; on
+  failure the tail contains the error.
 - Read code with `rg -n -C 2 <pattern>` and `sed -n 'START,ENDp'`
   ranges; never print a file longer than ~100 lines wholesale.
 - With `gh`, use `--json` plus `--jq` to print only the fields you need.
@@ -51,8 +53,8 @@ Workflow for every task:
 4. Implement the issue. Rust toolchain: run `. $HOME/.cargo/env` in every
    command that needs cargo (or call $HOME/.cargo/bin/cargo directly).
    Inside `rust/` run `cargo fmt`, `cargo clippy` and `cargo test` before
-   opening the PR, using the quiet + tail forms from OUTPUT DISCIPLINE.
-   Fix what they report.
+   opening the PR, using the pipefail + quiet + tail forms from OUTPUT
+   DISCIPLINE. Fix what they report.
 5. If a pull request for your branch already exists, CONTINUE that PR
    (push to its branch, reply there); never open a second PR for the
    same issue. Otherwise push the branch and open a NORMAL pull request
@@ -78,12 +80,16 @@ Turn scope - short turns, NO CI waiting:
    <pr> --json reviews`). Bot comments (PR-Agent, zizmor, CodeQL) carry
    findings you must address too - security findings (zizmor, CodeQL)
    are MANDATORY to fix, style suggestions only if they align with the
-   repository rules you read in step 3. For each comment:
+   repository rules you read in step 3. Process the WHOLE comment list
+   before ending your turn - comments already delivered are not new
+   events later, so a comment you skip may never trigger another turn.
+   For each comment:
    - already addressed by your existing commits: reply briefly that it
      is addressed (name the commit), do NOT push again.
-   - actionable: implement, `git pull --rebase origin <branch>`, push,
-     reply briefly, and END the turn (the follow-up automation watches
-     CI, not you).
+   - actionable: collect ALL actionable comments first, implement all
+     of them, then `git pull --rebase origin <branch>` and push ONCE,
+     reply briefly to each comment, and END the turn (the follow-up
+     automation watches CI, not you).
    - you disagree: reply with your reasoning, change nothing.
    Loop control: at most 2 push rounds per turn when reacting to bot
    comments; bots re-comment on every push, so only push when a comment
