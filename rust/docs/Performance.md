@@ -82,6 +82,20 @@ free memory. On a smaller machine, run them one at a time
   the new curve: short seeks queue less speculative traffic, and the first seconds of a
   cold open may show a lower p05 window throughput on some traces while the ramp climbs.
 
+## FUSE background requests
+
+`performance.fuse_max_background` limits the requests the kernel may queue on the FUSE mount.
+Balanced uses 256, Max playback 128 and Low resources 32; an explicit setting overrides the
+preset. The change takes effect after a restart. See the
+[settings reference](Settings-Reference) for the environment variable.
+
+On Balanced, 256 requests keep kernel read-ahead active for 16 concurrent full-speed streams.
+The previous value of 64 could make the kernel skip read-ahead and read the skipped parts later
+and out of order. Playback throughput did not change in the upstream measurements; the benefit
+is for concurrent full-speed reads such as copies. The kernel's queued-request warning also
+scales with this limit. See upstream
+[infinidysk#2403](https://github.com/infinidysk/infinidysk/issues/2403) for the measurements.
+
 ## Published figures
 
 Measured 2026-11-30 on the v2.0.0 line (commit `6b0abb70`), corpus seed 1025.
