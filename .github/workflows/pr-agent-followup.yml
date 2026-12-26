@@ -3,29 +3,108 @@ name: Issue Agent PR follow-up
 on:
   pull_request_review:
     types: [submitted]
+  # PR-Agent (and zizmor/CodeQL bots) post INLINE review comments without
+  # submitting a review, so `pull_request_review` alone never fires for
+  # them. Cover those comments explicitly.
+  pull_request_review_comment:
+    types: [created]
   check_run:
     types: [completed]
+  # Manual catch-up, e.g. for bot comments that arrived before this
+  # trigger existed. head_branch MUST be the PR's head branch so the
+  # run shares its concurrency group with the automatic triggers.
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "PR number whose review comments the agent should address"
+        required: true
+        type: number
+      head_branch:
+        description: "The PR's head branch (e.g. agent/issue-1278)"
+        required: true
+        type: string
 
 # The job waits for the agent's whole turn (trigger.py blocks), so this
-# group serializes follow-up sessions per agent branch.
+# group serializes follow-up sessions per agent branch - manual dispatches
+# included, via their head_branch input.
+#
+# Top-level concurrency is evaluated BEFORE the job `if`: an event whose
+# job will be skipped anyway would otherwise REPLACE the single pending
+# run for a newly arrived bot finding in the same group. The eligibility
+# test below therefore mirrors the job `if` EXACTLY (keep the two in
+# sync!): eligible events join the per-branch group; every ineligible
+# event (non-bot or session-user comments, human inline comments,
+# successful check runs, this workflow's own followup check runs,
+# off-target reviews) gets a UNIQUE group keyed by run_id and can
+# never displace a pending run.
 concurrency:
-  group: issue-agent-followup-${{ github.event.pull_request.head.ref || github.event.check_run.check_suite.head_branch }}
+  group: >-
+    ${{
+      (
+        (github.event_name == 'pull_request_review' &&
+         github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
+         startsWith(github.event.pull_request.head.ref, 'agent/'))
+        || (github.event_name == 'pull_request_review_comment' &&
+            github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
+            endsWith(github.event.comment.user.login, '[bot]') &&
+            startsWith(github.event.pull_request.head.ref, 'agent/'))
+        || (github.event_name == 'check_run' &&
+            github.event.check_run.conclusion == 'failure' &&
+            github.event.check_run.name != 'followup' &&
+            startsWith(github.event.check_run.check_suite.head_branch, 'agent/'))
+        || github.event_name == 'workflow_dispatch'
+      )
+      && (github.event.pull_request.head.ref
+          || github.event.check_run.check_suite.head_branch
+          || inputs.head_branch)
+      || format('skipped-{0}', github.run_id)
+    }}
   cancel-in-progress: false
 
 permissions:
   contents: read
+  # Read-only scopes for the freshness gate's authenticated REST calls
+  # (authenticated rate limit instead of the shared unauthenticated one).
+  pull-requests: read
+  issues: read
+  checks: read
 
 jobs:
   followup:
     # Reviews on the agent's PRs (humans AND bots: the agent must address
     # PR-Agent / zizmor / CodeQL findings too), and failed CI checks on
-    # agent branches.
+    # agent branches. PR-event triggers are restricted to SAME-REPO head
+    # branches: a fork branch named agent/* must never run this
+    # secret-bearing workflow. Bot COMMENT events are additionally
+    # filtered to `[bot]` authors so the agent's own replies (posted as
+    # the session user) cannot re-trigger a turn. Human single inline
+    # comments are not covered by the comment trigger - humans should
+    # submit a review (`pull_request_review`) instead.
+    #
+    # CI trigger: any failed check on an agent branch EXCEPT this
+    # workflow's own job. A failure inside the followup job itself (the
+    # fail-closed freshness gate, a broken agent-turn step) must stay
+    # visible in Actions but must NOT spawn a fresh CI turn through the
+    # check_run trigger - that would retrigger paid sessions and could
+    # loop.
+    #
+    # Every turn processes BOTH the current CI state and ALL review
+    # comments. Eligible event types share one pending slot per branch,
+    # so whichever run survives a displacement still covers all
+    # outstanding work - no review finding or CI failure is dropped.
     if: >-
       (github.event_name == 'pull_request_review' &&
+       github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
+       startsWith(github.event.pull_request.head.ref, 'agent/')) ||
+      (github.event_name == 'pull_request_review_comment' &&
+       github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
+       endsWith(github.event.comment.user.login, '[bot]') &&
        startsWith(github.event.pull_request.head.ref, 'agent/')) ||
       (github.event_name == 'check_run' &&
        github.event.check_run.conclusion == 'failure' &&
-       startsWith(github.event.check_run.check_suite.head_branch, 'agent/'))
+       github.event.check_run.name != 'followup' &&
+       startsWith(github.event.check_run.check_suite.head_branch, 'agent/')) ||
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     # Bot debounce (below) plus a full turn can run long.
     timeout-minutes: 120
@@ -33,20 +112,62 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Always run the trusted trigger scripts from the default
+          # branch, never the event's (possibly fork-controlled) ref.
+          ref: rust
           persist-credentials: false
       # Bots re-comment on every push. Waiting a few minutes lets all bot
       # comments for one push accumulate, so the agent addresses them in
       # ONE session instead of one per comment. Human reviews start at once.
       - name: Let bot comments settle
-        if: github.event_name == 'pull_request_review' && endsWith(github.event.review.user.login, '[bot]')
+        if: >-
+          (github.event_name == 'pull_request_review' &&
+           endsWith(github.event.review.user.login, '[bot]')) ||
+          (github.event_name == 'pull_request_review_comment' &&
+           endsWith(github.event.comment.user.login, '[bot]'))
         run: sleep 360
+      # A bot's comment batch queues one run per comment. After the first
+      # turn answered everything, the queued duplicates must NOT start
+      # another agent session. The gate skips ONLY when there is no
+      # outstanding work of any kind: every bot comment (top-level AND
+      # thread replies) has a later session-user reply in its thread, no
+      # check run on the head commit is failing, and no submitted review
+      # is newer than the last session-user activity (reply, comment or
+      # push). That matters because review, comment and check_run events
+      # share one pending slot: a skip based only on comment replies
+      # could drop a displaced CI failure or review.
+      # The script distinguishes skip (exit 0) from proceed (exit 3);
+      # any other exit is an API error and FAILS the job (fail-closed)
+      # instead of fail-open into a paid agent session. The token is used
+      # ONLY by this step for the GitHub REST API.
+      - id: freshness
+        name: Skip turn when no outstanding work remains
+        if: github.event_name == 'pull_request_review_comment'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          python3 .github/agent/comment_freshness.py "${{ github.event.pull_request.number }}"
+          rc=$?
+          set -e
+          case "$rc" in
+            0) echo "skip=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "skip=false" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::Freshness check failed (exit $rc) after retries; failing closed instead of starting a paid agent session."
+              exit 1
+              ;;
+          esac
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Run Mistral issue agent follow-up (waits for the turn)
+        if: steps.freshness.outputs.skip != 'true'
         run: uv run --with "mistralai-agents[cloud]" python .github/agent/trigger.py
         env:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-          AGENT_TASK: ${{ github.event_name == 'check_run' && 'ci' || 'review' }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          BRANCH: ${{ github.event.check_run.check_suite.head_branch }}
+          AGENT_TASK: followup
+          # check_run events carry no github.event.pull_request; resolve
+          # the PR through check_run.pull_requests instead.
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number || inputs.pr_number }}
+          PR_URL: ${{ github.event.pull_request.html_url || format('https://github.com/DemianosHB/neodysk/pull/{0}', github.event.check_run.pull_requests[0].number || inputs.pr_number) }}
+          BRANCH: ${{ github.event.check_run.check_suite.head_branch || github.event.pull_request.head.ref || inputs.head_branch }}
