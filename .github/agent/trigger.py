@@ -33,16 +33,20 @@ def build_prompt() -> tuple[str, str]:
         url = os.environ["PR_URL"]
         prompt = (
             f"Review feedback arrived on your pull request #{number} ({url}). "
-            "Read the review and EVERY review comment on this PR, including "
-            "bot comments (PR-Agent, zizmor, CodeQL): `gh pr view {number} "
-            "--json reviews` and `gh api repos/DemianosHB/Neodysk/pulls/{number}/comments`. "
-            "Address each actionable comment per your rules - security findings "
-            "(zizmor, CodeQL) are mandatory to fix. Commit your changes, rebase "
-            "from a clean tree, push to the same branch once, and reply briefly "
-            "to comments you disagree with. Do NOT wait for CI; a separate "
-            "automation handles check failures. Comments already addressed by "
-            "your existing commits need only a short reply, not another push. "
-            "If nothing is actionable, say so and stop."
+            f"Read the review and EVERY review comment on this PR, including "
+            f"bot comments (PR-Agent, zizmor, CodeQL): `gh pr view {number} "
+            f"--json reviews` and `gh api repos/DemianosHB/Neodysk/pulls/{number}/comments`. "
+            f"Address each actionable comment per your rules - security findings "
+            f"(zizmor, CodeQL) are mandatory to fix. Commit your changes, rebase "
+            f"from a clean tree, and push to the same branch once. Then reply in "
+            f"EVERY bot comment thread you processed - 'Fixed in <short sha>' "
+            f"or 'already addressed in <sha>'; these thread replies are "
+            f"REQUIRED, because the follow-up automation uses them to skip "
+            f"duplicate agent turns. Comments you disagree with get a brief "
+            f"reply with your reasons instead. Do NOT wait for CI; a separate "
+            f"automation handles check failures. Comments already addressed "
+            f"by your existing commits need only that short reply, not "
+            f"another push. If nothing is actionable, say so and stop."
         )
         return task, prompt
 
@@ -51,13 +55,13 @@ def build_prompt() -> tuple[str, str]:
         prompt = (
             f"A CI check failed on your branch `{branch}`. First find its pull "
             f"request (`gh pr list --head {branch} --json number,url`) and check "
-            "the CURRENT state (`gh pr checks <pr>`): if the failure was already "
-            "fixed by a newer commit or everything is green now, say so and stop. "
-            "Otherwise read the failed job's log tail, fix the failure from the "
-            "log alone (never run cargo build/clippy/test in-session), commit, "
-            "rebase from a clean tree, and push ONCE. Do NOT wait for CI; a "
-            "separate automation handles further check failures. Be idempotent: "
-            "never push the same fix twice."
+            f"the CURRENT state (`gh pr checks <pr>`): if the failure was already "
+            f"fixed by a newer commit or everything is green now, say so and stop. "
+            f"Otherwise read the failed job's log tail, fix the failure from the "
+            f"log alone (never run cargo build/clippy/test in-session), commit, "
+            f"rebase from a clean tree, and push ONCE. Do NOT wait for CI; a "
+            f"separate automation handles further check failures. Be idempotent: "
+            f"never push the same fix twice."
         )
         return task, prompt
 
