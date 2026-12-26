@@ -63,6 +63,9 @@ concurrency:
 
 permissions:
   contents: read
+  # Minimal scope for the freshness gate's authenticated REST calls
+  # (authenticated rate limit instead of the shared unauthenticated one).
+  pull-requests: read
 
 jobs:
   followup:
@@ -82,6 +85,11 @@ jobs:
     # visible in Actions but must NOT spawn a fresh CI turn through the
     # check_run trigger - that would retrigger paid sessions and could
     # loop.
+    #
+    # Every turn processes BOTH the current CI state and ALL review
+    # comments. Eligible event types share one pending slot per branch,
+    # so whichever run survives a displacement still covers all
+    # outstanding work - no review finding or CI failure is dropped.
     if: >-
       (github.event_name == 'pull_request_review' &&
        github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
@@ -123,9 +131,12 @@ jobs:
       # reply in its thread. The script distinguishes skip (exit 0) from
       # proceed (exit 3); any other exit is an API error and FAILS the
       # job (fail-closed) instead of fail-open into a paid agent session.
+      # The token is used ONLY by this step for the GitHub REST API.
       - id: freshness
         name: Skip turn when every bot comment is already answered
         if: github.event_name == 'pull_request_review_comment'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
           python3 .github/agent/comment_freshness.py "${{ github.event.pull_request.number }}"
@@ -146,7 +157,7 @@ jobs:
         run: uv run --with "mistralai-agents[cloud]" python .github/agent/trigger.py
         env:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-          AGENT_TASK: ${{ github.event_name == 'check_run' && 'ci' || 'review' }}
+          AGENT_TASK: followup
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           PR_URL: ${{ github.event.pull_request.html_url || format('https://github.com/DemianosHB/neodysk/pull/{0}', inputs.pr_number) }}
-          BRANCH: ${{ github.event.check_run.check_suite.head_branch }}
+          BRANCH: ${{ github.event.check_run.check_suite.head_branch || github.event.pull_request.head.ref || inputs.head_branch }}
