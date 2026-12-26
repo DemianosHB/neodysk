@@ -1,6 +1,10 @@
 name: Issue Agent PR follow-up
 
 on:
+  # Bot-submitted reviews only (enforced in the job `if` below): the
+  # agent shares the owner's account, so session-user reviews must never
+  # re-trigger this workflow. PR-Agent & co. usually post inline comments
+  # instead, which the next trigger covers.
   pull_request_review:
     types: [submitted]
   # PR-Agent (and zizmor/CodeQL bots) post INLINE review comments without
@@ -11,8 +15,10 @@ on:
   check_run:
     types: [completed]
   # Manual catch-up, e.g. for bot comments that arrived before this
-  # trigger existed. head_branch MUST be the PR's head branch so the
-  # run shares its concurrency group with the automatic triggers.
+  # trigger existed or for a human review (human reviews do NOT trigger
+  # automatically, see the job `if`). head_branch MUST be the PR's head
+  # branch so the run shares its concurrency group with the automatic
+  # triggers.
   workflow_dispatch:
     inputs:
       pr_number:
@@ -34,15 +40,16 @@ on:
 # test below therefore mirrors the job `if` EXACTLY (keep the two in
 # sync!): eligible events join the per-branch group; every ineligible
 # event (non-bot or session-user comments, human inline comments,
-# successful check runs, this workflow's own followup check runs,
-# off-target reviews) gets a UNIQUE group keyed by run_id and can
-# never displace a pending run.
+# session-user reviews, successful check runs, this workflow's own
+# followup check runs, off-target reviews) gets a UNIQUE group keyed by
+# run_id and can never displace a pending run.
 concurrency:
   group: >-
     ${{
       (
         (github.event_name == 'pull_request_review' &&
          github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
+         endsWith(github.event.review.user.login, '[bot]') &&
          startsWith(github.event.pull_request.head.ref, 'agent/'))
         || (github.event_name == 'pull_request_review_comment' &&
             github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
@@ -71,15 +78,21 @@ permissions:
 
 jobs:
   followup:
-    # Reviews on the agent's PRs (humans AND bots: the agent must address
-    # PR-Agent / zizmor / CodeQL findings too), and failed CI checks on
-    # agent branches. PR-event triggers are restricted to SAME-REPO head
-    # branches: a fork branch named agent/* must never run this
-    # secret-bearing workflow. Bot COMMENT events are additionally
-    # filtered to `[bot]` authors so the agent's own replies (posted as
-    # the session user) cannot re-trigger a turn. Human single inline
-    # comments are not covered by the comment trigger - humans should
-    # submit a review (`pull_request_review`) instead.
+    # Bot reviews and bot inline comments on the agent's PRs (PR-Agent /
+    # zizmor / CodeQL), plus failed CI checks on agent branches. PR-event
+    # triggers are restricted to SAME-REPO head branches: a fork branch
+    # named agent/* must never run this secret-bearing workflow.
+    #
+    # SELF-TRIGGER LOOP (fixed here): the agent acts as the session user
+    # DemianosHB - the SAME login as the human owner - and answered
+    # threads by submitting reviews. Every such review fired
+    # `pull_request_review` and started a new paid turn, which submitted
+    # the next review (observed on PR #1281: a new session every ~2
+    # minutes). Author-based self-exclusion is impossible because agent
+    # and human share the login, so REVIEW events are now restricted to
+    # `[bot]` authors, exactly like comment events already were. Human
+    # reviews by Daniel no longer start a turn automatically: use
+    # workflow_dispatch (pr_number + head_branch) for a manual catch-up.
     #
     # CI trigger: any failed check on an agent branch EXCEPT this
     # workflow's own job. A failure inside the followup job itself (the
@@ -95,6 +108,7 @@ jobs:
     if: >-
       (github.event_name == 'pull_request_review' &&
        github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
+       endsWith(github.event.review.user.login, '[bot]') &&
        startsWith(github.event.pull_request.head.ref, 'agent/')) ||
       (github.event_name == 'pull_request_review_comment' &&
        github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
@@ -118,7 +132,7 @@ jobs:
           persist-credentials: false
       # Bots re-comment on every push. Waiting a few minutes lets all bot
       # comments for one push accumulate, so the agent addresses them in
-      # ONE session instead of one per comment. Human reviews start at once.
+      # ONE session instead of one per comment.
       - name: Let bot comments settle
         if: >-
           (github.event_name == 'pull_request_review' &&
