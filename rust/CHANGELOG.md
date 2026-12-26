@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.1](https://github.com/DemianosHB/neodysk/compare/v3.1.0...v3.1.1) (2026-12-26)
+
+
+### Performance Improvements
+
+* **nntp:** jumping in a playing file starts sooner when connections are busy ([#1272](https://github.com/DemianosHB/neodysk/issues/1272)) ([12a90e2](https://github.com/DemianosHB/neodysk/commit/12a90e28214af52e1a55ffb85c6868917e91a152)), closes [#2409](https://github.com/DemianosHB/neodysk/issues/2409)
+
 ## [3.1.0](https://github.com/DemianosHB/neodysk/compare/v3.0.0...v3.1.0) (2026-12-25)
 
 
