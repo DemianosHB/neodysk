@@ -11,18 +11,24 @@ on:
   check_run:
     types: [completed]
   # Manual catch-up, e.g. for bot comments that arrived before this
-  # trigger existed.
+  # trigger existed. head_branch MUST be the PR's head branch so the
+  # run shares its concurrency group with the automatic triggers.
   workflow_dispatch:
     inputs:
       pr_number:
         description: "PR number whose review comments the agent should address"
         required: true
         type: number
+      head_branch:
+        description: "The PR's head branch (e.g. agent/issue-1278)"
+        required: true
+        type: string
 
 # The job waits for the agent's whole turn (trigger.py blocks), so this
-# group serializes follow-up sessions per agent branch.
+# group serializes follow-up sessions per agent branch - manual dispatches
+# included, via their head_branch input.
 concurrency:
-  group: issue-agent-followup-${{ github.event.pull_request.head.ref || github.event.check_run.check_suite.head_branch || format('pr-{0}', inputs.pr_number) }}
+  group: issue-agent-followup-${{ github.event.pull_request.head.ref || github.event.check_run.check_suite.head_branch || inputs.head_branch }}
   cancel-in-progress: false
 
 permissions:
@@ -32,15 +38,19 @@ jobs:
   followup:
     # Reviews on the agent's PRs (humans AND bots: the agent must address
     # PR-Agent / zizmor / CodeQL findings too), and failed CI checks on
-    # agent branches. Bot COMMENT events are filtered to `[bot]` authors
-    # so the agent's own replies (posted as the session user) cannot
-    # re-trigger a turn. Human single inline comments are not covered by
-    # the comment trigger - humans should submit a review
-    # (`pull_request_review`) instead.
+    # agent branches. PR-event triggers are restricted to SAME-REPO head
+    # branches: a fork branch named agent/* must never run this
+    # secret-bearing workflow. Bot COMMENT events are additionally
+    # filtered to `[bot]` authors so the agent's own replies (posted as
+    # the session user) cannot re-trigger a turn. Human single inline
+    # comments are not covered by the comment trigger - humans should
+    # submit a review (`pull_request_review`) instead.
     if: >-
       (github.event_name == 'pull_request_review' &&
+       github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
        startsWith(github.event.pull_request.head.ref, 'agent/')) ||
       (github.event_name == 'pull_request_review_comment' &&
+       github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
        endsWith(github.event.comment.user.login, '[bot]') &&
        startsWith(github.event.pull_request.head.ref, 'agent/')) ||
       (github.event_name == 'check_run' &&
@@ -54,6 +64,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Always run the trusted trigger scripts from the default
+          # branch, never the event's (possibly fork-controlled) ref.
+          ref: rust
           persist-credentials: false
       # Bots re-comment on every push. Waiting a few minutes lets all bot
       # comments for one push accumulate, so the agent addresses them in
@@ -65,9 +78,23 @@ jobs:
           (github.event_name == 'pull_request_review_comment' &&
            endsWith(github.event.comment.user.login, '[bot]'))
         run: sleep 360
+      # A bot's comment batch queues one run per comment. After the first
+      # turn answered everything, the queued duplicates must NOT start
+      # another agent session: skip the turn when every top-level bot
+      # comment on the PR already has a session-user reply.
+      - id: freshness
+        name: Skip turn when every bot comment is already answered
+        if: github.event_name == 'pull_request_review_comment'
+        run: |
+          if python3 .github/agent/comment_freshness.py "${{ github.event.pull_request.number }}"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Run Mistral issue agent follow-up (waits for the turn)
+        if: steps.freshness.outputs.skip != 'true'
         run: uv run --with "mistralai-agents[cloud]" python .github/agent/trigger.py
         env:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
