@@ -17,41 +17,75 @@ def build_prompt() -> tuple[str, str]:
             f"Issue URL: {url}\n\n"
             f"Issue body:\n{body}\n\n"
             "Follow your instructions exactly: clone the repo, read AGENTS.md and "
-            "rust/AGENTS.md first, implement, run cargo fmt/clippy/test, then open a "
-            "pull request against `rust`, comment the PR link on issue #{number}, and "
-            "then monitor the PR's CI as your rules require. If branch "
-            f"`agent/issue-{number}` or a pull request for it already exists, continue "
-            "that work instead of starting over."
+            "rust/AGENTS.md first, implement, run cargo fmt (your ONLY cargo "
+            "command - never build, clippy or test in-session), then open a "
+            "pull request against `rust`, comment the PR link on issue "
+            f"#{number}, and END your turn. Do not monitor or wait for CI; a "
+            "separate automation starts a new turn for check failures and "
+            "review comments. If branch `agent/issue-{number}` or a pull "
+            "request for it already exists, continue that work instead of "
+            "starting over."
         )
         return task, prompt
 
-    if task == "review":
-        number = os.environ["PR_NUMBER"]
-        url = os.environ["PR_URL"]
+    if task in ("followup", "review", "ci"):
+        # One combined task on purpose: the follow-up workflow serializes
+        # all PR events into ONE pending slot per branch, so whichever run
+        # survives must cover BOTH the current CI state and every review
+        # comment. No outstanding work may depend on the event type that
+        # happened to trigger this turn.
+        number = (os.environ.get("PR_NUMBER") or "").strip()
+        url = (os.environ.get("PR_URL") or "").strip()
+        branch = os.environ.get("BRANCH") or "(the PR's head branch)"
+        resolve = ""
+        if not number:
+            # e.g. a check_run not associated with a PR in its payload:
+            # resolve the PR from the branch before doing anything else.
+            resolve = (
+                f"PR number/URL were not passed to this turn: FIRST resolve "
+                f"the pull request with `gh pr list --head {branch} --json "
+                f"number,url` and use that number and URL in every command "
+                f"below. "
+            )
+            number = "<pr-number>"
+            url = "<pr-url>"
         prompt = (
-            f"Review feedback arrived on your pull request #{number} ({url}). "
-            "Read the review and EVERY review comment on this PR, including "
-            "bot comments (PR-Agent, zizmor, CodeQL): `gh pr view {number} "
-            "--json reviews` and `gh api repos/DemianosHB/Neodysk/pulls/{number}/comments`. "
-            "Address each actionable comment per your rules - security findings "
-            "(zizmor, CodeQL) are mandatory to fix. Push to the same branch, wait "
-            "for green CI as your rules require, and reply briefly to comments "
-            "you disagree with. Comments already addressed by your existing "
-            "commits need only a short reply, not another push. If nothing is "
-            "actionable, say so and stop."
-        )
-        return task, prompt
-
-    if task == "ci":
-        branch = os.environ["BRANCH"]
-        prompt = (
-            f"A CI check failed on your branch `{branch}`. First find its pull "
-            f"request (`gh pr list --head {branch} --json number,url`) and check "
-            "the CURRENT state (`gh pr checks <pr>`): if the failure was already "
-            "fixed by a newer commit or everything is green now, say so and stop. "
-            "Otherwise read the failed job's log, fix the failure, push, and "
-            "wait for CI as your rules require. Be idempotent: never push the "
-            "same fix twice."
+            f"Follow-up work arrived on your pull request #{number} ({url}), "
+            f"branch `{branch}` - bot review comments and/or failed CI "
+            f"checks. {resolve}Process ALL outstanding work in THIS one turn:\n"
+            f"1) Current CI state: `gh pr list --head {branch} --json "
+            f"number,url`, then `gh pr checks <pr>`. For each failing "
+            f"check that a newer commit has not already fixed, read that "
+            f"job's log tail and fix the failure from the log alone (never "
+            f"run cargo build/clippy/test in-session). If everything is "
+            f"green or already fixed, skip this step.\n"
+            f"2) Read the review and EVERY review comment on this PR, "
+            f"including bot comments (PR-Agent, zizmor, CodeQL): `gh pr "
+            f"view {number} --json reviews` and `gh api --paginate "
+            f"'repos/DemianosHB/Neodysk/pulls/{number}/comments?per_page=100'` "
+            f"(the pagination flag is REQUIRED: the default page size of 30 "
+            f"misses later threads). Address each actionable comment per "
+            f"your rules - security findings (zizmor, CodeQL) are mandatory "
+            f"to fix.\n"
+            f"3) Commit your changes, rebase from a clean tree, and push to "
+            f"the same branch ONCE. If nothing needed changes, do not push.\n"
+            f"4) Then reply in EVERY bot comment thread you processed - "
+            f"'Fixed in <short sha>' or 'already addressed in <sha>'; these "
+            f"thread replies are REQUIRED, because the follow-up automation "
+            f"uses them to skip duplicate agent turns. Comments you "
+            f"disagree with get a brief reply with your reasons instead. "
+            f"If you processed work that has no inline thread (a human "
+            f"review, a CI failure), leave a short comment on the PR "
+            f"summarizing what you did - the automation also uses that "
+            f"activity to decide whether more work is outstanding.\n"
+            f"NEVER submit a pull request review yourself (no `gh pr "
+            f"review`, no review API call with an event): use inline "
+            f"thread replies and normal PR issue comments only. A review "
+            f"submission by you re-triggers this automation and causes a "
+            f"paid turn loop.\n"
+            f"Do NOT wait for CI; a separate automation starts another turn "
+            f"for further failures or comments. If nothing is actionable "
+            f"anywhere, say so in a PR comment and stop."
         )
         return task, prompt
 
