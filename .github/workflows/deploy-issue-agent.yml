@@ -21,16 +21,20 @@ jobs:
         run: |
           git checkout -B "$GITHUB_REF_NAME" "origin/$GITHUB_REF_NAME"
           git branch --set-upstream-to="origin/$GITHUB_REF_NAME" "$GITHUB_REF_NAME"
-      # Release-pinned (MISTRAL_VERSION) and hash-verified installer; the
-      # installer additionally verifies the binary checksums itself.
-      - name: Install Mistral CLI (release-pinned, installer hash-verified)
+      # Download the CLI binary straight from the pinned GitHub release and
+      # verify it against the release's published sha256. No installer
+      # script: mistral.ai serves varying bytes to GitHub runner IPs, so the
+      # previously pinned installer hash never matched in CI.
+      - name: Install Mistral CLI (release-pinned, sha-verified)
         run: |
-          curl -fsSL https://mistral.ai/cli/install.sh -o /tmp/install.sh
-          echo "a15b1ad4aa60a646ce69eeec29f8dc504b0da69fa4d1d66fc21a1b9e40346f88  /tmp/install.sh" | sha256sum -c -
-          bash /tmp/install.sh
+          mkdir -p "$HOME/.mistral/bin"
+          curl -fsSL --retry 3 \
+            -o "$HOME/.mistral/bin/mistral" \
+            "https://github.com/mistralai/cli/releases/download/cli/v0.26.1/mistral-linux-x64"
+          echo "dfc1bb51dcc029a56f72db2baa9dd15196be7ddb60475623570462b894d04f2a  $HOME/.mistral/bin/mistral" | sha256sum -c -
+          chmod 0755 "$HOME/.mistral/bin/mistral"
+          "$HOME/.mistral/bin/mistral" --version
           echo "$HOME/.mistral/bin" >> "$GITHUB_PATH"
-        env:
-          MISTRAL_VERSION: "0.26.1"
       - name: Deploy neodysk-issue-agent
         working-directory: agents/issue-worker
         run: mistral agents deploy --yes
