@@ -158,7 +158,7 @@ Needs the `par2-bucket` experiment ([Configuration → Experiments](Configuratio
 | `performance.read_ahead_memory_mb` | Unset | `INFINIDYSK__PERFORMANCE__READ_AHEAD_MEMORY_MB` | Decoded bytes all open files together may hold in flight. | [Configuration](Configuration) |
 | `performance.read_ahead_hedges` | Unset | `INFINIDYSK__PERFORMANCE__READ_AHEAD_HEDGES` | Segments ahead of the reader whose stalled provider reply is raced by a second request; 0 turns the races off. |  |
 | `performance.fuse_max_readahead_kb` | Unset | `INFINIDYSK__PERFORMANCE__FUSE_MAX_READAHEAD_KB` | Kernel read-ahead the FUSE mount asks for. |  |
-| `performance.fuse_max_background` | Unset | `INFINIDYSK__PERFORMANCE__FUSE_MAX_BACKGROUND` | Background requests the kernel may queue on the FUSE mount. |  |
+| `performance.fuse_max_background` | Unset | `INFINIDYSK__PERFORMANCE__FUSE_MAX_BACKGROUND` | Background requests the kernel may queue on the FUSE mount. The preset default is 256 on Balanced, 128 on Max playback and 32 on Low resources; an explicit value overrides it. Applies after a restart. |  |
 
 ## `arr`
 
