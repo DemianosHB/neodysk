@@ -45,6 +45,13 @@ jobs:
     # the session user) cannot re-trigger a turn. Human single inline
     # comments are not covered by the comment trigger - humans should
     # submit a review (`pull_request_review`) instead.
+    #
+    # CI trigger: any failed check on an agent branch EXCEPT this
+    # workflow's own job. A failure inside the followup job itself (the
+    # fail-closed freshness gate, a broken agent-turn step) must stay
+    # visible in Actions but must NOT spawn a fresh CI turn through the
+    # check_run trigger - that would retrigger paid sessions and could
+    # loop.
     if: >-
       (github.event_name == 'pull_request_review' &&
        github.event.pull_request.head.repo.full_name == 'DemianosHB/neodysk' &&
@@ -55,6 +62,7 @@ jobs:
        startsWith(github.event.pull_request.head.ref, 'agent/')) ||
       (github.event_name == 'check_run' &&
        github.event.check_run.conclusion == 'failure' &&
+       github.event.check_run.name != 'followup' &&
        startsWith(github.event.check_run.check_suite.head_branch, 'agent/')) ||
       github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
