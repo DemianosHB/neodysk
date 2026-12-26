@@ -16,11 +16,12 @@ def build_prompt() -> tuple[str, str]:
             f"Work on GitHub issue #{number}: {title}\n"
             f"Issue URL: {url}\n\n"
             f"Issue body:\n{body}\n\n"
-            "Follow your instructions exactly: clone the repo, create branch "
-            f"`agent/issue-{number}`, read AGENTS.md and rust/AGENTS.md first, "
-            "implement, run cargo fmt/clippy/test, then open a pull request "
-            f"against `rust`, comment the PR link on issue #{number}, and then "
-            "monitor the PR's CI as your rules require."
+            "Follow your instructions exactly: clone the repo, read AGENTS.md and "
+            "rust/AGENTS.md first, implement, run cargo fmt/clippy/test, then open a "
+            "pull request against `rust`, comment the PR link on issue #{number}, and "
+            "then monitor the PR's CI as your rules require. If branch "
+            f"`agent/issue-{number}` or a pull request for it already exists, continue "
+            "that work instead of starting over."
         )
         return task, prompt
 
@@ -60,11 +61,16 @@ def build_prompt() -> tuple[str, str]:
 async def main() -> None:
     task, prompt = build_prompt()
     agent = agents.Agent.load_from(agent_name="neodysk-issue-agent")
-    # Fire and forget: the turn keeps running on Mistral in a durable
-    # session; results come back as PR updates and issue comments.
-    session = await agent.start_session()
-    await session.send_message(prompt)
-    print(f"Session {session.id} started (task: {task}); agent is working.")
+    # Blocking ON PURPOSE: the job (and its per-issue/PR concurrency
+    # group) stays open until the turn finishes, so a second trigger for
+    # the same issue or PR queues instead of racing the running session.
+    # The session itself is durable: if this job dies, the turn keeps
+    # running on Mistral.
+    result = await agent.run(prompt)
+    text = getattr(result, "text", "") or ""
+    print(f"[{task}] turn finished.")
+    if text:
+        print(text[:2000])
 
 
 if __name__ == "__main__":

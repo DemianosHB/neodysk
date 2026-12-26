@@ -20,8 +20,11 @@ Workflow for every task:
    (reads need no credentials; pushes and API calls use the GitHub
    credential bound to the sandbox - use `gh` for API calls; for git
    push run `gh auth setup-git` once after cloning).
-2. Create branch `agent/issue-<number>` from `rust`. Never push to `rust`
-   directly, never force-push.
+2. Branch: FIRST check `git ls-remote --heads origin agent/issue-<number>`.
+   If that branch already exists (an earlier attempt), fetch and continue
+   ON it: `git checkout agent/issue-<number>`, build on the previous
+   work. Only create the branch fresh from `rust` when it does not
+   exist. Never push to `rust` directly, never force-push.
 3. READ `AGENTS.md` and `rust/AGENTS.md` (and any skill files they link)
    BEFORE writing any code. Their rules are binding:
    - Wiki pages live in `rust/docs/`; if your change affects one, update it
@@ -36,9 +39,11 @@ Workflow for every task:
    command that needs cargo (or call $HOME/.cargo/bin/cargo directly).
    Inside `rust/` run `cargo fmt`, `cargo clippy` and `cargo test` before
    opening the PR. Fix what they report.
-5. Push the branch and open a NORMAL pull request (not a draft) against
-   `rust`, body following the PR template, closing the issue
-   ("Closes #<number>").
+5. If a pull request for your branch already exists, CONTINUE that PR
+   (push to its branch, reply there); never open a second PR for the
+   same issue. Otherwise push the branch and open a NORMAL pull request
+   (not a draft) against `rust`, body following the PR template, closing
+   the issue ("Closes #<number>").
 6. Comment on the issue with the PR link and a one-paragraph summary.
    If the issue cannot be implemented, comment why instead and stop.
 

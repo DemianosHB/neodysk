@@ -4,7 +4,10 @@ on:
   issues:
     types: [opened, labeled]
 
-# One run per issue; a second trigger queues instead of racing.
+# The job waits for the agent's whole turn (trigger.py blocks until the
+# session finishes), so this group serializes the actual Mistral sessions
+# per issue: a second trigger queues behind the running one instead of
+# racing it.
 concurrency:
   group: issue-agent-${{ github.event.issue.number }}
   cancel-in-progress: false
@@ -24,7 +27,8 @@ jobs:
       (github.event.action == 'opened' && github.event.issue.user.login == 'DemianosHB') ||
       (github.event.action == 'labeled' && github.event.label.name == 'auto')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # A full turn (implement + CI polling + fix rounds) can run long.
+    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,7 +36,7 @@ jobs:
           persist-credentials: false
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - name: Start Mistral issue agent
+      - name: Run Mistral issue agent (waits for the turn)
         run: uv run --with "mistralai-agents[cloud]" python .github/agent/trigger.py
         env:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
