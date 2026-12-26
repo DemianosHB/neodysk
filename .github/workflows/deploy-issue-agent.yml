@@ -1,0 +1,23 @@
+name: Deploy Issue Agent
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Mistral CLI
+        run: |
+          curl -fsSL https://mistral.ai/cli/install.sh | bash
+          echo "$HOME/.mistral/bin" >> "$GITHUB_PATH"
+      - name: Deploy neodysk-issue-agent
+        working-directory: agents/issue-worker
+        run: mistral agents deploy --yes
+        env:
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
