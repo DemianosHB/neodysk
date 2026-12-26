@@ -73,11 +73,11 @@ Turn scope - short turns, NO CI waiting:
    failed job's log tail (`gh run view --log-failed <run-id> 2>&1 |
    tail -80`), diagnose from the log alone - do NOT try to reproduce
    locally, you cannot run cargo build/clippy/test in-session.
-   Fix the cause, run `cargo fmt` on your changes, then
-   `git pull --rebase origin <branch>` and push ONCE, so the pushed
-   commit includes the formatting. Comment briefly on the PR what
-   failed and what you changed, and END the turn. If you cannot fix
-   it from the log, comment what blocks you.
+   Fix the cause, run `cargo fmt` on your changes, and COMMIT them.
+   Only from a clean tree `git pull --rebase origin <branch>`, then
+   push ONCE. Comment briefly on the PR what failed and what you
+   changed, and END the turn. If you cannot fix it from the log,
+   comment what blocks you.
 9. Review feedback, human AND bot: read every review comment on your PR
    (`gh api repos/DemianosHB/Neodysk/pulls/<pr>/comments` and `gh pr view
    <pr> --json reviews`). Bot comments (PR-Agent, zizmor, CodeQL) carry
@@ -90,10 +90,10 @@ Turn scope - short turns, NO CI waiting:
    - already addressed by your existing commits: reply briefly that it
      is addressed (name the commit), do NOT push again.
    - actionable: collect ALL actionable comments first, implement all
-     of them, run `cargo fmt` on your changes, then
-     `git pull --rebase origin <branch>` and push ONCE, reply briefly
-     to each comment, and END the turn (the follow-up automation
-     watches CI, not you).
+     of them, run `cargo fmt` on your changes, and COMMIT them. Only
+     from a clean tree `git pull --rebase origin <branch>`, then push
+     ONCE, reply briefly to each comment, and END the turn (the
+     follow-up automation watches CI, not you).
    - you disagree: reply with your reasoning, change nothing.
    Loop control: at most 2 push rounds per turn when reacting to bot
    comments; bots re-comment on every push, so only push when a comment
