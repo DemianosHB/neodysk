@@ -3,13 +3,26 @@ name: Issue Agent PR follow-up
 on:
   pull_request_review:
     types: [submitted]
+  # PR-Agent (and zizmor/CodeQL bots) post INLINE review comments without
+  # submitting a review, so `pull_request_review` alone never fires for
+  # them. Cover those comments explicitly.
+  pull_request_review_comment:
+    types: [created]
   check_run:
     types: [completed]
+  # Manual catch-up, e.g. for bot comments that arrived before this
+  # trigger existed.
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "PR number whose review comments the agent should address"
+        required: true
+        type: number
 
 # The job waits for the agent's whole turn (trigger.py blocks), so this
 # group serializes follow-up sessions per agent branch.
 concurrency:
-  group: issue-agent-followup-${{ github.event.pull_request.head.ref || github.event.check_run.check_suite.head_branch }}
+  group: issue-agent-followup-${{ github.event.pull_request.head.ref || github.event.check_run.check_suite.head_branch || format('pr-{0}', inputs.pr_number) }}
   cancel-in-progress: false
 
 permissions:
@@ -19,13 +32,21 @@ jobs:
   followup:
     # Reviews on the agent's PRs (humans AND bots: the agent must address
     # PR-Agent / zizmor / CodeQL findings too), and failed CI checks on
-    # agent branches.
+    # agent branches. Bot COMMENT events are filtered to `[bot]` authors
+    # so the agent's own replies (posted as the session user) cannot
+    # re-trigger a turn. Human single inline comments are not covered by
+    # the comment trigger - humans should submit a review
+    # (`pull_request_review`) instead.
     if: >-
       (github.event_name == 'pull_request_review' &&
        startsWith(github.event.pull_request.head.ref, 'agent/')) ||
+      (github.event_name == 'pull_request_review_comment' &&
+       endsWith(github.event.comment.user.login, '[bot]') &&
+       startsWith(github.event.pull_request.head.ref, 'agent/')) ||
       (github.event_name == 'check_run' &&
        github.event.check_run.conclusion == 'failure' &&
-       startsWith(github.event.check_run.check_suite.head_branch, 'agent/'))
+       startsWith(github.event.check_run.check_suite.head_branch, 'agent/')) ||
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     # Bot debounce (below) plus a full turn can run long.
     timeout-minutes: 120
@@ -38,7 +59,11 @@ jobs:
       # comments for one push accumulate, so the agent addresses them in
       # ONE session instead of one per comment. Human reviews start at once.
       - name: Let bot comments settle
-        if: github.event_name == 'pull_request_review' && endsWith(github.event.review.user.login, '[bot]')
+        if: >-
+          (github.event_name == 'pull_request_review' &&
+           endsWith(github.event.review.user.login, '[bot]')) ||
+          (github.event_name == 'pull_request_review_comment' &&
+           endsWith(github.event.comment.user.login, '[bot]'))
         run: sleep 360
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -47,6 +72,6 @@ jobs:
         env:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
           AGENT_TASK: ${{ github.event_name == 'check_run' && 'ci' || 'review' }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          PR_URL: ${{ github.event.pull_request.html_url || format('https://github.com/DemianosHB/neodysk/pull/{0}', inputs.pr_number) }}
           BRANCH: ${{ github.event.check_run.check_suite.head_branch }}
