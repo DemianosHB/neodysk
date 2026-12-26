@@ -28,44 +28,43 @@ def build_prompt() -> tuple[str, str]:
         )
         return task, prompt
 
-    if task == "review":
+    if task in ("followup", "review", "ci"):
+        # One combined task on purpose: the follow-up workflow serializes
+        # all PR events into ONE pending slot per branch, so whichever run
+        # survives must cover BOTH the current CI state and every review
+        # comment. No outstanding work may depend on the event type that
+        # happened to trigger this turn.
         number = os.environ["PR_NUMBER"]
         url = os.environ["PR_URL"]
+        branch = os.environ.get("BRANCH") or "(the PR's head branch)"
         prompt = (
-            f"Review feedback arrived on your pull request #{number} ({url}). "
-            f"Read the review and EVERY review comment on this PR, including "
-            f"bot comments (PR-Agent, zizmor, CodeQL): `gh pr view {number} "
-            f"--json reviews` and `gh api --paginate "
+            f"Follow-up work arrived on your pull request #{number} ({url}), "
+            f"branch `{branch}` - bot review comments and/or failed CI "
+            f"checks. Process ALL outstanding work in THIS one turn:\n"
+            f"1) Current CI state: `gh pr list --head {branch} --json "
+            f"number,url`, then `gh pr checks <pr>`. For each failing "
+            f"check that a newer commit has not already fixed, read that "
+            f"job's log tail and fix the failure from the log alone (never "
+            f"run cargo build/clippy/test in-session). If everything is "
+            f"green or already fixed, skip this step.\n"
+            f"2) Read the review and EVERY review comment on this PR, "
+            f"including bot comments (PR-Agent, zizmor, CodeQL): `gh pr "
+            f"view {number} --json reviews` and `gh api --paginate "
             f"'repos/DemianosHB/Neodysk/pulls/{number}/comments?per_page=100'` "
-            f"(- the pagination flag is REQUIRED: the default page size of 30 "
-            f"misses later threads, and the automation decides from your "
-            f"thread replies whether a turn is still needed). "
-            f"Address each actionable comment per your rules - security findings "
-            f"(zizmor, CodeQL) are mandatory to fix. Commit your changes, rebase "
-            f"from a clean tree, and push to the same branch once. Then reply in "
-            f"EVERY bot comment thread you processed - 'Fixed in <short sha>' "
-            f"or 'already addressed in <sha>'; these thread replies are "
-            f"REQUIRED, because the follow-up automation uses them to skip "
-            f"duplicate agent turns. Comments you disagree with get a brief "
-            f"reply with your reasons instead. Do NOT wait for CI; a separate "
-            f"automation handles check failures. Comments already addressed "
-            f"by your existing commits need only that short reply, not "
-            f"another push. If nothing is actionable, say so and stop."
-        )
-        return task, prompt
-
-    if task == "ci":
-        branch = os.environ["BRANCH"]
-        prompt = (
-            f"A CI check failed on your branch `{branch}`. First find its pull "
-            f"request (`gh pr list --head {branch} --json number,url`) and check "
-            f"the CURRENT state (`gh pr checks <pr>`): if the failure was already "
-            f"fixed by a newer commit or everything is green now, say so and stop. "
-            f"Otherwise read the failed job's log tail, fix the failure from the "
-            f"log alone (never run cargo build/clippy/test in-session), commit, "
-            f"rebase from a clean tree, and push ONCE. Do NOT wait for CI; a "
-            f"separate automation handles further check failures. Be idempotent: "
-            f"never push the same fix twice."
+            f"(the pagination flag is REQUIRED: the default page size of 30 "
+            f"misses later threads). Address each actionable comment per "
+            f"your rules - security findings (zizmor, CodeQL) are mandatory "
+            f"to fix.\n"
+            f"3) Commit your changes, rebase from a clean tree, and push to "
+            f"the same branch ONCE. If nothing needed changes, do not push.\n"
+            f"4) Then reply in EVERY bot comment thread you processed - "
+            f"'Fixed in <short sha>' or 'already addressed in <sha>'; these "
+            f"thread replies are REQUIRED, because the follow-up automation "
+            f"uses them to skip duplicate agent turns. Comments you "
+            f"disagree with get a brief reply with your reasons instead.\n"
+            f"Do NOT wait for CI; a separate automation starts another turn "
+            f"for further failures or comments. If nothing is actionable "
+            f"anywhere, say so and stop."
         )
         return task, prompt
 
