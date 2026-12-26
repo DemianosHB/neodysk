@@ -16,23 +16,28 @@ permissions:
 
 jobs:
   followup:
-    # Human reviews on the agent's PRs, and failed CI checks on agent
-    # branches. Bot reviews are excluded on purpose: bots (PR-Agent,
-    # zizmor) re-comment on every push, so reacting to them would loop.
+    # Reviews on the agent's PRs (humans AND bots: the agent must address
+    # PR-Agent / zizmor / CodeQL findings too), and failed CI checks on
+    # agent branches.
     if: >-
       (github.event_name == 'pull_request_review' &&
-       startsWith(github.event.pull_request.head.ref, 'agent/') &&
-       !endsWith(github.event.review.user.login, '[bot]')) ||
+       startsWith(github.event.pull_request.head.ref, 'agent/')) ||
       (github.event_name == 'check_run' &&
        github.event.check_run.conclusion == 'failure' &&
        startsWith(github.event.check_run.check_suite.head_branch, 'agent/'))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Bots re-comment on every push. Waiting a few minutes lets all bot
+      # comments for one push accumulate, so the agent addresses them in
+      # ONE session instead of one per comment. Human reviews start at once.
+      - name: Let bot comments settle
+        if: github.event_name == 'pull_request_review' && endsWith(github.event.review.user.login, '[bot]')
+        run: sleep 360
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Start Mistral issue agent follow-up

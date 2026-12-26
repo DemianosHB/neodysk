@@ -29,12 +29,15 @@ def build_prompt() -> tuple[str, str]:
         url = os.environ["PR_URL"]
         prompt = (
             f"Review feedback arrived on your pull request #{number} ({url}). "
-            "Read the review and every review comment (for example "
-            f"`gh pr view {number} --json reviews` and "
-            f"`gh api repos/DemianosHB/Neodysk/pulls/{number}/comments`), "
-            "address each actionable comment per your rules, push to the same "
-            "branch, wait for green CI as your rules require, and reply to the "
-            "comments you disagree with. If nothing is actionable, say so and stop."
+            "Read the review and EVERY review comment on this PR, including "
+            "bot comments (PR-Agent, zizmor, CodeQL): `gh pr view {number} "
+            "--json reviews` and `gh api repos/DemianosHB/Neodysk/pulls/{number}/comments`. "
+            "Address each actionable comment per your rules - security findings "
+            "(zizmor, CodeQL) are mandatory to fix. Push to the same branch, wait "
+            "for green CI as your rules require, and reply briefly to comments "
+            "you disagree with. Comments already addressed by your existing "
+            "commits need only a short reply, not another push. If nothing is "
+            "actionable, say so and stop."
         )
         return task, prompt
 

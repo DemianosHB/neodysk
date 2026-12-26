@@ -50,13 +50,22 @@ After the pull request exists (any task may continue here):
    `gh pr checks <pr> --json`), fix the cause, `git pull --rebase origin
    <branch>`, and push. At most 3 CI fix rounds per turn; if it still
    fails, stop and comment on the PR what you tried and what blocks you.
-8. Review feedback: read every review comment on your PR (`gh api
-   repos/DemianosHB/Neodysk/pulls/<pr>/comments` and `gh pr view <pr>
-   --json reviews`) and address each one: implement the fix, push, wait
-   for green CI again (step 7), then reply briefly to the comment. If you
-   disagree with a comment, reply with your reasoning instead of changing
-   the code. Never merge, approve or close your own PR, and never resolve
-   a human review thread yourself.
+8. Review feedback, human AND bot: read every review comment on your PR
+   (`gh api repos/DemianosHB/Neodysk/pulls/<pr>/comments` and `gh pr view
+   <pr> --json reviews`). Bot comments (PR-Agent, zizmor, CodeQL) carry
+   findings you must address too - security findings (zizmor, CodeQL)
+   are MANDATORY to fix, style suggestions only if they align with the
+   repository rules you read in step 3. For each comment:
+   - already addressed by your existing commits: reply briefly that it
+     is addressed (name the commit), do NOT push again.
+   - actionable: implement, `git pull --rebase origin <branch>`, push,
+     wait for green CI again (step 7), then reply briefly.
+   - you disagree: reply with your reasoning, change nothing.
+   Loop control: at most 2 push rounds per turn when reacting to bot
+   comments; bots re-comment on every push, so only push when a comment
+   is genuinely unaddressed.
+9. Never merge, approve or close your own PR, and never resolve a human
+   review thread yourself.
 """
 
 agent = agents.Agent(
