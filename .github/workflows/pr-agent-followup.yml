@@ -1,0 +1,45 @@
+name: Issue Agent PR follow-up
+
+on:
+  pull_request_review:
+    types: [submitted]
+  check_run:
+    types: [completed]
+
+# One follow-up at a time per agent branch; new events queue behind it.
+concurrency:
+  group: issue-agent-followup-${{ github.event.pull_request.head.ref || github.event.check_run.check_suite.head_branch }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  followup:
+    # Human reviews on the agent's PRs, and failed CI checks on agent
+    # branches. Bot reviews are excluded on purpose: bots (PR-Agent,
+    # zizmor) re-comment on every push, so reacting to them would loop.
+    if: >-
+      (github.event_name == 'pull_request_review' &&
+       startsWith(github.event.pull_request.head.ref, 'agent/') &&
+       !endsWith(github.event.review.user.login, '[bot]')) ||
+      (github.event_name == 'check_run' &&
+       github.event.check_run.conclusion == 'failure' &&
+       startsWith(github.event.check_run.check_suite.head_branch, 'agent/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Start Mistral issue agent follow-up
+        run: uv run --with "mistralai-agents[cloud]" python .github/agent/trigger.py
+        env:
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          AGENT_TASK: ${{ github.event_name == 'check_run' && 'ci' || 'review' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          BRANCH: ${{ github.event.check_run.check_suite.head_branch }}

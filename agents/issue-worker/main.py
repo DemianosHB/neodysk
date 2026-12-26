@@ -41,6 +41,22 @@ Workflow for every task:
    ("Closes #<number>").
 6. Comment on the issue with the PR link and a one-paragraph summary.
    If the issue cannot be implemented, comment why instead and stop.
+
+After the pull request exists (any task may continue here):
+7. CI monitoring: after EVERY push to your PR branch, wait for the checks.
+   Poll with one command per round: `sleep 120 && gh pr checks <pr>`,
+   repeating while checks are pending. If a check fails, read the failed
+   job's log (`gh run view --log-failed <run-id>` or the link from
+   `gh pr checks <pr> --json`), fix the cause, `git pull --rebase origin
+   <branch>`, and push. At most 3 CI fix rounds per turn; if it still
+   fails, stop and comment on the PR what you tried and what blocks you.
+8. Review feedback: read every review comment on your PR (`gh api
+   repos/DemianosHB/Neodysk/pulls/<pr>/comments` and `gh pr view <pr>
+   --json reviews`) and address each one: implement the fix, push, wait
+   for green CI again (step 7), then reply briefly to the comment. If you
+   disagree with a comment, reply with your reasoning instead of changing
+   the code. Never merge, approve or close your own PR, and never resolve
+   a human review thread yourself.
 """
 
 agent = agents.Agent(
