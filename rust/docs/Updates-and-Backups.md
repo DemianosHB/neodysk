@@ -49,6 +49,8 @@ An ordinary update: back up, pull, recreate. There is no import and nothing to c
 
 **Going back to an older version:** versions before this change read a stored WebDAV password hash as the password text, so WebDAV logins fail until you enter the passwords again in Settings → Platform → WebDAV. Nothing else is affected.
 
+A Supernews profile needs extra care when going back from a version that uses `news.supernews.com`. Loading the profile resolves either retired regional hostname to the official name, and a settings write — including a startup maintenance change — can save that name. Builds before this change reject it for the Supernews profile, even when the provider is disabled. If the older build fails to start, restore the database backup made before the upgrade; restoring only the executable files does not revert settings. See [Configuration → Providers](Configuration#providers).
+
 See [What's new](Whats-New) for the plain-language highlights of each release.
 
 ## Automatic updates

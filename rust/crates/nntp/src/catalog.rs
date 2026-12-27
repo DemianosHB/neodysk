@@ -18,6 +18,22 @@ pub struct Profile {
     pub servers: &'static [Server],
 }
 
+impl Profile {
+    /// Match saved and imported hosts without advertising retired names to new users.
+    #[must_use]
+    pub fn server(&self, host: &str) -> Option<&'static Server> {
+        if self.id == "supernews"
+            && (host.eq_ignore_ascii_case("news.us.supernews.com")
+                || host.eq_ignore_ascii_case("news.eu.supernews.com"))
+        {
+            return self.servers.first();
+        }
+        self.servers
+            .iter()
+            .find(|s| s.hostname.eq_ignore_ascii_case(host))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Server {
     pub hostname: &'static str,
@@ -42,6 +58,38 @@ pub fn backbone(id: &str) -> Option<&'static Backbone> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supernews_saved_hosts_resolve_to_the_certificate_name() {
+        let supernews = profile("supernews").unwrap();
+        assert_eq!(supernews.servers.len(), 1);
+        for host in [
+            "news.supernews.com",
+            "NEWS.SUPERNEWS.COM",
+            "news.us.supernews.com",
+            "news.eu.supernews.com",
+        ] {
+            let server = supernews.server(host).unwrap();
+            assert_eq!(server.hostname, "news.supernews.com");
+            assert_eq!(server.port, 563);
+            assert_eq!(server.backbone, "giganews");
+        }
+        assert_eq!(supernews.server("news.example.com"), None);
+    }
+
+    #[test]
+    fn server_matching_does_not_alias_other_profiles() {
+        let profile = profile("giganews").unwrap();
+        assert_eq!(
+            profile.server("news.us.supernews.com").map(|s| s.hostname),
+            None
+        );
+        assert_eq!(
+            profile.server("NEWS.GIGANEWS.COM").map(|s| s.hostname),
+            Some("news.giganews.com")
+        );
+        assert_eq!(profile.server("news.example.com"), None);
+    }
 
     #[test]
     fn every_server_resolves_to_a_known_backbone() {

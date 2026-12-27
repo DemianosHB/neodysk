@@ -42,6 +42,8 @@ A changed field or switch in a Settings category is a draft until you press **Sa
 
 Providers are picked from a built-in catalog (`rust/providers/`, one TOML per provider, backbones in `providers/backbones.toml`); hostname, port and backbone come from the picked profile. A custom provider may enter its own hostname/port and pick a backbone, but never invent a new backbone — providers sharing a backbone behave like one group.
 
+Supernews uses its official `news.supernews.com` hostname on port 563, which is the name its TLS certificate covers. A saved or imported Supernews profile that still names `news.us.supernews.com` or `news.eu.supernews.com` resolves to the official hostname automatically; a settings save can store the new name. An imported Supernews server on a custom port stays custom and keeps its Giganews backbone. Other custom providers are unchanged. If you downgrade after the new name was saved, restore the pre-upgrade database backup: older builds reject that name for the Supernews profile, even when the provider is disabled. Restoring only the executable files does not revert settings.
+
 Each provider has:
 
 - a **priority level** — providers with the same priority form one pool; the next level is tried only after the current level misses (cascade routing is always on, edited with a drag-and-drop priority editor in the UI). A provider whose last 20 served workloads of a kind were all misses is asked last within its level for that workload for two minutes, so playback stops paying a round trip to a provider that never serves it
