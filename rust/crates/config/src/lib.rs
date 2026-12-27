@@ -3879,10 +3879,7 @@ impl Provider {
             let server = if self.hostname.is_empty() {
                 profile.servers.first()
             } else {
-                profile
-                    .servers
-                    .iter()
-                    .find(|s| s.hostname.eq_ignore_ascii_case(&self.hostname))
+                profile.server(&self.hostname)
             }
             .ok_or_else(|| {
                 invalid(
@@ -3926,6 +3923,63 @@ impl Provider {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod provider_catalog_tests {
+    use super::*;
+
+    fn supernews(hostname: &str) -> Provider {
+        Provider {
+            profile: Some("supernews".to_owned()),
+            hostname: hostname.to_owned(),
+            ..Provider::default()
+        }
+    }
+
+    #[test]
+    fn saved_supernews_hosts_resolve_to_the_certificate_name() {
+        for hostname in [
+            "",
+            "news.supernews.com",
+            "news.us.supernews.com",
+            "NEWS.EU.SUPERNEWS.COM",
+        ] {
+            let mut provider = supernews(hostname);
+            provider.resolve().unwrap();
+            assert_eq!(provider.hostname, "news.supernews.com");
+            assert_eq!(provider.port, 563);
+            assert_eq!(provider.backbone.as_deref(), Some("giganews"));
+            assert_eq!(provider.name, "Supernews");
+        }
+    }
+
+    #[test]
+    fn other_profile_and_custom_providers_keep_their_existing_resolution() {
+        let mut profile_provider = Provider {
+            profile: Some("giganews".to_owned()),
+            hostname: "news-europe.giganews.com".to_owned(),
+            ..Provider::default()
+        };
+        profile_provider.resolve().unwrap();
+        assert_eq!(profile_provider.hostname, "news-europe.giganews.com");
+        assert_eq!(profile_provider.backbone.as_deref(), Some("giganews"));
+
+        let mut custom = Provider {
+            hostname: "news.example.com".to_owned(),
+            port: 1563,
+            backbone: Some("giganews".to_owned()),
+            ..Provider::default()
+        };
+        custom.resolve().unwrap();
+        assert_eq!(custom.hostname, "news.example.com");
+        assert_eq!(custom.port, 1563);
+        assert_eq!(custom.backbone.as_deref(), Some("giganews"));
+
+        let mut unknown = supernews("news.example.com");
+        assert!(unknown.resolve().is_err());
+        assert_eq!(unknown.hostname, "news.example.com");
     }
 }
 

@@ -384,12 +384,9 @@ impl Config {
                 summary.incomplete_credentials += 1;
             }
             let port_u16 = u16::try_from(p.port).ok();
-            let catalog_hit = catalog::PROFILES.iter().find_map(|profile| {
-                profile
-                    .servers
-                    .iter()
-                    .find(|s| s.hostname.eq_ignore_ascii_case(&p.host))
-            });
+            let catalog_hit = catalog::PROFILES
+                .iter()
+                .find_map(|profile| profile.server(&p.host));
             match catalog_hit {
                 Some(server) if Some(server.port) == port_u16 => {
                     summary.catalog_matched += 1;
@@ -506,6 +503,32 @@ mod tests {
         assert!(!providers[1].use_ssl);
         assert_eq!(providers[1].priority, 2);
         assert_eq!(providers[1].kind, ProviderKind::Backup);
+    }
+
+    #[test]
+    fn retired_supernews_hosts_keep_their_catalog_classification() {
+        for (host, port, matched, custom) in [
+            ("news.us.supernews.com", 563, 1, 0),
+            ("NEWS.EU.SUPERNEWS.COM", 563, 1, 0),
+            ("news.supernews.com", 563, 1, 0),
+            ("news.eu.supernews.com", 1563, 0, 1),
+            ("news.example.com", 563, 0, 0),
+        ] {
+            let cfg = Config::parse(&format!(
+                r#"{{"usenet":{{"providers":[{{"host":"{host}","port":{port},"username":"u","password":"p"}}]}}}}"#
+            ))
+            .unwrap();
+            let summary = cfg.provider_catalog_summary();
+            assert_eq!(summary.catalog_matched, matched, "{host}:{port}");
+            assert_eq!(
+                summary.custom_with_catalog_backbone, custom,
+                "{host}:{port}"
+            );
+            assert_eq!(
+                summary.custom_without_backbone,
+                u64::from(custom == 0 && matched == 0)
+            );
+        }
     }
 
     #[test]
