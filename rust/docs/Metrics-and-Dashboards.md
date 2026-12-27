@@ -44,6 +44,7 @@ substitution (`credentials: ${INFINIDYSK_ADMIN_KEY}`) or a secrets manager.
 |---|---|---|---|
 | `infinidysk_served_bytes_total` | counter | `delivery` (`fuse`, `webdav`, `play`) | Bytes returned to readers |
 | `infinidysk_open_reads` | gauge | — | Files being read right now |
+| `infinidysk_waiting_reads` | gauge | — | Open reads whose current stream read waits for data. Short waits are normal; waits before the stream read starts, such as FUSE ordering, are not counted. This does not identify the cause of a wait or measure playback stalls |
 | `infinidysk_inflight_reads` | gauge | `delivery` | Open reads per delivery (from the 2 s sampler) |
 | `infinidysk_read_latency_seconds` | histogram | `delivery` | First-byte wait of finished reads (click-to-play), with `_bucket`, `_sum`, `_count` |
 | `infinidysk_read_permit_wait_seconds` | histogram | `delivery` | Time a finished read's fetches spent waiting for a download permit behind other readers' bulk, with `_bucket`, `_sum`, `_count` |
