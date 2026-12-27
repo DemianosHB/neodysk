@@ -134,6 +134,16 @@ test("a cleared number blocks the save, and a typed 0 is saved", async ({ page }
   expect((await serverSettings(page)).queue.nzb_retention_days).toBe(0);
 });
 
+test("Download client keeps the Arr key and the streaming client key in separate panels", async ({ page }) => {
+  await page.goto("/settings/download-client");
+  const arr = page.getByRole("region", { name: "Arr connection" });
+  const streaming = page.getByRole("region", { name: "Streaming client access (optional)" });
+  await expect(arr.getByLabel("API key", { exact: true })).toBeVisible();
+  await expect(arr.getByLabel("Unread cleanup key", { exact: true })).toHaveCount(0);
+  await expect(streaming.getByLabel("Unread cleanup key", { exact: true })).toBeVisible();
+  await expect(streaming.getByLabel("API key", { exact: true })).toHaveCount(0);
+});
+
 test("the keyboard removes a category, except when the environment sets them", async ({ page }) => {
   // A spec cannot give the server a variable, so the answer says the categories are locked.
   let lock = false;

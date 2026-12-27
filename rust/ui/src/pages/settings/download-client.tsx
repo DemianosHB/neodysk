@@ -15,7 +15,7 @@ export function DownloadClientSettings() {
   const { address, addressHint, category, draft, fieldError, label, locked, patch, saved } = useSettingsForm();
   return (
     <Section category={category}>
-      <SettingsPanel title={t("settings.sab.connection")}>
+      <SettingsPanel title={t("settings.sab.arr_connection")}>
         <CopyField
           id="sab-host"
           label={t("settings.sab.host")}
@@ -49,8 +49,11 @@ export function DownloadClientSettings() {
           locked={locked("sab.api_key")}
           generate
           reveal={{ path: "sab.api_key", label: t("settings.sab.api_key_reveal") }}
+          hint={t("settings.sab.api_key_hint")}
           onChange={(api_key) => patch("sab", { api_key })}
         />
+      </SettingsPanel>
+      <SettingsPanel title={t("settings.sab.streaming_access")}>
         <SecretField
           id="sab-unread-key"
           label={t("settings.sab.unread_key")}
@@ -59,7 +62,7 @@ export function DownloadClientSettings() {
           locked={locked("sab.unread_api_key")}
           generate
           reveal={{ path: "sab.unread_api_key", label: t("settings.sab.unread_key_reveal") }}
-          hint={t("settings.sab.unread_key_hint")}
+          hint={t("settings.sab.unread_key_use")}
           tip={{ about: t("settings.sab.unread_key_about"), text: t("settings.sab.unread_key_tip") }}
           error={fieldError("sab.unread_api_key", "sab.api_key")}
           action={
@@ -72,7 +75,7 @@ export function DownloadClientSettings() {
           onChange={(unread_api_key) => patch("sab", { unread_api_key })}
         />
       </SettingsPanel>
-      <SettingsPanel title={t("settings.sab.categories")}>
+      <SettingsPanel title={t("settings.sab.categories_scope")}>
         <Field
           id="categories"
           label={label(t("settings.sab.categories"), "sab.categories")}
@@ -89,7 +92,7 @@ export function DownloadClientSettings() {
           id="manual-category"
           layout="row"
           label={label(t("settings.sab.default_category"), "sab.manual_category")}
-          hint={t("settings.sab.default_category_hint")}
+          hint={t("settings.sab.default_category_any_hint")}
           error={fieldError("sab.manual_category")}
         >
           <Select

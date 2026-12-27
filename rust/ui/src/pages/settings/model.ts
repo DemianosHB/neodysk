@@ -107,7 +107,7 @@ export const categoryDescriptions: Record<Slug, MessageKey> = {
   library: "settings.category.library.description",
   imports: "settings.category.imports.description",
   health: "settings.category.health.description",
-  "download-client": "settings.category.download_client.description",
+  "download-client": "settings.category.download_client.overview",
   watchtower: "settings.category.watchtower.description",
   indexers: "settings.category.indexers.description",
   profiles: "settings.category.profiles.description",
