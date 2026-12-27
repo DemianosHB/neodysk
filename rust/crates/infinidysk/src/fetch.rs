@@ -25,7 +25,7 @@ pub(crate) use infinidysk_http::policy::{
 const TOTAL: Duration = Duration::from_mins(1);
 const MAX_REDIRECTS: usize = 10;
 /// Many indexers only hand NZBs to clients that look like SABnzbd.
-pub(crate) const USER_AGENT: &str = "SABnzbd/5.1.3";
+pub(crate) const USER_AGENT: &str = "SABnzbd/5.2.0";
 /// The job name newznab indexers send.
 const DNZB_NAME: &str = "x-dnzb-name";
 
