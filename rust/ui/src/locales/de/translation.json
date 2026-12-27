@@ -3600,8 +3600,8 @@
         "title": "Datenbank"
       },
       "download_client": {
-        "description": "Mit diesen Angaben neodysk in Sonarr, Radarr und den anderen Arrs als SABnzbd-Client hinzufügen",
         "discard": "Deine ungespeicherten Änderungen unter Download-Client gehen verloren.",
+        "overview": "Wie Arrs und Streaming-Clients NZBs über die SABnzbd-kompatible API an neodysk senden",
         "title": "Download-Client"
       },
       "experiments": {
@@ -4363,27 +4363,30 @@
     "sab": {
       "api_key": "API-Schlüssel",
       "api_key_copy": "API-Schlüssel kopieren",
+      "api_key_hint": "Diesen Schlüssel in Sonarr, Radarr und anderen Arrs verwenden.",
       "api_key_reveal": "API-Schlüssel anzeigen",
+      "arr_connection": "Arr-Verbindung",
       "categories": "Kategorien",
       "categories_hint": "Kategorien, mit denen SAB-Clients importierte NZBs ordnen können. Erlaubt sind nur Buchstaben, Ziffern und Bindestriche.",
+      "categories_scope": "SABnzbd-Kategorien",
       "clear_key": "Gespeicherten Schlüssel löschen",
-      "connection": "Verbindung",
       "copy_host": "Host kopieren",
       "copy_port": "Port kopieren",
       "copy_url_base": "URL-Basis kopieren",
       "default_category": "Standardkategorie",
-      "default_category_hint": "Für NZBs, die ohne Kategorie gesendet werden.",
+      "default_category_any_hint": "Für NZBs, die ein Client ohne Kategorie sendet.",
       "host": "Host",
       "port": "Port",
       "ssl": "SSL verwenden",
       "ssl_no": "Nein",
       "ssl_yes": "Ja",
+      "streaming_access": "Zugang für Streaming-Clients (optional)",
       "unread_key": "Schlüssel für ungelesene Downloads",
       "unread_key_about": "Info zum Schlüssel für ungelesene Downloads",
       "unread_key_copy": "Schlüssel für ungelesene Downloads kopieren",
-      "unread_key_hint": "Optional. Nur in Streaming-Clients verwenden; Arrs behalten den API-Schlüssel.",
       "unread_key_reveal": "Schlüssel für ungelesene Downloads anzeigen",
       "unread_key_tip": "URLs, die ein Client mit diesem Schlüssel hinzufügt, können von der Aufgabe „Ungelesene Downloads entfernen“ entfernt werden, auch in Kategorieordnern, die ein Arr nutzt. Der Schlüssel kann URLs hinzufügen und Warteschlange und Verlauf lesen, sonst nichts.",
+      "unread_key_use": "Für Streaming-Clients, die NZBs per URL mit denselben Verbindungsdaten hinzufügen. Mit diesem Schlüssel kann die Bereinigung ihre ungelesenen Downloads auch aus Arr-Ordnern entfernen.",
       "url_base": "URL-Basis",
       "url_base_empty": "Keine. Lass die URL-Basis im Arr leer."
     },

@@ -15,7 +15,7 @@ In each Arr, add a **SABnzbd** download client (Settings → Download Clients �
 | Host | The neodysk host, e.g. the container name `neodysk` |
 | Port | `3000` |
 | URL Base | Empty, or `/sabnzbd` — leave whatever the Arr defaults to; both paths answer the same API |
-| API key | The API key shown in neodysk under **Settings → Automation → Download client → Connection → API key** |
+| API key | The API key shown in neodysk under **Settings → Automation → Download client → Arr connection → API key** |
 | Category | One of the categories under **Settings → Automation → Download client → Categories** in neodysk, e.g. `tv` or `movies` |
 
 There is **no path field**: neodysk tells the Arr where each completed download is — as a symlink in the mount, or as a STRM file in the STRM folder, depending on the import mode. The Arr must see that folder: use the same path as inside neodysk, or add a Remote Path Mapping in the Arr.
@@ -66,7 +66,7 @@ If your Arrs reach neodysk through a reverse proxy, set neodysk's public URL (Se
 
 ## Unread downloads in shared SAB categories
 
-To remove unread downloads that a streaming client adds to a category an Arr also uses, set an **Unread cleanup key** under **Settings → Automation → Download client** (or `INFINIDYSK__SAB__UNREAD_API_KEY`). It must differ from the API key. Enter it as the streaming client's SAB API key and keep the Arrs on the regular key. The unread cleanup key can add URLs and read the queue and history, nothing else.
+To remove unread downloads that a streaming client adds to a category an Arr also uses, set an **Unread cleanup key** under **Settings → Automation → Download client → Streaming client access** (or `INFINIDYSK__SAB__UNREAD_API_KEY`). It must differ from the API key. Enter it as the streaming client's SAB API key and keep the Arrs on the regular key. The unread cleanup key can add URLs and read the queue and history, nothing else.
 
 Enable **Remove unread downloads** and choose the retention window and category folders. Consent applies to new downloads added with the unread cleanup key. A regular submission of the same queued NZB keeps that job protected in a shared category. Library pointers, Arr ownership, recent reads and active playback still protect the download.
 

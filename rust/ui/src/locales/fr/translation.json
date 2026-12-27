@@ -3697,8 +3697,8 @@
         "title": "Base de données"
       },
       "download_client": {
-        "description": "Ajoutez neodysk à Sonarr, Radarr et aux autres Arr comme client SABnzbd avec ces informations",
         "discard": "Vos modifications non enregistrées du client de téléchargement seront perdues.",
+        "overview": "Comment les Arr et les clients de streaming envoient des NZB à neodysk via son API compatible SABnzbd",
         "title": "Client de téléchargement"
       },
       "experiments": {
@@ -4461,27 +4461,30 @@
     "sab": {
       "api_key": "Clé API",
       "api_key_copy": "Copier la clé API",
+      "api_key_hint": "Utilisez cette clé dans Sonarr, Radarr et les autres Arr.",
       "api_key_reveal": "Afficher la clé API",
+      "arr_connection": "Connexion des Arr",
       "categories": "Catégories",
       "categories_hint": "Catégories disponibles aux clients SAB pour organiser les NZB importés. Seules lettres, chiffres et tirets sont autorisés.",
+      "categories_scope": "Catégories SABnzbd",
       "clear_key": "Effacer la clé enregistrée",
-      "connection": "Connexion",
       "copy_host": "Copier l'hôte",
       "copy_port": "Copier le port",
       "copy_url_base": "Copier l'URL de base",
       "default_category": "Catégorie par défaut",
-      "default_category_hint": "Pour les NZB envoyés sans catégorie.",
+      "default_category_any_hint": "Pour les NZB qu'un client envoie sans catégorie.",
       "host": "Hôte",
       "port": "Port",
       "ssl": "Utiliser SSL",
       "ssl_no": "Non",
       "ssl_yes": "Oui",
+      "streaming_access": "Accès des clients de streaming (facultatif)",
       "unread_key": "Clé de nettoyage des non lus",
       "unread_key_about": "À propos de la clé de nettoyage des non lus",
       "unread_key_copy": "Copier la clé de nettoyage des non lus",
-      "unread_key_hint": "Facultatif. Utilisez-la uniquement dans les clients de streaming ; les Arr gardent la clé API.",
       "unread_key_reveal": "Afficher la clé de nettoyage des non lus",
       "unread_key_tip": "Les URL qu'un client ajoute avec cette clé peuvent être supprimées par « Supprimer les téléchargements non lus », même dans les dossiers de catégorie qu'un Arr utilise. La clé peut ajouter des URL et lire la file d'attente et l'historique, rien d'autre.",
+      "unread_key_use": "Pour les clients de streaming qui ajoutent des NZB par URL avec les mêmes paramètres de connexion. Avec cette clé, le nettoyage peut aussi supprimer leurs téléchargements non lus des dossiers des Arr.",
       "url_base": "URL de base",
       "url_base_empty": "Aucune. Laissez l'URL de base vide dans l'Arr."
     },
