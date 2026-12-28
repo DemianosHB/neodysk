@@ -128,6 +128,8 @@ PR-Agent ([`the-pr-agent/pr-agent`](https://github.com/the-pr-agent/pr-agent)) r
 
 Maintainers and collaborators can ask for more in a PR comment: `/review`, `/improve`, `/describe` or `/ask <question>`. Comments from anyone else are ignored, so outside contributors cannot spend the API budget. The workflow runs on `pull_request`, because GitHub blocks `pull_request_target` in public repositories by default. PRs from forks get no secrets there, so they are not reviewed automatically: a maintainer comments `/review` (and `/improve`) on them instead. The workflow never checks out or runs PR code.
 
+PR-Agent uses a dedicated GitHub App installation token instead of the automatic `GITHUB_TOKEN`. This allows its bot reviews and inline comments to trigger `.github/workflows/pr-agent-followup.yml`. Events created with the automatic token do not start that workflow. Ordinary PR conversation comments remain excluded; the follow-up workflow covers bot reviews, inline review comments and failed checks.
+
 ## UI development
 
 Run the backend and the Vite dev server side by side. Vite proxies API calls to `http://127.0.0.1:3000`; set `BACKEND_URL` to point it elsewhere.
