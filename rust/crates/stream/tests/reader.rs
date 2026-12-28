@@ -1170,6 +1170,7 @@ async fn a_step_back_in_a_lazy_window_keeps_one_fetch_in_flight() {
                 Event::Segment {
                     step: Step::Queued,
                     hedge: false,
+                    ..
                 }
             )
         })
