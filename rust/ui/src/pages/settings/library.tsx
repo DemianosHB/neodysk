@@ -40,7 +40,7 @@ const strategies: { value: Schemas["ImportStrategy"]; title: MessageKey; blurb: 
 
 export function LibrarySettings() {
   const { t } = useTranslation();
-  const { category, draft, fieldError, label, locked, patch, previewChange, saved } = useSettingsForm();
+  const { category, draft, fieldError, label, locked, patch, previewChange, saved, secrets } = useSettingsForm();
   return (
     <Section category={category}>
       <div id="import-strategy" className="space-y-1.5">
@@ -200,13 +200,15 @@ export function LibrarySettings() {
             )}
           </Field>
           <SecretField
+            {...secrets}
             id="strm-key"
             label={t("settings.library.strm.key")}
             copyLabel={t("settings.library.strm.key_copy")}
             value={draft.imports.strm_key}
+            saved={saved.imports.strm_key}
             locked={locked("imports.strm_key")}
             readOnly
-            reveal={{ path: "imports.strm_key", label: t("settings.library.strm.key_reveal") }}
+            reveal={{ path: "imports.strm_key", label: t("settings.library.strm.key_reveal"), hide: t("settings.library.strm.key_hide") }}
             hint={t("settings.library.strm.key_hint")}
             tip={{ about: t("settings.library.strm.key_about"), text: t("settings.library.strm.key_tip") }}
             action={

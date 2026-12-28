@@ -1,8 +1,8 @@
 import { type FormEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BASE_PATH, appOrigin } from "../../base";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { CircleAlert, Loader2 } from "lucide-react";
-import { Navigate, useBlocker, useParams } from "react-router";
+import { Link, Navigate, useBlocker, useParams } from "react-router";
 import { toast } from "sonner";
 import { HttpError, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
@@ -31,7 +31,7 @@ import { HealthSettings } from "./health";
 import { CategoryNav } from "./nav";
 import { type SettingsForm, SettingsFormProvider, useStatus } from "./form";
 import { LibrarySettings } from "./library";
-import { at, categories, categoryDescriptions, categoryDiscards, categoryTitles, rebase, refusedMessages, same } from "./model";
+import { at, categories, categoryDescriptions, categoryDiscards, categoryTitles, inlineLink, rebase, refusedMessages, same } from "./model";
 import { RecommendationsLink } from "./recommendations-link";
 import { TlsSettings } from "./tls";
 import { useSettingTarget } from "./use-setting-target";
@@ -50,6 +50,7 @@ export function Settings() {
   const client = useQueryClient();
   const bucketCheck = useBucketCheck();
   const bucketTest = useRef<HTMLButtonElement>(null);
+  const saveButton = useRef<HTMLButtonElement>(null);
   const [bucketOff, setBucketOff] = useState(false);
   const bucketEstimate = useBucketEstimate(slug === "health" && !!settings.data && bucketShown(settings.data));
   const auth = useAuth();
@@ -57,6 +58,12 @@ export function Settings() {
   const [draft, setDraft] = useState<Doc | null>(null);
   const [preview, setPreview] = useState<PreviewRequest | null>(null);
   const [refused, setRefused] = useState<PreviewRequest | null>(null);
+  // Remounts category inputs, whose unfinished text is not in the draft.
+  const [discards, setDiscards] = useState(0);
+  // Stored secrets whose Clear button was used, kept with the draft across conditional fields.
+  const [cleared] = useState(() => new Set<string>());
+  // Text in a category input that is not a chip yet, so the draft does not have it.
+  const [unfinished, setUnfinished] = useState(false);
   // The server document the draft started from, so updates from elsewhere keep the user's edits.
   const base = useRef<Doc | null>(null);
   // The revision of `base`: a save is refused when the server has moved on since.
@@ -94,6 +101,7 @@ export function Settings() {
   // While a save runs or its end is unknown, even the old value may be a change from what the server holds.
   const unsettled = saving || unread !== null;
   const dirty = !!draft && !!loaded && (unsettled || !same(draft, loaded.settings));
+  const leaving = dirty || unfinished;
   // The page stays mounted when the category changes; what belongs to the category left behind goes.
   const { reset: forgetSave } = save;
   const { reset: forgetCheck } = bucketCheck;
@@ -103,14 +111,16 @@ export function Settings() {
     setRefused(null);
     setPreview(null);
     setBucketOff(false);
-  }, [slug, forgetSave, forgetCheck]);
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname);
+    setUnfinished(false);
+    cleared.clear();
+  }, [slug, forgetSave, forgetCheck, cleared]);
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => leaving && currentLocation.pathname !== nextLocation.pathname);
   useEffect(() => {
-    if (!dirty) return;
+    if (!leaving) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     addEventListener("beforeunload", warn);
     return () => removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  }, [leaving]);
 
   useSettingTarget(!!draft);
   if (slug === "admin-api" || slug === "authentication") return <Navigate to="/settings/access" replace />;
@@ -126,6 +136,9 @@ export function Settings() {
     setDraft((d) => (d ? { ...d, [key]: { ...d[key], ...value } } : d));
   const reset = (doc: Doc) => {
     setDraft(doc);
+    setDiscards((n) => n + 1);
+    setUnfinished(false);
+    cleared.clear();
     inFlight.current = [];
     setUnread(null);
     setRefused(null);
@@ -133,13 +146,18 @@ export function Settings() {
   };
   /** Goes back to the settings the server holds. Edits stay while the page cannot read those. */
   const discard = async () => {
-    if (unread === null) return reset(view.settings);
+    if (unread === null) {
+      reset(view.settings);
+      focusHeading();
+      return;
+    }
     const clicked = latest.current;
     setDiscarding(true);
     const read = await settings.refetch();
     setDiscarding(false);
     if (read.isSuccess) {
       reset(read.data.settings);
+      focusHeading();
       // What was typed while the read ran was not part of what the user discarded.
       setDraft((d) => (d ? (rebase(latest.current, [clicked], read.data.settings) as Doc) : d));
     }
@@ -151,6 +169,8 @@ export function Settings() {
     if (unread === null) return reset(view.settings);
     // What the server holds stays unknown until a read succeeds, so the draft goes back to what it started from.
     setDraft(base.current);
+    setUnfinished(false);
+    cleared.clear();
     inFlight.current = [];
     setRefused(null);
     save.reset();
@@ -188,6 +208,9 @@ export function Settings() {
   const callback = `${draft.network.public_url || appOrigin()}${draft.network.public_url ? BASE_PATH : ""}/auth/oidc/callback`;
   const bucket = bucketGate(view.settings.par2_bucket, view.revision, draft.par2_bucket, tested(bucketCheck));
   const stale = (error: Error | null) => error instanceof HttpError && error.status === 409;
+  /** The save bar goes away with the edits; keep focus on the category heading instead of <body>. */
+  const focusHeading = (options?: FocusOptions) =>
+    document.querySelector<HTMLElement>('main [data-slot="section-title"]')?.focus(options);
   const send = () => {
     submitted.current = draft;
     inFlight.current.push(draft);
@@ -203,6 +226,8 @@ export function Settings() {
         bucketCheck.reset();
         void client.invalidateQueries({ queryKey: ["par2"] });
         void client.invalidateQueries({ queryKey: ["par2-jobs"] });
+        // The save bar goes away unless edits followed; the page must not jump to its top on every save.
+        if (document.activeElement === saveButton.current && same(latest.current, draft)) focusHeading({ preventScroll: true });
         // The save bar stays for those edits, and the usual corner would cover its buttons.
         toast.success(t("settings.save.done"), same(latest.current, draft) ? undefined : { position: "top-right" });
       },
@@ -224,6 +249,7 @@ export function Settings() {
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (!dirty || save.isPending || discarding) return;
     if (passwordOffRefusal) {
       toast.error(passwordOffRefusal);
       return;
@@ -268,7 +294,11 @@ export function Settings() {
     return message && <span lang="en">{message}</span>;
   };
   const address = new URL(URL.canParse(saved.network.public_url) ? saved.network.public_url : location.origin);
-  const addressHint = saved.network.public_url ? t("settings.address.public_url") : t("settings.address.browser");
+  const addressHint = saved.network.public_url ? (
+    <Trans i18nKey="settings.address.public_url_link" components={{ settings_link: <Link to="/settings/network" className={inlineLink} /> }} />
+  ) : (
+    t("settings.address.browser")
+  );
   /** Changes that convert library files go through a preview of the saved settings. */
   const previewChange = (req: PreviewRequest) => {
     if (dirty) setRefused(req);
@@ -277,6 +307,7 @@ export function Settings() {
 
   const form: SettingsForm = {
     category, draft, saved, view, locked, patch, label, rejected, invalid, fieldError, previewChange, address, addressHint,
+    secrets: { revision: view.revision, cleared, saving }, discards, setUnfinished,
     status, auth, indexerHosts, ssoSaved, proven, ssoEdited, passwordOff, passwordOffRefusal, oidc, callback, save, reset, submit, setDraft,
     bucket, bucketCheck, bucketTest, dirty, unsettled,
   };
@@ -405,7 +436,13 @@ export function Settings() {
           >
             {t("settings.save.discard")}
           </Button>
-          <Button form="settings" disabled={!dirty || save.isPending || discarding}>
+          <Button
+            ref={saveButton}
+            form="settings"
+            // Not disabled: focus would leave the button during a save and after one that failed.
+            aria-disabled={!dirty || save.isPending || discarding}
+            className="aria-disabled:opacity-50"
+          >
             {save.isPending && <Loader2 className="animate-spin" />}
             {save.isPending ? t("settings.save.saving") : t("settings.save.save")}
           </Button>

@@ -1,7 +1,5 @@
 import { useTranslation } from "react-i18next";
 import { NumberInput } from "@/components/number-input";
-import { MASK } from "../../settings";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Field, SettingsPanel, Toggle } from "../../ui";
 import { Section } from "./nav";
@@ -10,7 +8,7 @@ import { useSettingsForm } from "./form";
 
 export function WebdavSettings() {
   const { t } = useTranslation();
-  const { address, addressHint, category, draft, fieldError, label, locked, patch, rejected } = useSettingsForm();
+  const { address, addressHint, category, draft, fieldError, label, locked, patch, rejected, saved, secrets } = useSettingsForm();
   return (
     <Section category={category}>
       <SettingsPanel title={t("settings.webdav.connection")}>
@@ -19,6 +17,7 @@ export function WebdavSettings() {
           label={t("settings.webdav.address")}
           copyLabel={t("settings.webdav.address_copy")}
           value={address.href}
+          long
           hint={addressHint}
         />
         <Field id="dav-user" layout="row" label={label(t("settings.webdav.user"), "webdav.user")} error={fieldError("webdav.user")}>
@@ -32,10 +31,12 @@ export function WebdavSettings() {
           />
         </Field>
         <SecretField
+          {...secrets}
           id="dav-password"
           label={t("settings.webdav.password")}
           copyLabel={t("settings.webdav.password_copy")}
           value={draft.webdav.password}
+          saved={saved.webdav.password}
           locked={locked("webdav.password")}
           onChange={(password) => patch("webdav", { password })}
         />
@@ -61,6 +62,7 @@ export function WebdavSettings() {
           label={t("settings.webdav.password")}
           copyLabel={t("settings.webdav.password_copy")}
           value={draft.webdav.read_only_password}
+          saving={secrets.saving}
           locked={locked("webdav.read_only_password")}
           noAutofill
           error={fieldError("webdav.read_only_password")}
@@ -69,13 +71,15 @@ export function WebdavSettings() {
       </SettingsPanel>
       <SettingsPanel title={t("settings.webdav.links")}>
         <SecretField
+          {...secrets}
           id="dav-download-key"
           label={t("settings.webdav.download_key")}
           copyLabel={t("settings.webdav.download_key_copy")}
           value={draft.webdav.download_key}
+          saved={saved.webdav.download_key}
           locked={locked("webdav.download_key")}
           generate
-          reveal={{ path: "webdav.download_key", label: t("settings.webdav.download_key_reveal") }}
+          reveal={{ path: "webdav.download_key", label: t("settings.webdav.download_key_reveal"), hide: t("settings.webdav.download_key_hide") }}
           hint={t("settings.webdav.download_key_hint")}
           onChange={(download_key) => patch("webdav", { download_key })}
         />
@@ -150,20 +154,16 @@ export function WebdavSettings() {
               />
             </Field>
             <SecretField
+              {...secrets}
               id="rclone-rc-password"
               label={t("settings.webdav.rc_password")}
               copyLabel={t("settings.webdav.rc_password_copy")}
               value={draft.rclone_rc.password}
+              saved={saved.rclone_rc.password}
               locked={locked("rclone_rc.password")}
               noAutofill
               error={fieldError("rclone_rc.password")}
-              action={
-                draft.rclone_rc.password === MASK && (
-                  <Button type="button" variant="outline" onClick={() => patch("rclone_rc", { password: "" })}>
-                    {t("settings.webdav.clear_password")}
-                  </Button>
-                )
-              }
+              clear={t("settings.webdav.clear_password")}
               onChange={(password) => patch("rclone_rc", { password })}
             />
           </>

@@ -86,7 +86,7 @@ export const settingsIndex: readonly SettingEntry[] = [
   { slug: "health", anchor: "health-tolerance", label: "settings.health.tolerance", hint: "settings.health.tolerance_hint", path: "health.degraded_tolerance" },
   { slug: "download-client", anchor: "sab-host", label: "settings.sab.host" },
   { slug: "download-client", anchor: "sab-key", label: "settings.sab.api_key", path: "sab.api_key", keywords: words.api_key },
-  { slug: "download-client", anchor: "categories", label: "settings.sab.categories", path: "sab.categories", keywords: words.category },
+  { slug: "download-client", anchor: "categories", label: "settings.sab.categories_available", path: "sab.categories", keywords: words.category },
   { slug: "download-client", anchor: "manual-category", label: "settings.sab.default_category", path: "sab.manual_category", keywords: words.category },
   { slug: "download-client", anchor: "fallback-url", label: "settings.sab_fallback.title", path: "sab_fallback.url", keywords: words.fallback },
   { slug: "download-client", anchor: "fallback-categories", label: "settings.sab_fallback.categories", path: "sab_fallback.categories", keywords: words.category },

@@ -3406,6 +3406,7 @@
         "hint_no_browser": "Skripte senden den Schlüssel oben in einem <code>X-Api-Key</code>-Header. Die Spezifikation braucht keine Anmeldung. Starte neodysk mit <code>INFINIDYSK_API_DOCS=true</code>, um Aufrufe im API-Browser auszuprobieren.",
         "key": "API-Schlüssel",
         "key_copy": "API-Schlüssel kopieren",
+        "key_hide": "API-Schlüssel verbergen",
         "key_hint": "Für Skripte und Scraper, die die Admin-API aufrufen.",
         "key_reveal": "API-Schlüssel anzeigen",
         "label": "API-Referenz",
@@ -3488,6 +3489,7 @@
         "admin_role_hint": "Der Wert im Rollen-Claim, der als Admin anmeldet; jeder andere Wert ist schreibgeschützt.",
         "client_id": "Client-ID",
         "client_secret": "Client-Geheimnis",
+        "client_secret_clear": "Gespeichertes Secret löschen",
         "client_secret_copy": "Client-Geheimnis kopieren",
         "display_name": "Anzeigename",
         "display_name_hint": "Steht auf der Anmeldeseite in der Schaltfläche „Mit [Name] anmelden“.",
@@ -3500,9 +3502,9 @@
         "redirect_uri_hint": "Trage genau diese Adresse bei deinem Identitätsanbieter ein. Bleibt das Feld leer, wird <code>{{callback}}</code> verwendet, wenn der Server dieselbe Adresse sieht; hinter einem TLS-Proxy setze die öffentliche URL oder trage den Proxy unter „Vertrauenswürdige Proxys“ ein.",
         "role_claim": "Claim für die Rolle",
         "role_claim_hint": "Claim im ID-Token, der die Rolle bestimmt: ein String oder eine Liste von Strings. Leer meldet alle schreibgeschützt an.",
+        "scopes": "Scopes",
         "user_role": "Benutzerrolle",
         "user_role_hint": "Der Wert im Rollen-Claim, der als Benutzer anmeldet. Benutzer können suchen, einreihen und Dateien reparieren, aber keine Einstellungen ändern. Leer schaltet das aus; passen beide, gewinnt die Admin-Rolle.",
-        "scopes": "Scopes",
         "username_claim": "Claim für den Benutzernamen",
         "username_claim_hint": "Ersatzweise werden preferred_username, email und dann sub verwendet."
       },
@@ -3576,7 +3578,7 @@
     },
     "address": {
       "browser": "So, wie dieser Browser neodysk erreicht.",
-      "public_url": "Aus der öffentlichen URL."
+      "public_url_link": "Aus der <settings_link>öffentlichen URL</settings_link>."
     },
     "category": {
       "access": {
@@ -3965,6 +3967,7 @@
         "key": "STRM-Schlüssel",
         "key_about": "Info zum STRM-Schlüssel",
         "key_copy": "STRM-Schlüssel kopieren",
+        "key_hide": "STRM-Schlüssel verbergen",
         "key_hint": "Signiert den Wiedergabelink in jeder STRM-Datei.",
         "key_reveal": "STRM-Schlüssel anzeigen",
         "key_tip": "Ein neuer Schlüssel schreibt jede STRM-Datei neu; der vorherige funktioniert weiter, bis ihn 7 Tage lang nichts mehr benutzt hat.",
@@ -4362,14 +4365,18 @@
     "restore_failed": "Die Wiederherstellung ist fehlgeschlagen.",
     "sab": {
       "api_key": "API-Schlüssel",
+      "api_key_access": "Voller Zugriff auf den Download-Client. Verwende ihn in Sonarr, Radarr und anderen Arrs.",
       "api_key_copy": "API-Schlüssel kopieren",
-      "api_key_hint": "Diesen Schlüssel in Sonarr, Radarr und anderen Arrs verwenden.",
+      "api_key_hide": "API-Schlüssel verbergen",
       "api_key_reveal": "API-Schlüssel anzeigen",
       "arr_connection": "Arr-Verbindung",
-      "categories": "Kategorien",
-      "categories_hint": "Kategorien, mit denen SAB-Clients importierte NZBs ordnen können. Erlaubt sind nur Buchstaben, Ziffern und Bindestriche.",
-      "categories_scope": "SABnzbd-Kategorien",
+      "categories_available": "Verfügbare Kategorien",
+      "categories_available_hint": "Für Arrs und andere Clients angeboten. Nur Buchstaben A bis Z, Ziffern und Bindestriche.",
+      "categories_invalid": "Verwende nur Buchstaben A bis Z, Ziffern und Bindestriche.",
+      "categories_panel": "Kategorien",
+      "categories_remove": "Kategorie {{name}} entfernen",
       "clear_key": "Gespeicherten Schlüssel löschen",
+      "connection": "Verbindung",
       "copy_host": "Host kopieren",
       "copy_port": "Port kopieren",
       "copy_url_base": "URL-Basis kopieren",
@@ -4379,16 +4386,18 @@
       "port": "Port",
       "ssl": "SSL verwenden",
       "ssl_no": "Nein",
+      "ssl_no_hint": "Lass „SSL verwenden“ im Client deaktiviert.",
       "ssl_yes": "Ja",
+      "ssl_yes_hint": "Aktiviere „SSL verwenden“ im Client.",
       "streaming_access": "Zugang für Streaming-Clients (optional)",
       "unread_key": "Schlüssel für ungelesene Downloads",
-      "unread_key_about": "Info zum Schlüssel für ungelesene Downloads",
+      "unread_key_access": "Für Streaming-Clients. Kann nur NZBs per URL hinzufügen sowie Warteschlange und Verlauf lesen. Wenn du die Aufgabe <settings_link>Ungelesene Downloads entfernen</settings_link> aktivierst, kann sie auch ungelesene Downloads entfernen, die mit diesem Schlüssel aus Arr-Ordnern hinzugefügt wurden.",
       "unread_key_copy": "Schlüssel für ungelesene Downloads kopieren",
+      "unread_key_hide": "Schlüssel für ungelesene Downloads verbergen",
       "unread_key_reveal": "Schlüssel für ungelesene Downloads anzeigen",
-      "unread_key_tip": "URLs, die ein Client mit diesem Schlüssel hinzufügt, können von der Aufgabe „Ungelesene Downloads entfernen“ entfernt werden, auch in Kategorieordnern, die ein Arr nutzt. Der Schlüssel kann URLs hinzufügen und Warteschlange und Verlauf lesen, sonst nichts.",
-      "unread_key_use": "Für Streaming-Clients, die NZBs per URL mit denselben Verbindungsdaten hinzufügen. Mit diesem Schlüssel kann die Bereinigung ihre ungelesenen Downloads auch aus Arr-Ordnern entfernen.",
       "url_base": "URL-Basis",
-      "url_base_empty": "Keine. Lass die URL-Basis im Arr leer."
+      "url_base_none": "Keine",
+      "url_base_none_hint": "Lass die URL-Basis im Client leer."
     },
     "sab_fallback": {
       "api_key": "API-Schlüssel",
@@ -4473,9 +4482,10 @@
     },
     "secret": {
       "cannot_reveal": "Dieser Schlüssel kann nicht angezeigt werden",
-      "copy_now": "Jetzt kopieren; nach dem Speichern wird er verborgen.",
       "generate": "Erzeugen",
+      "gone": "Dieser Schlüssel ist nicht mehr gespeichert. Er wurde entfernt, seit diese Seite geladen wurde.",
       "not_set": "Nicht gesetzt",
+      "replaces": "Nach dem Speichern funktioniert der alte Schlüssel nicht mehr. Trage den neuen überall ein, wo du den alten verwendest.",
       "reveal_failed": "Der Schlüssel konnte nicht angezeigt werden"
     },
     "title": "Einstellungen",
@@ -4617,6 +4627,7 @@
       "connection": "Verbindung",
       "download_key": "Download-Schlüssel",
       "download_key_copy": "Download-Schlüssel kopieren",
+      "download_key_hide": "Download-Schlüssel verbergen",
       "download_key_hint": "Damit lassen sich /view-Links ohne Anmeldung abspielen.",
       "download_key_reveal": "Download-Schlüssel anzeigen",
       "idle_timeout": "Leerlauf-Timeout (Sekunden)",
@@ -6050,6 +6061,7 @@
     "hook": {
       "copy_token": "Webhook-Token kopieren",
       "copy_url": "Webhook-URL kopieren",
+      "hide_token": "Webhook-Token verbergen",
       "new_token": "Neues Token",
       "reveal_token": "Webhook-Token anzeigen",
       "setup": "Optional. Öffne in Overseerr oder Jellyseerr Einstellungen → Benachrichtigungen → Webhook, füge URL und Token ein und schalte „Anfrage genehmigt“ und „Anfrage automatisch genehmigt“ ein. Ohne ihn werden die Anfragen in jedem Abfrageintervall gelesen.",

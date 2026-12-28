@@ -3503,6 +3503,7 @@
         "hint_no_browser": "Les scripts envoient la clé ci-dessus dans un en-tête <code>X-Api-Key</code>. La spec n'a pas besoin de connexion. Démarrez neodysk avec <code>INFINIDYSK_API_DOCS=true</code> pour essayer des appels dans le navigateur d'API.",
         "key": "Clé API",
         "key_copy": "Copier la clé API",
+        "key_hide": "Masquer la clé API",
         "key_hint": "Pour les scripts et scrapers appelant l'API admin.",
         "key_reveal": "Afficher la clé API",
         "label": "Référence de l'API",
@@ -3606,6 +3607,7 @@
         "admin_role_hint": "La valeur de la revendication de rôle qui connecte en admin ; toute autre valeur est en lecture seule.",
         "client_id": "ID client",
         "client_secret": "Secret client",
+        "client_secret_clear": "Effacer le secret enregistré",
         "client_secret_copy": "Copier le secret client",
         "display_name": "Nom affiché",
         "display_name_hint": "Affiché sur la page de connexion comme « Se connecter avec ce nom ».",
@@ -3673,7 +3675,7 @@
     },
     "address": {
       "browser": "Telle que ce navigateur atteint neodysk.",
-      "public_url": "Depuis l'URL publique."
+      "public_url_link": "Depuis l’<settings_link>URL publique</settings_link>."
     },
     "category": {
       "access": {
@@ -4053,6 +4055,7 @@
         "key": "Clé STRM",
         "key_about": "À propos de la clé STRM",
         "key_copy": "Copier la clé STRM",
+        "key_hide": "Masquer la clé STRM",
         "key_hint": "Signe le lien de lecture dans chaque fichier STRM.",
         "key_reveal": "Afficher la clé STRM",
         "key_tip": "Une nouvelle clé réécrit chaque fichier STRM ; l'ancienne clé continue de jouer tant que rien ne l'a utilisée depuis 7 jours.",
@@ -4460,14 +4463,18 @@
     },
     "sab": {
       "api_key": "Clé API",
+      "api_key_access": "Accès complet au client de téléchargement. Utilisez-la dans Sonarr, Radarr et les autres Arr.",
       "api_key_copy": "Copier la clé API",
-      "api_key_hint": "Utilisez cette clé dans Sonarr, Radarr et les autres Arr.",
+      "api_key_hide": "Masquer la clé API",
       "api_key_reveal": "Afficher la clé API",
       "arr_connection": "Connexion des Arr",
-      "categories": "Catégories",
-      "categories_hint": "Catégories disponibles aux clients SAB pour organiser les NZB importés. Seules lettres, chiffres et tirets sont autorisés.",
-      "categories_scope": "Catégories SABnzbd",
+      "categories_available": "Catégories disponibles",
+      "categories_available_hint": "Proposées aux Arr et aux autres clients. Lettres A à Z, chiffres et tirets uniquement.",
+      "categories_invalid": "Utilisez uniquement des lettres A à Z, des chiffres et des tirets.",
+      "categories_panel": "Catégories",
+      "categories_remove": "Supprimer la catégorie {{name}}",
       "clear_key": "Effacer la clé enregistrée",
+      "connection": "Connexion",
       "copy_host": "Copier l'hôte",
       "copy_port": "Copier le port",
       "copy_url_base": "Copier l'URL de base",
@@ -4477,16 +4484,18 @@
       "port": "Port",
       "ssl": "Utiliser SSL",
       "ssl_no": "Non",
+      "ssl_no_hint": "Laissez « Utiliser SSL » désactivé dans le client.",
       "ssl_yes": "Oui",
+      "ssl_yes_hint": "Activez « Utiliser SSL » dans le client.",
       "streaming_access": "Accès des clients de streaming (facultatif)",
       "unread_key": "Clé de nettoyage des non lus",
-      "unread_key_about": "À propos de la clé de nettoyage des non lus",
+      "unread_key_access": "Pour les clients de streaming. Peut uniquement ajouter des NZB par URL et lire la file d’attente et l’historique. Si vous activez la tâche <settings_link>Supprimer les téléchargements non lus</settings_link>, elle peut aussi supprimer les téléchargements non lus ajoutés avec cette clé depuis les dossiers des Arr.",
       "unread_key_copy": "Copier la clé de nettoyage des non lus",
+      "unread_key_hide": "Masquer la clé de nettoyage des non lus",
       "unread_key_reveal": "Afficher la clé de nettoyage des non lus",
-      "unread_key_tip": "Les URL qu'un client ajoute avec cette clé peuvent être supprimées par « Supprimer les téléchargements non lus », même dans les dossiers de catégorie qu'un Arr utilise. La clé peut ajouter des URL et lire la file d'attente et l'historique, rien d'autre.",
-      "unread_key_use": "Pour les clients de streaming qui ajoutent des NZB par URL avec les mêmes paramètres de connexion. Avec cette clé, le nettoyage peut aussi supprimer leurs téléchargements non lus des dossiers des Arr.",
       "url_base": "URL de base",
-      "url_base_empty": "Aucune. Laissez l'URL de base vide dans l'Arr."
+      "url_base_none": "Aucune",
+      "url_base_none_hint": "Laissez l’URL de base vide dans le client."
     },
     "sab_fallback": {
       "api_key": "Clé API",
@@ -4571,9 +4580,10 @@
     },
     "secret": {
       "cannot_reveal": "Cette clé ne peut pas être affichée",
-      "copy_now": "Copiez-la maintenant ; elle est masquée une fois enregistrée.",
       "generate": "Générer",
+      "gone": "Cette clé n’est plus enregistrée. Elle a été supprimée depuis le chargement de cette page.",
       "not_set": "Non définie",
+      "replaces": "Une fois enregistrée, l’ancienne clé ne fonctionnera plus. Saisissez la nouvelle partout où vous utilisiez l’ancienne.",
       "reveal_failed": "Impossible d'afficher la clé"
     },
     "title": "Paramètres",
@@ -4701,6 +4711,7 @@
       "connection": "Connexion",
       "download_key": "Clé de téléchargement",
       "download_key_copy": "Copier la clé de téléchargement",
+      "download_key_hide": "Masquer la clé de téléchargement",
       "download_key_hint": "Permet aux liens /view de jouer sans connexion.",
       "download_key_reveal": "Afficher la clé de téléchargement",
       "idle_timeout": "Délai d'inactivité (secondes)",
@@ -5743,6 +5754,7 @@
     "hook": {
       "copy_token": "Copier le jeton du webhook",
       "copy_url": "Copier l'URL du webhook",
+      "hide_token": "Masquer le jeton du webhook",
       "new_token": "Nouveau jeton",
       "reveal_token": "Afficher le jeton du webhook",
       "setup": "Facultatif. Dans Overseerr ou Jellyseerr, ouvrez Paramètres → Notifications → Webhook, collez l'URL et le jeton, et activez Demande approuvée et Demande approuvée automatiquement. Sans webhook, les demandes sont lues à chaque intervalle d'interrogation.",

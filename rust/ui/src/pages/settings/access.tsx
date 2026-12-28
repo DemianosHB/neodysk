@@ -18,7 +18,7 @@ import { useSettingsForm } from "./form";
 
 export function AccessSettings() {
   const { t } = useTranslation();
-  const { auth, callback, category, draft, fieldError, label, locked, oidc, passwordOffRefusal, patch, proven, rejected, saved, ssoSaved, status } = useSettingsForm();
+  const { auth, callback, category, draft, fieldError, label, locked, oidc, passwordOffRefusal, patch, proven, rejected, saved, secrets, ssoSaved, status } = useSettingsForm();
   const advanced = (prefix: string, defaults: Readonly<Record<string, unknown>>) => {
     const paths = Object.keys(defaults).filter((path) => path.startsWith(prefix));
     return {
@@ -235,13 +235,17 @@ export function AccessSettings() {
           />
         </Field>
         <SecretField
+          {...secrets}
           id="oidc-client-secret"
           label={t("settings.access.sso.client_secret")}
           copyLabel={t("settings.access.sso.client_secret_copy")}
           value={draft.auth.oidc.client_secret}
+          // Empty stays empty and the server refuses it while SSO is on: the old secret must not reach a new issuer.
+          saved=""
+          clear={t("settings.access.sso.client_secret_clear")}
           locked={locked("auth.oidc.client_secret")}
           noAutofill
-          error={fieldError("auth.oidc.client_secret")}
+          error={fieldError("auth.oidc.client_secret", "auth.oidc.issuer")}
           onChange={(client_secret) => oidc({ client_secret })}
         />
         <AdvancedSettings {...advanced("auth.oidc.", ssoDefaults)}>
@@ -357,13 +361,15 @@ export function AccessSettings() {
       </SettingsPanel>
       <SettingsPanel title={t("settings.access.api.panel")}>
         <SecretField
+          {...secrets}
           id="admin-key"
           label={t("settings.access.api.key")}
           copyLabel={t("settings.access.api.key_copy")}
           value={draft.auth.api_key}
+          saved={saved.auth.api_key}
           locked={locked("auth.api_key")}
           generate
-          reveal={{ path: "auth.api_key", label: t("settings.access.api.key_reveal") }}
+          reveal={{ path: "auth.api_key", label: t("settings.access.api.key_reveal"), hide: t("settings.access.api.key_hide") }}
           hint={t("settings.access.api.key_hint")}
           onChange={(api_key) => patch("auth", { api_key })}
         />
