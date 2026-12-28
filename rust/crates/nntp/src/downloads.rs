@@ -116,25 +116,14 @@ impl Demand {
     pub fn block(&self) {
         let leader = {
             let links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
-            let first = !self.direct.swap(true, Ordering::AcqRel);
-            // A blocked read keeps full pipeline depth.
-            self.ramping.store(false, Ordering::Release);
+            self.direct.store(true, Ordering::Release);
             self.refresh(&links);
-            if first {
-                let worker = self
-                    .worker
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take();
-                if let Some(worker) = worker {
-                    worker.wake();
-                }
-            }
             links.leader.clone()
         };
         // Promote the request this reader actually waits on after releasing its own lock.
+        // This changes the leader's shared state, not its own reader's direct demand.
         if let Some(leader) = leader {
-            leader.block();
+            leader.followers_changed();
         }
         // A queued waiter moves up and drops its ramp weight now, not at the next release.
         self.wake();
@@ -172,6 +161,7 @@ impl Demand {
     /// Recomputes the effective lane from this reader and its live followers. The caller
     /// holds `links`; follower demand is read atomically, never under a second lock.
     fn refresh(&self, links: &Links) {
+        let was_blocking = self.is_blocking();
         let shared = links.followers.iter().any(|follower| {
             follower
                 .upgrade()
@@ -179,6 +169,19 @@ impl Demand {
         });
         let direct = self.direct.load(Ordering::Acquire);
         self.blocking.store(direct || shared, Ordering::Release);
+        if !was_blocking && self.is_blocking() {
+            // A blocked read keeps full pipeline depth, including through a shared flight.
+            // This lifts the ramp without marking the leader's own reader as blocked.
+            self.ramping.store(false, Ordering::Release);
+            let worker = self
+                .worker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(worker) = worker {
+                worker.wake();
+            }
+        }
     }
 
     /// Whether the reader is blocked on this fetch.
@@ -246,14 +249,15 @@ impl Demand {
         }
         // Lock both demands in address order. A simultaneous reverse join therefore cannot
         // deadlock, and a step back cannot pass between the link and follower registration.
-        let (first, second) = if (Arc::as_ptr(self) as usize) < (Arc::as_ptr(leader) as usize) {
+        let self_first = (Arc::as_ptr(self) as usize) < (Arc::as_ptr(leader) as usize);
+        let (first, second) = if self_first {
             (self, leader)
         } else {
             (leader, self)
         };
         let first = first.links.lock().unwrap_or_else(PoisonError::into_inner);
         let second = second.links.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut own, mut other) = if std::ptr::eq(&*first, &self.links) {
+        let (mut own, mut other) = if self_first {
             (first, second)
         } else {
             (second, first)
@@ -267,10 +271,8 @@ impl Demand {
         leader.refresh(&other);
         drop(other);
         drop(own);
-        // The reader may have blocked before the join was known.
-        if self.direct.load(Ordering::Acquire) {
-            leader.block();
-        }
+        // The reader may have blocked before the join was known. Its own refresh above
+        // already covers that case; this also lifts a newly promoted leader's ramp.
         leader.followers_changed();
     }
 }
@@ -1015,6 +1017,35 @@ mod tests {
         leader.read_ahead_again();
         assert!(leader.is_blocking());
         drop(follower);
+        assert!(!leader.is_blocking());
+
+        // A read-ahead leader promoted only by its follower must demote with that follower.
+        let leader = Demand::read_ahead();
+        let follower = Demand::blocking();
+        follower.follow(&leader);
+        assert!(leader.is_blocking());
+        follower.read_ahead_again();
+        assert!(!follower.is_blocking());
+        assert!(!leader.is_blocking());
+
+        let leader = Demand::read_ahead();
+        let follower = Demand::blocking();
+        follower.follow(&leader);
+        assert!(leader.is_blocking());
+        drop(follower);
+        assert!(!leader.is_blocking());
+    }
+
+    /// A follower promotes a ramping leader without making the leader's own reader blocked.
+    #[test]
+    fn a_follower_promotes_a_ramping_leader_without_a_direct_block() {
+        let leader = Demand::read_ahead_ramping();
+        let follower = Demand::blocking();
+        follower.follow(&leader);
+        assert!(leader.is_blocking());
+        assert!(!leader.is_ramping());
+        assert!(!leader.direct.load(Ordering::Acquire));
+        follower.read_ahead_again();
         assert!(!leader.is_blocking());
     }
 
