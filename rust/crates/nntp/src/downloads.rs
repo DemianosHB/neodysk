@@ -254,18 +254,19 @@ impl Demand {
         }
         // A reverse join on another thread must not pass the chain check before this link
         // is visible. Pair locks alone cannot prevent that check-then-link race.
-        let _join = FOLLOW.lock().unwrap_or_else(PoisonError::into_inner);
+        let join = FOLLOW.lock().unwrap_or_else(PoisonError::into_inner);
         let mut ancestor = Some(Arc::clone(leader));
         while let Some(demand) = ancestor {
             if Arc::ptr_eq(&demand, self) {
                 return;
             }
-            ancestor = demand
-                .links
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .leader
-                .clone();
+            ancestor.clone_from(
+                &demand
+                    .links
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .leader,
+            );
         }
         // Lock both demands in address order. A step back cannot pass between the link and
         // follower registration; the join gate above keeps chain creation acyclic.
@@ -294,7 +295,7 @@ impl Demand {
         // The reader may have blocked before the join was known. Its own refresh above
         // already covers that case; this also lifts a newly promoted leader's ramp.
         // Notify after releasing the join gate: the walk takes demand locks in chain order.
-        drop(_join);
+        drop(join);
         leader.followers_changed();
     }
 }
