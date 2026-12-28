@@ -29,7 +29,7 @@ PR CI runs these jobs in parallel:
 | `ui` | `npm audit`, oxlint, the UI build and tests, the i18n check |
 | `e2e` | the Playwright browser tests in `rust/ui/e2e` against the real debug binary |
 | `tokio-console` | `cargo check` of the diagnostics build with Tokio's task instrumentation, which no release compiles |
-| `workflow-scripts` | the fixture tests of the scripts in `.github/scripts` (release notes, upstream check, ponytail check, PostgreSQL test filter) |
+| `workflow-scripts` | the fixture tests in `.github/scripts` (release notes, upstream check, ponytail check, PostgreSQL test filter) and the agent-trigger unit tests in `.github/agent` |
 | `ponytail` | every `ponytail:` marker links its tracking issue |
 
 PRs that only change `rust/ui/` or `rust/docs/` skip the Rust jobs. PRs do not run a release build: clippy type-checks the workspace and the test job builds it, and the Docker workflow builds the release binary on tags. A PostgreSQL test is found by the `INFINIDYSK_TEST_POSTGRES_URL` it reads, so keep such a test in the file (or a module below the file) that reads the variable.
@@ -129,6 +129,12 @@ PR-Agent ([`the-pr-agent/pr-agent`](https://github.com/the-pr-agent/pr-agent)) r
 Maintainers and collaborators can ask for more in a PR comment: `/review`, `/improve`, `/describe` or `/ask <question>`. Comments from anyone else are ignored, so outside contributors cannot spend the API budget. The workflow runs on `pull_request`, because GitHub blocks `pull_request_target` in public repositories by default. PRs from forks get no secrets there, so they are not reviewed automatically: a maintainer comments `/review` (and `/improve`) on them instead. The workflow never checks out or runs PR code.
 
 PR-Agent uses a dedicated GitHub App installation token instead of the automatic `GITHUB_TOKEN`. This allows its bot reviews and inline comments to trigger `.github/workflows/pr-agent-followup.yml`. Events created with the automatic token do not start that workflow. Ordinary PR conversation comments remain excluded; the follow-up workflow covers bot reviews, inline review comments and failed checks.
+
+## Issue Agent
+
+`.github/workflows/issue-agent.yml` and `.github/workflows/pr-agent-followup.yml` call `.github/agent/trigger.py`. The wrapper starts a dedicated Mistral session and logs the session ID, turn ID and every returned turn state. It keeps waiting after `Running` records. Only `Completed` without a `stop_reason` is success. An early `Completed`, `Blocked`, `Failed`, `Interrupted`, `UnknownOutcome` or another unsupported state fails the job. Once the session handle exists, a `finally` block cancels the session on success, on every error state and when the wait raises. This prevents a normal wrapper exit from abandoning a durable execution. A hard GitHub job kill can still leave it running; use the logged IDs to inspect or terminate it in Mistral Studio.
+
+The unit tests in `.github/agent/test_trigger.py` use SDK fakes. They cover repeated `Running` records, terminal failures, early completion and cleanup after exceptions. They do not start a paid Mistral session.
 
 ## UI development
 

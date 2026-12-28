@@ -92,19 +92,76 @@ def build_prompt() -> tuple[str, str]:
     raise SystemExit(f"unknown AGENT_TASK: {task}")
 
 
+def _log_turn_state(task: str, state: object) -> None:
+    print(
+        f"[{task}] turn state={type(state).__name__} "
+        f"session_id={getattr(state, 'session_id', '(unknown)')} "
+        f"turn_id={getattr(state, 'turn_id', '(unknown)')}",
+        flush=True,
+    )
+
+
+def _print_turn_text(task: str, state: object) -> None:
+    text = getattr(state, "text", "") or ""
+    if text:
+        print(f"[{task}] last assistant text:\n{text[:2000]}", flush=True)
+
+
+async def run_agent_turn(agent, task: str, prompt: str) -> None:
+    session = await agent.start_session()
+    try:
+        print(f"[{task}] session started: {session.id}", flush=True)
+        state = await session.run(prompt)
+        while isinstance(state, agents.Running):
+            _log_turn_state(task, state)
+            state = await session.turn(state.turn_id).result(after=state)
+
+        _log_turn_state(task, state)
+        stop_reason = getattr(state, "stop_reason", None)
+        if isinstance(state, agents.Completed) and stop_reason is None:
+            print(f"[{task}] turn completed successfully.", flush=True)
+            _print_turn_text(task, state)
+            return
+
+        _print_turn_text(task, state)
+        if isinstance(state, agents.Completed):
+            raise RuntimeError(
+                f"[{task}] turn completed early: stop_reason={stop_reason!r}"
+            )
+        if isinstance(state, agents.Blocked):
+            callbacks = ", ".join(
+                type(callback).__name__ for callback in state.callbacks
+            ) or "unknown callback"
+            raise RuntimeError(f"[{task}] turn blocked waiting for: {callbacks}")
+        if isinstance(state, agents.Failed):
+            error = state.error
+            code = getattr(error, "code", None) or "unknown"
+            message = getattr(error, "message", str(error))
+            retryable = getattr(error, "retryable", False)
+            raise RuntimeError(
+                f"[{task}] turn failed: {code} (retryable={retryable}): {message}"
+            )
+        if isinstance(state, agents.Interrupted):
+            raise RuntimeError(f"[{task}] turn interrupted: {state.cause}")
+        if isinstance(state, agents.UnknownOutcome):
+            raise RuntimeError(f"[{task}] unknown turn outcome: {state.outcome}")
+        raise RuntimeError(
+            f"[{task}] unsupported turn state: {type(state).__name__}"
+        )
+    finally:
+        await session.cancel()
+        print(f"[{task}] session {session.id} closed.", flush=True)
+
+
 async def main() -> None:
     task, prompt = build_prompt()
     agent = agents.Agent.load_from(agent_name="neodysk-issue-agent")
     # Blocking ON PURPOSE: the job (and its per-issue/PR concurrency
-    # group) stays open until the turn finishes, so a second trigger for
-    # the same issue or PR queues instead of racing the running session.
-    # The session itself is durable: if this job dies, the turn keeps
-    # running on Mistral.
-    result = await agent.run(prompt)
-    text = getattr(result, "text", "") or ""
-    print(f"[{task}] turn finished.")
-    if text:
-        print(text[:2000])
+    # group) stays open until the turn reaches a terminal state, so a second
+    # trigger for the same issue or PR queues instead of racing the session.
+    # The finally block closes the session. If the job is killed hard, the
+    # durable session can still keep running on Mistral.
+    await run_agent_turn(agent, task, prompt)
 
 
 if __name__ == "__main__":

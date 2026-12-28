@@ -4,10 +4,10 @@ name: Rust CI
 # the v1 (.NET) line is archived (tag v1-archive) with its own v1-* workflows.
 # The workflow is path-filtered on
 # purpose and is NOT a required check: .NET-only PRs must not be blocked when it skips.
-# It triggers on rust/** changes plus the workflow scripts under .github/ on pull requests
-# and manual dispatch. The push trigger was removed on purpose: a merged PR used to re-run
-# the whole suite on the same tree the PR run had already covered. Coverage moved to
-# rust-coverage.yml (scheduled), so PRs no longer pay for the instrumented re-run.
+# It triggers on rust/** changes plus the workflow and agent scripts under .github/ on
+# pull requests and manual dispatch. The push trigger was removed on purpose: a merged PR
+# used to re-run the whole suite on the same tree the PR run had already covered. Coverage
+# moved to rust-coverage.yml (scheduled), so PRs no longer pay for the instrumented re-run.
 #
 # Caches: PR jobs only restore. A cache saved in a PR is visible to that PR alone, so
 # saving here filled the 10 GB repo cache with PR-scoped entries no other PR could read
@@ -21,6 +21,7 @@ on:
     paths:
       - "rust/**"
       - ".github/scripts/**"
+      - ".github/agent/**"
       - ".github/workflows/**"
   workflow_dispatch:
 
@@ -36,8 +37,8 @@ env:
 
 jobs:
   paths:
-    # The workflow also triggers on .github/** for the script and ponytail
-    # checks. `rust_changed` is true when anything under rust/ outside rust/ui/
+    # Script changes run their own checks without forcing the Rust jobs.
+    # `rust_changed` is true when anything under rust/ outside rust/ui/
     # and rust/docs/ changed: UI-only and docs-only PRs skip the Rust jobs
     # (nothing in the Rust build reads either folder except the embedded
     # ui/dist, which tests do not need). `ui_changed` gates the UI job.
@@ -75,6 +76,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify the agent-trigger state handling
+        run: python3 -m unittest discover -s .github/agent -p 'test_*.py' -v
       - name: Verify the release-notes stamp fixtures
         run: bash .github/scripts/test-stamp-release-notes.sh
       - name: Verify the plain-language release-notes fixtures
