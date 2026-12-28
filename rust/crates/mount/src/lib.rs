@@ -103,6 +103,8 @@ const UNMOUNT_RETRY_BUDGET: Duration = Duration::from_secs(2);
 const UNMOUNT_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 /// The kernel's own default `max_background` when INIT leaves it unset.
 const DEFAULT_MAX_BACKGROUND: NonZeroU16 = NonZeroU16::new(12).expect("12 is non-zero");
+/// Matches `max_read`, so newer kernels can use larger page-cache blocks for reads.
+const MAX_WRITE: NonZeroU32 = NonZeroU32::new(1 << 20).expect("1 MiB is non-zero");
 
 /// A write the read-only mount refused; the binary turns it into a notification.
 pub struct WriteRejected {
@@ -1604,8 +1606,9 @@ impl Filesystem for Fs {
         );
     }
     async fn init(&self, _req: Request) -> Result<ReplyInit> {
-        // Writes always fail, so the write size is moot; any valid value will do.
-        let mut reply = ReplyInit::new(NonZeroU32::MIN.saturating_add(128 * 1024 - 1));
+        // Writes still fail with `EROFS`, but newer kernels also use this value to size
+        // the page cache for reads. Match `max_read` so it does not limit read blocks.
+        let mut reply = ReplyInit::new(MAX_WRITE);
         // The kernel takes the limits from INIT, so they hold from the first read and
         // need no writable fusectl. Without CAP_SYS_ADMIN it caps them at the
         // `fuse.max_user_bgreq` and `fuse.max_user_congthresh` module parameters, the same
@@ -2422,7 +2425,7 @@ mod tests {
         let mut fs = test_fs().await;
         fs.max_background = 64;
         let reply = fs.init(Request::default()).await.unwrap();
-        assert_eq!(reply.max_write.get(), 128 * 1024);
+        assert_eq!(reply.max_write.get(), 1 << 20);
         assert_eq!(reply.max_background, NonZeroU16::new(64));
         assert_eq!(reply.congestion_threshold, NonZeroU16::new(48));
         fs.max_background = 1;
