@@ -1123,7 +1123,9 @@ impl SegmentReader {
             let old_head = self.head;
             self.head = index;
             self.extended = true;
-            self.cold = self.cold.map(|_| index);
+            // A prepended head starts a new offset even though the rest of the window
+            // stays open. Race its first byte just like the head of a fresh window.
+            self.cold = Some(index);
             // New leases chain behind the existing tail in prepend order. Insert the
             // fetches in reverse so pending covers exactly head..next in reader order,
             // with every fetch that was already in flight kept.
@@ -1137,27 +1139,32 @@ impl SegmentReader {
             return;
         }
         if index < self.head || index > self.next {
-            self.abort_all();
-            (self.head, self.next, self.consumed_bytes) = (index, index, 0);
-            self.ramp_lifted = false;
-            self.extended = false;
-            self.cold = Some(index);
-            self.note(Event::Window {
-                segment: segment_id(index),
-            });
-            // A window opened on a warm memory prefix stays lazy: one segment in flight,
-            // no connection prewarm, until the caller reads past LAZY_CACHE_BYTES or the
-            // prefix runs dry.
-            self.lazy = self.peek_memory_hit(index);
-            if !self.lazy {
-                self.start_prewarm(index);
-            }
+            self.restart(index);
         }
         while self.head < index {
             if let Some(fetch) = self.pending.pop_front() {
                 self.cancel(fetch, self.head);
             }
             self.head += 1;
+        }
+    }
+
+    /// Cancels the current window and opens a cold one at `index`.
+    fn restart(&mut self, index: usize) {
+        self.abort_all();
+        (self.head, self.next, self.consumed_bytes) = (index, index, 0);
+        self.ramp_lifted = false;
+        self.extended = false;
+        self.cold = Some(index);
+        self.note(Event::Window {
+            segment: segment_id(index),
+        });
+        // A window opened on a warm memory prefix stays lazy: one segment in flight,
+        // no connection prewarm, until the caller reads past LAZY_CACHE_BYTES or the
+        // prefix runs dry.
+        self.lazy = self.peek_memory_hit(index);
+        if !self.lazy {
+            self.start_prewarm(index);
         }
     }
 
@@ -2121,12 +2128,8 @@ impl SegmentReader {
         if self.extended {
             self.current = None;
             self.previous = None;
-            self.abort_all();
-            self.head = usize::MAX;
-            self.next = usize::MAX;
-            self.extended = false;
             let index = self.locate(self.pos);
-            self.align(index);
+            self.restart(index);
         }
     }
 
@@ -2961,6 +2964,29 @@ mod tests {
         reader.head = 80_001;
         assert!(reader.step_back_within_opening_floor(1));
         assert!(!reader.step_back_within_opening_floor(0));
+    }
+
+    #[test]
+    fn a_short_step_back_marks_its_new_head_cold() {
+        let layout = Arc::new(Layout::new(vec![
+            Segment {
+                message_id: "cold@test".into(),
+                size: 1000,
+                expect: None,
+                trusted: false,
+            };
+            8
+        ]));
+        let mut reader =
+            SegmentReader::new(Arc::new(Client::new([])), layout, 6).with_prewarm(false);
+        reader.align(4);
+        reader.cold = None;
+
+        reader.align(2);
+
+        assert_eq!((reader.head, reader.next), (2, 4));
+        assert_eq!(reader.cold, Some(2));
+        assert!(reader.extended);
     }
 
     #[test]

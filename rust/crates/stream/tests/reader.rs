@@ -771,7 +771,7 @@ async fn dropping_right_after_a_short_step_back_releases_permits_and_budget() {
         .unwrap();
     let (arrived, release) = server.hold_article(&corpus.articles[0].message_id);
     reader.seek(SeekFrom::Start(0)).await.unwrap();
-    let (started, start) = tokio::sync::oneshot::channel();
+    let (start, started) = tokio::sync::oneshot::channel();
     let reading = tokio::spawn(async move {
         let mut byte = [0; 1];
         start.send(()).unwrap();
