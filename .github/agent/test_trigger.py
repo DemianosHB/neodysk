@@ -94,9 +94,18 @@ class FakeTurn:
 
 
 class FakeSession:
-    def __init__(self, *, initial=None, results=(), run_error=None, cancel_error=None):
+    def __init__(
+        self,
+        *,
+        initial=None,
+        runs=(),
+        results=(),
+        run_error=None,
+        cancel_error=None,
+    ):
         self.id = "session-1"
         self.initial = initial
+        self.runs = list(runs)
         self.results = list(results)
         self.run_error = run_error
         self.cancel_error = cancel_error
@@ -109,6 +118,11 @@ class FakeSession:
         self.prompts.append(prompt)
         if self.run_error is not None:
             raise self.run_error
+        if self.runs:
+            result = self.runs.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
         return self.initial
 
     def turn(self, turn_id):
@@ -129,6 +143,41 @@ class FakeAgent:
     async def start_session(self):
         self.start_calls += 1
         return self.session
+
+
+class BuildPromptTest(unittest.TestCase):
+    def test_output_limits_are_in_every_prompt(self):
+        cases = [
+            (
+                "issue",
+                {
+                    "AGENT_TASK": "issue",
+                    "ISSUE_NUMBER": "123",
+                    "ISSUE_TITLE": "Test issue",
+                    "ISSUE_URL": "https://example.invalid/issues/123",
+                },
+            ),
+            (
+                "followup",
+                {
+                    "AGENT_TASK": "followup",
+                    "PR_NUMBER": "456",
+                    "PR_URL": "https://example.invalid/pull/456",
+                    "BRANCH": "agent/issue-123",
+                },
+            ),
+        ]
+
+        for name, environment in cases:
+            with self.subTest(name=name):
+                with mock.patch.dict(
+                    trigger.os.environ, environment, clear=True
+                ):
+                    task, prompt = trigger.build_prompt()
+
+                self.assertEqual(task, name)
+                self.assertIn("OUTPUT LIMITS", prompt)
+                self.assertIn("tail -40", prompt)
 
 
 class RunAgentTurnTest(unittest.IsolatedAsyncioTestCase):
@@ -155,11 +204,92 @@ class RunAgentTurnTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("finished", log)
         self.assertIn("session session-1 closed", log)
 
+    async def test_iteration_limit_continues_same_session_until_success(self):
+        running = Running(turn_id="turn-1", cursor="cursor-1")
+        limited = Completed(
+            turn_id="turn-1",
+            cursor="cursor-2",
+            stop_reason="iteration_limit",
+            text="partial",
+        )
+        completed = Completed(
+            turn_id="turn-2", cursor="cursor-3", text="finished"
+        )
+        session = FakeSession(runs=[running, completed], results=[limited])
+        agent = FakeAgent(session)
+        output = io.StringIO()
+
+        with contextlib.redirect_stdout(output):
+            await trigger.run_agent_turn(agent, "issue", "test prompt")
+
+        log = output.getvalue()
+        self.assertEqual(agent.start_calls, 1)
+        self.assertEqual(len(session.prompts), 2)
+        self.assertEqual(session.prompts[0], "test prompt")
+        self.assertIn("turn 2 of 3", session.prompts[1])
+        self.assertIn("THIS session and sandbox", session.prompts[1])
+        self.assertEqual(session.result_calls, [running])
+        self.assertEqual(session.turn_ids, ["turn-1"])
+        self.assertEqual(session.cancel_calls, 1)
+        self.assertIn("continuing in the same session with turn 2/3", log)
+        self.assertIn("turn completed successfully", log)
+        self.assertIn("finished", log)
+
+    async def test_iteration_limit_stops_after_max_turns(self):
+        session = FakeSession(
+            runs=[
+                Completed(
+                    turn_id=f"turn-{number}", stop_reason="iteration_limit"
+                )
+                for number in range(1, trigger.MAX_TURNS + 1)
+            ]
+        )
+        output = io.StringIO()
+
+        with contextlib.redirect_stdout(output):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                re.escape(
+                    f"turn completed early after {trigger.MAX_TURNS} turns: "
+                    "stop_reason='iteration_limit'"
+                ),
+            ):
+                await trigger.run_agent_turn(
+                    FakeAgent(session), "issue", "test prompt"
+                )
+
+        self.assertEqual(len(session.prompts), trigger.MAX_TURNS)
+        self.assertEqual(session.cancel_calls, 1)
+        self.assertNotIn(
+            "turn completed successfully", output.getvalue()
+        )
+
+    async def test_continuation_exception_still_closes_session(self):
+        session = FakeSession(
+            runs=[
+                Completed(stop_reason="iteration_limit"),
+                RuntimeError("continuation failed"),
+            ]
+        )
+        output = io.StringIO()
+
+        with contextlib.redirect_stdout(output):
+            with self.assertRaisesRegex(RuntimeError, "continuation failed"):
+                await trigger.run_agent_turn(
+                    FakeAgent(session), "issue", "test prompt"
+                )
+
+        self.assertEqual(len(session.prompts), 2)
+        self.assertEqual(session.cancel_calls, 1)
+        self.assertNotIn(
+            "turn completed successfully", output.getvalue()
+        )
+
     async def test_terminal_failures_are_not_reported_as_success(self):
         cases = [
             (
                 "early completed",
-                Completed(stop_reason="iteration_limit", text="partial"),
+                Completed(stop_reason="output_limit", text="partial"),
                 "turn completed early",
             ),
             (
@@ -208,6 +338,7 @@ class RunAgentTurnTest(unittest.IsolatedAsyncioTestCase):
                         )
 
                 self.assertEqual(session.cancel_calls, 1)
+                self.assertEqual(session.prompts, ["test prompt"])
                 self.assertNotIn(
                     "turn completed successfully", output.getvalue()
                 )
