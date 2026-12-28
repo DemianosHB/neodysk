@@ -256,7 +256,7 @@ impl Demand {
         // is visible. Pair locks alone cannot prevent that check-then-link race.
         let join = FOLLOW.lock().unwrap_or_else(PoisonError::into_inner);
         let mut ancestor = Some(Arc::clone(leader));
-        while let Some(demand) = ancestor {
+        while let Some(demand) = ancestor.take() {
             if Arc::ptr_eq(&demand, self) {
                 return;
             }
