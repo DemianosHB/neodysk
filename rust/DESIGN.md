@@ -438,7 +438,7 @@ Pick the width by content, not by page type (Supabase).
 
 - Grid `md:grid-cols-[12rem_1fr] md:gap-10`; 24px gap when stacked.
 - Side nav: groups (Platform, Automation, Playback & streaming, Extras, System) with meta-label headings (`px-2 pb-1`) and 20px between groups; items `h-8 rounded-md px-2`, active `bg-accent text-accent-foreground font-medium`, inactive `text-muted-foreground hover:bg-accent/60 hover:text-foreground`. Below `md` it becomes a full-width `Select` with the same groups.
-- Each category renders a `Section`: header (`section-title` and description, `border-b pb-5 mb-6`), then its groups (`space-y-6`). A group is a `SettingsPanel`: an optional meta-label title, then a `bg-card` bordered panel with one field per row, rows split by 1px dividers and padded 16px. Short controls (inputs, selects, sliders) sit beside their label (`Field layout="row"`); long ones (lists, tag inputs, option cards, paths with previews) sit below it. Forms › Saving covers the save bar.
+- Each category renders a `Section`: header (`section-title` and description, `border-b pb-5 mb-6`), then its groups (`space-y-6`). A group is a `SettingsPanel`: an optional meta-label title, then a `bg-card` bordered panel with one field per row, rows split by 1px dividers and padded 16px. Short controls (inputs, selects, sliders) sit beside their label (`Field layout="row"`); long ones (lists, tag inputs, option cards, addresses to copy, paths with previews) sit below it. Forms › Saving covers the save bar.
 - The parent stays compact (Supabase): the page header says "Settings" in one line; each category carries its own descriptive header.
 - Code layout: `ui/src/pages/settings/index.tsx` owns the draft, the save and discard logic, the restart banner and the leave-page guard, and shares them through `useSettingsForm()` (`form.tsx`). Each category is one component in its own file (`webdav.tsx`, `network.tsx`, …) that reads the draft and `patch()` from that hook; a new category adds its slug to `model.ts`, its component to the folder and one line to `index.tsx`. Keep every file in the folder under about 500 lines.
 
@@ -641,7 +641,7 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 ### Dialogs
 
 - `Dialog`: `bg-popover rounded-xl ring-1 ring-foreground/10 p-4`, close button top right. Header: title and description. Footer: `border-t bg-muted/50`, buttons right-aligned with the primary last; stacked below `sm` with the primary on top.
-- Dialogs, alert dialogs and sheets return focus on close to the element that had it when they opened, or to the menu trigger when that element was a menu item (`useReturnFocus` in the primitives).
+- Dialogs, alert dialogs and sheets return focus on close to the element that had it when they opened, or to the menu trigger when that element was a menu item (`useReturnFocus` in the primitives). An action that removes its own trigger moves focus to a stable element instead: the save bar's Discard and Save focus the category heading, a "Clear saved …" button focuses its input, and removing a category chip focuses the next chip or its input. The save bar's Save uses `aria-disabled`, so a failed save leaves focus on it.
 - Dialog content is one `minmax(0,1fr)` grid column, so long unbroken text wraps instead of widening the dialog.
 - Widths: `sm:max-w-sm` (default, confirmations); `sm:max-w-md` or `sm:max-w-lg` (short forms); `sm:max-w-2xl` or `sm:max-w-3xl` (previews, reports, lists); `sm:max-w-5xl` (player). The body scrolls within `100dvh - 2rem`.
 - Which dialog to use: UI Patterns › Modality.
@@ -677,7 +677,7 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 | Refresh | `RefreshCw` | Filters | `SlidersHorizontal` |
 | Download, upload | `Download`, `Upload` | Search | `Search` |
 | Copy | `Copy` | Info | `Info` |
-| Reveal | `Eye` | Warning | `TriangleAlert` |
+| Reveal, hide | `Eye`, `EyeOff` | Warning | `TriangleAlert` |
 | Generate key | `KeyRound` | Error | `CircleAlert` |
 | Test connection | `PlugZap` | Pending | `Loader2` (spinning) |
 | Speed test | `Gauge` | Drag handle | `GripVertical` |
@@ -722,19 +722,19 @@ The signature control of the Providers settings (`AGENTS.md`: cascade routing is
 
 **Grouping**
 
-- Related fields form a group: a bordered panel whose fields are rows split by 1px dividers (`SettingsPanel`; Supabase: one `CardContent` per field in a `Card`), or a meta-label heading followed by its fields. Download client shows its two credentials in separate visible panels, so people can compare their permissions before copying a key.
+- Related fields form a group: a bordered panel whose fields are rows split by 1px dividers (`SettingsPanel`; Supabase: one `CardContent` per field in a `Card`), or a meta-label heading followed by its fields. Download client shows the connection details every client shares in one panel, then the Arr and streaming-client credentials in separate visible panels, so people can compare their permissions before copying a key.
 - Optional and advanced fields sit behind a collapsible "Advanced settings" trigger in the meta-label style (`AdvancedSettings`; Supabase `CollapsibleCardSection`). Visible is what a user decides on purpose; behind "Advanced" is what is changed only to solve a problem. A closed section says how many of its fields differ from the default, stays open while one is locked, refused or out of bounds, and there is no global expert mode. In sheets, `FieldGroup` gives each group a meta-label heading.
 
 **Saving**
 
-- Save stays disabled until something changed; Discard appears only when there is something to discard, or a save error to dismiss.
+- Save is unavailable until something changed; Discard appears only when there is something to discard, or a save error to dismiss.
 - A settings category is one `<form id="settings">`. Its actions live in a sticky save bar at the bottom of the page that submits through `form="settings"` (Supabase: use a form ID when the submit button is outside the form). This replaces Supabase's per-card footer because a category saves as a whole. The bar shows while the form is dirty or the last save failed: the state on the left ("You have unsaved changes." or the save error, which also shows under the field it names through the error's `path`), then `Discard` (outline) and `Save changes` (primary).
 - Typing only changes the draft: no field saves on a key press, and no number is corrected while it is typed (typing 300 passes 3 and 30). Numbers use `NumberInput`, which keeps an empty field empty instead of turning it into 0; its limits are `min` and `max`, checked on save. A panel that cannot sit inside the form joins its inputs with `form="settings"`.
-- Pending: the submit button disables and shows a spinner; slow saves read "Saving changes…".
+- Pending: the submit button uses `aria-disabled` and shows a spinner; slow saves read "Saving changes…". It keeps keyboard focus instead of becoming natively disabled.
 - Success: a short toast ("Settings saved"); the bar goes away, unless the user edited the form while the save ran. Those edits stay unsaved, and the toast shows at the top right so it does not cover the bar.
 - Failure: shown beside the actions with `role="alert"`, edits kept; never only a toast. Field errors stay on their fields. The page then reads the settings again, because a failed save may have been stored. When it cannot read them, the form stays, Save and Discard stay enabled, and jobs that run with saved settings wait.
 - A settings category saves on the revision its draft started from (`useSaveSettings`). When the settings changed since, the server refuses the save once; the page takes in the other change, keeps the edits and asks to save again. Lists that save at once do the same with the revision they were built from; a dialog stays open until its save went through.
-- Leaving a dirty form asks first: in-app navigation through a blocker dialog, closing the tab through `beforeunload`. Use the discard copy below.
+- Leaving a dirty form asks first: in-app navigation through a blocker dialog, closing the tab through `beforeunload`. Unfinished text in a strict category input counts as dirty too. Use the discard copy below.
 - Changes with side effects (converting library files, restarting) are not part of the draft. They run through their own preview or confirmation and wait until other unsaved changes are saved or discarded ("Save or discard your other changes first").
 - Settings that need a restart say so in their hint, and a page banner offers the restart once saved.
 
@@ -755,14 +755,15 @@ The signature control of the Providers settings (`AGENTS.md`: cascade routing is
 **Repeated values** (Supabase field arrays)
 
 - One value per row (`TextList`): an input per row with a ghost `Trash2` button (`aria-label="Remove path 2"`), an outline "Add …" button with `Plus` below, and a muted line when the list is empty.
-- Short tokens such as categories: chips (`TagInput`). Enter, comma or space adds; Backspace on an empty input removes the last chip; each chip has a labelled remove button.
+- Short tokens such as categories: chips (`TagInput`). Enter, comma or space adds; Backspace on an empty input removes the last chip; each chip has a labelled remove button. Where the field opts into strict validation, text with characters that are not allowed stays in the input with an error; never drop them silently. Leaving the page with text that is not a chip yet asks first, as for a dirty form. Fork profile and audio tags keep their existing normalization.
 - Rows that mix controls (an input and a select) get a custom row with the same add and remove affordances. Validate rows in the form logic, not in the row; fully empty rows are drafts and are dropped on save.
 
 **Secrets and copyable values** (Supabase Data Input)
 
-- Stored secrets show masked and typing replaces them; Reveal (`Eye`) and Copy (`Copy`) are separate icon buttons.
-- A freshly generated key says "Copy it now; it is hidden once saved."
-- Copying confirms with "Copied". Values users copy (keys, URLs) sit in a read-only input, not plain text. Use `copyWithToast` (`ui/src/copy.tsx`): it also answers a refused copy, with the text in a read-only input to copy by hand.
+- Stored secrets show masked and typing replaces them; emptying the field again keeps the stored one, and only a "Clear saved …" button removes it. The SSO client secret is the exception: it stays empty, and the server refuses to save that, so the old secret cannot reach a new issuer. Fork-optional secrets keep their existing empty-turns-this-off behavior. While a save runs, a secret field is read-only and keeps the focus. One icon button reveals and hides (`Eye`, `EyeOff`); Copy (`Copy`) is separate. A slow reveal or copy cannot restore a key that was hidden or replaced, and a key removed since the page loaded says so.
+- A new key in place of a stored one says that the old key stops working once saved.
+- The hint of a key says what the key can do and who uses it.
+- Copying confirms with "Copied". Values users copy (keys, URLs) sit in a read-only input, not plain text. A value shown for reference that nobody copies (Use SSL, an empty URL base) is plain text beside its label, so it does not look editable. Use `copyWithToast` (`ui/src/copy.tsx`): it also answers a refused copy, with the text in a read-only input to copy by hand.
 - Secret fields that aren't the user's own credentials opt out of password managers (`data-1p-ignore`, `data-lpignore="true"`, `data-form-type="other"`, `data-bwignore`); credential fields set `autoComplete`.
 
 **Catalog choices**: a provider starts from a profile in the managed catalog, which fills host, port and backbone; a custom host is the escape hatch and may only pick an existing backbone (`AGENTS.md`).

@@ -18,6 +18,10 @@ In each Arr, add a **SABnzbd** download client (Settings → Download Clients �
 | API key | The API key shown in neodysk under **Settings → Automation → Download client → Arr connection → API key** |
 | Category | One of the categories under **Settings → Automation → Download client → Categories** in neodysk, e.g. `tv` or `movies` |
 
+The shared **Connection** panel shows the host, port, whether to **Use SSL**, and the URL base to copy into the client. Category names allow only letters A–Z, numbers and dashes; invalid characters stay visible with an error instead of disappearing. The default category always includes `uncategorized`.
+
+Typing over a stored key and then emptying the field keeps the old key. To replace it, enter the new key everywhere it is used before saving: the old key stops working when the save completes. Only **Clear saved key** removes the optional unread cleanup key.
+
 There is **no path field**: neodysk tells the Arr where each completed download is — as a symlink in the mount, or as a STRM file in the STRM folder, depending on the import mode. The Arr must see that folder: use the same path as inside neodysk, or add a Remote Path Mapping in the Arr.
 
 ### STRM mode specifics
@@ -66,7 +70,7 @@ If your Arrs reach neodysk through a reverse proxy, set neodysk's public URL (Se
 
 ## Unread downloads in shared SAB categories
 
-To remove unread downloads that a streaming client adds to a category an Arr also uses, set an **Unread cleanup key** under **Settings → Automation → Download client → Streaming client access** (or `INFINIDYSK__SAB__UNREAD_API_KEY`). It must differ from the API key. Enter it as the streaming client's SAB API key and keep the Arrs on the regular key. The unread cleanup key can add URLs and read the queue and history, nothing else.
+To remove unread downloads that a streaming client adds to a category an Arr also uses, set an **Unread cleanup key** under **Settings → Automation → Download client → Streaming client access** (or `INFINIDYSK__SAB__UNREAD_API_KEY`). It must differ from the API key. Enter it as the streaming client's SAB API key and keep the Arrs on the regular key. The unread cleanup key can add URLs and read the queue and history, nothing else. If the **Remove unread downloads** maintenance job is on, it can also delete unread downloads added with this key from Arr folders; the key hint links to that job.
 
 Enable **Remove unread downloads** and choose the retention window and category folders. Consent applies to new downloads added with the unread cleanup key. A regular submission of the same queued NZB keeps that job protected in a shared category. Library pointers, Arr ownership, recent reads and active playback still protect the download.
 
