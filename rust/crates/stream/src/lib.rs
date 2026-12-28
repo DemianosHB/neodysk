@@ -686,9 +686,11 @@ pub struct SegmentReader {
     /// The head segment whose whole body differs from streamed bytes the reader
     /// already took; the read fails once and the next is served from the whole body.
     diverged: Option<usize>,
-    /// The window was extended behind its original head; a geometry heal must not reuse
-    /// fetches or held bytes whose offsets belonged to the old geometry.
-    extended: bool,
+    /// The original head before the window was extended behind it. A geometry heal must
+    /// not reuse prepended fetches or held bytes whose offsets belonged to the old
+    /// geometry; the boundary clears after the original head and prepended held bodies
+    /// are consumed.
+    extended: Option<usize>,
 }
 
 /// Read-ahead repair state: the configured window and the measured delivery rate.
@@ -752,7 +754,7 @@ impl SegmentReader {
             diverged: None,
             read_ahead: None,
             bulk: false,
-            extended: false,
+            extended: None,
         }
     }
 
@@ -1111,14 +1113,16 @@ impl SegmentReader {
     }
 
     /// Drops fetches before `index`, or all of them when `index` is outside the window.
-    /// A short step back instead extends a non-empty, non-lazy window to the front.
+    /// A short step back instead extends a non-empty window to the front. A genuinely
+    /// lazy window has only its head queued; a larger queue is preserved even when its
+    /// newest head happens to be a memory hit.
     fn align(&mut self, index: usize) {
         if index < self.head
             && !self.strict
             && !self.bulk
-            && !self.lazy
             && self.head < self.next
             && self.head < self.segments()
+            && (!self.lazy || self.next - self.head > 1)
             && self.step_back_within_opening_floor(index)
         {
             let old_head = self.head;
@@ -1128,7 +1132,10 @@ impl SegmentReader {
                 old.demand.read_ahead_again();
             }
             self.head = index;
-            self.extended = true;
+            self.extended = Some(
+                self.extended
+                    .map_or(old_head, |boundary| boundary.max(old_head)),
+            );
             // A prepended head starts a new offset even though the rest of the window
             // stays open. Race its first byte just like the head of a fresh window.
             self.cold = Some(index);
@@ -1155,12 +1162,33 @@ impl SegmentReader {
         }
     }
 
+    /// Forgets the prepend once the original head and its held bodies are consumed.
+    /// Until then, a geometry heal must still invalidate the whole extended window.
+    fn clear_consumed_extension(&mut self) {
+        let Some(old_head) = self.extended else {
+            return;
+        };
+        if self.head <= old_head
+            || self
+                .current
+                .as_ref()
+                .is_some_and(|(held, _)| *held < old_head)
+            || self
+                .previous
+                .as_ref()
+                .is_some_and(|(held, _)| *held < old_head)
+        {
+            return;
+        }
+        self.extended = None;
+    }
+
     /// Cancels the current window and opens a cold one at `index`.
     fn restart(&mut self, index: usize) {
         self.abort_all();
         (self.head, self.next, self.consumed_bytes) = (index, index, 0);
         self.ramp_lifted = false;
-        self.extended = false;
+        self.extended = None;
         self.cold = Some(index);
         self.note(Event::Window {
             segment: segment_id(index),
@@ -2131,7 +2159,7 @@ impl SegmentReader {
         }
         self.geometry = generation;
         self.sync_end();
-        if self.extended {
+        if self.extended.is_some() {
             self.current = None;
             self.previous = None;
             let index = self.locate(self.pos);
@@ -2236,6 +2264,7 @@ impl SegmentReader {
                         "segment bytes already read differ from the article",
                     )));
                 }
+                self.clear_consumed_extension();
                 &self.current.as_ref().expect("held segment set above").1.0
             }
         };
@@ -2995,9 +3024,27 @@ mod tests {
         assert_eq!((reader.head, reader.next), (2, 8));
         assert_eq!(reader.pending.len(), 6);
         assert_eq!(reader.cold, Some(2));
-        assert!(reader.extended);
+        assert_eq!(reader.extended, Some(4));
         assert!(reader.pending[0].demand.is_blocking());
         assert!(!reader.pending[2].demand.is_blocking());
+
+        reader.align(1);
+        assert_eq!(
+            reader.extended,
+            Some(4),
+            "a repeated step keeps the oldest boundary"
+        );
+        reader.head = 5;
+        reader.current = Some((3, (Bytes::new(), None, false)));
+        reader.clear_consumed_extension();
+        assert_eq!(
+            reader.extended,
+            Some(4),
+            "a held prepended body stays protected"
+        );
+        reader.current = Some((4, (Bytes::new(), None, false)));
+        reader.clear_consumed_extension();
+        assert_eq!(reader.extended, None);
     }
 
     #[tokio::test]
@@ -3017,7 +3064,7 @@ mod tests {
         reader.next = 4;
         reader.align(0);
         assert_eq!((reader.head, reader.next), (0, 0));
-        assert!(!reader.extended);
+        assert_eq!(reader.extended, None);
 
         reader.lazy = true;
         reader.head = 4;
@@ -3028,7 +3075,14 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!((reader.head, reader.next), (2, 2));
         assert!(reader.pending.is_empty());
-        assert!(!reader.extended);
+        assert_eq!(reader.extended, None);
+
+        reader.lazy = true;
+        reader.align(4);
+        reader.schedule(4);
+        reader.align(2);
+        assert_eq!(reader.extended, Some(4));
+        assert_eq!(reader.pending.len(), reader.next - 2);
     }
 
     #[tokio::test]
@@ -3052,7 +3106,7 @@ mod tests {
         reader.schedule(4);
         let next = reader.next;
         reader.align(2);
-        assert!(reader.extended);
+        assert_eq!(reader.extended, Some(4));
         assert_eq!((reader.head, reader.next), (2, next));
         assert_eq!(reader.pending.len(), next - 2);
         reader.pos = 2500;
@@ -3078,7 +3132,7 @@ mod tests {
         assert_eq!((reader.head, reader.next), (5, 5));
         assert!(reader.pending.is_empty());
         assert!(reader.current.is_none() && reader.previous.is_none());
-        assert!(!reader.extended && !reader.ramp_lifted);
+        assert!(reader.extended.is_none() && !reader.ramp_lifted);
         assert_eq!(reader.consumed_bytes, 0);
         assert!(
             trace
@@ -3087,6 +3141,57 @@ mod tests {
                 .iter()
                 .any(|record| matches!(record.event, Event::Window { segment: 5 }))
         );
+    }
+
+    #[tokio::test]
+    async fn a_geometry_heal_after_the_extension_is_consumed_keeps_the_window() {
+        let layout = Arc::new(Layout::new(vec![
+            Segment {
+                message_id: "settled@test".into(),
+                size: 1000,
+                expect: None,
+                trusted: false,
+            };
+            8
+        ]));
+        let gaps = Arc::new(Gaps::default());
+        let trace = Arc::new(Trace::new(100));
+        let mut reader = SegmentReader::new(Arc::new(Client::new([])), layout, 6)
+            .with_gaps(Arc::clone(&gaps))
+            .with_prewarm(false)
+            .with_trace(Arc::clone(&trace));
+        reader.align(4);
+        reader.schedule(4);
+        let next = reader.next;
+        reader.align(2);
+        reader.head = 5;
+        reader.current = Some((4, (Bytes::new(), None, false)));
+        reader.clear_consumed_extension();
+        assert_eq!(reader.extended, None);
+        let pending = reader.pending.len();
+        reader.consumed_bytes = 1234;
+        reader.ramp_lifted = true;
+        reader.current = Some((5, (Bytes::new(), None, false)));
+        reader.previous = Some((4, Bytes::new()));
+
+        let cache = Arc::new(GeometryCache::new(Duration::from_secs(60)));
+        cache.store(
+            "file",
+            HealedGeometry {
+                part_len: 500,
+                file_size: 4000,
+                segments: 8,
+            },
+        );
+        gaps.share_geometry(&cache, "file");
+        reader.update_geometry(gaps.generation());
+        tokio::task::yield_now().await;
+
+        assert_eq!((reader.head, reader.next), (5, next));
+        assert_eq!(reader.pending.len(), pending);
+        assert!(reader.current.is_some() && reader.previous.is_some());
+        assert_eq!(reader.consumed_bytes, 1234);
+        assert!(reader.ramp_lifted);
     }
 
     #[test]

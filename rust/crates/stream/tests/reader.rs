@@ -525,13 +525,10 @@ async fn a_short_step_back_keeps_articles_in_flight() {
         assert_eq!(back, corpus.data[3 * ARTICLE_SIZE..6 * ARTICLE_SIZE]);
 
         let records = trace.records();
-        assert_eq!(
-            records
-                .0
+        assert!(
+            !records.0[before..]
                 .iter()
-                .filter(|record| matches!(record.event, Event::Window { .. }))
-                .count(),
-            1,
+                .any(|record| matches!(record.event, Event::Window { .. })),
             "extending the window is not a restart, cache {cache_bytes:?}"
         );
         let queued: Vec<u32> = records.0[before..]
