@@ -5,6 +5,27 @@ import sys
 from mistralai import agents
 
 
+MAX_TURNS = 3
+OUTPUT_DISCIPLINE_PROMPT = (
+    "OUTPUT LIMITS - keep every tool result small: never print whole files, "
+    "large diffs or unfiltered command output. Use `rg -n -C 2` and narrow "
+    "`sed -n 'START,ENDp'` ranges, and pipe chatty commands through "
+    "`2>&1 | tail -40`. Read only the sections needed for the current step."
+)
+
+
+def _continuation_prompt(turn_number: int) -> str:
+    return (
+        f"The previous turn reached its iteration limit. This is turn "
+        f"{turn_number} of {MAX_TURNS} for the same job. Continue the SAME "
+        "task in THIS session and sandbox. Do not start over, clone again, "
+        "or reread large files you already inspected. Check the existing "
+        "working tree with short commands, finish the original task and its "
+        "required GitHub updates, then END your turn. Keep every tool result "
+        "small and do not wait for CI."
+    )
+
+
 def build_prompt() -> tuple[str, str]:
     task = os.environ.get("AGENT_TASK", "issue")
 
@@ -27,7 +48,7 @@ def build_prompt() -> tuple[str, str]:
             "request for it already exists, continue that work instead of "
             "starting over."
         )
-        return task, prompt
+        return task, f"{prompt}\n\n{OUTPUT_DISCIPLINE_PROMPT}"
 
     if task in ("followup", "review", "ci"):
         # One combined task on purpose: the follow-up workflow serializes
@@ -88,7 +109,7 @@ def build_prompt() -> tuple[str, str]:
             f"for further failures or comments. If nothing is actionable "
             f"anywhere, say so in a PR comment and stop."
         )
-        return task, prompt
+        return task, f"{prompt}\n\n{OUTPUT_DISCIPLINE_PROMPT}"
 
     raise SystemExit(f"unknown AGENT_TASK: {task}")
 
@@ -112,43 +133,69 @@ async def run_agent_turn(agent, task: str, prompt: str) -> None:
     session = await agent.start_session()
     try:
         print(f"[{task}] session started: {session.id}", flush=True)
-        state = await session.run(prompt)
-        while isinstance(state, agents.Running):
+        next_prompt = prompt
+        for turn_number in range(1, MAX_TURNS + 1):
+            state = await session.run(next_prompt)
+            while isinstance(state, agents.Running):
+                _log_turn_state(task, state)
+                state = await session.turn(state.turn_id).result(after=state)
+
             _log_turn_state(task, state)
-            state = await session.turn(state.turn_id).result(after=state)
+            stop_reason = getattr(state, "stop_reason", None)
+            if isinstance(state, agents.Completed) and stop_reason is None:
+                print(f"[{task}] turn completed successfully.", flush=True)
+                _print_turn_text(task, state)
+                return
 
-        _log_turn_state(task, state)
-        stop_reason = getattr(state, "stop_reason", None)
-        if isinstance(state, agents.Completed) and stop_reason is None:
-            print(f"[{task}] turn completed successfully.", flush=True)
             _print_turn_text(task, state)
-            return
+            if (
+                isinstance(state, agents.Completed)
+                and stop_reason == "iteration_limit"
+                and turn_number < MAX_TURNS
+            ):
+                print(
+                    f"[{task}] iteration limit reached; continuing in the "
+                    f"same session with turn {turn_number + 1}/{MAX_TURNS}.",
+                    flush=True,
+                )
+                next_prompt = _continuation_prompt(turn_number + 1)
+                continue
 
-        _print_turn_text(task, state)
-        if isinstance(state, agents.Completed):
+            if isinstance(state, agents.Completed):
+                after = (
+                    f" after {turn_number} turns"
+                    if stop_reason == "iteration_limit"
+                    else ""
+                )
+                raise RuntimeError(
+                    f"[{task}] turn completed early{after}: "
+                    f"stop_reason={stop_reason!r}"
+                )
+            if isinstance(state, agents.Blocked):
+                callbacks = ", ".join(
+                    type(callback).__name__ for callback in state.callbacks
+                ) or "unknown callback"
+                raise RuntimeError(
+                    f"[{task}] turn blocked waiting for: {callbacks}"
+                )
+            if isinstance(state, agents.Failed):
+                error = state.error
+                code = getattr(error, "code", None) or "unknown"
+                message = getattr(error, "message", str(error))
+                retryable = getattr(error, "retryable", False)
+                raise RuntimeError(
+                    f"[{task}] turn failed: {code} "
+                    f"(retryable={retryable}): {message}"
+                )
+            if isinstance(state, agents.Interrupted):
+                raise RuntimeError(f"[{task}] turn interrupted: {state.cause}")
+            if isinstance(state, agents.UnknownOutcome):
+                raise RuntimeError(
+                    f"[{task}] unknown turn outcome: {state.outcome}"
+                )
             raise RuntimeError(
-                f"[{task}] turn completed early: stop_reason={stop_reason!r}"
+                f"[{task}] unsupported turn state: {type(state).__name__}"
             )
-        if isinstance(state, agents.Blocked):
-            callbacks = ", ".join(
-                type(callback).__name__ for callback in state.callbacks
-            ) or "unknown callback"
-            raise RuntimeError(f"[{task}] turn blocked waiting for: {callbacks}")
-        if isinstance(state, agents.Failed):
-            error = state.error
-            code = getattr(error, "code", None) or "unknown"
-            message = getattr(error, "message", str(error))
-            retryable = getattr(error, "retryable", False)
-            raise RuntimeError(
-                f"[{task}] turn failed: {code} (retryable={retryable}): {message}"
-            )
-        if isinstance(state, agents.Interrupted):
-            raise RuntimeError(f"[{task}] turn interrupted: {state.cause}")
-        if isinstance(state, agents.UnknownOutcome):
-            raise RuntimeError(f"[{task}] unknown turn outcome: {state.outcome}")
-        raise RuntimeError(
-            f"[{task}] unsupported turn state: {type(state).__name__}"
-        )
     finally:
         pending = sys.exc_info()[1]
         try:
@@ -167,10 +214,10 @@ async def main() -> None:
     task, prompt = build_prompt()
     agent = agents.Agent.load_from(agent_name="neodysk-issue-agent")
     # Blocking ON PURPOSE: the job (and its per-issue/PR concurrency
-    # group) stays open until the turn reaches a terminal state, so a second
+    # group) stays open until the turns reach a terminal state, so a second
     # trigger for the same issue or PR queues instead of racing the session.
-    # The finally block closes the session. If the job is killed hard, the
-    # durable session can still keep running on Mistral.
+    # The finally block closes the session after the final turn. If the job
+    # is killed hard, the durable session can still keep running on Mistral.
     await run_agent_turn(agent, task, prompt)
 
 
