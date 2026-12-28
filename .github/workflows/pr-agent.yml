@@ -44,10 +44,25 @@ jobs:
       issues: write
       pull-requests: write
     steps:
+      # Review events from the automatic GITHUB_TOKEN do not trigger other
+      # workflows. Use a dedicated app token so PR-Agent findings can start
+      # pr-agent-followup.yml; its existing [bot] gates need no changes.
+      - name: Mint PR-Agent GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.NEODYSK_PR_AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.NEODYSK_PR_AGENT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: neodysk
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+
       - name: Run PR-Agent
         uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0 # v0.51.0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           MISTRAL.KEY: ${{ secrets.MISTRAL_API_KEY }}
           config.model: "mistral/mistral-5-flash"
           config.fallback_models: '["mistral/mistral-small-latest"]'
