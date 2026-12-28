@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used)] // Test helpers outside `#[test]` fns; panics are the assertions.
 
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -216,7 +217,10 @@ async fn reads_the_tree_through_the_kernel() {
         let path = mount.join("content/tv/my job/a.mkv");
         let meta = std::fs::metadata(&path).unwrap();
         assert_eq!(meta.len(), data.len() as u64);
-        assert_eq!(std::os::unix::fs::MetadataExt::uid(&meta), 1234);
+        assert_eq!(meta.uid(), 1234);
+        assert_eq!(meta.blksize(), 1_048_576);
+        let folder = std::fs::metadata(path.parent().unwrap()).unwrap();
+        assert_eq!(folder.blksize(), 4096);
         // No bytes of this inode have been read. A READ that meets a publication waits
         // for it, and the refresh after the writers leave must not deadlock with it.
         let uncached = std::fs::File::open(&path).unwrap();

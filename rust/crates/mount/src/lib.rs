@@ -60,6 +60,9 @@ const ROOT: Inode = 1;
 const FOPEN_KEEP_CACHE: u32 = 1 << 1;
 /// `st_blksize`; stdio and copy tools size their reads from it.
 const BLOCK_SIZE: u32 = 1 << 20;
+/// Folders use 4 KiB so glibc and Linux 6.16+ do not allocate a 1 MiB buffer for every
+/// directory read. File reads keep `BLOCK_SIZE`.
+const DIR_BLOCK_SIZE: u32 = 4096;
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// `/proc/<pid>/status` is a few KB; never read more.
 const MAX_PROC: u64 = 16 * 1024;
@@ -1587,7 +1590,11 @@ impl Fs {
             uid: self.uid,
             gid: self.gid,
             rdev: 0,
-            blksize: BLOCK_SIZE,
+            blksize: if node.kind() == Kind::Dir {
+                DIR_BLOCK_SIZE
+            } else {
+                BLOCK_SIZE
+            },
         }
     }
 }
@@ -2145,6 +2152,61 @@ mod tests {
             CancellationToken::new(),
             None,
         )
+    }
+
+    #[tokio::test]
+    async fn folders_use_small_io_blocks_and_other_nodes_keep_the_file_block_size() {
+        use infinidysk_core::ItemKind;
+        use infinidysk_db::Item;
+
+        let fs = test_fs().await;
+        let content = fs.vfs.db().item_by_path("/content").await.unwrap().unwrap();
+        let folder = Item::child(&content, "folder", ItemKind::Directory).unwrap();
+        let file = Item::child(&folder, "file", ItemKind::NzbFile).unwrap();
+
+        assert_eq!(fs.attr(ROOT, &Node::Root).blksize, DIR_BLOCK_SIZE);
+        assert_eq!(fs.attr(2, &Node::Item(folder)).blksize, DIR_BLOCK_SIZE);
+        assert_eq!(fs.attr(3, &Node::Item(file.clone())).blksize, BLOCK_SIZE);
+        let link = Node::Link {
+            item: file,
+            target: "/target".into(),
+        };
+        assert_eq!(fs.attr(4, &link).blksize, BLOCK_SIZE);
+    }
+
+    #[tokio::test]
+    async fn a_folder_with_several_thousand_entries_lists_completely() {
+        use infinidysk_core::ItemKind;
+        use infinidysk_db::Item;
+
+        let fs = test_fs().await;
+        let db = fs.vfs.db().clone();
+        let content = db.item_by_path("/content").await.unwrap().unwrap();
+        let folder = Item::child(&content, "folder", ItemKind::Directory).unwrap();
+        let mut items = vec![folder.clone()];
+        let expected: Vec<OsString> = (0..4096)
+            .map(|index| {
+                let name = format!("file-{index:04}");
+                items.push(Item::child(&folder, &name, ItemKind::NzbFile).unwrap());
+                OsString::from(name)
+            })
+            .collect();
+        db.insert(&items, &[]).await.unwrap();
+
+        let ino = lock(&fs.inodes).remember(&folder.path);
+        let open = fs.opendir(Request::default(), ino, 0).await.unwrap();
+        let reply = fs
+            .readdirplus(Request::default(), ino, open.fh, 0, 0)
+            .await
+            .unwrap();
+        let mut stream = Box::pin(reply.entries);
+        let mut names = Vec::new();
+        while let Some(entry) = stream.next().await {
+            let entry = entry.unwrap();
+            assert_eq!(entry.attr.blksize, BLOCK_SIZE);
+            names.push(entry.name);
+        }
+        assert_eq!(names, expected);
     }
 
     #[tokio::test]
