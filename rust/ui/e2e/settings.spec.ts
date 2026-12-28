@@ -235,6 +235,24 @@ test("the keyboard removes a category, except when the environment sets them", a
   await expect(remove).toBeDisabled();
 });
 
+test("non-strict tags keep typed text and the final pasted segment", async ({ page }) => {
+  await page.goto("/settings/download-client");
+  const input = page.locator("#fallback-categories");
+  const chips = input.locator("..");
+  await input.pressSequentially("tv");
+  await expect(input).toHaveValue("tv");
+  await input.press("Enter");
+  await expect(input).toHaveValue("");
+  await expect(chips.getByText("tv", { exact: true })).toBeVisible();
+
+  await input.fill("audio, movies");
+  await expect(input).toHaveValue("movies");
+  await expect(chips.getByText("audio", { exact: true })).toBeVisible();
+  await input.press("Enter");
+  await expect(input).toHaveValue("");
+  await expect(chips.getByText("movies", { exact: true })).toBeVisible();
+});
+
 test("a change made elsewhere right after a save shows up", async ({ page }) => {
   // The save lands, someone else saves, and only then does the first answer arrive.
   await page.route("**/api/v1/settings", async (route) => {

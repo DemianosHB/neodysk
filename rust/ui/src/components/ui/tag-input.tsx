@@ -96,7 +96,7 @@ function TagInput({
               setText([...parts.filter((p) => !valid(p)), rest].filter(Boolean).join(" "))
             } else {
               // Fork profile tags keep their existing accepted characters.
-              const normalized = parts.map((p) => p.replace(/[^A-Za-z0-9-]/g, ""))
+              const normalized = [...parts, rest].map((p) => p.replace(/[^A-Za-z0-9-]/g, ""))
               const tail = normalized.pop() ?? ""
               const added = normalized.filter((p) => p && !value.includes(p))
               if (added.length) onChange([...value, ...new Set(added)])
