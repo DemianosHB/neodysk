@@ -346,10 +346,8 @@ pub struct Vfs {
     fences: fence::Fences,
     /// Whether a repair worker may publish while files are open; set before serving.
     publisher: bool,
-    /// Bytes each reader keeps in flight ahead of its position.
-    read_ahead: AtomicU64,
-    /// Whether sustained direct reads may grow beyond that window.
-    adaptive_read_ahead: AtomicBool,
+    /// Bytes each reader keeps in flight ahead of its position and its growth policy.
+    read_ahead: RwLock<ReadAhead>,
     /// Read-ahead PAR2 repair window in seconds for files opened from now on; 0 disables.
     read_ahead_repair: AtomicU32,
     read_ahead_hedges: AtomicU32,
@@ -595,8 +593,7 @@ impl Vfs {
             report: None,
             fences: fence::Fences::default(),
             publisher: false,
-            read_ahead: AtomicU64::new(read_ahead),
-            adaptive_read_ahead: AtomicBool::new(false),
+            read_ahead: RwLock::new(ReadAhead::Fixed(read_ahead)),
             read_ahead_repair: AtomicU32::new(0),
             read_ahead_hedges: AtomicU32::new(infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES),
             max_connections_per_stream: AtomicU32::new(0),
@@ -828,11 +825,18 @@ impl Vfs {
 
     /// Read-ahead size and growth policy for files opened from now on.
     pub fn set_read_ahead_policy(&self, read_ahead: ReadAhead) {
-        self.read_ahead.store(read_ahead.bytes(), Ordering::Relaxed);
-        self.adaptive_read_ahead.store(
-            matches!(read_ahead, ReadAhead::Adaptive(_)),
-            Ordering::Relaxed,
-        );
+        *self
+            .read_ahead
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = read_ahead;
+    }
+
+    /// One complete read-ahead policy, so an update cannot mix with an open.
+    fn read_ahead_policy(&self) -> ReadAhead {
+        *self
+            .read_ahead
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Sets the hook [`Sessions`] fires when an external read is worth persisting again.
@@ -1722,8 +1726,7 @@ impl Vfs {
                     client: Arc::clone(&self.client),
                     budget: self.budget(),
                     cache: self.cache.clone(),
-                    read_ahead: self.read_ahead.load(Ordering::Relaxed),
-                    adaptive_read_ahead: self.adaptive_read_ahead.load(Ordering::Relaxed),
+                    read_ahead: self.read_ahead_policy(),
                     read_ahead_repair: {
                         let window = self.read_ahead_repair.load(Ordering::Relaxed);
                         (window > 0).then_some(window)
@@ -1825,8 +1828,7 @@ impl Vfs {
             client: Arc::clone(&self.client),
             budget: self.budget(),
             cache: self.cache.clone(),
-            read_ahead: self.read_ahead.load(Ordering::Relaxed),
-            adaptive_read_ahead: self.adaptive_read_ahead.load(Ordering::Relaxed),
+            read_ahead: self.read_ahead_policy(),
             read_ahead_repair: {
                 let window = self.read_ahead_repair.load(Ordering::Relaxed);
                 (window > 0).then_some(window)
@@ -1870,8 +1872,7 @@ impl Vfs {
             client: Arc::clone(&self.client),
             budget: self.budget(),
             cache: self.cache.clone(),
-            read_ahead: 0,
-            adaptive_read_ahead: false,
+            read_ahead: ReadAhead::Fixed(0),
             read_ahead_repair: None,
             read_ahead_hedges: infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             max_connections: 0,
@@ -1962,8 +1963,7 @@ impl Vfs {
             client: Arc::clone(&self.client),
             budget: self.budget(),
             cache: self.cache.clone(),
-            read_ahead: 0,
-            adaptive_read_ahead: false,
+            read_ahead: ReadAhead::Fixed(0),
             read_ahead_repair: None,
             read_ahead_hedges: infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             max_connections: 0,
@@ -2017,8 +2017,7 @@ impl Vfs {
             client: Arc::clone(&self.client),
             budget: self.budget(),
             cache: self.cache.clone(),
-            read_ahead: self.read_ahead.load(Ordering::Relaxed),
-            adaptive_read_ahead: self.adaptive_read_ahead.load(Ordering::Relaxed),
+            read_ahead: self.read_ahead_policy(),
             read_ahead_repair: {
                 let window = self.read_ahead_repair.load(Ordering::Relaxed);
                 (window > 0).then_some(window)

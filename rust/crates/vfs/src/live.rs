@@ -103,9 +103,7 @@ pub(crate) struct Opened {
     pub client: Arc<Client>,
     pub budget: Budget,
     pub cache: Option<Arc<Cache>>,
-    pub read_ahead: u64,
-    /// Whether sustained direct reads may grow beyond `read_ahead`; false keeps it fixed.
-    pub adaptive_read_ahead: bool,
+    pub read_ahead: ReadAhead,
     pub read_ahead_repair: Option<u32>,
     pub read_ahead_hedges: u32,
     /// Connections this file may use at once; 0 is unlimited (#569).
@@ -158,18 +156,13 @@ impl Opened {
             (report, None) => report,
             (None, Some(observer)) => Some(Arc::clone(observer)),
         };
-        let read_ahead = if self.adaptive_read_ahead {
-            ReadAhead::Adaptive(self.read_ahead)
-        } else {
-            ReadAhead::Fixed(self.read_ahead)
-        };
         let reader = Reader::with_read_ahead(
             meta,
             source,
             &self.client,
             &self.budget,
             self.cache.as_ref(),
-            read_ahead,
+            self.read_ahead,
             self.read_ahead_repair,
             self.read_ahead_hedges,
             self.max_connections,
