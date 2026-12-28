@@ -552,12 +552,14 @@ async fn a_short_step_back_keeps_articles_in_flight() {
         );
 
         // Check preservation before the forward read can legitimately ask for another
-        // segment. A slow prepended head may be hedged; that is a duplicate of the re-read,
-        // not a cancellation of any article that was already in flight.
+        // segment. Only the held articles are guaranteed to have reached the server; later
+        // read-ahead fetches may still be queued behind them. A slow prepended head may be
+        // hedged; that is a duplicate of the re-read, not a cancellation of an article
+        // that was already in flight.
         let counts = server.body_counts();
         for (index, article) in corpus.articles.iter().enumerate() {
             let count = counts.get(&article.message_id).copied().unwrap_or(0);
-            if index >= 6 {
+            if (8..=10).contains(&index) {
                 assert_eq!(count, 1, "in-flight article {index} was downloaded again");
             } else if (3..6).contains(&index) && cache_bytes != Some(64 * ARTICLE_SIZE as u64) {
                 // One initial fetch, one re-read, and at most one head hedge. A large cache
@@ -584,11 +586,12 @@ async fn a_short_step_back_keeps_articles_in_flight() {
         assert_eq!(rest, corpus.data[12 * ARTICLE_SIZE..]);
 
         let final_counts = server.body_counts();
-        for (index, article) in corpus.articles.iter().enumerate().skip(6) {
+        for article in &corpus.articles[8..=10] {
             assert_eq!(
                 final_counts.get(&article.message_id),
                 counts.get(&article.message_id),
-                "the forward read downloaded in-flight article {index} again"
+                "the forward read downloaded held article {} again",
+                article.message_id
             );
         }
     }
