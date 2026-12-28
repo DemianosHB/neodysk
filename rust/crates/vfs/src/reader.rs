@@ -17,7 +17,7 @@ use infinidysk_core::{
 };
 use infinidysk_nntp::{Client, Expect, Workload};
 use infinidysk_stream::{
-    Access, Budget, Cache, Filler, Gaps, Layout, Report, Segment, SegmentReader,
+    Access, Budget, Cache, Filler, Gaps, Layout, Pace, Report, Segment, SegmentReader,
 };
 use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 
@@ -295,6 +295,14 @@ impl Reader {
                 Self::Crypt(Box::new(CryptReader::new(parts, chains)))
             }
         })
+    }
+}
+
+fn with_pace(reader: SegmentReader, pace: Option<&Pace>, share: bool) -> SegmentReader {
+    let reader = reader.with_paced_read_ahead(pace.is_some());
+    match pace.filter(|_| share) {
+        Some(pace) => reader.with_pace(pace),
+        None => reader,
     }
 }
 
@@ -663,6 +671,34 @@ impl Reader {
             }
             Self::Decode(mut r) => {
                 r.inner.inner = r.inner.inner.with_bulk();
+                Self::Decode(r)
+            }
+        }
+    }
+
+    /// Gives bounded player ranges the delivered-byte read-ahead ramp.
+    #[must_use]
+    pub(crate) fn with_paced_read_ahead(self, pace: Option<&Pace>) -> Self {
+        match self {
+            Self::Memory(_)
+            | Self::Local(_)
+            | Self::Live(_)
+            | Self::Subtitles(_)
+            | Self::Shared(_) => self,
+            Self::Segments(r) => Self::Segments(with_pace(r, pace, true)),
+            // Wrapper offsets are plaintext/member offsets, while the inner reader records
+            // posted-layout offsets. Pace these readers within the request, but do not
+            // compare those unrelated coordinates across HTTP requests.
+            Self::Parts(mut r) => {
+                r.inner = with_pace(r.inner, pace, false);
+                Self::Parts(r)
+            }
+            Self::Crypt(mut r) => {
+                r.inner.inner = with_pace(r.inner.inner, pace, false);
+                Self::Crypt(r)
+            }
+            Self::Decode(mut r) => {
+                r.inner.inner = with_pace(r.inner.inner, pace, false);
                 Self::Decode(r)
             }
         }
@@ -1718,6 +1754,13 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn queued_unique(trace: &Trace) -> Vec<u32> {
+        let mut segments = queued(trace);
+        segments.sort_unstable();
+        segments.dedup();
+        segments
     }
 
     #[tokio::test]
@@ -2828,5 +2871,128 @@ mod tests {
             80,
             "a bounded archive read must open the full prefetch (60 MB / 750 KB)"
         );
+    }
+
+    #[tokio::test]
+    async fn paced_bounded_read_reaches_parts_and_crypt_readers_without_changing_bytes() {
+        const SEG: usize = 750_000;
+        const COUNT: usize = 100;
+        let corpus = Corpus::generate(1025, COUNT, SEG);
+        let (_server, client) = loopback(corpus.articles.clone()).await;
+        let articles = corpus.articles.clone();
+        let segments = segments_of(&articles, corpus.data.len(), SEG);
+        let plain = FilePart {
+            segments: segments.clone(),
+            offset: 0,
+            data: ByteRange {
+                start: 0,
+                end: corpus.data.len() as u64,
+            },
+            split_after: false,
+            proof: None,
+        };
+        let key = infinidysk_core::crypt::Key::Aes256([7; 32]);
+        let iv = [9; BLOCK];
+        let expected = corpus.data.clone();
+        let mut encrypted = expected.clone();
+        encrypted.resize(encrypted.len().next_multiple_of(BLOCK), 0);
+        // CBC-encrypt the fixture so the reader's decrypted bytes are known independently.
+        {
+            use aes::cipher::{Array, BlockCipherEncrypt as _, KeyInit as _};
+            let cipher = aes::Aes256::new(&Array([7; 32]));
+            let mut previous = iv;
+            for block in encrypted.chunks_exact_mut(BLOCK) {
+                for (byte, prior) in block.iter_mut().zip(previous) {
+                    *byte ^= prior;
+                }
+                let block: &mut Array<u8, aes::cipher::consts::U16> =
+                    block.try_into().expect("whole block");
+                cipher.encrypt_block(block);
+                previous.copy_from_slice(block);
+            }
+        }
+        let encrypted_articles = post("paced-crypt", "member.bin", &encrypted, SEG);
+        let (_encrypted_server, encrypted_client) = loopback(encrypted_articles.clone()).await;
+        let encrypted_meta = FileMeta::Multipart(MultipartFile {
+            unverified: None,
+            parts: vec![FilePart {
+                segments: segments_of(&encrypted_articles, encrypted.len(), SEG),
+                offset: 0,
+                data: ByteRange {
+                    start: 0,
+                    end: encrypted.len() as u64,
+                },
+                split_after: false,
+                proof: None,
+            }],
+            crypt: Some(infinidysk_core::crypt::Crypt {
+                key,
+                iv,
+                size: corpus.data.len() as u64,
+            }),
+        });
+        let plain_meta = FileMeta::Multipart(MultipartFile {
+            unverified: None,
+            parts: vec![plain],
+            crypt: None,
+        });
+        let budget = Budget::new(128 * 1024 * 1024);
+        let open =
+            |meta: &FileMeta, client: &Arc<Client>, trace: &Arc<Trace>, pace: Option<&Pace>| {
+                let reader = Reader::new(
+                    meta,
+                    None,
+                    client,
+                    &budget,
+                    None,
+                    60_000_000,
+                    None,
+                    infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+                    0,
+                    Some(trace),
+                    None,
+                )
+                .unwrap()
+                .with_whole_articles();
+                match pace {
+                    Some(pace) => reader.with_paced_read_ahead(Some(pace)),
+                    None => reader,
+                }
+            };
+
+        for (meta, client, expected_bytes, posted_len) in [
+            (
+                &plain_meta,
+                &client,
+                corpus.data.as_slice(),
+                corpus.data.len(),
+            ),
+            (
+                &encrypted_meta,
+                &encrypted_client,
+                expected.as_slice(),
+                encrypted.len(),
+            ),
+        ] {
+            let plain_len = expected_bytes.len();
+            let mut served = Vec::new();
+            let mut windows = Vec::new();
+            for paced in [false, true] {
+                let pace = Pace::default();
+                let trace = Arc::new(Trace::new(10_000));
+                let mut reader = open(meta, client, &trace, paced.then_some(&pace));
+                reader.set_end(plain_len.saturating_sub(1) as u64);
+                let mut bytes = vec![0; 4096];
+                reader.read_exact(&mut bytes).await.unwrap();
+                served.push(bytes);
+                windows.push(queued_unique(&trace).len());
+            }
+            assert_eq!(served[0], served[1]);
+            assert_eq!(served[0], expected_bytes[..4096]);
+            let full = (60_000_000 / SEG).max(2).min(posted_len.div_ceil(SEG));
+            assert_eq!(windows[0], full + 1, "the default opens the full window");
+            let floor = 8_000_000_usize.div_ceil(SEG);
+            assert_eq!(windows[1], floor + 1, "the paced window opens at the floor");
+        }
     }
 }

@@ -17,7 +17,7 @@ use infinidysk_db::{Db, Item};
 use infinidysk_nntp::Client;
 use infinidysk_stream::{Access, Budget, Cache, Gaps, GeometryCache, Report};
 
-use crate::{Error, FaultReport, GapEntries, ReadAhead, ReadVersion, Reader};
+use crate::{Error, FaultReport, GapEntries, ReadAhead, ReadVersion, Reader, pace::PaceOptions};
 
 type Loading = Pin<Box<dyn Future<Output = io::Result<Reader>> + Send>>;
 pub(crate) type Reload = Arc<dyn Fn(ReadVersion) -> Loading + Send + Sync>;
@@ -124,6 +124,8 @@ pub(crate) struct Opened {
     /// Serve only articles that decoded and matched their posted CRC, never a partial
     /// body: bytes a FUSE reader takes can stay in the kernel page cache.
     pub whole_articles: bool,
+    /// Player-facing HTTP reads pace bounded ranges and carry progress between them.
+    pub paced_read_ahead: Option<PaceOptions>,
     /// Also told every zero-filled segment of this read, next to the repair report: a
     /// direct stream checks that its first bytes are the release's own (#526).
     pub observer: Option<Report>,
@@ -183,6 +185,14 @@ impl Opened {
             reader.with_access(access)
         } else {
             reader
+        };
+        let reader = match &self.paced_read_ahead {
+            Some(options) if !self.bulk && self.gaps.is_some() => {
+                let geometry = self.geometry.as_ref().map(|(_, key)| key.as_str());
+                let pace = options.for_file(&self.item, meta, source, geometry);
+                reader.with_paced_read_ahead(Some(&pace))
+            }
+            _ => reader,
         };
         let reader = if let Some((entries, tolerance)) = &self.gaps {
             let gaps = gaps(entries, &self.item, meta, version, *tolerance);
@@ -698,7 +708,11 @@ impl AsyncSeek for LiveReader {
 mod tests {
     use super::*;
     use crate::fence::Fences;
-    use infinidysk_core::ItemId;
+    use infinidysk_core::trace::{Event, Step};
+    use infinidysk_core::{ItemId, NzbFile, Segment as MetaSegment, Segments};
+    use infinidysk_nntp::{Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
+    use infinidysk_stream::Budget;
+    use infinidysk_testkit::{Corpus, LoopbackServer};
     use std::io::Cursor;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -821,5 +835,163 @@ mod tests {
         assert_eq!(reader.stream_position().await.unwrap(), 16);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
         assert!(reader.seek(SeekFrom::Current(-17)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_rebuilt_player_reader_keeps_pacing_but_a_failover_item_starts_at_the_floor() {
+        const ARTICLE: usize = 128 * 1024;
+        const COUNT: usize = 600;
+        let corpus = Corpus::generate(1025, COUNT, ARTICLE);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 4,
+                pipeline_depth: 4,
+                idle_timeout: Duration::from_secs(5),
+                min_connections: 0,
+            },
+            Downloads::new(32),
+        )
+        .unwrap();
+        let client = Arc::new(Client::new([Provider {
+            pool,
+            key: String::new(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }]));
+        let meta = Arc::new(FileMeta::Nzb(NzbFile {
+            segments: Segments {
+                items: corpus
+                    .articles
+                    .iter()
+                    .map(|article| MetaSegment {
+                        id: article.message_id.clone(),
+                        size: ARTICLE as u32,
+                        fallbacks: Vec::new(),
+                    })
+                    .collect(),
+                sizes_trusted: true,
+                ..Segments::default()
+            },
+            proof: None,
+        }));
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let item = crate::adhoc_item(ItemId::new(), &meta, "member.bin");
+        let options = crate::pace::PaceOptions::for_delivery(
+            &crate::pace::Paces::default(),
+            &crate::Origin {
+                delivery: crate::Delivery::Play,
+                client: "player".into(),
+                player: None,
+            },
+        )
+        .unwrap();
+        let opened = Opened {
+            db,
+            item: item.clone(),
+            client,
+            budget: Budget::new(128 * 1024 * 1024),
+            cache: None,
+            read_ahead: ReadAhead::Fixed(256 * ARTICLE as u64),
+            read_ahead_repair: None,
+            read_ahead_hedges: 0,
+            max_connections: 0,
+            trace: None,
+            report: None,
+            gaps: Some((Arc::default(), true)),
+            geometry: None,
+            watch: None,
+            fences: Fences::default(),
+            failover: None,
+            swaps: None,
+            bulk: false,
+            whole_articles: true,
+            paced_read_ahead: Some(options),
+            observer: None,
+        };
+        let read_opening = |opened: &Opened, meta: &Arc<FileMeta>, end: usize| {
+            let trace = Arc::new(Trace::new(10_000));
+            let mut opened = opened.clone();
+            opened.trace = Some(Arc::clone(&trace));
+            let mut reader = opened.build(meta, None, None).unwrap();
+            reader.set_end(end as u64);
+            (reader, trace)
+        };
+        let (mut first, first_trace) = read_opening(&opened, &meta, 256 * ARTICLE);
+        first.seek(SeekFrom::Start(0)).await.unwrap();
+        first.read_exact(&mut [0; 1]).await.unwrap();
+        let floor = queued_len(&first_trace);
+        let opening_floor = 8_000_000_usize.div_ceil(ARTICLE);
+        assert!(
+            (opening_floor..=opening_floor + 2).contains(&floor),
+            "the player reader did not open at the floor: {floor}"
+        );
+        first
+            .read_exact(&mut vec![0; 256 * ARTICLE - 1])
+            .await
+            .unwrap();
+        drop(first);
+
+        let (mut rebuilt, rebuilt_trace) = read_opening(&opened, &meta, 512 * ARTICLE);
+        rebuilt
+            .seek(SeekFrom::Start((256 * ARTICLE) as u64))
+            .await
+            .unwrap();
+        rebuilt.read_exact(&mut [0; 1]).await.unwrap();
+        let rebuilt_window = queued(&rebuilt_trace);
+        assert_eq!(
+            rebuilt_window,
+            (256..512).collect::<Vec<_>>(),
+            "a rebuild of the same file lost its full paced window"
+        );
+        drop(rebuilt);
+
+        let mut swapped = opened.clone();
+        swapped.item = crate::adhoc_item(ItemId::new(), &meta, "other.bin");
+        let (mut failover, failover_trace) = read_opening(&swapped, &meta, 512 * ARTICLE);
+        failover
+            .seek(SeekFrom::Start((256 * ARTICLE) as u64))
+            .await
+            .unwrap();
+        failover.read_exact(&mut [0; 1]).await.unwrap();
+        assert!(
+            (opening_floor..=opening_floor + 2).contains(&queued_len(&failover_trace)),
+            "a failover to another item inherited the old file's window"
+        );
+    }
+
+    fn queued(trace: &Trace) -> Vec<u32> {
+        let mut segments: Vec<u32> = trace
+            .records()
+            .0
+            .into_iter()
+            .filter_map(|record| match record.event {
+                Event::Segment {
+                    segment,
+                    step: Step::Queued,
+                    hedge: false,
+                } => Some(segment),
+                _ => None,
+            })
+            .collect();
+        segments.sort_unstable();
+        segments.dedup();
+        segments
+    }
+
+    fn queued_len(trace: &Trace) -> usize {
+        queued(trace).len()
     }
 }

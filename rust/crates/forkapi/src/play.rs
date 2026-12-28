@@ -48,13 +48,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::SeekFrom;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -1203,6 +1204,7 @@ async fn play(
     State(state): State<Arc<Play>>,
     Path((token, file)): Path<(String, String)>,
     headers: HeaderMap,
+    extensions: Extensions,
     uri: Uri,
     method: Method,
 ) -> Response {
@@ -1222,6 +1224,13 @@ async fn play(
         headers: &headers,
         head: method == Method::HEAD,
         label: resolved.label.as_deref(),
+        client: play_client(
+            &headers,
+            extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|info| info.0.ip()),
+            &settings.trusted_proxies,
+        ),
     };
     let nzb_token = nzb_token.to_owned();
     let mut response = match sidecar {
@@ -1312,15 +1321,9 @@ async fn play_sidecar(
     if file.bytes() > SIDECAR_LIMIT {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
-    let client = req
-        .headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("play")
-        .to_owned();
     let origin = Origin {
         delivery: Delivery::Play,
-        client,
+        client: req.client.clone(),
         // Who the play URL's access token is for, so Sessions show who plays (#794).
         player: req.label.map(str::to_owned),
     };
@@ -1373,6 +1376,27 @@ struct DirectReq<'a> {
     head: bool,
     /// Who the play URL's access token is for (#794); `None` on a bare profile token.
     label: Option<&'a str>,
+    /// User agent and peer address, so separate players do not share read-ahead progress.
+    client: String,
+}
+
+/// Names a direct-play client for read history and per-client read-ahead state. Forwarded
+/// addresses count only when the peer is a configured proxy, as for WebDAV reads.
+fn play_client(
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+    trusted: &[infinidysk_core::proxy::IpNet],
+) -> String {
+    let fallback = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("play");
+    let identified = infinidysk_webdav::client(headers, peer, trusted);
+    if identified.is_empty() {
+        fallback.to_owned()
+    } else {
+        identified
+    }
 }
 
 /// v1 `ProfilePlayController.HandleAsync`.
@@ -4419,15 +4443,9 @@ async fn serve_resolved(
         state.counters.record(PlayOutcome::Head);
         return Some((status, out).into_response());
     }
-    let client = req
-        .headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("play")
-        .to_owned();
     let origin = Origin {
         delivery: Delivery::Play,
-        client,
+        client: req.client.clone(),
         // Who the play URL's access token is for, so Sessions show who plays (#794).
         player: req.label.map(str::to_owned),
     };

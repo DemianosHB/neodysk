@@ -263,6 +263,8 @@ pub struct PlayView {
     pub indexers: IndexerConfig,
     pub manual_category: String,
     pub public_url: String,
+    /// Peers whose forwarding headers may name the client in read history.
+    pub trusted_proxies: Vec<infinidysk_core::proxy::IpNet>,
     pub stall_failover_enabled: bool,
     pub stall_failover_window_seconds: u32,
     pub stall_failover_ceiling_seconds: u32,

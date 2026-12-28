@@ -12,6 +12,7 @@ mod external;
 mod fence;
 mod hide;
 mod live;
+mod pace;
 mod pack;
 pub mod rar;
 pub use subhash::{HASH_WINDOW, SubtitleHashes, opensubtitles_hash};
@@ -365,6 +366,8 @@ pub struct Vfs {
     subs_cache: Arc<subs::Subtitles>,
     /// Holes of recently read files, shared by all their readers.
     gaps: GapEntries,
+    /// Read-ahead progress shared by consecutive HTTP ranges, bounded and short-lived.
+    paces: pace::Paces,
     /// Posted geometry provider quorums measured, keyed by a file's content hash, so an
     /// ephemeral adhoc reader starts healed (#358, #360).
     geometry: Arc<GeometryCache>,
@@ -577,6 +580,10 @@ pub struct MetaCacheStats {
 }
 
 impl Vfs {
+    fn paced_read_ahead(&self, origin: &Origin) -> Option<pace::PaceOptions> {
+        pace::PaceOptions::for_delivery(&self.paces, origin)
+    }
+
     /// Readers fetch up to `read_ahead` bytes ahead and share `budget`.
     pub fn new(
         db: Db,
@@ -602,6 +609,7 @@ impl Vfs {
             season_pack_split: AtomicBool::new(true),
             subs_cache: subs::Subtitles::disabled(),
             gaps: Arc::default(),
+            paces: pace::Paces::default(),
             geometry: Arc::new(GeometryCache::new(DEFAULT_GEOMETRY_TTL)),
             subtitle_hashes: Arc::default(),
             failovers: Mutex::new(HashMap::new()),
@@ -1714,6 +1722,7 @@ impl Vfs {
                 // Bytes a FUSE reader takes can stay in the kernel page cache after a read
                 // fails, so it only gets articles that decoded and matched their CRC.
                 let whole_articles = origin.delivery == Delivery::Fuse;
+                let paced_read_ahead = self.paced_read_ahead(&origin);
                 let Some(session) =
                     self.sessions
                         .start(item.id, item.path.clone(), item.size.unwrap_or(0), origin)
@@ -1747,6 +1756,7 @@ impl Vfs {
                     swaps: Some(Arc::clone(&self.swap_targets)),
                     bulk: false,
                     whole_articles,
+                    paced_read_ahead,
                     observer: None,
                 }
                 .reader(&meta, source, version)?;
@@ -1849,6 +1859,7 @@ impl Vfs {
             swaps: Some(Arc::clone(&self.swap_targets)),
             bulk: true,
             whole_articles,
+            paced_read_ahead: None,
             observer: None,
         }
         .reader(&meta, source, version)?;
@@ -1886,6 +1897,7 @@ impl Vfs {
             swaps: None,
             bulk: false,
             whole_articles: false,
+            paced_read_ahead: None,
             observer: None,
         }
         .reader(&meta, source, version)?;
@@ -1980,6 +1992,7 @@ impl Vfs {
             swaps: None,
             bulk: true,
             whole_articles: false,
+            paced_read_ahead: None,
             observer,
         }
         .reader(meta, None, None)
@@ -2001,6 +2014,7 @@ impl Vfs {
     ) -> Result<Handle, Error> {
         let item = adhoc_item(ItemId::new(), meta, name);
         let whole_articles = origin.delivery == Delivery::Fuse;
+        let paced_read_ahead = self.paced_read_ahead(&origin);
         let Some(session) =
             self.sessions
                 .start_adhoc(item.id, item.path.clone(), item.size.unwrap_or(0), origin)
@@ -2037,6 +2051,7 @@ impl Vfs {
             swaps: Some(Arc::clone(&self.swap_targets)),
             bulk: false,
             whole_articles,
+            paced_read_ahead,
             observer,
         }
         .reader(meta, None, Some(version))?;

@@ -79,10 +79,12 @@ free memory. On a smaller machine, run them one at a time
   8 MB / 16 MiB opening floor, full read-ahead at 24 MB delivered; see
   [Architecture](Architecture#read-ahead-window)) instead of stepping to the full window
   after the first segment. Sustained direct reads of large articles can grow beyond that
-  window on Balanced and Max playback; bounded reads, Low Resources and explicit limits do
-  not. Cold-ramp and seek figures reflect these curves: short seeks queue less speculative
-  traffic, and the first seconds of a cold open may show a lower p05 window throughput on
-  some traces while the ramp climbs.
+  window on Balanced and Max playback; Low Resources and explicit limits do not. WebDAV and
+  direct-play bounded ranges use the same ramp up to the configured window, and consecutive
+  direct-file ranges retain their progress, so a player that drops a range early downloads less
+  speculative data; other bounded readers keep the full opening window. Cold-ramp and seek figures reflect
+  these curves: short seeks queue less speculative traffic, and the first seconds of a cold
+  open may show a lower p05 window throughput on some traces while the ramp climbs.
 
 ## FUSE background requests
 

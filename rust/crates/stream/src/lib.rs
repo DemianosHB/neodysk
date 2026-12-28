@@ -10,8 +10,8 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::io::{self, SeekFrom};
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -595,6 +595,56 @@ impl Partial {
     }
 }
 
+/// Read-ahead progress shared by consecutive readers of one file and client.
+///
+/// The last position and delivered-byte count let a reader that starts exactly where its
+/// predecessor stopped keep the grown window. Any other start uses the opening floor.
+#[derive(Clone, Debug, Default)]
+pub struct Pace(Arc<Mutex<PaceState>>);
+
+#[derive(Debug, Default)]
+struct PaceState {
+    pos: u64,
+    delivered: u64,
+    /// Identifies the reader currently allowed to publish progress. A newer reader takes
+    /// this over atomically, so an older or parallel reader cannot overwrite its state.
+    owner: u64,
+}
+
+impl Pace {
+    /// Takes ownership of this pace, inheriting progress only at the exact last position.
+    /// Only one of two parallel successors gets the previous reader's owner token.
+    fn acquire(&self, pos: u64) -> (u64, u64) {
+        static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
+        // Zero means "not acquired yet" on a reader. Skip it even after the counter wraps.
+        let owner = loop {
+            let owner = NEXT_OWNER.fetch_add(1, Ordering::Relaxed);
+            if owner != 0 {
+                break owner;
+            }
+        };
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let delivered = if state.pos == pos {
+            std::mem::take(&mut state.delivered)
+        } else {
+            state.delivered = 0;
+            0
+        };
+        state.pos = pos;
+        state.owner = owner;
+        (owner, delivered)
+    }
+
+    /// Publishes progress only while this reader still owns the shared pace.
+    fn record(&self, owner: u64, pos: u64, delivered: u64) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.owner == owner {
+            state.pos = pos;
+            state.delivered = delivered;
+        }
+    }
+}
+
 /// [`AsyncRead`] + [`AsyncSeek`] over a [`Layout`]. A seek inside the current window
 /// keeps the segments already in flight.
 #[allow(
@@ -623,8 +673,14 @@ pub struct SegmentReader {
     /// The caller's range end in bytes, so `end` can be recomputed if the run heals.
     end_at: u64,
     /// The caller's range ends before the file does, so it is read whole: the window
-    /// opens fully at once.
+    /// opens fully at once unless [`Self::with_paced_read_ahead`] overrides that.
     bounded: bool,
+    /// Bounded player ranges grow with delivered bytes too, capped at `prefetch`.
+    paced_read_ahead: bool,
+    /// Progress handed between consecutive readers of one file and client, and this
+    /// reader's ownership token once its opening window aligns.
+    pace: Option<Pace>,
+    pace_owner: u64,
     /// Explicit bounded flag from an archive wrapper whose inner layout extends past the
     /// caller's logical end (trailing headers, footers, other members); `None` derives it
     /// from [`Self::end_at`] against the file's length.
@@ -718,6 +774,9 @@ impl SegmentReader {
             end,
             end_at: u64::MAX,
             bounded: false,
+            paced_read_ahead: false,
+            pace: None,
+            pace_owner: 0,
             bounded_override: None,
             acquired: None,
             pos: 0,
@@ -778,6 +837,23 @@ impl SegmentReader {
     #[must_use]
     pub fn with_sequential_prefetch(mut self, segments: usize) -> Self {
         self.sequential_prefetch = self.prefetch.max(segments);
+        self
+    }
+
+    /// Makes a bounded range use the open-ended delivered-byte ramp, capped at `prefetch`
+    /// rather than [`Self::sequential_prefetch`]. The range end, prewarm and cache behavior
+    /// stay unchanged. Default off: bounded ranges open their full window.
+    #[must_use]
+    pub const fn with_paced_read_ahead(mut self, paced: bool) -> Self {
+        self.paced_read_ahead = paced;
+        self
+    }
+
+    /// Shares read-ahead progress with consecutive readers of one file and client. A reader
+    /// that starts exactly where the last one stopped inherits its delivered-byte count.
+    #[must_use]
+    pub fn with_pace(mut self, pace: &Pace) -> Self {
+        self.pace = Some(pace.clone());
         self
     }
 
@@ -1110,7 +1186,19 @@ impl SegmentReader {
     fn align(&mut self, index: usize) {
         if index < self.head || index > self.next {
             self.abort_all();
-            (self.head, self.next, self.consumed_bytes) = (index, index, 0);
+            let carried = if self.paced_read_ahead && self.bounded && self.pace_owner == 0 {
+                match self.pace.clone() {
+                    Some(pace) => {
+                        let (owner, carried) = pace.acquire(self.pos);
+                        self.pace_owner = owner;
+                        carried
+                    }
+                    None => 0,
+                }
+            } else {
+                0
+            };
+            (self.head, self.next, self.consumed_bytes) = (index, index, carried);
             self.ramp_lifted = false;
             self.cold = Some(index);
             self.note(Event::Window {
@@ -1165,12 +1253,12 @@ impl SegmentReader {
     /// delivered bytes (2.5x) from a segment-size-appropriate floor, so short seeks stay
     /// bounded. A 60 MB window fills after 24 MB delivered; sustained playback may ramp on
     /// to [`Self::sequential_prefetch`], strict reads stop at `prefetch`.
-    /// Bounded reads keep the full window; bulk reads keep one segment.
+    /// Bounded reads keep the full window unless paced; bulk reads keep one segment.
     fn ahead(&self) -> usize {
         if self.bulk {
             return 1;
         }
-        let base = if self.bounded {
+        let base = if self.bounded && !self.paced_read_ahead {
             self.prefetch
         } else {
             let step = self
@@ -1180,7 +1268,7 @@ impl SegmentReader {
                 .map_or(1, |_| self.seg_size(0).max(1));
             let ramped = self.consumed_bytes.saturating_mul(RAMP_NUM) / RAMP_DEN;
             // Strict reads (analysis) never grow past the configured window.
-            let ceiling = if self.strict {
+            let ceiling = if self.strict || self.bounded {
                 self.prefetch
             } else {
                 self.sequential_prefetch
@@ -1253,8 +1341,14 @@ impl SegmentReader {
     }
 
     /// Read-ahead repair widening (v1 fork): the window also grows to the measured delivery
-    /// rate × window seconds, capped by the in-flight article budget.
+    /// rate × window seconds, capped by the in-flight article budget. A paced bounded range
+    /// keeps its delivered-byte ramp instead, so repair cannot widen its speculative window.
     fn read_ahead_window(&self, base: usize) -> usize {
+        if self.bounded && self.paced_read_ahead {
+            // The delivered-byte ramp is a hard bound here: repair widening must not queue
+            // extra speculative bodies when a player drops its range early.
+            return base;
+        }
         let Some(read_ahead) = &self.read_ahead else {
             return base;
         };
@@ -2251,6 +2345,13 @@ impl SegmentReader {
     fn record_delivered(&mut self, index: usize, n: usize) {
         self.pos += n as u64;
         self.consumed_bytes = self.consumed_bytes.saturating_add(n as u64);
+        if self.paced_read_ahead
+            && self.bounded
+            && self.pace_owner != 0
+            && let Some(pace) = &self.pace
+        {
+            pace.record(self.pace_owner, self.pos, self.consumed_bytes);
+        }
         if self.lazy && self.consumed_bytes >= LAZY_CACHE_BYTES {
             // The caller read past the warm probe: open connections for the ramp wave.
             self.lazy = false;
@@ -2837,6 +2938,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pace_is_handed_to_only_one_consecutive_reader() {
+        let pace = Pace::default();
+        let (first, carried) = pace.acquire(64);
+        assert_eq!(carried, 0);
+        pace.record(first, 128, 4096);
+
+        let (stale, carried) = pace.acquire(64);
+        assert_eq!(carried, 0, "a gap opens at the floor");
+        pace.record(stale, 65, 1);
+        let (second, carried) = pace.acquire(128);
+        assert_eq!(carried, 0, "a stale reader cannot overwrite newer progress");
+
+        pace.record(second, 129, 1);
+        let (third, carried) = pace.acquire(129);
+        assert_eq!(carried, 1);
+        let (_, carried) = pace.acquire(129);
+        assert_eq!(carried, 0, "only one parallel successor inherits progress");
+        pace.record(third, 130, 2);
+        let (_, carried) = pace.acquire(130);
+        assert_eq!(carried, 0, "a superseded owner cannot publish progress");
+    }
+
+    #[test]
     fn sequential_prefetch_preserves_opening_seek_and_bounded_windows() {
         let layout = Arc::new(Layout::new(vec![
             Segment {
@@ -2906,9 +3030,14 @@ mod tests {
         reader.set_delivery_rate_for_tests(1_000.0);
         assert_eq!(reader.ahead(), stock);
 
+        // A paced bounded range keeps its ramp instead of repair widening.
+        reader.set_end(reader.layout.len() - 1);
+        let paced = reader.with_paced_read_ahead(true);
+        assert_eq!(paced.ahead(), 2, "repair cannot widen the paced ramp");
+
         // Disabled again: rate never widens.
-        let reader = reader.with_read_ahead(None);
-        assert_eq!(reader.ahead(), stock);
+        let reader = paced.with_paced_read_ahead(false).with_read_ahead(None);
+        assert_eq!(reader.ahead(), 2, "the default bounded window is unchanged");
     }
 
     #[test]
