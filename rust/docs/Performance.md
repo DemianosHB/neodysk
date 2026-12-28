@@ -78,9 +78,11 @@ free memory. On a smaller machine, run them one at a time
 - Since #1043 the read-ahead window ramps progressively with delivered bytes (2.5× from an
   8 MB / 16 MiB opening floor, full read-ahead at 24 MB delivered; see
   [Architecture](Architecture#read-ahead-window)) instead of stepping to the full window
-  after the first segment. Cold-ramp and seek figures measured after that change reflect
-  the new curve: short seeks queue less speculative traffic, and the first seconds of a
-  cold open may show a lower p05 window throughput on some traces while the ramp climbs.
+  after the first segment. Sustained direct reads of large articles can grow beyond that
+  window on Balanced and Max playback; bounded reads, Low Resources and explicit limits do
+  not. Cold-ramp and seek figures reflect these curves: short seeks queue less speculative
+  traffic, and the first seconds of a cold open may show a lower p05 window throughput on
+  some traces while the ramp climbs.
 
 ## FUSE background requests
 

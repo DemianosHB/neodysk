@@ -46,7 +46,7 @@ pub use fence::{
 pub use infinidysk_db::ListingChange;
 pub use live::FailoverTap;
 pub use rar::{RarSource, RarSpec, RarState, poll_pump};
-pub use reader::{PartsReader, Reader};
+pub use reader::{PartsReader, ReadAhead, Reader};
 pub use session::{
     Delivery, FuseOp, FuseOps, Handle, OpInFlight, Origin, PendingOp, PendingRead, ReadHook,
     ReadStage, Request, Session, Sessions, Tracing,
@@ -348,6 +348,8 @@ pub struct Vfs {
     publisher: bool,
     /// Bytes each reader keeps in flight ahead of its position.
     read_ahead: AtomicU64,
+    /// Whether sustained direct reads may grow beyond that window.
+    adaptive_read_ahead: AtomicBool,
     /// Read-ahead PAR2 repair window in seconds for files opened from now on; 0 disables.
     read_ahead_repair: AtomicU32,
     read_ahead_hedges: AtomicU32,
@@ -594,6 +596,7 @@ impl Vfs {
             fences: fence::Fences::default(),
             publisher: false,
             read_ahead: AtomicU64::new(read_ahead),
+            adaptive_read_ahead: AtomicBool::new(false),
             read_ahead_repair: AtomicU32::new(0),
             read_ahead_hedges: AtomicU32::new(infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES),
             max_connections_per_stream: AtomicU32::new(0),
@@ -818,9 +821,18 @@ impl Vfs {
         self
     }
 
-    /// Read-ahead for files opened from now on.
+    /// Read-ahead for files opened from now on. Keeps the window fixed.
     pub fn set_read_ahead(&self, bytes: u64) {
-        self.read_ahead.store(bytes, Ordering::Relaxed);
+        self.set_read_ahead_policy(ReadAhead::Fixed(bytes));
+    }
+
+    /// Read-ahead size and growth policy for files opened from now on.
+    pub fn set_read_ahead_policy(&self, read_ahead: ReadAhead) {
+        self.read_ahead.store(read_ahead.bytes(), Ordering::Relaxed);
+        self.adaptive_read_ahead.store(
+            matches!(read_ahead, ReadAhead::Adaptive(_)),
+            Ordering::Relaxed,
+        );
     }
 
     /// Sets the hook [`Sessions`] fires when an external read is worth persisting again.
@@ -1711,6 +1723,7 @@ impl Vfs {
                     budget: self.budget(),
                     cache: self.cache.clone(),
                     read_ahead: self.read_ahead.load(Ordering::Relaxed),
+                    adaptive_read_ahead: self.adaptive_read_ahead.load(Ordering::Relaxed),
                     read_ahead_repair: {
                         let window = self.read_ahead_repair.load(Ordering::Relaxed);
                         (window > 0).then_some(window)
@@ -1813,6 +1826,7 @@ impl Vfs {
             budget: self.budget(),
             cache: self.cache.clone(),
             read_ahead: self.read_ahead.load(Ordering::Relaxed),
+            adaptive_read_ahead: self.adaptive_read_ahead.load(Ordering::Relaxed),
             read_ahead_repair: {
                 let window = self.read_ahead_repair.load(Ordering::Relaxed);
                 (window > 0).then_some(window)
@@ -1857,6 +1871,7 @@ impl Vfs {
             budget: self.budget(),
             cache: self.cache.clone(),
             read_ahead: 0,
+            adaptive_read_ahead: false,
             read_ahead_repair: None,
             read_ahead_hedges: infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             max_connections: 0,
@@ -1948,6 +1963,7 @@ impl Vfs {
             budget: self.budget(),
             cache: self.cache.clone(),
             read_ahead: 0,
+            adaptive_read_ahead: false,
             read_ahead_repair: None,
             read_ahead_hedges: infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             max_connections: 0,
@@ -2002,6 +2018,7 @@ impl Vfs {
             budget: self.budget(),
             cache: self.cache.clone(),
             read_ahead: self.read_ahead.load(Ordering::Relaxed),
+            adaptive_read_ahead: self.adaptive_read_ahead.load(Ordering::Relaxed),
             read_ahead_repair: {
                 let window = self.read_ahead_repair.load(Ordering::Relaxed);
                 (window > 0).then_some(window)
