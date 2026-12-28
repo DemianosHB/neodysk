@@ -24,6 +24,57 @@ use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 use crate::Error;
 use crate::rar;
 
+/// Per-file read-ahead in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadAhead {
+    /// Keep the configured window, including for analysis and small machines.
+    Fixed(u64),
+    /// Allow sustained direct reads of large articles to use more of the shared budget.
+    Adaptive(u64),
+}
+
+impl ReadAhead {
+    /// The configured byte window, whatever policy governs its sustained growth.
+    pub const fn bytes(self) -> u64 {
+        match self {
+            Self::Fixed(bytes) | Self::Adaptive(bytes) => bytes,
+        }
+    }
+
+    /// Ordinary and sustained windows, in segments. Completed articles behind a slow
+    /// head still occupy positions. Allow two positions per connection for them.
+    // ponytail: The `win-floor` A/B switch is deleted or made the default once its arm is
+    /// decided. (#108)
+    fn windows(
+        self,
+        size: u64,
+        direct: bool,
+        connections: usize,
+        budget: usize,
+        experiment: bool,
+    ) -> (usize, usize) {
+        let bytes = self.bytes();
+        let base = usize::try_from(bytes / size).unwrap_or(usize::MAX).max(2);
+        if bytes == 0 || size < 2_097_152 {
+            return (base, base);
+        }
+        let target = connections.saturating_mul(2);
+        if experiment {
+            // The opt-in win-floor experiment also widens bounded and archive reads.
+            return (base.max(target), base.max(target));
+        }
+        if !direct || matches!(self, Self::Fixed(_)) {
+            return (base, base);
+        }
+        // Bound the extra work even for very large pools. The shared budget still
+        // governs actual leases across all readers.
+        let budget = u64::try_from(budget).unwrap_or(u64::MAX);
+        let limit = bytes.saturating_mul(3).min(budget);
+        let cap = usize::try_from(limit / size).unwrap_or(usize::MAX);
+        (base, base.max(target.min(cap)))
+    }
+}
+
 /// [`AsyncRead`] + [`AsyncSeek`] over one file of the tree.
 pub enum Reader {
     Memory(Cursor<Vec<u8>>),
@@ -65,17 +116,56 @@ impl Reader {
         trace: Option<&Arc<Trace>>,
         report: Option<&Report>,
     ) -> Result<Self, Error> {
+        Self::with_read_ahead(
+            meta,
+            source,
+            client,
+            budget,
+            cache,
+            ReadAhead::Fixed(read_ahead),
+            read_ahead_repair,
+            read_ahead_hedges,
+            max_connections,
+            trace,
+            report,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // Source identity accompanies the existing reader options.
+    pub(crate) fn with_read_ahead(
+        meta: &FileMeta,
+        source: Option<(BlobId, i64)>,
+        client: &Arc<Client>,
+        budget: &Budget,
+        cache: Option<&Arc<Cache>>,
+        read_ahead: ReadAhead,
+        read_ahead_repair: Option<u32>,
+        read_ahead_hedges: u32,
+        max_connections: u32,
+        trace: Option<&Arc<Trace>>,
+        report: Option<&Report>,
+    ) -> Result<Self, Error> {
         // One cap per open file, shared by every part reader, so the file as a whole
         // stays within it (#569).
         let cap = infinidysk_stream::ConnectionCap::new(max_connections);
-        let floor = infinidysk_core::experiment("win-floor").then(|| client.max_connections());
+        let experiment = infinidysk_core::experiment("win-floor");
         let reader = |segments: Vec<Segment>, omitted: Vec<(usize, Omitted)>| {
             let size = segments.first().map_or(1, |s| s.size.max(1));
-            let prefetch = prefetch(read_ahead, size, floor);
+            // Upstream widens only plain NZB posts. Keep the fork's multipart, archive
+            // and encrypted/sliced readers on their existing windows.
+            let direct = matches!(meta, FileMeta::Nzb(_));
+            let (prefetch, sequential) = read_ahead.windows(
+                size,
+                direct,
+                client.max_connections(),
+                budget.capacity(),
+                experiment,
+            );
             let layout = Layout::new(segments)
                 .with_omitted(omitted)
                 .map_err(|_| Error::Corrupt("omitted segment identity differs from layout"))?;
             let mut reader = SegmentReader::new(Arc::clone(client), Arc::new(layout), prefetch)
+                .with_sequential_prefetch(sequential)
                 .with_budget(budget.clone())
                 .with_read_ahead(read_ahead_repair)
                 .with_read_ahead_hedges(read_ahead_hedges)
@@ -383,20 +473,6 @@ async fn holds(
         && entry.split_before
         && entry.split_after
         && entry.data == (data.start..data.end))
-}
-
-/// Read-ahead ceiling in segments: `read_ahead` bytes' worth, at least 2. The
-/// `win-floor` experiment passes the first level's connections as `floor`, so articles
-/// of 2,097,152 bytes or more can grow to twice that many in flight.
-// ponytail: A/B switch; deleted or made the default once its arm is decided. (#108)
-fn prefetch(read_ahead: u64, size: u64, floor: Option<usize>) -> usize {
-    let prefetch = usize::try_from(read_ahead / size)
-        .unwrap_or(usize::MAX)
-        .max(2);
-    match floor {
-        Some(connections) if read_ahead > 0 && size >= 2_097_152 => prefetch.max(2 * connections),
-        _ => prefetch,
-    }
 }
 
 /// Stream segments; `offset` is where the first starts in its posted file and `data` is
@@ -1590,13 +1666,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn win_floor_widens_only_large_article_windows() {
-        let mb = 1_000_000;
-        assert_eq!(prefetch(0, 3_840_000, Some(20)), 2);
-        assert_eq!(prefetch(60 * mb, 3_840_000, None), 15);
-        assert_eq!(prefetch(60 * mb, 3_840_000, Some(20)), 40);
-        assert_eq!(prefetch(60 * mb, 768_000, Some(20)), 78);
-        assert_eq!(prefetch(60 * mb, 2_000_000, Some(20)), 30);
+    fn adaptive_read_ahead_only_widens_sustained_large_direct_reads() {
+        let adaptive = ReadAhead::Adaptive(60_000_000);
+        let fixed = ReadAhead::Fixed(60_000_000);
+        let windows =
+            |size, connections| adaptive.windows(size, true, connections, 600_000_000, false);
+        assert_eq!(windows(3_840_000, 20), (15, 40));
+        assert_eq!(windows(4_194_304, 20), (14, 40));
+        assert_eq!(windows(716_800, 20), (83, 83));
+        assert_eq!(windows(2_097_151, 20), (28, 28));
+        assert_eq!(windows(2_097_152, 20), (28, 40));
+        assert_eq!(windows(3_840_000, 6), (15, 15));
+        assert_eq!(windows(3_840_000, usize::MAX), (15, 46));
+        assert_eq!(
+            adaptive.windows(3_840_000, true, 20, 80_000_000, false),
+            (15, 20)
+        );
+        assert_eq!(
+            adaptive.windows(3_840_000, false, 20, 600_000_000, false),
+            (15, 15)
+        );
+        assert_eq!(
+            fixed.windows(3_840_000, true, 20, 600_000_000, false),
+            (15, 15)
+        );
+        assert_eq!(
+            fixed.windows(3_840_000, true, 20, 600_000_000, true),
+            (40, 40)
+        );
+        assert_eq!(
+            fixed.windows(768_000, true, 20, 600_000_000, true),
+            (78, 78)
+        );
+        assert_eq!(
+            ReadAhead::Fixed(0).windows(3_840_000, true, 20, 600_000_000, true),
+            (2, 2)
+        );
     }
 
     fn queued(trace: &Trace) -> Vec<u32> {

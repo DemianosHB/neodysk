@@ -17,7 +17,7 @@ use infinidysk_db::{Db, Item};
 use infinidysk_nntp::Client;
 use infinidysk_stream::{Access, Budget, Cache, Gaps, GeometryCache, Report};
 
-use crate::{Error, FaultReport, GapEntries, ReadVersion, Reader};
+use crate::{Error, FaultReport, GapEntries, ReadAhead, ReadVersion, Reader};
 
 type Loading = Pin<Box<dyn Future<Output = io::Result<Reader>> + Send>>;
 pub(crate) type Reload = Arc<dyn Fn(ReadVersion) -> Loading + Send + Sync>;
@@ -103,7 +103,7 @@ pub(crate) struct Opened {
     pub client: Arc<Client>,
     pub budget: Budget,
     pub cache: Option<Arc<Cache>>,
-    pub read_ahead: u64,
+    pub read_ahead: ReadAhead,
     pub read_ahead_repair: Option<u32>,
     pub read_ahead_hedges: u32,
     /// Connections this file may use at once; 0 is unlimited (#569).
@@ -156,7 +156,7 @@ impl Opened {
             (report, None) => report,
             (None, Some(observer)) => Some(Arc::clone(observer)),
         };
-        let reader = Reader::new(
+        let reader = Reader::with_read_ahead(
             meta,
             source,
             &self.client,

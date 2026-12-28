@@ -26,7 +26,7 @@ use infinidysk_nntp::{
 use infinidysk_queue::import::{self, Output, Verifier};
 use infinidysk_queue::{Queue, QueueEvent};
 use infinidysk_stream::{Budget, Cache, CacheConfig, DiskConfig, Fault};
-use infinidysk_vfs::{Delivery, ReadVersion, Tracing, Vfs};
+use infinidysk_vfs::{Delivery, ReadAhead, ReadVersion, Tracing, Vfs};
 use infinidysk_webdav::{Access, Auth as DavAuth, Basic, Credential, WebDav};
 use jiff::Span;
 use tokio::net::TcpListener;
@@ -527,17 +527,19 @@ pub async fn serve_with_primary(
         Budget::new(
             usize::try_from(u64::from(tuning.read_ahead_memory_mb) * MB).unwrap_or(usize::MAX),
         ),
-        u64::from(tuning.read_ahead_mb) * MB,
+        read_ahead(&settings.performance).bytes(),
         &settings.mount.dir,
-    )
-    .with_cache(Arc::clone(&cache))
-    .with_meta_cache(u64::from(tuning.meta_cache_mb) * MB)
-    .with_read_ahead_hedges(tuning.read_ahead_hedges)
-    .with_subtitle_cache(std::path::Path::new(&tuning.disk_cache_dir))
-    .with_report(Arc::new(move |id, version, index, fault| {
-        // Fails only at shutdown, when nobody records damage anymore.
-        let _ = fault_tx.send((id, version, index, fault));
-    }));
+    );
+    vfs.set_read_ahead_policy(read_ahead(&settings.performance));
+    let vfs = vfs
+        .with_cache(Arc::clone(&cache))
+        .with_meta_cache(u64::from(tuning.meta_cache_mb) * MB)
+        .with_read_ahead_hedges(tuning.read_ahead_hedges)
+        .with_subtitle_cache(std::path::Path::new(&tuning.disk_cache_dir))
+        .with_report(Arc::new(move |id, version, index, fault| {
+            // Fails only at shutdown, when nobody records damage anymore.
+            let _ = fault_tx.send((id, version, index, fault));
+        }));
     // Repairs replace bytes under open readers, so every read must coordinate.
     let vfs = Arc::new(if infinidysk_core::experiment("par2-repair") {
         vfs.with_repair_publisher()
@@ -1868,7 +1870,7 @@ impl Live {
         crate::metrics::warn_memory_budget(&settings.performance);
         self.dav
             .vfs
-            .set_read_ahead(u64::from(tuning.read_ahead_mb) * MB);
+            .set_read_ahead_policy(read_ahead(&settings.performance));
         self.dav.vfs.set_budget(
             usize::try_from(u64::from(tuning.read_ahead_memory_mb) * MB).unwrap_or(usize::MAX),
         );
@@ -1968,6 +1970,17 @@ const fn fuse_off_reason(setting: bool) -> &'static str {
         "FUSE mounts need Linux; use WebDAV"
     } else {
         "turned off in Settings → Mount"
+    }
+}
+
+fn read_ahead(performance: &config::Performance) -> ReadAhead {
+    if let Some(mb) = performance.read_ahead_mb {
+        return ReadAhead::Fixed(u64::from(mb) * MB);
+    }
+    let bytes = u64::from(performance.preset.tuning().read_ahead_mb) * MB;
+    match performance.preset {
+        config::Preset::LowResources => ReadAhead::Fixed(bytes),
+        config::Preset::Balanced | config::Preset::MaxPlayback => ReadAhead::Adaptive(bytes),
     }
 }
 
@@ -2130,6 +2143,19 @@ pub(crate) fn endpoint(p: &config::Provider) -> Result<Endpoint, infinidysk_nntp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_read_ahead_respects_explicit_limits_and_low_resources() {
+        let mut performance = config::Performance::default();
+        assert_eq!(read_ahead(&performance), ReadAhead::Adaptive(60 * MB));
+        performance.read_ahead_mb = Some(60);
+        assert_eq!(read_ahead(&performance), ReadAhead::Fixed(60 * MB));
+        performance.read_ahead_mb = None;
+        performance.preset = config::Preset::LowResources;
+        assert_eq!(read_ahead(&performance), ReadAhead::Fixed(20 * MB));
+        performance.preset = config::Preset::MaxPlayback;
+        assert_eq!(read_ahead(&performance), ReadAhead::Adaptive(150 * MB));
+    }
 
     const PG: &str = "postgres://u:p@127.0.0.1:1/x";
 

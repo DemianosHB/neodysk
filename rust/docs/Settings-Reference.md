@@ -146,7 +146,7 @@ Needs the `par2-bucket` experiment ([Configuration → Experiments](Configuratio
 | Key | Default | Environment variable | What it does | More |
 |---|---|---|---|---|
 | `performance.preset` | `balanced` | `INFINIDYSK__PERFORMANCE__PRESET` | `balanced`, `max_playback` or `low_resources`; every performance value left unset follows it. |  |
-| `performance.read_ahead_mb` | Unset | `INFINIDYSK__PERFORMANCE__READ_AHEAD_MB` | Bytes each open file fetches ahead of the reader. |  |
+| `performance.read_ahead_mb` | Unset | `INFINIDYSK__PERFORMANCE__READ_AHEAD_MB` | Bytes each open file fetches ahead of the reader. An explicit value keeps the window fixed; unset Balanced and Max playback values allow sustained direct reads of large articles to grow within the shared budget. | [Architecture](Architecture#read-ahead-window) |
 | `performance.memory_cache_enabled` | Unset | `INFINIDYSK__PERFORMANCE__MEMORY_CACHE_ENABLED` | Keep recently fetched segments in memory. |  |
 | `performance.memory_cache_mb` | Unset | `INFINIDYSK__PERFORMANCE__MEMORY_CACHE_MB` | Size of the memory segment cache. |  |
 | `performance.meta_cache_mb` | Unset | `INFINIDYSK__PERFORMANCE__META_CACHE_MB` | Decoded metadata of recently opened files, so reopening skips the refetch. |  |

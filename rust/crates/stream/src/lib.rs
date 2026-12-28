@@ -595,8 +595,8 @@ impl Partial {
     }
 }
 
-/// [`AsyncRead`] + [`AsyncSeek`] over a [`Layout`]. Keeps up to `prefetch` segments in
-/// flight ahead of the read position; a seek inside that window keeps them.
+/// [`AsyncRead`] + [`AsyncSeek`] over a [`Layout`]. A seek inside the current window
+/// keeps the segments already in flight.
 #[allow(
     clippy::struct_excessive_bools,
     reason = "`prewarm`, `strict`, `bulk` and `bounded` each switch one independent read mode"
@@ -605,6 +605,8 @@ pub struct SegmentReader {
     client: Arc<Client>,
     layout: Arc<Layout>,
     prefetch: usize,
+    /// The ramp for open-ended playback may grow past the ordinary window.
+    sequential_prefetch: usize,
     prewarm: bool,
     /// Background-priority reads that fail instead of filling, padding or cutting.
     strict: bool,
@@ -705,6 +707,7 @@ impl SegmentReader {
             client,
             layout,
             prefetch,
+            sequential_prefetch: prefetch,
             prewarm: true,
             strict: false,
             delivery: ArticleDelivery::Streamed,
@@ -770,6 +773,14 @@ impl SegmentReader {
         }
     }
 
+    /// Lets sustained playback grow beyond the window used for prewarming and bounded
+    /// reads. Bounded, bulk and strict reads keep `prefetch`.
+    #[must_use]
+    pub fn with_sequential_prefetch(mut self, segments: usize) -> Self {
+        self.sequential_prefetch = self.prefetch.max(segments);
+        self
+    }
+
     /// Whether opening or a far seek opens connections for the window ahead (default on).
     #[must_use]
     pub const fn with_prewarm(mut self, prewarm: bool) -> Self {
@@ -824,6 +835,7 @@ impl SegmentReader {
         self.bulk = true;
         self.prewarm = false;
         self.prefetch = 1;
+        self.sequential_prefetch = 1;
         self.initial = 1;
         self
     }
@@ -1151,7 +1163,8 @@ impl SegmentReader {
 
     /// Segments to keep in flight ahead of the reader. Open-ended reads ramp smoothly with
     /// delivered bytes (2.5x) from a segment-size-appropriate floor, so short seeks stay
-    /// bounded while sequential playback reaches full `prefetch` by 24 MB delivered.
+    /// bounded. A 60 MB window fills after 24 MB delivered; sustained playback may ramp on
+    /// to [`Self::sequential_prefetch`], strict reads stop at `prefetch`.
     /// Bounded reads keep the full window; bulk reads keep one segment.
     fn ahead(&self) -> usize {
         if self.bulk {
@@ -1166,17 +1179,23 @@ impl SegmentReader {
                 .first()
                 .map_or(1, |_| self.seg_size(0).max(1));
             let ramped = self.consumed_bytes.saturating_mul(RAMP_NUM) / RAMP_DEN;
+            // Strict reads (analysis) never grow past the configured window.
+            let ceiling = if self.strict {
+                self.prefetch
+            } else {
+                self.sequential_prefetch
+            };
             if step >= RAMP_SEGMENT_BYTES {
                 let floor = usize::try_from((INITIAL_AHEAD_BYTES / step).max(4))
                     .unwrap_or(usize::MAX)
                     .min(self.initial);
                 let ramped_segments = usize::try_from(ramped.div_ceil(step)).unwrap_or(usize::MAX);
-                floor.max(ramped_segments).min(self.prefetch)
+                floor.max(ramped_segments).min(ceiling)
             } else {
                 let target_bytes = SMALL_INITIAL_AHEAD_BYTES.max(ramped);
                 usize::try_from(target_bytes.div_ceil(step))
                     .unwrap_or(usize::MAX)
-                    .clamp(1, self.prefetch)
+                    .clamp(1, ceiling)
             }
         };
         self.read_ahead_window(base)
@@ -2816,6 +2835,37 @@ fn resized(data: &[u8], size: usize) -> Bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sequential_prefetch_preserves_opening_seek_and_bounded_windows() {
+        let layout = Arc::new(Layout::new(vec![
+            Segment {
+                message_id: "large@test".into(),
+                size: 4_194_304,
+                expect: None,
+                trusted: true,
+            };
+            100
+        ]));
+        let mut reader = SegmentReader::new(Arc::new(Client::new([])), layout, 14)
+            .with_sequential_prefetch(40)
+            .with_prewarm(false);
+        reader.align(0);
+        assert_eq!(reader.ahead(), 4);
+        reader.consumed_bytes = 8_000_000;
+        assert_eq!(reader.ahead(), 5);
+        reader.consumed_bytes = 32_000_000;
+        assert_eq!(reader.ahead(), 20);
+        reader.consumed_bytes = 80_000_000;
+        assert_eq!(reader.ahead(), 40);
+        reader.align(50);
+        assert_eq!(reader.ahead(), 4);
+        reader.set_end(400_000_000);
+        assert_eq!(reader.ahead(), 14);
+        reader.set_end(reader.layout.len());
+        reader.consumed_bytes = 80_000_000;
+        assert_eq!(reader.with_strict().ahead(), 14);
+    }
 
     #[test]
     fn a_spent_quota_is_transient_but_a_missing_article_is_not() {
