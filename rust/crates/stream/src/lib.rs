@@ -1111,16 +1111,22 @@ impl SegmentReader {
     }
 
     /// Drops fetches before `index`, or all of them when `index` is outside the window.
-    /// A short step back instead extends the window to the front.
+    /// A short step back instead extends a non-empty, non-lazy window to the front.
     fn align(&mut self, index: usize) {
         if index < self.head
             && !self.strict
             && !self.bulk
-            && self.head <= self.next
-            && self.head <= self.segments()
+            && !self.lazy
+            && self.head < self.next
+            && self.head < self.segments()
             && self.step_back_within_opening_floor(index)
         {
             let old_head = self.head;
+            // The old head is read-ahead again. A cache flight another reader joined keeps
+            // its blocking demand, because that reader may still be waiting on it.
+            if let Some(old) = self.pending.front() {
+                old.demand.read_ahead_again();
+            }
             self.head = index;
             self.extended = true;
             // A prepended head starts a new offset even though the rest of the window
@@ -2966,8 +2972,8 @@ mod tests {
         assert!(!reader.step_back_within_opening_floor(0));
     }
 
-    #[test]
-    fn a_short_step_back_marks_its_new_head_cold() {
+    #[tokio::test]
+    async fn a_short_step_back_marks_its_new_head_cold() {
         let layout = Arc::new(Layout::new(vec![
             Segment {
                 message_id: "cold@test".into(),
@@ -2980,17 +2986,52 @@ mod tests {
         let mut reader =
             SegmentReader::new(Arc::new(Client::new([])), layout, 6).with_prewarm(false);
         reader.align(4);
+        reader.schedule(4);
         reader.cold = None;
 
         reader.align(2);
+        tokio::task::yield_now().await;
 
         assert_eq!((reader.head, reader.next), (2, 4));
         assert_eq!(reader.cold, Some(2));
         assert!(reader.extended);
+        assert!(reader.pending[0].demand.is_blocking());
+        assert!(!reader.pending[2].demand.is_blocking());
     }
 
-    #[test]
-    fn a_geometry_heal_restarts_an_extended_window_at_the_new_position() {
+    #[tokio::test]
+    async fn an_empty_or_lazy_window_restarts_on_a_step_back() {
+        let layout = Arc::new(Layout::new(vec![
+            Segment {
+                message_id: "restart@test".into(),
+                size: 1000,
+                expect: None,
+                trusted: false,
+            };
+            8
+        ]));
+        let mut reader =
+            SegmentReader::new(Arc::new(Client::new([])), layout, 6).with_prewarm(false);
+        reader.head = 4;
+        reader.next = 4;
+        reader.align(0);
+        assert_eq!((reader.head, reader.next), (0, 0));
+        assert!(!reader.extended);
+
+        reader.lazy = true;
+        reader.head = 4;
+        reader.next = 5;
+        let fetch = reader.make_fetch(4);
+        reader.pending.push_back(fetch);
+        reader.align(2);
+        tokio::task::yield_now().await;
+        assert_eq!((reader.head, reader.next), (2, 2));
+        assert!(reader.pending.is_empty());
+        assert!(!reader.extended);
+    }
+
+    #[tokio::test]
+    async fn a_geometry_heal_restarts_an_extended_window_at_the_new_position() {
         let layout = Arc::new(Layout::new(vec![
             Segment {
                 message_id: "geometry@test".into(),
@@ -3031,6 +3072,7 @@ mod tests {
         gaps.share_geometry(&cache, "file");
         let generation = gaps.generation();
         reader.update_geometry(generation);
+        tokio::task::yield_now().await;
 
         assert_eq!((reader.head, reader.next), (5, 5));
         assert!(reader.pending.is_empty());

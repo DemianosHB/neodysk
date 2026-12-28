@@ -574,10 +574,10 @@ async fn a_short_step_back_keeps_articles_in_flight() {
             } else {
                 1
             };
-            if cache_bytes != Some((ARTICLE_SIZE / 2) as u64) {
-                assert_eq!(count, expected, "article {index}, cache {cache_bytes:?}");
-            } else {
+            if cache_bytes == Some((ARTICLE_SIZE / 2) as u64) {
                 assert!(count <= expected, "article {index} fetched {count} times");
+            } else {
+                assert_eq!(count, expected, "article {index}, cache {cache_bytes:?}");
             }
             if index >= 6 {
                 assert_eq!(count, 1, "in-flight article {index} was downloaded again");
@@ -1111,6 +1111,50 @@ async fn warm_cached_probe_fires_zero_prefetch_and_preserves_access() {
         "crossing the lazy threshold must wake prefetch ahead of the cached prefix: {}",
         last_queued(&trace)
     );
+}
+
+#[tokio::test]
+async fn a_step_back_in_a_lazy_window_keeps_one_fetch_in_flight() {
+    const SEG_SIZE: usize = 750_000;
+    let corpus = Corpus::generate(1025, 16, SEG_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let cache = Arc::new(Cache::new(true, 64_000_000));
+    for (index, article) in corpus.articles.iter().take(4).enumerate() {
+        let start = index * SEG_SIZE;
+        let data = bytes::Bytes::copy_from_slice(&corpus.data[start..start + SEG_SIZE]);
+        cache.insert(&article.message_id, &kept(0, data));
+    }
+    let trace = Arc::new(Trace::new(10_000));
+    let mut reader = SegmentReader::new(client, layout, 8)
+        .with_cache(cache)
+        .with_trace(Arc::clone(&trace))
+        .with_read_ahead_hedges(0);
+    reader
+        .read_exact(&mut vec![0; SEG_SIZE + SEG_SIZE / 2])
+        .await
+        .unwrap();
+    reader.seek(SeekFrom::Start(0)).await.unwrap();
+    let before = trace.records().0.len();
+    let mut back = vec![0; SEG_SIZE / 2];
+    reader.read_exact(&mut back).await.unwrap();
+    assert_eq!(back, corpus.data[..SEG_SIZE / 2]);
+    let queued = trace.records().0[before..]
+        .iter()
+        .filter(|record| {
+            matches!(
+                record.event,
+                Event::Segment {
+                    step: Step::Queued,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(queued, 1, "a lazy step back queues only its new head");
+    assert_eq!(server.body_commands(), 0);
 }
 
 /// On a high-RTT loopback link, open-ended read-ahead in its initial ramp holds one body

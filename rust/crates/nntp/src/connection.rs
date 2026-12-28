@@ -346,7 +346,8 @@ pub struct Progress {
     pub wanted: Arc<AtomicBool>,
     /// Promoted by the reader once it is blocked on this fetch: its download permit is then
     /// served in the blocking lane, before every read-ahead waiter, so the first byte of a
-    /// read never queues behind the bulk of parallel ones (#386, #487). Never demoted.
+    /// read never queues behind the bulk of parallel ones (#386, #487). Only a short step
+    /// back demotes its old head, and not while another reader shares the fetch.
     pub demand: Arc<crate::Demand>,
     /// The read's watch, to accumulate the fetch's download-permit wait into the read's
     /// metrics (#386).

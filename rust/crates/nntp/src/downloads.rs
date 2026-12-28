@@ -62,6 +62,9 @@ pub struct Demand {
     /// connection's depth of slots until [`Demand::unramp`] or [`Demand::block`] lifts
     /// the cap, so an aborted short seek drains at most one body per socket.
     ramping: AtomicBool,
+    /// Joining readers that may still wait on this fetch, so a window extension cannot
+    /// demote it while any of them is alive.
+    followers: Mutex<Vec<Weak<Self>>>,
     /// The demand whose fetch serves this one; set once, when this fetch joins a flight.
     leader: Mutex<Option<Arc<Self>>>,
     /// The queue this demand's request waits in, set just before it queues, so
@@ -95,8 +98,10 @@ impl Demand {
         Arc::new(demand)
     }
 
-    /// The reader is blocked on this fetch now. Never demoted: playback that has caught up
-    /// does not go back to bulk ordering while the same fetch runs.
+    /// The reader is blocked on this fetch now. Ordinarily never demoted: playback that
+    /// has caught up does not go back to bulk ordering while the same fetch runs. A short
+    /// step back may demote its old head with [`Demand::read_ahead_again`], unless another
+    /// reader joined the fetch.
     pub fn block(&self) {
         let first = !self.blocking.swap(true, Ordering::AcqRel);
         // A blocked read keeps full pipeline depth.
@@ -121,6 +126,23 @@ impl Demand {
             }
             // A queued waiter moves up and drops its ramp weight now, not at the next
             // release.
+            self.wake();
+        }
+    }
+
+    /// Returns an unshared blocked fetch to read-ahead when the reader steps back.
+    /// A joined fetch stays blocking while another reader may still wait on it.
+    pub fn read_ahead_again(&self) {
+        let shared = {
+            let mut followers = self
+                .followers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            followers.retain(|follower| follower.strong_count() > 0);
+            !followers.is_empty()
+        };
+        if !shared {
+            self.blocking.store(false, Ordering::Release);
             self.wake();
         }
     }
@@ -185,6 +207,11 @@ impl Demand {
     /// This fetch is served by `leader`'s request: a block here promotes it too. Links point
     /// one way — from the joiner to the fetch it joined — so they cannot form a cycle.
     pub fn follow(self: &Arc<Self>, leader: &Arc<Self>) {
+        leader
+            .followers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::downgrade(self));
         {
             let mut slot = self.leader.lock().unwrap_or_else(PoisonError::into_inner);
             if slot.is_some() {
@@ -898,6 +925,23 @@ mod tests {
         assert!(first.is_some());
         assert!(!bulk.is_finished());
         assert!(leader.is_blocking(), "the leader is promoted as well");
+    }
+
+    /// A step back demotes its old head, but not a fetch another reader still shares.
+    #[test]
+    fn a_step_back_demotes_only_an_unshared_old_head() {
+        let demand = Demand::blocking();
+        demand.read_ahead_again();
+        assert!(!demand.is_blocking());
+
+        let leader = Demand::blocking();
+        let follower = Demand::read_ahead();
+        follower.follow(&leader);
+        leader.read_ahead_again();
+        assert!(leader.is_blocking());
+        drop(follower);
+        leader.read_ahead_again();
+        assert!(!leader.is_blocking());
     }
 
     /// A ramping read-ahead waiter holds its ramp weight until it promotes, unramps or
