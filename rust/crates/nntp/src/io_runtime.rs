@@ -789,17 +789,25 @@ mod tests {
         let (shard0, _lease0) = io.pick_shard();
         assert_eq!(io.stats().active_shards, 1);
 
-        // Burn ~80 ms on shard 0 so its busy ratio crosses 50% over the 40 ms window.
-        let done = shard0.handle().spawn(async {
-            let until = Instant::now() + Duration::from_millis(80);
-            while Instant::now() < until {
-                std::hint::spin_loop();
+        // Keep shard 0 busy until its measured ratio crosses the scale-up threshold. A
+        // single fixed burn is racy on a loaded runner: the shard can still be in its
+        // first measurement window, or already idle again, when the next pick is made.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let done = shard0.handle().spawn(async {
+                    let until = Instant::now() + Duration::from_millis(60);
+                    while Instant::now() < until {
+                        std::hint::spin_loop();
+                    }
+                });
+                done.await.expect("burn task panicked");
+                if shard0.busy_pct(40_000_000) >= 50 {
+                    break;
+                }
             }
-        });
-        tokio::time::timeout(Duration::from_secs(5), done)
-            .await
-            .expect("burn task timed out")
-            .expect("burn task panicked");
+        })
+        .await
+        .expect("shard 0 did not saturate");
 
         let (shard1, _lease1) = io.pick_shard();
         assert_eq!(io.stats().active_shards, 2);
@@ -1004,16 +1012,24 @@ mod tests {
             .expect("start io runtime"),
         );
         let (shard0, _lease0) = io.pick_shard();
-        let done = shard0.handle().spawn(async {
-            let until = Instant::now() + Duration::from_millis(80);
-            while Instant::now() < until {
-                std::hint::spin_loop();
+        // As in the scale-up test, burn until the measured ratio crosses the threshold
+        // instead of assuming one fixed burn is observed on a loaded runner.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let done = shard0.handle().spawn(async {
+                    let until = Instant::now() + Duration::from_millis(60);
+                    while Instant::now() < until {
+                        std::hint::spin_loop();
+                    }
+                });
+                done.await.expect("burn task panicked");
+                if shard0.busy_pct(40_000_000) >= 50 {
+                    break;
+                }
             }
-        });
-        tokio::time::timeout(Duration::from_secs(5), done)
-            .await
-            .expect("burn task timed out")
-            .expect("burn task panicked");
+        })
+        .await
+        .expect("shard 0 did not saturate");
 
         let (shard1, _lease1) = io.pick_shard();
         assert_eq!(shard1.index, 1);
