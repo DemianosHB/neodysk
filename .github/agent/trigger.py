@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sys
 
 from mistralai import agents
 
@@ -149,8 +150,17 @@ async def run_agent_turn(agent, task: str, prompt: str) -> None:
             f"[{task}] unsupported turn state: {type(state).__name__}"
         )
     finally:
-        await session.cancel()
-        print(f"[{task}] session {session.id} closed.", flush=True)
+        pending = sys.exc_info()[1]
+        try:
+            await session.cancel()
+        except Exception as cleanup_error:
+            message = f"[{task}] session {session.id} cleanup failed: {cleanup_error}"
+            print(message, flush=True)
+            if pending is None:
+                raise
+            pending.add_note(message)
+        else:
+            print(f"[{task}] session {session.id} closed.", flush=True)
 
 
 async def main() -> None:

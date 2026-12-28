@@ -94,11 +94,12 @@ class FakeTurn:
 
 
 class FakeSession:
-    def __init__(self, *, initial=None, results=(), run_error=None):
+    def __init__(self, *, initial=None, results=(), run_error=None, cancel_error=None):
         self.id = "session-1"
         self.initial = initial
         self.results = list(results)
         self.run_error = run_error
+        self.cancel_error = cancel_error
         self.prompts = []
         self.result_calls = []
         self.turn_ids = []
@@ -116,6 +117,8 @@ class FakeSession:
 
     async def cancel(self):
         self.cancel_calls += 1
+        if self.cancel_error is not None:
+            raise self.cancel_error
 
 
 class FakeAgent:
@@ -238,6 +241,49 @@ class RunAgentTurnTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.result_calls, [running])
         self.assertEqual(session.cancel_calls, 1)
         self.assertNotIn("turn completed successfully", output.getvalue())
+
+    async def test_cleanup_error_does_not_mask_turn_error(self):
+        session = FakeSession(
+            initial=Interrupted(cause="idle_limit"),
+            cancel_error=RuntimeError("cancel failed"),
+        )
+        output = io.StringIO()
+
+        with contextlib.redirect_stdout(output):
+            with self.assertRaises(RuntimeError) as caught:
+                await trigger.run_agent_turn(
+                    FakeAgent(session), "issue", "test prompt"
+                )
+
+        self.assertEqual(
+            str(caught.exception), "[issue] turn interrupted: idle_limit"
+        )
+        self.assertIn("cleanup failed: cancel failed", output.getvalue())
+        self.assertTrue(
+            any(
+                "cleanup failed: cancel failed" in note
+                for note in caught.exception.__notes__
+            )
+        )
+        self.assertEqual(session.cancel_calls, 1)
+
+    async def test_cleanup_error_after_completed_turn_fails_job(self):
+        session = FakeSession(
+            initial=Completed(text="finished"),
+            cancel_error=RuntimeError("cancel failed"),
+        )
+        output = io.StringIO()
+
+        with contextlib.redirect_stdout(output):
+            with self.assertRaisesRegex(RuntimeError, "cancel failed"):
+                await trigger.run_agent_turn(
+                    FakeAgent(session), "issue", "test prompt"
+                )
+
+        self.assertEqual(session.cancel_calls, 1)
+        self.assertIn("turn completed successfully", output.getvalue())
+        self.assertIn("cleanup failed: cancel failed", output.getvalue())
+        self.assertNotIn("session session-1 closed", output.getvalue())
 
 
 if __name__ == "__main__":
