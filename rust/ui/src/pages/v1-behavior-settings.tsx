@@ -14,7 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 
 /** What the panels below share: the draft of the settings page and the env-lock lookup. */
 function usePanel() {
-  const { draft, patch, view, fieldError, rejected } = useSettingsForm();
+  const { draft, patch, view, fieldError, rejected, secrets } = useSettingsForm();
   // `locked` paths come from INFINIDYSK__ env vars; match casing-insensitively (snake vs camel).
   const norm = (p: string) => p.replace(/_/g, "").toLowerCase();
   const locked = (path: string) =>
@@ -32,7 +32,7 @@ function usePanel() {
       keepOpen: paths.some((path) => locked(path) || rejected(path)),
     };
   };
-  return { draft, patch, locked, fieldError, advanced };
+  return { draft, patch, locked, fieldError, advanced, secrets };
 }
 
 function PanelFrame({ title, description, children }: SectionProps & { children: ReactNode }) {
@@ -109,7 +109,7 @@ export function RepairSettings({ title, description }: SectionProps) {
 /** Search settings (`search.*`): exclude patterns and user agents. */
 export function SearchSettings({ title, description }: SectionProps) {
   const { t } = useTranslation();
-  const { draft, patch: patchDraft, locked } = usePanel();
+  const { draft, patch: patchDraft, locked, secrets } = usePanel();
   const s = draft.search;
   const patch = (next: Partial<typeof s>) => patchDraft("search", next);
   return (
@@ -169,6 +169,7 @@ export function SearchSettings({ title, description }: SectionProps) {
         hint={t("settings.search.tmdb_key.hint")}
         noAutofill
         value={s.tmdb_api_key}
+        saving={secrets.saving}
         locked={locked("search.tmdb_api_key")}
         onChange={(tmdb_api_key) => patch({ tmdb_api_key })}
       />
@@ -195,6 +196,7 @@ export function SearchSettings({ title, description }: SectionProps) {
         hint={t("settings.search.availability_key.hint")}
         noAutofill
         value={s.availability_api_key}
+        saving={secrets.saving}
         locked={locked("search.availability_api_key")}
         onChange={(availability_api_key) => patch({ availability_api_key })}
       />

@@ -33,7 +33,12 @@ export interface SettingsForm {
   /** Changes that convert library files go through a preview of the saved settings. */
   previewChange: (req: PreviewRequest) => void;
   address: URL;
-  addressHint: string;
+  addressHint: ReactNode;
+  /** Shared state for stored-secret fields: their page revision, explicit clears and running save. */
+  secrets: { revision: string; cleared: Set<string>; saving: boolean };
+  /** Remounts category inputs whose unfinished text is not in the draft when Discard is used. */
+  discards: number;
+  setUnfinished: Dispatch<SetStateAction<boolean>>;
   status: ReturnType<typeof useStatus>;
   auth: ReturnType<typeof useAuth>;
   /** The hosts of the enabled indexers: always on the NZB-fetch allowlist, never typed by hand. */

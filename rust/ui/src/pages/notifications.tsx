@@ -235,7 +235,7 @@ export function NotificationsPanel({ title, description }: { title: string; desc
                     )}
                   </TableCell>
                   <TableCell className="w-0">
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-2">
                       <Button
                         size="sm"
                         variant="ghost"

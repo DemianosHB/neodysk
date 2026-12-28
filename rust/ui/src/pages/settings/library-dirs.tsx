@@ -12,19 +12,22 @@ export function LibraryDirs({ value, locked, onChange }: { value: LibraryDir[]; 
   const { t } = useTranslation();
   const set = (i: number, dir: Partial<LibraryDir>) => onChange(value.map((d, j) => (j === i ? { ...d, ...dir } : d)));
   return (
-    <div className="space-y-2">
+    <div className="@container space-y-2">
       {value.length === 0 && <p className="text-muted-foreground text-xs">{t("settings.library.dirs.empty")}</p>}
       {value.length > 0 && (
-        <div className="text-muted-foreground hidden grid-cols-[1fr_1fr_2rem] gap-2 text-xs sm:grid" aria-hidden>
+        <div className="text-muted-foreground hidden grid-cols-[1fr_1fr_2rem] gap-2 text-xs @xl:grid" aria-hidden>
           <span>{t("settings.library.dirs.here")}</span>
           <span>{t("settings.library.dirs.arr")}</span>
         </div>
       )}
       {value.map((d, i) => (
-        <div key={i} className="grid grid-cols-[1fr_auto] gap-2 sm:grid-cols-[1fr_1fr_auto]">
+        <div key={i} className="grid grid-cols-[1fr_auto] gap-x-2 gap-y-1.5 pb-2 @xl:grid-cols-[1fr_1fr_auto] @xl:pb-0">
+          <span aria-hidden className="text-muted-foreground col-span-2 text-xs @xl:hidden">
+            {t("settings.library.dirs.here")}
+          </span>
           <Input
             aria-label={t("settings.library.dirs.here")}
-            className="font-mono"
+            className="col-span-2 font-mono @xl:col-span-1"
             // A path is the same in every language. i18next-instrument-ignore-next-line
             placeholder="/media/tv"
             pattern="/.*"
@@ -33,9 +36,12 @@ export function LibraryDirs({ value, locked, onChange }: { value: LibraryDir[]; 
             value={d.path}
             onChange={(e) => set(i, { path: e.target.value })}
           />
+          <span aria-hidden className="text-muted-foreground col-span-2 text-xs @xl:hidden">
+            {t("settings.library.dirs.arr")}
+          </span>
           <Input
             aria-label={t("settings.library.dirs.arr_label")}
-            className="order-last col-span-2 font-mono sm:order-none sm:col-span-1"
+            className="font-mono"
             // Empty means the same path, so the folder here is the example.
             placeholder={d.path || "/tv"}
             pattern="/.*"

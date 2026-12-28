@@ -394,7 +394,7 @@ function HookBox({ view, token, pending, onNewToken }: { view: View; token: stri
         value={token}
         locked={false}
         readOnly
-        reveal={{ path: `watchlists.${view.id}.hook_token`, label: t("watchlists.hook.reveal_token") }}
+        reveal={{ path: `watchlists.${view.id}.hook_token`, label: t("watchlists.hook.reveal_token"), hide: t("watchlists.hook.hide_token") }}
         hint={t("watchlists.hook.token_hint")}
         action={
           <Button type="button" variant="outline" disabled={pending} onClick={onNewToken}>
