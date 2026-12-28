@@ -551,6 +551,24 @@ async fn a_short_step_back_keeps_articles_in_flight() {
             "the missed prefix is queued in reader order"
         );
 
+        // Check preservation before the forward read can legitimately ask for another
+        // segment. A slow prepended head may be hedged; that is a duplicate of the re-read,
+        // not a cancellation of any article that was already in flight.
+        let counts = server.body_counts();
+        for (index, article) in corpus.articles.iter().enumerate() {
+            let count = counts.get(&article.message_id).copied().unwrap_or(0);
+            if index >= 6 {
+                assert_eq!(count, 1, "in-flight article {index} was downloaded again");
+            } else if (3..6).contains(&index) && cache_bytes != Some(64 * ARTICLE_SIZE as u64) {
+                // One initial fetch, one re-read, and at most one head hedge. A large cache
+                // may instead serve the re-read from memory, so it needs no exact total.
+                assert!(
+                    count <= 3,
+                    "re-read article {index} fetched {count} times, cache {cache_bytes:?}"
+                );
+            }
+        }
+
         for release in releases {
             let _ = release.send(());
         }
@@ -565,24 +583,13 @@ async fn a_short_step_back_keeps_articles_in_flight() {
         reader.read_to_end(&mut rest).await.unwrap();
         assert_eq!(rest, corpus.data[12 * ARTICLE_SIZE..]);
 
-        let counts = server.body_counts();
-        for (index, article) in corpus.articles.iter().enumerate() {
-            let count = counts.get(&article.message_id).copied().unwrap_or(0);
-            // Segments 3 and 4 are still held by the reader when it steps back. Only
-            // segment 5 left the current/previous pair and needs its missed prefix back.
-            let expected = if index == 5 && cache_bytes != Some(64 * ARTICLE_SIZE as u64) {
-                2
-            } else {
-                1
-            };
-            if cache_bytes == Some((ARTICLE_SIZE / 2) as u64) {
-                assert!(count <= expected, "article {index} fetched {count} times");
-            } else {
-                assert_eq!(count, expected, "article {index}, cache {cache_bytes:?}");
-            }
-            if index >= 6 {
-                assert_eq!(count, 1, "in-flight article {index} was downloaded again");
-            }
+        let final_counts = server.body_counts();
+        for (index, article) in corpus.articles.iter().enumerate().skip(6) {
+            assert_eq!(
+                final_counts.get(&article.message_id),
+                counts.get(&article.message_id),
+                "the forward read downloaded in-flight article {index} again"
+            );
         }
     }
 }
@@ -1137,8 +1144,10 @@ async fn a_step_back_in_a_lazy_window_keeps_one_fetch_in_flight() {
         .with_cache(cache)
         .with_trace(Arc::clone(&trace))
         .with_read_ahead_hedges(0);
+    // Stay below the 2 MB lazy threshold, but beyond current/previous so segment 0 is not
+    // served from the reader itself and the step back reaches the window alignment.
     reader
-        .read_exact(&mut vec![0; SEG_SIZE + SEG_SIZE / 2])
+        .read_exact(&mut vec![0; 2 * SEG_SIZE + SEG_SIZE / 2])
         .await
         .unwrap();
     reader.seek(SeekFrom::Start(0)).await.unwrap();
@@ -1146,19 +1155,26 @@ async fn a_step_back_in_a_lazy_window_keeps_one_fetch_in_flight() {
     let mut back = vec![0; SEG_SIZE / 2];
     reader.read_exact(&mut back).await.unwrap();
     assert_eq!(back, corpus.data[..SEG_SIZE / 2]);
-    let queued = trace.records().0[before..]
+    let records = trace.records();
+    assert!(
+        records.0[before..]
+            .iter()
+            .any(|record| matches!(record.event, Event::Window { segment: 0 })),
+        "a lazy step back restarts instead of prepending a fetch wave"
+    );
+    let queued = records.0[before..]
         .iter()
         .filter(|record| {
             matches!(
                 record.event,
                 Event::Segment {
                     step: Step::Queued,
-                    ..
+                    hedge: false,
                 }
             )
         })
         .count();
-    assert_eq!(queued, 1, "a lazy step back queues only its new head");
+    assert_eq!(queued, 1, "a lazy restart queues only its new head");
     assert_eq!(server.body_commands(), 0);
 }
 

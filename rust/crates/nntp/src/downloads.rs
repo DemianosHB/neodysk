@@ -5,6 +5,10 @@ use std::task::{Context, Poll, Waker};
 
 use tokio::sync::oneshot;
 
+/// Serializes new cache-flight links while their leader chains are checked. Demand changes
+/// and drops do not take this lock; they only follow links that are already acyclic.
+static FOLLOW: Mutex<()> = Mutex::new(());
+
 /// Request slots shared by every provider pool. A freed slot goes to the oldest waiting
 /// request of the highest lane first: a fetch whose reader is blocked on it (`Blocking`),
 /// then other playback fetches (`Readahead`), then background (import, health) work.
@@ -241,14 +245,30 @@ impl Demand {
             Some(Arc::downgrade(downloads));
     }
 
-    /// This fetch is served by `leader`'s request: a block here promotes it too. Links point
-    /// one way — from the joiner to the fetch it joined — so they cannot form a cycle.
+    /// This fetch is served by `leader`'s request: a block here promotes it too. A proposed
+    /// leader whose chain already reaches this fetch is rejected, so notifications always
+    /// follow an acyclic chain.
     pub fn follow(self: &Arc<Self>, leader: &Arc<Self>) {
         if Arc::ptr_eq(self, leader) {
             return;
         }
-        // Lock both demands in address order. A simultaneous reverse join therefore cannot
-        // deadlock, and a step back cannot pass between the link and follower registration.
+        // A reverse join on another thread must not pass the chain check before this link
+        // is visible. Pair locks alone cannot prevent that check-then-link race.
+        let _join = FOLLOW.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ancestor = Some(Arc::clone(leader));
+        while let Some(demand) = ancestor {
+            if Arc::ptr_eq(&demand, self) {
+                return;
+            }
+            ancestor = demand
+                .links
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .leader
+                .clone();
+        }
+        // Lock both demands in address order. A step back cannot pass between the link and
+        // follower registration; the join gate above keeps chain creation acyclic.
         let self_first = (Arc::as_ptr(self) as usize) < (Arc::as_ptr(leader) as usize);
         let (first, second) = if self_first {
             (self, leader)
@@ -273,6 +293,8 @@ impl Demand {
         drop(own);
         // The reader may have blocked before the join was known. Its own refresh above
         // already covers that case; this also lifts a newly promoted leader's ramp.
+        // Notify after releasing the join gate: the walk takes demand locks in chain order.
+        drop(_join);
         leader.followers_changed();
     }
 }
@@ -1061,6 +1083,31 @@ mod tests {
         second.read_ahead_again();
         assert!(!first.is_blocking());
         assert!(!second.is_blocking());
+    }
+
+    /// A reverse join is rejected instead of making leader notifications recurse forever.
+    #[test]
+    fn a_reverse_join_does_not_create_a_leader_cycle() {
+        let first = Demand::read_ahead();
+        let second = Demand::read_ahead();
+        let third = Demand::read_ahead();
+        second.follow(&first);
+        third.follow(&second);
+
+        first.follow(&third);
+        first.follow(&second);
+
+        assert!(first.links.lock().unwrap().leader.is_none());
+        assert!(second.links.lock().unwrap().leader.is_some());
+        assert!(third.links.lock().unwrap().leader.is_some());
+        third.block();
+        assert!(first.is_blocking());
+        assert!(second.is_blocking());
+        assert!(third.is_blocking());
+        third.read_ahead_again();
+        assert!(!first.is_blocking());
+        assert!(!second.is_blocking());
+        assert!(!third.is_blocking());
     }
 
     /// A ramping read-ahead waiter holds its ramp weight until it promotes, unramps or
