@@ -57,21 +57,32 @@ impl Lane {
 /// leader's request is the one holding the slot everybody waits for (#487).
 #[derive(Debug, Default)]
 pub struct Demand {
+    /// Effective lane from this reader and its followers, published while `links` is held.
+    /// Queue admission reads this atomic snapshot without taking that lock.
     blocking: AtomicBool,
+    /// This fetch's own reader is blocked on it now. For a follower this is set only while
+    /// that reader blocks on the shared request; a joined read-ahead fetch claims no lane.
+    direct: AtomicBool,
     /// Open-ended read-ahead still in its initial ramp: its request holds a full
     /// connection's depth of slots until [`Demand::unramp`] or [`Demand::block`] lifts
     /// the cap, so an aborted short seek drains at most one body per socket.
     ramping: AtomicBool,
-    /// Joining readers that may still wait on this fetch, so a window extension cannot
-    /// demote it while any of them is alive.
-    followers: Mutex<Vec<Weak<Self>>>,
-    /// The demand whose fetch serves this one; set once, when this fetch joins a flight.
-    leader: Mutex<Option<Arc<Self>>>,
+    /// Cache-flight links. A pair is locked in address order, so concurrent joins cannot
+    /// deadlock or pass between a follower check and its registration.
+    links: Mutex<Links>,
     /// The queue this demand's request waits in, set just before it queues, so
     /// [`Demand::unramp`] can wake it. Never held while the queue's own lock is taken.
     queued: Mutex<Option<Weak<Downloads>>>,
     /// The connection worker that holds this fetch unsent.
     worker: Mutex<Option<Waker>>,
+}
+
+#[derive(Debug, Default)]
+struct Links {
+    /// Joining readers whose demand may still block on this fetch.
+    followers: Vec<Weak<Demand>>,
+    /// The demand whose fetch serves this one; set once, when this fetch joins a flight.
+    leader: Option<Arc<Demand>>,
 }
 
 impl Demand {
@@ -103,48 +114,71 @@ impl Demand {
     /// step back may demote its old head with [`Demand::read_ahead_again`], unless another
     /// reader joined the fetch.
     pub fn block(&self) {
-        let first = !self.blocking.swap(true, Ordering::AcqRel);
-        // A blocked read keeps full pipeline depth.
-        self.ramping.store(false, Ordering::Release);
-        // The leader's request is the one holding the slot this reader waits for.
-        let leader = self
-            .leader
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let leader = {
+            let links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+            let first = !self.direct.swap(true, Ordering::AcqRel);
+            // A blocked read keeps full pipeline depth.
+            self.ramping.store(false, Ordering::Release);
+            self.refresh(&links);
+            if first {
+                let worker = self
+                    .worker
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if let Some(worker) = worker {
+                    worker.wake();
+                }
+            }
+            links.leader.clone()
+        };
+        // Promote the request this reader actually waits on after releasing its own lock.
         if let Some(leader) = leader {
             leader.block();
         }
-        if first {
-            let worker = self
-                .worker
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            if let Some(worker) = worker {
-                worker.wake();
-            }
-            // A queued waiter moves up and drops its ramp weight now, not at the next
-            // release.
-            self.wake();
-        }
+        // A queued waiter moves up and drops its ramp weight now, not at the next release.
+        self.wake();
     }
 
-    /// Returns an unshared blocked fetch to read-ahead when the reader steps back.
-    /// A joined fetch stays blocking while another reader may still wait on it.
+    /// Returns this reader's fetch to read-ahead when it steps back. A fetch another
+    /// reader still shares stays blocking; once that reader leaves too, the demotion
+    /// reaches the leader whose request serves the shared flight.
     pub fn read_ahead_again(&self) {
-        let shared = {
-            let mut followers = self
-                .followers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            followers.retain(|follower| follower.strong_count() > 0);
-            !followers.is_empty()
+        let leader = {
+            let links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+            self.direct.store(false, Ordering::Release);
+            self.refresh(&links);
+            links.leader.clone()
         };
-        if !shared {
-            self.blocking.store(false, Ordering::Release);
-            self.wake();
+        if let Some(leader) = leader {
+            leader.followers_changed();
         }
+        self.wake();
+    }
+
+    /// Re-evaluates this demand and its leader after a follower changed or left.
+    fn followers_changed(&self) {
+        let leader = {
+            let links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+            self.refresh(&links);
+            links.leader.clone()
+        };
+        if let Some(leader) = leader {
+            leader.followers_changed();
+        }
+        self.wake();
+    }
+
+    /// Recomputes the effective lane from this reader and its live followers. The caller
+    /// holds `links`; follower demand is read atomically, never under a second lock.
+    fn refresh(&self, links: &Links) {
+        let shared = links.followers.iter().any(|follower| {
+            follower
+                .upgrade()
+                .is_some_and(|follower| follower.is_blocking())
+        });
+        let direct = self.direct.load(Ordering::Acquire);
+        self.blocking.store(direct || shared, Ordering::Release);
     }
 
     /// Whether the reader is blocked on this fetch.
@@ -207,21 +241,50 @@ impl Demand {
     /// This fetch is served by `leader`'s request: a block here promotes it too. Links point
     /// one way — from the joiner to the fetch it joined — so they cannot form a cycle.
     pub fn follow(self: &Arc<Self>, leader: &Arc<Self>) {
-        leader
-            .followers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Arc::downgrade(self));
-        {
-            let mut slot = self.leader.lock().unwrap_or_else(PoisonError::into_inner);
-            if slot.is_some() {
-                return;
-            }
-            *slot = Some(Arc::clone(leader));
+        if Arc::ptr_eq(self, leader) {
+            return;
         }
+        // Lock both demands in address order. A simultaneous reverse join therefore cannot
+        // deadlock, and a step back cannot pass between the link and follower registration.
+        let (first, second) = if (Arc::as_ptr(self) as usize) < (Arc::as_ptr(leader) as usize) {
+            (self, leader)
+        } else {
+            (leader, self)
+        };
+        let first = first.links.lock().unwrap_or_else(PoisonError::into_inner);
+        let second = second.links.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut own, mut other) = if std::ptr::eq(&*first, &self.links) {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        if own.leader.is_some() {
+            return;
+        }
+        own.leader = Some(Arc::clone(leader));
+        other.followers.push(Arc::downgrade(self));
+        self.refresh(&own);
+        leader.refresh(&other);
+        drop(other);
+        drop(own);
         // The reader may have blocked before the join was known.
-        if self.is_blocking() {
+        if self.direct.load(Ordering::Acquire) {
             leader.block();
+        }
+        leader.followers_changed();
+    }
+}
+
+impl Drop for Demand {
+    fn drop(&mut self) {
+        let leader = self
+            .links
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .leader
+            .take();
+        if let Some(leader) = leader {
+            leader.followers_changed();
         }
     }
 }
@@ -927,7 +990,8 @@ mod tests {
         assert!(leader.is_blocking(), "the leader is promoted as well");
     }
 
-    /// A step back demotes its old head, but not a fetch another reader still shares.
+    /// A step back demotes its old head and the leader of its former shared flight, but
+    /// not while another reader is still blocked on that flight.
     #[test]
     fn a_step_back_demotes_only_an_unshared_old_head() {
         let demand = Demand::blocking();
@@ -937,11 +1001,35 @@ mod tests {
         let leader = Demand::blocking();
         let follower = Demand::read_ahead();
         follower.follow(&leader);
+        follower.block();
+        leader.read_ahead_again();
+        assert!(leader.is_blocking());
+        follower.read_ahead_again();
+        assert!(!follower.is_blocking());
+        assert!(!leader.is_blocking());
+
+        let leader = Demand::blocking();
+        let follower = Demand::read_ahead();
+        follower.follow(&leader);
+        follower.block();
         leader.read_ahead_again();
         assert!(leader.is_blocking());
         drop(follower);
-        leader.read_ahead_again();
         assert!(!leader.is_blocking());
+    }
+
+    /// A repeated join does not register a stale follower on a second leader.
+    #[test]
+    fn a_repeated_join_leaves_no_follower_on_the_second_leader() {
+        let first = Demand::blocking();
+        let second = Demand::blocking();
+        let follower = Demand::read_ahead();
+        follower.follow(&first);
+        follower.follow(&second);
+        first.read_ahead_again();
+        second.read_ahead_again();
+        assert!(!first.is_blocking());
+        assert!(!second.is_blocking());
     }
 
     /// A ramping read-ahead waiter holds its ramp weight until it promotes, unramps or

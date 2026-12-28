@@ -2992,7 +2992,8 @@ mod tests {
         reader.align(2);
         tokio::task::yield_now().await;
 
-        assert_eq!((reader.head, reader.next), (2, 4));
+        assert_eq!((reader.head, reader.next), (2, 8));
+        assert_eq!(reader.pending.len(), 6);
         assert_eq!(reader.cold, Some(2));
         assert!(reader.extended);
         assert!(reader.pending[0].demand.is_blocking());

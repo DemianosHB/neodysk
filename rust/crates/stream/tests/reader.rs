@@ -568,8 +568,9 @@ async fn a_short_step_back_keeps_articles_in_flight() {
         let counts = server.body_counts();
         for (index, article) in corpus.articles.iter().enumerate() {
             let count = counts.get(&article.message_id).copied().unwrap_or(0);
-            let reread = (3..6).contains(&index);
-            let expected = if reread && cache_bytes != Some(64 * ARTICLE_SIZE as u64) {
+            // Segments 3 and 4 are still held by the reader when it steps back. Only
+            // segment 5 left the current/previous pair and needs its missed prefix back.
+            let expected = if index == 5 && cache_bytes != Some(64 * ARTICLE_SIZE as u64) {
                 2
             } else {
                 1
@@ -685,9 +686,13 @@ async fn a_short_step_back_with_a_full_budget_finishes() {
         .with_budget(budget.clone())
         .with_whole_articles()
         .with_read_ahead_hedges(0);
-    // One byte completes the blocking head without a lease. Read-ahead then takes the
-    // whole budget and queues behind it, leaving no room for a prepended fetch's lease.
-    reader.read_exact(&mut [0; 1]).await.unwrap();
+    // Move beyond the current/previous-segment cache: seeking to zero must prepend a new
+    // head, not serve segment zero from bytes this reader already holds. Read-ahead takes
+    // the whole one-segment budget and queues behind the existing window.
+    reader
+        .read_exact(&mut vec![0; 3 * ARTICLE_SIZE])
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while budget.available() != 0 {
             tokio::task::yield_now().await;
