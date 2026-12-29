@@ -483,6 +483,9 @@ struct Fetch {
     /// The duplicate was started for a body that went silent on a provider that still
     /// answers other requests, so its win says nothing against that provider.
     silent: bool,
+    /// Set by whoever gets there first: the task once it holds its connection permit and
+    /// may request, or a step back that withdraws it while it still waits.
+    claimed: Arc<AtomicBool>,
 }
 
 /// Whether a segment's bytes may reach the reader before the article has fully decoded and
@@ -632,6 +635,7 @@ impl Pace {
         };
         state.pos = pos;
         state.owner = owner;
+        drop(state);
         (owner, delivered)
     }
 
@@ -742,6 +746,11 @@ pub struct SegmentReader {
     /// The head segment whose whole body differs from streamed bytes the reader
     /// already took; the read fails once and the next is served from the whole body.
     diverged: Option<usize>,
+    /// The original head before the window was extended behind it. A geometry heal must
+    /// not reuse prepended fetches or held bytes whose offsets belonged to the old
+    /// geometry; the boundary clears after the original head and prepended held bodies
+    /// are consumed.
+    extended: Option<usize>,
 }
 
 /// Read-ahead repair state: the configured window and the measured delivery rate.
@@ -808,6 +817,7 @@ impl SegmentReader {
             diverged: None,
             read_ahead: None,
             bulk: false,
+            extended: None,
         }
     }
 
@@ -1183,34 +1193,51 @@ impl SegmentReader {
     }
 
     /// Drops fetches before `index`, or all of them when `index` is outside the window.
+    /// A short step back instead extends a non-empty window to the front. A genuinely
+    /// lazy window has only its head queued; a larger queue is preserved even when its
+    /// newest head happens to be a memory hit.
     fn align(&mut self, index: usize) {
-        if index < self.head || index > self.next {
-            self.abort_all();
-            let carried = if self.paced_read_ahead && self.bounded && self.pace_owner == 0 {
-                match self.pace.clone() {
-                    Some(pace) => {
-                        let (owner, carried) = pace.acquire(self.pos);
-                        self.pace_owner = owner;
-                        carried
-                    }
-                    None => 0,
-                }
-            } else {
-                0
-            };
-            (self.head, self.next, self.consumed_bytes) = (index, index, carried);
-            self.ramp_lifted = false;
-            self.cold = Some(index);
-            self.note(Event::Window {
-                segment: segment_id(index),
-            });
-            // A window opened on a warm memory prefix stays lazy: one segment in flight,
-            // no connection prewarm, until the caller reads past LAZY_CACHE_BYTES or the
-            // prefix runs dry.
-            self.lazy = self.peek_memory_hit(index);
-            if !self.lazy {
-                self.start_prewarm(index);
+        if index < self.head
+            && !self.strict
+            && !self.bulk
+            && self.head < self.next
+            && self.head < self.segments()
+            && (!self.lazy || self.next - self.head > 1)
+            && self.step_back_within_opening_floor(index)
+        {
+            let old_head = self.head;
+            // The old head is read-ahead again. A cache flight another reader joined keeps
+            // its blocking demand, because that reader may still be waiting on it.
+            if let Some(old) = self.pending.front() {
+                old.demand.read_ahead_again();
             }
+            self.head = index;
+            self.extended = Some(
+                self.extended
+                    .map_or(old_head, |boundary| boundary.max(old_head)),
+            );
+            // A prepended head starts a new offset even though the rest of the window
+            // stays open. Race its first byte just like the head of a fresh window.
+            self.cold = Some(index);
+            // New leases chain behind the existing tail in prepend order. Insert the
+            // fetches in reverse so pending covers exactly head..next in reader order,
+            // with every fetch that was already in flight kept.
+            let mut added = Vec::with_capacity(old_head - index);
+            for index in index..old_head {
+                added.push(self.make_fetch(index));
+            }
+            // Fetches still waiting for one of the session's connections would take the
+            // next free one before the new head does: queue them again, behind it.
+            if self.cap.is_some() {
+                self.requeue_unstarted(old_head);
+            }
+            for fetch in added.into_iter().rev() {
+                self.pending.push_front(fetch);
+            }
+            return;
+        }
+        if index < self.head || index > self.next {
+            self.restart(index);
         }
         while self.head < index {
             if let Some(fetch) = self.pending.pop_front() {
@@ -1218,6 +1245,90 @@ impl SegmentReader {
             }
             self.head += 1;
         }
+    }
+
+    /// Replaces each pending fetch that has no connection permit yet with a new one, so it
+    /// waits behind the fetches created since. Such a fetch has asked the provider for
+    /// nothing. `first` is the segment of the queue's front.
+    fn requeue_unstarted(&mut self, first: usize) {
+        for position in 0..self.pending.len() {
+            let fetch = &self.pending[position];
+            if fetch.hedge.is_some() || fetch.claimed.swap(true, Ordering::AcqRel) {
+                continue;
+            }
+            fetch.task.abort();
+            let replacement = self.make_fetch(first + position);
+            self.pending[position] = replacement;
+        }
+    }
+
+    /// Forgets the prepend once the original head and its held bodies are consumed.
+    /// Until then, a geometry heal must still invalidate the whole extended window.
+    fn clear_consumed_extension(&mut self) {
+        let Some(old_head) = self.extended else {
+            return;
+        };
+        if self.head <= old_head
+            || self
+                .current
+                .as_ref()
+                .is_some_and(|(held, _)| *held < old_head)
+            || self
+                .previous
+                .as_ref()
+                .is_some_and(|(held, _)| *held < old_head)
+        {
+            return;
+        }
+        self.extended = None;
+    }
+
+    /// Cancels the current window and opens a cold one at `index`.
+    fn restart(&mut self, index: usize) {
+        self.abort_all();
+        let carried = if self.paced_read_ahead && self.bounded && self.pace_owner == 0 {
+            match self.pace.clone() {
+                Some(pace) => {
+                    let (owner, carried) = pace.acquire(self.pos);
+                    self.pace_owner = owner;
+                    carried
+                }
+                None => 0,
+            }
+        } else {
+            0
+        };
+        (self.head, self.next, self.consumed_bytes) = (index, index, carried);
+        self.ramp_lifted = false;
+        self.extended = None;
+        self.cold = Some(index);
+        self.note(Event::Window {
+            segment: segment_id(index),
+        });
+        // A window opened on a warm memory prefix stays lazy: one segment in flight,
+        // no connection prewarm, until the caller reads past LAZY_CACHE_BYTES or the
+        // prefix runs dry.
+        self.lazy = self.peek_memory_hit(index);
+        if !self.lazy {
+            self.start_prewarm(index);
+        }
+    }
+
+    /// Whether a backward step costs no more bytes than the opening floor would queue.
+    fn step_back_within_opening_floor(&self, index: usize) -> bool {
+        let step = self
+            .layout
+            .segments
+            .first()
+            .map_or(1, |_| self.seg_size(0).max(1));
+        let floor = if step >= RAMP_SEGMENT_BYTES {
+            INITIAL_AHEAD_BYTES
+        } else {
+            SMALL_INITIAL_AHEAD_BYTES
+        };
+        self.seg_start(self.head)
+            .saturating_sub(self.seg_start(index))
+            <= floor
     }
 
     /// Aborts the fetch of segment `index`, unless the reader already streamed all of it:
@@ -1367,6 +1478,164 @@ impl SegmentReader {
         base.max(wanted)
     }
 
+    /// Builds one fetch at `index`, including its cache, demand, lease and trace setup.
+    /// Only `head` starts in the blocking lane; `poll_head` promotes it when reached.
+    fn make_fetch(&mut self, index: usize) -> Fetch {
+        let (client, layout, cache, hole, strict, bulk, budget, cap) = (
+            Arc::clone(&self.client),
+            Arc::clone(&self.layout),
+            self.cache.clone(),
+            self.hole(index),
+            self.strict,
+            self.bulk,
+            self.budget.clone(),
+            self.cap.clone(),
+        );
+        // What tokio-console calls the task: the segment a read waits for now, one ahead
+        // of it, or a segment of a strict read, which checks data instead of playing it.
+        let name = if strict {
+            "analysis-fetch"
+        } else if index == self.head {
+            "playback-fetch"
+        } else {
+            "prefetch"
+        };
+        if !strict
+            && !client.may_repair(match &hole.omitted {
+                Some(key) => RepairKey::Omitted(key),
+                None => RepairKey::Article(&layout.segments[index].message_id),
+            })
+            && hole.gaps.as_ref().is_some_and(|g| g.is_hole(index))
+        {
+            return Fetch {
+                task: infinidysk_nntp::spawn_named(name, async move {
+                    let (data, filled) = fetch(
+                        &client,
+                        Source::Direct,
+                        &layout.segments[index],
+                        None,
+                        None,
+                        &hole,
+                        false,
+                    )
+                    .await?;
+                    Ok(((data, None, filled), Duration::ZERO))
+                }),
+                started: Instant::now(),
+                waited: false,
+                timeout_retried: false,
+                partial: None,
+                urgent: None,
+                demand: Demand::read_ahead(),
+                wait: None,
+                hedge: None,
+                hedged: false,
+                hedge_at: None,
+                silent: false,
+                claimed: Arc::new(AtomicBool::new(true)),
+            };
+        }
+        let urgent = self.budget.as_ref().map(|_| Arc::new(Notify::new()));
+        // The segment the reader is at, or seeks to, is blocking from the start: a seek
+        // and a new stream do not queue behind another stream's read-ahead (#487). The
+        // rest of the window is read-ahead and is promoted in poll_head once the reader
+        // reaches it (#386). A bulk read never claims the player's lane (#473). While
+        // the window is still in its initial ramp, read-ahead also caps its pipeline
+        // depth until the reader delivers PIPELINE_RAMP_BYTES or blocks on it.
+        let demand = if self.bulk || index != self.head {
+            if self.ramping_read_ahead() {
+                Demand::read_ahead_ramping()
+            } else {
+                Demand::read_ahead()
+            }
+        } else {
+            Demand::blocking()
+        };
+        let healed_size = self.seg_size(index);
+        let lease = self
+            .budget
+            .as_ref()
+            .zip(urgent.clone())
+            .map(|(budget, urgent)| {
+                let (acquired, next) = oneshot::channel();
+                Lease {
+                    budget: budget.clone(),
+                    bytes: u32::try_from(healed_size)
+                        .unwrap_or(u32::MAX)
+                        .min(budget.max_lease()),
+                    previous: self.acquired.replace(next),
+                    acquired,
+                    urgent,
+                    watch: self.watch.clone(),
+                }
+            });
+        let wait = (!strict || self.watch.is_some()).then(|| Arc::new(Wait::default()));
+        let probe = self.probe(index, wait.clone(), false);
+        probe.step(Step::Queued);
+        // Bodies stream in once armed below, so a segment is readable before it
+        // fully arrives; strict and whole-article reads never stream.
+        let (progress, partial) =
+            self.partial_fetch(false, Arc::clone(&demand), self.watch.clone(), None);
+        let claimed = Arc::new(AtomicBool::new(false));
+        let claim = Arc::clone(&claimed);
+        Fetch {
+            task: infinidysk_nntp::spawn_named(name, async move {
+                // Waiting for publication must not hold memory needed to drain other readers.
+                if let Some(access) = &hole.access {
+                    access(&layout.segments[index].message_id).await?;
+                }
+                if bulk && let Some(budget) = &budget {
+                    bulk_yield(budget).await;
+                }
+                let leased = lease.is_some();
+                let permit = match lease {
+                    Some(lease) => lease.acquire().await,
+                    None => None,
+                };
+                probe.step(if leased && permit.is_none() {
+                    Step::Bypassed
+                } else {
+                    Step::Budgeted
+                });
+                // Taken after the budget, so a fetch waiting for memory holds no connection.
+                let connection = connection_permit(cap.as_ref()).await;
+                if claim.swap(true, Ordering::AcqRel) {
+                    // Withdrawn by a step back, which is aborting this task.
+                    std::future::pending::<()>().await;
+                }
+                let started = Instant::now();
+                let source = match &cache {
+                    Some(cache) => Source::Shared(cache),
+                    None => Source::Direct,
+                };
+                let (data, filled) = fetch(
+                    &client,
+                    source,
+                    &layout.segments[index],
+                    Some(&probe),
+                    progress,
+                    &hole,
+                    strict,
+                )
+                .await?;
+                drop(connection);
+                Ok(((data, permit, filled), started.elapsed()))
+            }),
+            started: Instant::now(),
+            waited: false,
+            timeout_retried: false,
+            partial,
+            urgent,
+            demand,
+            wait,
+            hedge: None,
+            hedged: false,
+            hedge_at: None,
+            silent: false,
+            claimed,
+        }
+    }
+
     fn schedule(&mut self, read_index: usize) {
         let lazy = self.lazy_window();
         if self.lazy && !lazy {
@@ -1379,154 +1648,8 @@ impl SegmentReader {
         // The segment being read is always fetched, even past the range end.
         let end = self.end.max(read_index + 1).min(self.layout.segments.len());
         while self.next < end && self.next - self.head < ahead {
-            let (client, layout, cache, hole, index, strict, bulk, budget, cap) = (
-                Arc::clone(&self.client),
-                Arc::clone(&self.layout),
-                self.cache.clone(),
-                self.hole(self.next),
-                self.next,
-                self.strict,
-                self.bulk,
-                self.budget.clone(),
-                self.cap.clone(),
-            );
-            // What tokio-console calls the task: the segment a read waits for now, one ahead
-            // of it, or a segment of a strict read, which checks data instead of playing it.
-            let name = if strict {
-                "analysis-fetch"
-            } else if index == self.head {
-                "playback-fetch"
-            } else {
-                "prefetch"
-            };
-            if !strict
-                && !client.may_repair(match &hole.omitted {
-                    Some(key) => RepairKey::Omitted(key),
-                    None => RepairKey::Article(&layout.segments[index].message_id),
-                })
-                && hole.gaps.as_ref().is_some_and(|g| g.is_hole(index))
-            {
-                self.pending.push_back(Fetch {
-                    task: infinidysk_nntp::spawn_named(name, async move {
-                        let (data, filled) = fetch(
-                            &client,
-                            Source::Direct,
-                            &layout.segments[index],
-                            None,
-                            None,
-                            &hole,
-                            false,
-                        )
-                        .await?;
-                        Ok(((data, None, filled), Duration::ZERO))
-                    }),
-                    started: Instant::now(),
-                    waited: false,
-                    timeout_retried: false,
-                    partial: None,
-                    urgent: None,
-                    demand: Demand::read_ahead(),
-                    wait: None,
-                    hedge: None,
-                    hedged: false,
-                    hedge_at: None,
-                    silent: false,
-                });
-                self.next += 1;
-                continue;
-            }
-            let urgent = self.budget.as_ref().map(|_| Arc::new(Notify::new()));
-            // The segment the reader is at, or seeks to, is blocking from the start: a seek
-            // and a new stream do not queue behind another stream's read-ahead (#487). The
-            // rest of the window is read-ahead and is promoted in poll_head once the reader
-            // reaches it (#386). A bulk read never claims the player's lane (#473). While
-            // the window is still in its initial ramp, read-ahead also caps its pipeline
-            // depth until the reader delivers PIPELINE_RAMP_BYTES or blocks on it.
-            let demand = if self.bulk || index != self.head {
-                if self.ramping_read_ahead() {
-                    Demand::read_ahead_ramping()
-                } else {
-                    Demand::read_ahead()
-                }
-            } else {
-                Demand::blocking()
-            };
-            let healed_size = self.seg_size(index);
-            let lease = self
-                .budget
-                .as_ref()
-                .zip(urgent.clone())
-                .map(|(budget, urgent)| {
-                    let (acquired, next) = oneshot::channel();
-                    Lease {
-                        budget: budget.clone(),
-                        bytes: u32::try_from(healed_size)
-                            .unwrap_or(u32::MAX)
-                            .min(budget.max_lease()),
-                        previous: self.acquired.replace(next),
-                        acquired,
-                        urgent,
-                        watch: self.watch.clone(),
-                    }
-                });
-            let wait = (!strict || self.watch.is_some()).then(|| Arc::new(Wait::default()));
-            let probe = self.probe(index, wait.clone(), false);
-            probe.step(Step::Queued);
-            // Bodies stream in once armed below, so a segment is readable before it
-            // fully arrives; strict and whole-article reads never stream.
-            let (progress, partial) =
-                self.partial_fetch(false, Arc::clone(&demand), self.watch.clone(), None);
-            self.pending.push_back(Fetch {
-                task: infinidysk_nntp::spawn_named(name, async move {
-                    // Waiting for publication must not hold memory needed to drain other readers.
-                    if let Some(access) = &hole.access {
-                        access(&layout.segments[index].message_id).await?;
-                    }
-                    if bulk && let Some(budget) = &budget {
-                        bulk_yield(budget).await;
-                    }
-                    let leased = lease.is_some();
-                    let permit = match lease {
-                        Some(lease) => lease.acquire().await,
-                        None => None,
-                    };
-                    probe.step(if leased && permit.is_none() {
-                        Step::Bypassed
-                    } else {
-                        Step::Budgeted
-                    });
-                    // Taken after the budget, so a fetch waiting for memory holds no connection.
-                    let connection = connection_permit(cap.as_ref()).await;
-                    let started = Instant::now();
-                    let source = match &cache {
-                        Some(cache) => Source::Shared(cache),
-                        None => Source::Direct,
-                    };
-                    let (data, filled) = fetch(
-                        &client,
-                        source,
-                        &layout.segments[index],
-                        Some(&probe),
-                        progress,
-                        &hole,
-                        strict,
-                    )
-                    .await?;
-                    drop(connection);
-                    Ok(((data, permit, filled), started.elapsed()))
-                }),
-                started: Instant::now(),
-                waited: false,
-                timeout_retried: false,
-                partial,
-                urgent,
-                demand,
-                wait,
-                hedge: None,
-                hedged: false,
-                hedge_at: None,
-                silent: false,
-            });
+            let fetch = self.make_fetch(self.next);
+            self.pending.push_back(fetch);
             self.next += 1;
         }
         // A finished body is served whole; its streamed copy only costs memory.
@@ -1964,6 +2087,7 @@ impl SegmentReader {
             hedged: false,
             hedge_at: None,
             silent: false,
+            claimed: Arc::new(AtomicBool::new(true)),
         };
         if raced {
             self.note_lost_hedge(index);
@@ -2154,16 +2278,28 @@ impl AsyncRead for SegmentReader {
 }
 
 impl SegmentReader {
+    /// Adopts a new posted geometry. An extended window cannot reuse fetches or held
+    /// bytes whose offsets belonged to the old geometry, so it restarts at `pos`.
+    fn update_geometry(&mut self, generation: u64) {
+        if generation == self.geometry {
+            return;
+        }
+        self.geometry = generation;
+        self.sync_end();
+        if self.extended.is_some() {
+            self.current = None;
+            self.previous = None;
+            let index = self.locate(self.pos);
+            self.restart(index);
+        }
+    }
+
     fn read_into(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         if self.pos >= self.file_len() || buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
         let generation = self.gaps.as_ref().map_or(0, |gaps| gaps.generation());
-        if generation != self.geometry {
-            // A provider quorum healed the run: coordinates are posted ones now.
-            self.geometry = generation;
-            self.sync_end();
-        }
+        self.update_geometry(generation);
         self.sample();
         // A stalled successor is raced while the reader is still on an earlier segment.
         self.poll_read_ahead(cx);
@@ -2255,6 +2391,7 @@ impl SegmentReader {
                         "segment bytes already read differ from the article",
                     )));
                 }
+                self.clear_consumed_extension();
                 &self.current.as_ref().expect("held segment set above").1.0
             }
         };
@@ -2989,6 +3126,229 @@ mod tests {
         reader.set_end(reader.layout.len());
         reader.consumed_bytes = 80_000_000;
         assert_eq!(reader.with_strict().ahead(), 14);
+    }
+
+    #[test]
+    fn the_step_back_limit_is_the_opening_floor_in_bytes() {
+        let layout = Arc::new(Layout::new(vec![
+            Segment {
+                message_id: "large@test".into(),
+                size: 1024 * 1024,
+                expect: None,
+                trusted: true,
+            };
+            40
+        ]));
+        let mut reader = SegmentReader::new(Arc::new(Client::new([])), layout, 32);
+        reader.head = 20;
+        assert!(reader.step_back_within_opening_floor(4));
+        assert!(!reader.step_back_within_opening_floor(3));
+
+        reader.layout = Arc::new(Layout::new(vec![
+            Segment {
+                message_id: "small@test".into(),
+                size: 100,
+                expect: None,
+                trusted: true,
+            };
+            100_000
+        ]));
+        reader.head = 80_001;
+        assert!(reader.step_back_within_opening_floor(1));
+        assert!(!reader.step_back_within_opening_floor(0));
+    }
+
+    #[tokio::test]
+    async fn a_short_step_back_marks_its_new_head_cold() {
+        let layout = Arc::new(Layout::new(vec![
+            Segment {
+                message_id: "cold@test".into(),
+                size: 1000,
+                expect: None,
+                trusted: false,
+            };
+            8
+        ]));
+        let mut reader =
+            SegmentReader::new(Arc::new(Client::new([])), layout, 6).with_prewarm(false);
+        reader.align(4);
+        reader.schedule(4);
+        reader.cold = None;
+
+        reader.align(2);
+        tokio::task::yield_now().await;
+
+        assert_eq!((reader.head, reader.next), (2, 8));
+        assert_eq!(reader.pending.len(), 6);
+        assert_eq!(reader.cold, Some(2));
+        assert_eq!(reader.extended, Some(4));
+        assert!(reader.pending[0].demand.is_blocking());
+        assert!(!reader.pending[2].demand.is_blocking());
+
+        reader.align(1);
+        assert_eq!(
+            reader.extended,
+            Some(4),
+            "a repeated step keeps the oldest boundary"
+        );
+        reader.head = 5;
+        reader.current = Some((3, (Bytes::new(), None, false)));
+        reader.clear_consumed_extension();
+        assert_eq!(
+            reader.extended,
+            Some(4),
+            "a held prepended body stays protected"
+        );
+        reader.current = Some((4, (Bytes::new(), None, false)));
+        reader.clear_consumed_extension();
+        assert_eq!(reader.extended, None);
+    }
+
+    #[tokio::test]
+    async fn an_empty_or_lazy_window_restarts_on_a_step_back() {
+        let layout = Arc::new(Layout::new(vec![
+            Segment {
+                message_id: "restart@test".into(),
+                size: 1000,
+                expect: None,
+                trusted: false,
+            };
+            8
+        ]));
+        let mut reader =
+            SegmentReader::new(Arc::new(Client::new([])), layout, 6).with_prewarm(false);
+        reader.head = 4;
+        reader.next = 4;
+        reader.align(0);
+        assert_eq!((reader.head, reader.next), (0, 0));
+        assert_eq!(reader.extended, None);
+
+        reader.lazy = true;
+        reader.head = 4;
+        reader.next = 5;
+        let fetch = reader.make_fetch(4);
+        reader.pending.push_back(fetch);
+        reader.align(2);
+        tokio::task::yield_now().await;
+        assert_eq!((reader.head, reader.next), (2, 2));
+        assert!(reader.pending.is_empty());
+        assert_eq!(reader.extended, None);
+
+        reader.lazy = true;
+        reader.align(4);
+        reader.schedule(4);
+        reader.align(2);
+        assert_eq!(reader.extended, Some(4));
+        assert_eq!(reader.pending.len(), reader.next - 2);
+    }
+
+    #[tokio::test]
+    async fn a_geometry_heal_restarts_an_extended_window_at_the_new_position() {
+        let layout = Arc::new(Layout::new(vec![
+            Segment {
+                message_id: "geometry@test".into(),
+                size: 1000,
+                expect: None,
+                trusted: false,
+            };
+            8
+        ]));
+        let gaps = Arc::new(Gaps::default());
+        let trace = Arc::new(Trace::new(100));
+        let mut reader = SegmentReader::new(Arc::new(Client::new([])), layout, 6)
+            .with_gaps(Arc::clone(&gaps))
+            .with_prewarm(false)
+            .with_trace(Arc::clone(&trace));
+        reader.align(4);
+        reader.schedule(4);
+        let next = reader.next;
+        reader.align(2);
+        assert_eq!(reader.extended, Some(4));
+        assert_eq!((reader.head, reader.next), (2, next));
+        assert_eq!(reader.pending.len(), next - 2);
+        reader.pos = 2500;
+        reader.consumed_bytes = 1234;
+        reader.ramp_lifted = true;
+        reader.current = Some((3, (Bytes::new(), None, false)));
+        reader.previous = Some((2, Bytes::new()));
+
+        let cache = Arc::new(GeometryCache::new(Duration::from_secs(60)));
+        cache.store(
+            "file",
+            HealedGeometry {
+                part_len: 500,
+                file_size: 4000,
+                segments: 8,
+            },
+        );
+        gaps.share_geometry(&cache, "file");
+        let generation = gaps.generation();
+        reader.update_geometry(generation);
+        tokio::task::yield_now().await;
+
+        assert_eq!((reader.head, reader.next), (5, 5));
+        assert!(reader.pending.is_empty());
+        assert!(reader.current.is_none() && reader.previous.is_none());
+        assert!(reader.extended.is_none() && !reader.ramp_lifted);
+        assert_eq!(reader.consumed_bytes, 0);
+        assert!(
+            trace
+                .records()
+                .0
+                .iter()
+                .any(|record| matches!(record.event, Event::Window { segment: 5 }))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_geometry_heal_after_the_extension_is_consumed_keeps_the_window() {
+        let layout = Arc::new(Layout::new(vec![
+            Segment {
+                message_id: "settled@test".into(),
+                size: 1000,
+                expect: None,
+                trusted: false,
+            };
+            8
+        ]));
+        let gaps = Arc::new(Gaps::default());
+        let trace = Arc::new(Trace::new(100));
+        let mut reader = SegmentReader::new(Arc::new(Client::new([])), layout, 6)
+            .with_gaps(Arc::clone(&gaps))
+            .with_prewarm(false)
+            .with_trace(Arc::clone(&trace));
+        reader.align(4);
+        reader.schedule(4);
+        let next = reader.next;
+        reader.align(2);
+        reader.head = 5;
+        reader.current = Some((4, (Bytes::new(), None, false)));
+        reader.clear_consumed_extension();
+        assert_eq!(reader.extended, None);
+        let pending = reader.pending.len();
+        reader.consumed_bytes = 1234;
+        reader.ramp_lifted = true;
+        reader.current = Some((5, (Bytes::new(), None, false)));
+        reader.previous = Some((4, Bytes::new()));
+
+        let cache = Arc::new(GeometryCache::new(Duration::from_secs(60)));
+        cache.store(
+            "file",
+            HealedGeometry {
+                part_len: 500,
+                file_size: 4000,
+                segments: 8,
+            },
+        );
+        gaps.share_geometry(&cache, "file");
+        reader.update_geometry(gaps.generation());
+        tokio::task::yield_now().await;
+
+        assert_eq!((reader.head, reader.next), (5, next));
+        assert_eq!(reader.pending.len(), pending);
+        assert!(reader.current.is_some() && reader.previous.is_some());
+        assert_eq!(reader.consumed_bytes, 1234);
+        assert!(reader.ramp_lifted);
     }
 
     #[test]

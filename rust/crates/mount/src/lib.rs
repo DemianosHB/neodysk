@@ -60,6 +60,9 @@ const ROOT: Inode = 1;
 const FOPEN_KEEP_CACHE: u32 = 1 << 1;
 /// `st_blksize`; stdio and copy tools size their reads from it.
 const BLOCK_SIZE: u32 = 1 << 20;
+/// Folders use 4 KiB so glibc and Linux 6.16+ do not allocate a 1 MiB buffer for every
+/// directory read. File reads keep `BLOCK_SIZE`.
+const DIR_BLOCK_SIZE: u32 = 4096;
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// `/proc/<pid>/status` is a few KB; never read more.
 const MAX_PROC: u64 = 16 * 1024;
@@ -103,6 +106,8 @@ const UNMOUNT_RETRY_BUDGET: Duration = Duration::from_secs(2);
 const UNMOUNT_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 /// The kernel's own default `max_background` when INIT leaves it unset.
 const DEFAULT_MAX_BACKGROUND: NonZeroU16 = NonZeroU16::new(12).expect("12 is non-zero");
+/// Matches `max_read`, so newer kernels can use larger page-cache blocks for reads.
+const MAX_WRITE: NonZeroU32 = NonZeroU32::new(1 << 20).expect("1 MiB is non-zero");
 
 /// A write the read-only mount refused; the binary turns it into a notification.
 pub struct WriteRejected {
@@ -1587,7 +1592,11 @@ impl Fs {
             uid: self.uid,
             gid: self.gid,
             rdev: 0,
-            blksize: BLOCK_SIZE,
+            blksize: if node.kind() == Kind::Dir {
+                DIR_BLOCK_SIZE
+            } else {
+                BLOCK_SIZE
+            },
         }
     }
 }
@@ -1604,8 +1613,9 @@ impl Filesystem for Fs {
         );
     }
     async fn init(&self, _req: Request) -> Result<ReplyInit> {
-        // Writes always fail, so the write size is moot; any valid value will do.
-        let mut reply = ReplyInit::new(NonZeroU32::MIN.saturating_add(128 * 1024 - 1));
+        // Writes still fail with `EROFS`, but newer kernels also use this value to size
+        // the page cache for reads. Match `max_read` so it does not limit read blocks.
+        let mut reply = ReplyInit::new(MAX_WRITE);
         // The kernel takes the limits from INIT, so they hold from the first read and
         // need no writable fusectl. Without CAP_SYS_ADMIN it caps them at the
         // `fuse.max_user_bgreq` and `fuse.max_user_congthresh` module parameters, the same
@@ -2148,6 +2158,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn folders_use_small_io_blocks_and_other_nodes_keep_the_file_block_size() {
+        use infinidysk_core::ItemKind;
+        use infinidysk_db::Item;
+
+        let fs = test_fs().await;
+        let content = fs.vfs.db().item_by_path("/content").await.unwrap().unwrap();
+        let folder = Item::child(&content, "folder", ItemKind::Directory).unwrap();
+        let file = Item::child(&folder, "file", ItemKind::NzbFile).unwrap();
+
+        assert_eq!(fs.attr(ROOT, &Node::Root).blksize, DIR_BLOCK_SIZE);
+        assert_eq!(fs.attr(2, &Node::Item(folder)).blksize, DIR_BLOCK_SIZE);
+        assert_eq!(fs.attr(3, &Node::Item(file.clone())).blksize, BLOCK_SIZE);
+        let link = Node::Link {
+            item: file,
+            target: "/target".into(),
+        };
+        assert_eq!(fs.attr(4, &link).blksize, BLOCK_SIZE);
+    }
+
+    #[tokio::test]
+    async fn a_folder_with_several_thousand_entries_lists_completely() {
+        use infinidysk_core::ItemKind;
+        use infinidysk_db::Item;
+
+        let fs = test_fs().await;
+        let db = fs.vfs.db().clone();
+        let content = db.item_by_path("/content").await.unwrap().unwrap();
+        let folder = Item::child(&content, "folder", ItemKind::Directory).unwrap();
+        let mut items = vec![folder.clone()];
+        let expected: Vec<OsString> = (0..4096)
+            .map(|index| {
+                let name = format!("file-{index:04}");
+                items.push(Item::child(&folder, &name, ItemKind::NzbFile).unwrap());
+                OsString::from(name)
+            })
+            .collect();
+        db.insert(&items, &[]).await.unwrap();
+
+        let ino = lock(&fs.inodes).remember(&folder.path);
+        let open = fs.opendir(Request::default(), ino, 0).await.unwrap();
+        let reply = fs
+            .readdirplus(Request::default(), ino, open.fh, 0, 0)
+            .await
+            .unwrap();
+        let mut stream = Box::pin(reply.entries);
+        let mut names = Vec::new();
+        while let Some(entry) = stream.next().await {
+            let entry = entry.unwrap();
+            assert_eq!(entry.attr.blksize, BLOCK_SIZE);
+            names.push(entry.name);
+        }
+        assert_eq!(names, expected);
+    }
+
+    #[tokio::test]
     async fn every_refused_write_warns_and_names_the_path_and_caller() {
         let mut fs = test_fs().await;
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -2422,7 +2487,7 @@ mod tests {
         let mut fs = test_fs().await;
         fs.max_background = 64;
         let reply = fs.init(Request::default()).await.unwrap();
-        assert_eq!(reply.max_write.get(), 128 * 1024);
+        assert_eq!(reply.max_write.get(), 1 << 20);
         assert_eq!(reply.max_background, NonZeroU16::new(64));
         assert_eq!(reply.congestion_threshold, NonZeroU16::new(48));
         fs.max_background = 1;
