@@ -244,6 +244,14 @@ impl Layout {
         index.checked_sub(1).map_or(0, |prev| self.ends[prev])
     }
 
+    /// Exclusive segment end for the half-open byte range ending at `end`.
+    fn end_index(&self, end: u64) -> usize {
+        match end.min(self.len()) {
+            0 => 0,
+            end => self.locate(end - 1) + 1,
+        }
+    }
+
     /// Segment holding `offset`, which must be below [`len`](Self::len).
     fn locate(&self, offset: u64) -> usize {
         self.ends.partition_point(|&end| end <= offset)
@@ -312,24 +320,102 @@ async fn connection_permit(cap: Option<&ConnectionCap>) -> Option<OwnedSemaphore
 /// Only read-ahead waits: a segment a read is blocked on stops waiting and goes over
 /// budget, so readers that hold their read-ahead without reading (an idle handle, a
 /// client blocked on another file) can slow others but never freeze them.
+/// Under contention a reader with ample ready data can defer refilling its
+/// window. No reader reserves a share or gives up leases it already holds.
 #[derive(Debug, Clone)]
 pub struct Budget {
     semaphore: Arc<Semaphore>,
     bytes: usize,
     waiting: Arc<AtomicUsize>,
-    /// Bytes of completed leases. Not `bytes - available`: Tokio hands free permits to
-    /// the first waiter before its whole request fits, and those are not held yet.
-    held: Arc<AtomicUsize>,
+    account: Account,
+    #[cfg(test)]
+    waiter_entered: Arc<Notify>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Account {
+    usage: Arc<Mutex<Usage>>,
+    /// Set on a playback reader's private clone. Its fetches share the identity.
+    reader: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+struct Usage {
+    next_reader: u64,
+    playback: Share,
+    other: Share,
+    readers: HashMap<u64, Share>,
+}
+
+#[derive(Debug, Default)]
+struct Share {
+    bytes: usize,
+    waiting: usize,
+}
+
+impl Account {
+    fn usage(&self) -> std::sync::MutexGuard<'_, Usage> {
+        self.usage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keep one entry per playback reader holding or waiting for bytes. Strict and
+    /// bulk analysis share the semaphore but cannot make playback yield.
+    fn update(&self, change: impl Fn(&mut Share)) {
+        let mut usage = self.usage();
+        let Some(id) = self.reader else {
+            change(&mut usage.other);
+            return;
+        };
+        change(&mut usage.playback);
+        let share = usage.readers.entry(id).or_default();
+        change(share);
+        if share.bytes == 0 && share.waiting == 0 {
+            usage.readers.remove(&id);
+        }
+    }
 }
 
 impl Budget {
+    /// Return the advisory window and our charged bytes while a different
+    /// playback reader waits. Stop extending if we already exceed our share.
+    fn refill_limit(&self) -> Option<(usize, usize)> {
+        let id = self.account.reader?;
+        if self.waiters() == 0 {
+            return None;
+        }
+        let usage = self.account.usage();
+        let own = usage.readers.get(&id)?;
+        if usage.playback.waiting <= own.waiting {
+            return None;
+        }
+        // The successful lookup above guarantees at least this reader in the map.
+        let share = self.bytes.saturating_sub(usage.other.bytes) / usage.readers.len();
+        Some((if own.bytes > share { 0 } else { share }, own.bytes))
+    }
+
+    fn hold(&self, permit: OwnedSemaphorePermit, watch: Option<Arc<Watch>>) -> Held {
+        let bytes = permit.num_permits() as u64;
+        if let Some(watch) = &watch {
+            watch.hold(bytes);
+        }
+        self.account.update(|s| s.bytes += permit.num_permits());
+        Held {
+            permit,
+            bytes,
+            watch,
+            account: self.account.clone(),
+        }
+    }
+
     pub fn new(bytes: usize) -> Self {
         let bytes = bytes.clamp(1, Semaphore::MAX_PERMITS);
         Self {
             semaphore: Arc::new(Semaphore::new(bytes)),
             bytes,
             waiting: Arc::default(),
-            held: Arc::default(),
+            account: Account::default(),
+            #[cfg(test)]
+            waiter_entered: Arc::default(),
         }
     }
 
@@ -346,7 +432,8 @@ impl Budget {
 
     /// Bytes held by completed leases; excludes bytes reserved for a waiting lease.
     pub fn held(&self) -> usize {
-        self.held.load(Ordering::Relaxed)
+        let usage = self.account.usage();
+        usage.playback.bytes + usage.other.bytes
     }
 
     /// All bytes the budget holds, held or not.
@@ -354,18 +441,19 @@ impl Budget {
         self.bytes
     }
 
-    /// Readers waiting for bytes to free up.
+    /// Lease acquisitions waiting for bytes to free up.
     pub fn waiters(&self) -> usize {
         self.waiting.load(Ordering::Relaxed)
     }
 }
 
 /// Counts a reader waiting on the [`Budget`] until dropped.
-struct Waiting<'a>(&'a AtomicUsize);
+struct Waiting<'a>(&'a Budget);
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.0.account.update(|s| s.waiting -= 1);
+        self.0.waiting.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -374,13 +462,13 @@ struct Held {
     permit: OwnedSemaphorePermit,
     bytes: u64,
     watch: Option<Arc<Watch>>,
-    leased: Arc<AtomicUsize>,
+    account: Account,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.leased
-            .fetch_sub(self.permit.num_permits(), Ordering::Relaxed);
+        self.account
+            .update(|s| s.bytes -= self.permit.num_permits());
         if let Some(watch) = &self.watch {
             watch.release(self.bytes);
         }
@@ -410,6 +498,8 @@ impl Lease {
             urgent,
             watch,
         } = self;
+        // Keep the reader counted through the handoff to Held.
+        let mut waiting = None;
         let wait = async {
             if let Some(previous) = previous {
                 // An error means the previous fetch is gone, which also unblocks this one.
@@ -420,7 +510,10 @@ impl Lease {
                 return Some(permit);
             }
             budget.waiting.fetch_add(1, Ordering::Relaxed);
-            let _waiting = Waiting(&budget.waiting);
+            budget.account.update(|s| s.waiting += 1);
+            waiting = Some(Waiting(&budget));
+            #[cfg(test)]
+            budget.waiter_entered.notify_one();
             semaphore.acquire_many_owned(bytes).await.ok()
         };
         let permit = tokio::select! {
@@ -429,26 +522,72 @@ impl Lease {
             () = urgent.notified() => None,
         };
         let _ = acquired.send(());
-        let bytes = u64::from(bytes);
-        permit.map(|permit| {
-            if let Some(watch) = &watch {
-                watch.hold(bytes);
-            }
-            budget
-                .held
-                .fetch_add(permit.num_permits(), Ordering::Relaxed);
-            Held {
-                permit,
-                bytes,
-                watch,
-                leased: budget.held,
-            }
-        })
+        permit.map(|permit| budget.hold(permit, watch))
     }
 }
 
 /// A segment's bytes, their budget lease, and whether they are filler.
 type Fetched = (Bytes, Option<Held>, bool);
+type FetchResult = io::Result<(Fetched, Duration)>;
+
+/// A running fetch or its retained result. Fairness inspection may collect a finished
+/// task before demand; the normal reader still consumes that result exactly once.
+enum FetchTask {
+    Running(JoinHandle<FetchResult>),
+    Ready(Box<FetchResult>),
+    Taken,
+}
+
+impl FetchTask {
+    fn new(task: JoinHandle<FetchResult>) -> Self {
+        Self::Running(task)
+    }
+
+    fn is_finished(&self) -> bool {
+        match self {
+            Self::Running(task) => task.is_finished(),
+            _ => true,
+        }
+    }
+
+    fn abort(&self) {
+        if let Self::Running(task) = self {
+            task.abort();
+        }
+    }
+
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<FetchResult> {
+        match std::mem::replace(self, Self::Taken) {
+            Self::Running(mut task) => match Pin::new(&mut task).poll(cx) {
+                Poll::Pending => {
+                    *self = Self::Running(task);
+                    Poll::Pending
+                }
+                Poll::Ready(result) => {
+                    Poll::Ready(result.unwrap_or_else(|error| Err(io::Error::other(error))))
+                }
+            },
+            Self::Ready(result) => Poll::Ready(*result),
+            Self::Taken => Poll::Ready(Err(io::Error::other("attempted to poll a consumed fetch"))),
+        }
+    }
+
+    fn completed(&mut self) -> Option<&FetchResult> {
+        if let Self::Running(task) = self
+            && task.is_finished()
+        {
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            let Poll::Ready(result) = self.poll(&mut cx) else {
+                return None;
+            };
+            *self = Self::Ready(Box::new(result));
+        }
+        match self {
+            Self::Ready(result) => Some(result),
+            _ => None,
+        }
+    }
+}
 
 #[allow(
     clippy::struct_excessive_bools,
@@ -456,7 +595,7 @@ type Fetched = (Bytes, Option<Held>, bool);
 )]
 struct Fetch {
     /// Also yields how long the request itself took, for the hedge threshold.
-    task: JoinHandle<io::Result<(Fetched, Duration)>>,
+    task: FetchTask,
     started: Instant,
     /// The reader has needed this fetch as its head.
     waited: bool,
@@ -688,6 +827,8 @@ pub struct SegmentReader {
     /// The caller's range ends before the file does, so it is read whole: the window
     /// opens fully at once unless [`Self::with_paced_read_ahead`] overrides that.
     bounded: bool,
+    /// Don't retry a deferred target on every small read of the same segment.
+    deferred: Option<usize>,
     /// Bounded player ranges grow with delivered bytes too, capped at `prefetch`.
     paced_read_ahead: bool,
     /// Progress handed between consecutive readers of one file and client, and this
@@ -796,6 +937,7 @@ impl SegmentReader {
             end,
             end_at: u64::MAX,
             bounded: false,
+            deferred: None,
             paced_read_ahead: false,
             pace: None,
             pace_owner: 0,
@@ -929,8 +1071,11 @@ impl SegmentReader {
     /// Reads for analysis: health-priority fetches, no prewarm, hedges or partial bodies,
     /// and an error instead of any byte that is not exactly as posted.
     #[must_use]
-    pub const fn with_strict(mut self) -> Self {
+    pub fn with_strict(mut self) -> Self {
         self.strict = true;
+        if let Some(budget) = &mut self.budget {
+            budget.account.reader = None;
+        }
         self.prewarm = false;
         self
     }
@@ -957,8 +1102,11 @@ impl SegmentReader {
     /// prewarm or hedging, never the gating lane a blocked player owns (#386), and no
     /// budget permit while another reader waits for one, so a player always goes first.
     #[must_use]
-    pub const fn with_bulk(mut self) -> Self {
+    pub fn with_bulk(mut self) -> Self {
         self.bulk = true;
+        if let Some(budget) = &mut self.budget {
+            budget.account.reader = None;
+        }
         self.prewarm = false;
         self.prefetch = 1;
         self.sequential_prefetch = 1;
@@ -968,7 +1116,14 @@ impl SegmentReader {
 
     /// Shares `budget` with other readers to bound decoded bytes held in memory.
     #[must_use]
-    pub fn with_budget(mut self, budget: Budget) -> Self {
+    pub fn with_budget(mut self, mut budget: Budget) -> Self {
+        budget.account.reader = if self.strict || self.bulk {
+            None
+        } else {
+            let mut usage = budget.account.usage();
+            usage.next_reader += 1;
+            Some(usage.next_reader)
+        };
         self.budget = Some(budget);
         self
     }
@@ -1018,6 +1173,7 @@ impl SegmentReader {
     /// run's posted length can shrink the file after [`Self::set_end`] was called.
     fn sync_end(&mut self) {
         let len = self.file_len();
+        self.deferred = None;
         self.bounded = self.bounded_override.unwrap_or(self.end_at < len);
         self.end = match self.end_at.min(len) {
             0 => 0,
@@ -1284,6 +1440,7 @@ impl SegmentReader {
                 self.cancel(fetch, self.head);
             }
             self.head += 1;
+            self.deferred = None;
         }
     }
 
@@ -1550,7 +1707,7 @@ impl SegmentReader {
             && hole.gaps.as_ref().is_some_and(|g| g.is_hole(index))
         {
             return Fetch {
-                task: infinidysk_nntp::spawn_named(name, async move {
+                task: FetchTask::new(infinidysk_nntp::spawn_named(name, async move {
                     let (data, filled) = fetch(
                         &client,
                         Source::Direct,
@@ -1562,7 +1719,7 @@ impl SegmentReader {
                     )
                     .await?;
                     Ok(((data, None, filled), Duration::ZERO))
-                }),
+                })),
                 started: Instant::now(),
                 waited: false,
                 timeout_retried: false,
@@ -1621,7 +1778,7 @@ impl SegmentReader {
         let claimed = Arc::new(AtomicBool::new(false));
         let claim = Arc::clone(&claimed);
         Fetch {
-            task: infinidysk_nntp::spawn_named(name, async move {
+            task: FetchTask::new(infinidysk_nntp::spawn_named(name, async move {
                 // Waiting for publication must not hold memory needed to drain other readers.
                 if let Some(access) = &hole.access {
                     access(&layout.segments[index].message_id).await?;
@@ -1662,7 +1819,7 @@ impl SegmentReader {
                 .await?;
                 drop(connection);
                 Ok(((data, permit, filled), started.elapsed()))
-            }),
+            })),
             started: Instant::now(),
             waited: false,
             timeout_retried: false,
@@ -1678,6 +1835,42 @@ impl SegmentReader {
         }
     }
 
+    /// Whether this reader can leave its surplus tail for a playback reader that waits.
+    /// Two successors stay scheduled. The retained range must contain 2 MB of successors
+    /// and at least half the charged bytes from the current position, with every fetch
+    /// through that range complete and serving provider data rather than zero-filled
+    /// gaps. A fast reader whose window is mostly still in flight keeps its full tail.
+    fn has_ready_lead(&mut self, index: usize, held: usize) -> bool {
+        let first = self.head.max(index + 1);
+        let last = self
+            .seg_start(first)
+            .saturating_add(2_000_000 - 1)
+            .max(self.pos.saturating_add((held as u64).saturating_sub(1) / 2));
+        if self.next < first + 2
+            || last >= self.seg_start(self.next)
+            || self.current.as_ref().is_some_and(|(_, fetched)| fetched.2)
+        {
+            return false;
+        }
+        // Avoid collecting a long prefix when its last fetch is still running.
+        let through = self.locate(last).saturating_sub(self.head);
+        if self
+            .pending
+            .get_mut(through)
+            .is_none_or(|fetch| fetch.task.completed().is_none())
+        {
+            return false;
+        }
+        self.pending.iter_mut().take(through + 1).all(|fetch| {
+            !fetch.waited
+                && fetch.task.completed().is_some_and(|result| {
+                    result
+                        .as_ref()
+                        .is_ok_and(|((_, _, zero_filled), _)| !zero_filled)
+                })
+        })
+    }
+
     fn schedule(&mut self, read_index: usize) {
         let lazy = self.lazy_window();
         if self.lazy && !lazy {
@@ -1688,7 +1881,23 @@ impl SegmentReader {
         self.lazy = lazy;
         let ahead = if lazy { 1 } else { self.ahead() };
         // The segment being read is always fetched, even past the range end.
-        let end = self.end.max(read_index + 1).min(self.layout.segments.len());
+        let mut end = self.end.max(read_index + 1).min(self.layout.segments.len());
+        // FIFO protects the first grant, but a fresh tail can take every later one.
+        // Count queued bytes towards the window too, so dipping below our share doesn't
+        // put the whole tail back in line. Existing work stays in flight.
+        if self.next < end && self.next > read_index && self.next - self.head < ahead {
+            if self.deferred == Some(ahead) {
+                end = self.next;
+            } else if let Some((limit, held)) = self.budget.as_ref().and_then(Budget::refill_limit)
+                && self.has_ready_lead(read_index, held)
+            {
+                let stop = self.seg_start(read_index).saturating_add(limit as u64);
+                if stop < self.seg_start(end) {
+                    end = self.layout.end_index(stop);
+                    self.deferred = Some(ahead);
+                }
+            }
+        }
         while self.next < end && self.next - self.head < ahead {
             let fetch = self.make_fetch(self.next);
             self.pending.push_back(fetch);
@@ -1717,6 +1926,7 @@ impl SegmentReader {
             self.cancel(fetch, self.head + i);
         }
         self.acquired = None;
+        self.deferred = None;
         self.clear_head();
     }
 
@@ -1893,9 +2103,9 @@ impl SegmentReader {
             self.client.note_hedge_rescue(provider);
         }
         fetch.task.abort();
-        fetch.task = infinidysk_nntp::spawn_named("hedge-fetch", async move {
+        fetch.task = FetchTask::new(infinidysk_nntp::spawn_named("hedge-fetch", async move {
             Ok(((data, None, filled), Duration::ZERO))
-        });
+        }));
         self.note(Event::HedgeWon {
             segment: segment_id(index),
             ns: took,
@@ -2083,7 +2293,7 @@ impl SegmentReader {
         // The reader is blocked on this refetch from the start (#386).
         let (progress, partial) =
             self.partial_fetch(true, Demand::blocking(), self.watch.clone(), previous);
-        let task = infinidysk_nntp::spawn_named("playback-fetch", async move {
+        let task = FetchTask::new(infinidysk_nntp::spawn_named("playback-fetch", async move {
             probe.step(Step::Bypassed);
             let connection = connection_permit(cap.as_ref()).await;
             let started = Instant::now();
@@ -2103,7 +2313,7 @@ impl SegmentReader {
             .await?;
             drop(connection);
             Ok(((data, None, filled), started.elapsed()))
-        });
+        }));
         self.recheck = None;
         if let Some(watch) = &self.watch {
             watch.set_head(Some((segment_id(index), wait.clone())));
@@ -2168,11 +2378,11 @@ impl SegmentReader {
         let stuck = view.and_then(|view| view.provider);
         // Bytes of the streamed body so far; the cold window's race stops at the first.
         let received = head.partial.as_ref().map_or(usize::MAX, Partial::received);
-        if let Poll::Ready(result) = Pin::new(&mut head.task).poll(cx) {
+        if let Poll::Ready(result) = head.task.poll(cx) {
             // The window's first head answered before a race could help.
             self.cold = None;
             if !self.strict
-                && let Ok(Err(error)) = &result
+                && let Err(error) = &result
                 && is_transient(error)
             {
                 // No later completion can expose a trickle at the range end. Retry a
@@ -2204,7 +2414,7 @@ impl SegmentReader {
                 hedge.abort();
                 self.note_lost_hedge(self.head);
             }
-            let (fetched, took) = result.map_err(io::Error::other)??;
+            let (fetched, took) = result?;
             self.clear_head();
             self.diverged = diverged(head.partial.as_ref(), &fetched).then_some(self.head);
             if !fetched.2 && !hedged {
@@ -2380,6 +2590,7 @@ impl SegmentReader {
                     return Poll::Pending;
                 };
                 self.head += 1;
+                self.deferred = None;
                 if let Some(read_ahead) = &mut self.read_ahead {
                     read_ahead.rate.sample(self.pos, std::time::Instant::now());
                 }
@@ -2543,8 +2754,10 @@ impl SegmentReader {
                 fetch.demand.unramp();
             }
         }
-        if !self.lazy && self.next < self.end && self.next.saturating_sub(self.head) < self.ahead()
-        {
+        if !self.lazy && self.next < self.end && {
+            let target = self.ahead();
+            self.next.saturating_sub(self.head) < target && self.deferred != Some(target)
+        } {
             self.schedule(index);
         }
     }
@@ -2552,6 +2765,7 @@ impl SegmentReader {
 
 impl AsyncSeek for SegmentReader {
     fn start_seek(mut self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()> {
+        self.deferred = None;
         let pos = match position {
             SeekFrom::Start(pos) => Some(pos),
             SeekFrom::End(delta) => self.file_len().checked_add_signed(delta),
@@ -3118,6 +3332,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn polling_a_consumed_fetch_returns_an_error() {
+        let result = Ok(((Bytes::new(), None, false), Duration::ZERO));
+        let mut task = FetchTask::Ready(Box::new(result));
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(task.poll(&mut cx), Poll::Ready(Ok(_))));
+        let Poll::Ready(Err(error)) = task.poll(&mut cx) else {
+            panic!("a consumed fetch must return an error");
+        };
+        assert_eq!(error.to_string(), "attempted to poll a consumed fetch");
+    }
+
+    #[test]
     fn pace_is_handed_to_only_one_consecutive_reader() {
         let pace = Pace::default();
         let (first, carried) = pace.acquire(64);
@@ -3486,8 +3712,147 @@ mod tests {
         assert_eq!(Budget::new(2_000_000_000).max_lease(), 2_000_000_000);
     }
 
+    #[test]
+    fn playback_identity_follows_the_readers_final_mode() {
+        let layout = Arc::new(Layout::new(vec![Segment {
+            message_id: "mode@test".into(),
+            size: 1,
+            expect: None,
+            trusted: true,
+        }]));
+        let reader = || SegmentReader::new(Arc::new(Client::new([])), layout.clone(), 1);
+        let budget = Budget::new(100);
+
+        let playback = reader().with_budget(budget.clone());
+        assert_eq!(playback.budget.as_ref().unwrap().account.reader, Some(1));
+        let analysis = playback.with_strict();
+        assert_eq!(analysis.budget.as_ref().unwrap().account.reader, None);
+
+        let bulk = reader().with_budget(budget.clone()).with_bulk();
+        assert_eq!(bulk.budget.as_ref().unwrap().account.reader, None);
+        let bulk = reader().with_bulk().with_budget(budget.clone());
+        assert_eq!(bulk.budget.as_ref().unwrap().account.reader, None);
+        let strict = reader().with_strict().with_budget(budget);
+        assert_eq!(strict.budget.as_ref().unwrap().account.reader, None);
+    }
+
+    #[test]
+    fn a_contested_refill_stops_at_the_exclusive_range_boundary() {
+        let layout = Layout::new(vec![
+            Segment {
+                message_id: "boundary@test".into(),
+                size: 100,
+                expect: None,
+                trusted: true,
+            };
+            4
+        ]);
+        assert_eq!(layout.end_index(0), 0);
+        assert_eq!(layout.end_index(1), 1);
+        assert_eq!(layout.end_index(100), 1);
+        assert_eq!(layout.end_index(101), 2);
+        assert_eq!(layout.end_index(400), 4);
+        assert_eq!(layout.end_index(500), 4);
+    }
+
+    #[tokio::test]
+    async fn a_late_reader_can_build_lead_before_its_next_demand() {
+        use tokio::io::AsyncReadExt;
+
+        // Warm, disjoint entries remove provider timing. Even a cache hit needs
+        // a byte lease before fetching. Each reader can fill the entire budget.
+        const SIZE: usize = 1_000_000;
+        const AHEAD: usize = 7;
+        // Observe successful prefetch without polling the head (which would
+        // make it urgent and let it bypass the budget).
+        async fn ready(fetch: &mut Fetch, tag: u8) {
+            let result = std::future::poll_fn(|cx| fetch.task.poll(cx))
+                .await
+                .unwrap();
+            let ((body, permit, filled), _) = &result;
+            assert!(!filled && permit.is_some());
+            assert_eq!(body[0], tag);
+            fetch.task = FetchTask::Ready(Box::new(Ok(result)));
+        }
+
+        let budget = Budget::new((AHEAD + 1) * SIZE);
+        // Either cache shard must fit all 56 entries regardless of the hash split.
+        let cache = Arc::new(Cache::new(true, 128_000_000));
+        let open = |tag: u8| {
+            let body = infinidysk_nntp::Body {
+                data: Bytes::from(vec![tag; SIZE]),
+                offset: 0,
+                file_size: SIZE as u64,
+                part: None,
+                total: None,
+                announced: SIZE as u64,
+            };
+            let layout = Layout::new(
+                (0..28)
+                    .map(|i| {
+                        let message_id = format!("{tag}-{i}@test");
+                        cache.insert(&message_id, &body);
+                        Segment {
+                            message_id,
+                            size: SIZE as u64,
+                            expect: None,
+                            trusted: true,
+                        }
+                    })
+                    .collect(),
+            );
+            SegmentReader::new(Arc::new(Client::new([])), Arc::new(layout), AHEAD)
+                .with_whole_articles()
+                .with_budget(budget.clone())
+                .with_cache(cache.clone())
+        };
+
+        let mut donor = open(1);
+        let mut peer = open(2);
+        let mut buf = vec![0; SIZE];
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for _ in 0..12 {
+                donor.read_exact(&mut buf).await.unwrap();
+            }
+            for fetch in &mut donor.pending {
+                ready(fetch, 1).await;
+            }
+            assert_eq!(budget.available(), 0);
+            for _ in 0..12 {
+                peer.read_exact(&mut buf).await.unwrap();
+            }
+            assert_eq!(buf[0], 2);
+
+            // Arm each successor before releasing the next article. The
+            // first grant alone would pass even without the refill guard.
+            let end = donor.next;
+            // The fourth release leaves exactly half the budget with the donor.
+            for fetch in peer.pending.range_mut(..4) {
+                while budget.waiters() == 0 {
+                    budget.waiter_entered.notified().await;
+                }
+                donor.read_exact(&mut buf).await.unwrap();
+                assert_eq!(buf[0], 1);
+                assert_eq!(donor.next, end);
+                ready(fetch, 2).await;
+            }
+            drop((donor, peer));
+            let _drained = budget
+                .semaphore
+                .acquire_many(u32::try_from(budget.capacity()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!((budget.held(), budget.waiters()), (0, 0));
+            assert!(budget.account.usage().readers.is_empty());
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn held_budget_counts_completed_leases_not_bytes_reserved_for_a_waiter() {
+        use futures_util::FutureExt;
+
         fn lease(budget: &Budget, bytes: u32) -> Lease {
             Lease {
                 budget: budget.clone(),
@@ -3499,21 +3864,39 @@ mod tests {
             }
         }
         let budget = Budget::new(100);
-        let first = lease(&budget, 60).acquire().await.unwrap();
-        let waiter = tokio::spawn(lease(&budget, 80).acquire());
-        while budget.waiters() == 0 {
-            tokio::task::yield_now().await;
+        let mut donor = budget.clone();
+        donor.account.reader = Some(1);
+        let mut peer = budget.clone();
+        peer.account.reader = Some(2);
+
+        let first = lease(&donor, 60).acquire().await.unwrap();
+        let small = lease(&peer, 1).acquire().await.unwrap();
+        for other in [&budget, &donor, &peer] {
+            let mut cancelled = std::pin::pin!(lease(other, 80).acquire());
+            assert!(cancelled.as_mut().now_or_never().is_none());
+            // Neither analysis nor our own waiter can ask us to yield.
+            assert_eq!(
+                donor.refill_limit(),
+                (other.account.reader == Some(2)).then_some((0, 60))
+            );
         }
+        drop(small);
+        assert_eq!(donor.refill_limit(), None);
+        assert_eq!(budget.waiters(), 0);
+        assert_eq!(budget.available(), 40);
+        let mut waiter = std::pin::pin!(lease(&peer, 80).acquire());
+        assert!(waiter.as_mut().now_or_never().is_none());
         // Tokio reserves the free 40 bytes for the waiter, but nothing holds them yet.
         assert_eq!(budget.available(), 0);
         assert_eq!(budget.held(), 60);
 
         drop(first);
-        let second = waiter.await.unwrap().unwrap();
+        let second = waiter.await.unwrap();
         assert_eq!(budget.held(), 80);
         drop(second);
         assert_eq!(budget.held(), 0);
         assert_eq!(budget.available(), 100);
+        assert!(budget.account.usage().readers.is_empty());
     }
 
     #[test]
