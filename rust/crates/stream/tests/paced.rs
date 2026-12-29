@@ -136,13 +136,16 @@ async fn paced_window_grows_with_delivered_bytes_and_stops_at_prefetch() {
     let grown = queued(&trace);
     let head = 8 * MIB / ARTICLE;
     let ramp = 20 * MIB / ARTICLE;
-    assert_eq!(grown.last(), Some(&((head + ramp - 1) as u32)));
+    assert_eq!(grown.last(), Some(&u32::try_from(head + ramp - 1).unwrap()));
     assert!(grown.len() > 63, "the window did not grow: {}", grown.len());
 
     read_at(&mut reader, &file, 8 * MIB, 32 * MIB).await;
     let full = queued(&trace);
     let position = 40 * MIB / ARTICLE;
-    assert_eq!(full.last(), Some(&((position + 128 - 1) as u32)));
+    assert_eq!(
+        full.last(),
+        Some(&u32::try_from(position + 128 - 1).unwrap())
+    );
     assert!(full.iter().all(|&segment| segment < 512));
 }
 
@@ -185,7 +188,7 @@ async fn only_a_consecutive_range_inherits_the_grown_window() {
         reader.set_end((next + range) as u64);
         read_at(&mut reader, &file, next, 1).await;
         let queued = queued(&trace);
-        let first = (next / ARTICLE) as u32;
+        let first = u32::try_from(next / ARTICLE).unwrap();
         assert_eq!(queued.first(), Some(&first), "{name}");
         assert_eq!(queued.len(), 63, "{name} did not open at the floor");
     }

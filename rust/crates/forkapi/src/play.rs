@@ -1381,7 +1381,7 @@ struct DirectReq<'a> {
 }
 
 /// Names a direct-play client for read history and per-client read-ahead state. Forwarded
-/// addresses count only when the peer is a configured proxy, as for WebDAV reads.
+/// addresses count only when the peer is a configured proxy, as for `WebDAV` reads.
 fn play_client(
     headers: &HeaderMap,
     peer: Option<IpAddr>,

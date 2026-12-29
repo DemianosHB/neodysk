@@ -878,7 +878,7 @@ mod tests {
                     .iter()
                     .map(|article| MetaSegment {
                         id: article.message_id.clone(),
-                        size: ARTICLE as u32,
+                        size: u32::try_from(ARTICLE).unwrap(),
                         fallbacks: Vec::new(),
                     })
                     .collect(),

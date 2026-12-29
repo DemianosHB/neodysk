@@ -132,7 +132,9 @@ impl Paces {
             touched: now,
         });
         entry.touched = now;
-        entry.pace.clone()
+        let pace = entry.pace.clone();
+        drop(entries);
+        pace
     }
 }
 
@@ -279,7 +281,7 @@ mod tests {
 
         let paces = Paces::default();
         let options = PaceOptions::new(paces.clone(), "one".into());
-        for id in 0..MAX_ENTRIES + 1 {
+        for id in 0..=MAX_ENTRIES {
             let key = options.file_key(&item(id as u128 + 10), &file_meta, None, None);
             paces.get_at(key, now + Duration::from_millis(id as u64));
         }

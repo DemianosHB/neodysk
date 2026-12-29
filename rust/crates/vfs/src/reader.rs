@@ -2901,12 +2901,11 @@ mod tests {
             use aes::cipher::{Array, BlockCipherEncrypt as _, KeyInit as _};
             let cipher = aes::Aes256::new(&Array([7; 32]));
             let mut previous = iv;
-            for block in encrypted.chunks_exact_mut(BLOCK) {
+            for block in encrypted.as_chunks_mut::<BLOCK>().0 {
                 for (byte, prior) in block.iter_mut().zip(previous) {
                     *byte ^= prior;
                 }
-                let block: &mut Array<u8, aes::cipher::consts::U16> =
-                    block.try_into().expect("whole block");
+                let block: &mut Array<u8, aes::cipher::consts::U16> = block.into();
                 cipher.encrypt_block(block);
                 previous.copy_from_slice(block);
             }
