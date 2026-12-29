@@ -92,9 +92,13 @@ Turn scope - short turns, NO CI waiting:
 9. Review feedback, human AND bot: your follow-up task lists the open
    threads; handle all of them in one turn and no others. Bot comments
    (PR-Agent, zizmor, CodeQL) can be wrong, so check each against the
-   code first. Security findings (zizmor, CodeQL) are MANDATORY to fix,
-   style suggestions only if they align with the repository rules you
-   read in step 3. Collect ALL actionable comments, implement them, run
+   code first. For a claim about a library (a default, a signature, a
+   changed behaviour), read the source of the locked version under
+   `$HOME/.cargo/registry/src/` or in `rust/vendor/`; a suggested fix
+   that compiles does not prove the claim. If the claim is wrong, decline
+   and name the file and line that show it. Security findings (zizmor,
+   CodeQL) are MANDATORY to fix, style suggestions only if they align
+   with the repository rules you read in step 3. Collect ALL actionable comments, implement them, run
    `cargo fmt` and the COMPILE CHECK, and COMMIT. Only from a clean tree
    `git pull --rebase origin <branch>`, then push ONCE. Reply once per
    listed thread: the commit that fixes it, or why you decline.

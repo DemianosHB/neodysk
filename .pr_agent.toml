@@ -1,6 +1,7 @@
 # PR-Agent settings (https://docs.pr-agent.ai). The model, key and triggers are set in
 # .github/workflows/pr-agent.yml; this file holds what to review and how.
 
+# Keep this list in step with "Files you cannot see" in both extra_instructions below.
 [ignore]
 glob = [
   "rust/vendor/**",
@@ -36,6 +37,11 @@ Everywhere:
 - Commit types and scopes follow Conventional Commits; non-behaviour work is chore(<scope>).
 - Never introduce media or release titles anywhere, and never add secrets.
 - GitHub Actions are pinned to commit SHAs and checkouts do not persist credentials.
+
+Files you cannot see:
+- The diff leaves out rust/Cargo.lock, rust/docs/**, rust/vendor/**, rust/licenses/** and
+  **/*.d.ts, even when the PR changes them. Never report a change to one of them as missing,
+  stale or out of step. CI builds with --locked and fails on a stale Cargo.lock.
 """
 
 [pr_code_suggestions]
@@ -43,4 +49,9 @@ extra_instructions = """
 Rust workspace under rust/ that follows rust/AGENTS.md. Prefer suggestions that remove
 unwrap()/expect() outside tests, avoid panics on the streaming path, and propagate errors
 with ?. Do not suggest pure formatting changes.
+
+Files you cannot see:
+- The diff leaves out rust/Cargo.lock, rust/docs/**, rust/vendor/**, rust/licenses/** and
+  **/*.d.ts, even when the PR changes them. Never report a change to one of them as missing,
+  stale or out of step. CI builds with --locked and fails on a stale Cargo.lock.
 """
