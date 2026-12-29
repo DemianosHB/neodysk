@@ -221,6 +221,7 @@ async fn reads_the_tree_through_the_kernel() {
         );
         assert_eq!(stats.block_size(), 1 << 20);
         assert_eq!(stats.fragment_size(), 1 << 20);
+        assert_eq!(stats.name_max(), 255);
 
         let mut listed: Vec<_> = std::fs::read_dir(mount.join("content"))
             .unwrap()

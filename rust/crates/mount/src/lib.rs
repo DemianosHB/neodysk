@@ -1911,6 +1911,7 @@ impl Filesystem for Fs {
     async fn statfs(&self, _req: Request, _inode: Inode) -> Result<ReplyStatFs> {
         let mut reply = ReplyStatFs::new();
         reply.bsize = BLOCK_SIZE;
+        reply.namelen = 255;
         reply.frsize = BLOCK_SIZE;
         Ok(reply)
     }
