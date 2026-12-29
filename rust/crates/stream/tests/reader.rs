@@ -477,6 +477,434 @@ async fn reading_back_into_the_previous_segment_fetches_nothing_again() {
 }
 
 #[tokio::test]
+async fn a_short_step_back_keeps_articles_in_flight() {
+    for cache_bytes in [
+        None,
+        Some((ARTICLE_SIZE / 2) as u64),
+        Some(64 * ARTICLE_SIZE as u64),
+    ] {
+        let corpus = Corpus::generate(1025, 32, ARTICLE_SIZE);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let (client, layout) = setup(&corpus, &server);
+        let trace = Arc::new(Trace::new(10_000));
+        let mut reader = SegmentReader::new(client, layout, 12)
+            .with_prewarm(false)
+            .with_whole_articles()
+            .with_read_ahead_hedges(0)
+            .with_trace(Arc::clone(&trace));
+        if let Some(bytes) = cache_bytes {
+            reader = reader.with_cache(Arc::new(Cache::new(true, bytes)));
+        }
+        let mut arrivals = Vec::new();
+        let mut releases = Vec::new();
+        for article in &corpus.articles[8..=10] {
+            let (arrived, release) = server.hold_article(&article.message_id);
+            arrivals.push(arrived);
+            releases.push(release);
+        }
+
+        let mut initial = vec![0; 6 * ARTICLE_SIZE];
+        reader.read_exact(&mut initial).await.unwrap();
+        assert_eq!(initial, corpus.data[..initial.len()]);
+        for arrived in arrivals {
+            tokio::time::timeout(Duration::from_secs(5), arrived)
+                .await
+                .expect("several read-ahead articles are in flight")
+                .unwrap();
+        }
+
+        let before = trace.records().0.len();
+        reader
+            .seek(SeekFrom::Start(3 * ARTICLE_SIZE as u64))
+            .await
+            .unwrap();
+        let mut back = vec![0; 3 * ARTICLE_SIZE];
+        reader.read_exact(&mut back).await.unwrap();
+        assert_eq!(back, corpus.data[3 * ARTICLE_SIZE..6 * ARTICLE_SIZE]);
+
+        let records = trace.records();
+        assert!(
+            !records.0[before..]
+                .iter()
+                .any(|record| matches!(record.event, Event::Window { .. })),
+            "extending the window is not a restart, cache {cache_bytes:?}"
+        );
+        let queued: Vec<u32> = records.0[before..]
+            .iter()
+            .filter_map(|record| match record.event {
+                Event::Segment {
+                    segment,
+                    step: Step::Queued,
+                    hedge: false,
+                } => Some(segment),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            queued,
+            [3, 4, 5],
+            "the missed prefix is queued in reader order"
+        );
+
+        // Check preservation before the forward read can legitimately ask for another
+        // segment. Only the held articles are guaranteed to have reached the server; later
+        // read-ahead fetches may still be queued behind them. A slow prepended head may be
+        // hedged; that is a duplicate of the re-read, not a cancellation of an article
+        // that was already in flight.
+        let counts = server.body_counts();
+        for (index, article) in corpus.articles.iter().enumerate() {
+            let count = counts.get(&article.message_id).copied().unwrap_or(0);
+            if (8..=10).contains(&index) {
+                assert_eq!(count, 1, "in-flight article {index} was downloaded again");
+            } else if (3..6).contains(&index) && cache_bytes != Some(64 * ARTICLE_SIZE as u64) {
+                // One initial fetch, one re-read, and at most one head hedge. A large cache
+                // may instead serve the re-read from memory, so it needs no exact total.
+                assert!(
+                    count <= 3,
+                    "re-read article {index} fetched {count} times, cache {cache_bytes:?}"
+                );
+            }
+        }
+
+        for release in releases {
+            let _ = release.send(());
+        }
+        reader
+            .seek(SeekFrom::Start(6 * ARTICLE_SIZE as u64))
+            .await
+            .unwrap();
+        let mut forward = vec![0; 6 * ARTICLE_SIZE];
+        reader.read_exact(&mut forward).await.unwrap();
+        assert_eq!(forward, corpus.data[6 * ARTICLE_SIZE..12 * ARTICLE_SIZE]);
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, corpus.data[12 * ARTICLE_SIZE..]);
+
+        // The held articles stay in flight through the step back and the forward read: none
+        // of them is queued again. A BODY-count comparison here would be racy, because a
+        // held fetch released above can still be completing when the forward read reaches
+        // it, and a legitimate retry or cache eviction is not a cancellation of the
+        // in-flight article. Re-queueing the segment is the direct sign of a second request.
+        let requeued: Vec<u32> = trace.records().0[before..]
+            .iter()
+            .filter_map(|record| match record.event {
+                Event::Segment {
+                    segment,
+                    step: Step::Queued,
+                    hedge: false,
+                } if (8..=10).contains(&(segment as usize)) => Some(segment),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            requeued.is_empty(),
+            "held articles were queued again: {requeued:?}"
+        );
+    }
+}
+
+/// With a connection cap, the read-ahead still waiting for a connection must not stay ahead
+/// of the head the reader steps back to: the next free connection is the head's.
+#[tokio::test]
+async fn a_short_step_back_takes_the_next_free_connection() {
+    for budgeted in [false, true] {
+        let corpus = Corpus::generate(1025, 24, ARTICLE_SIZE);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let (client, layout) = setup(&corpus, &server);
+        let trace = Arc::new(Trace::new(10_000));
+        let mut reader = SegmentReader::new(client, layout, 12)
+            .with_prewarm(false)
+            .with_whole_articles()
+            .with_read_ahead_hedges(0)
+            .with_connection_cap(ConnectionCap::new(2))
+            .with_trace(Arc::clone(&trace));
+        if budgeted {
+            reader = reader.with_budget(Budget::new(64 * ARTICLE_SIZE));
+        }
+        // Everything past the first six articles hangs: 6 and 7 hold both connections and
+        // the rest of the window waits for one.
+        let mut held: Vec<_> = corpus.articles[6..]
+            .iter()
+            .map(|article| server.hold_article(&article.message_id))
+            .collect();
+        reader
+            .read_exact(&mut vec![0; 6 * ARTICLE_SIZE])
+            .await
+            .unwrap();
+        for (arrived, _) in &mut held[..2] {
+            tokio::time::timeout(Duration::from_secs(5), arrived)
+                .await
+                .expect("both connections are busy")
+                .unwrap();
+        }
+
+        let before = trace.records().0.len();
+        reader
+            .seek(SeekFrom::Start(3 * ARTICLE_SIZE as u64))
+            .await
+            .unwrap();
+        let reading = tokio::spawn(async move {
+            let mut back = vec![0; ARTICLE_SIZE];
+            reader.read_exact(&mut back).await.unwrap();
+            back
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !trace.records().0[before..].iter().any(|record| {
+                matches!(
+                    record.event,
+                    Event::Segment {
+                        segment: 3,
+                        step: Step::Queued,
+                        ..
+                    }
+                )
+            }) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the step back queues its new head");
+
+        // One connection frees up. Every other queued article hangs, so the read only
+        // finishes if that connection goes to the new head.
+        let (_, release) = held.remove(0);
+        release.send(()).unwrap();
+        let back = tokio::time::timeout(Duration::from_secs(5), reading)
+            .await
+            .expect("the new head gets the next free connection")
+            .unwrap();
+        assert_eq!(back, corpus.data[3 * ARTICLE_SIZE..4 * ARTICLE_SIZE]);
+        let counts = server.body_counts();
+        assert_eq!(
+            counts.get(&corpus.articles[7].message_id),
+            Some(&1),
+            "the article still in flight is not requested again, budgeted={budgeted}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_step_back_beyond_the_byte_limit_restarts_at_the_opening_floor() {
+    const SIZE: usize = 1024 * 1024;
+    let corpus = Corpus::generate(1025, 40, SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let trace = Arc::new(Trace::new(10_000));
+    let mut reader = SegmentReader::new(client, layout, 32)
+        .with_prewarm(false)
+        .with_whole_articles()
+        .with_read_ahead_hedges(0)
+        .with_trace(Arc::clone(&trace));
+    reader.read_exact(&mut vec![0; 20 * SIZE]).await.unwrap();
+    let before = trace.records().0.len();
+
+    reader.seek(SeekFrom::Start(3 * SIZE as u64)).await.unwrap();
+    reader.read_exact(&mut [0; 1]).await.unwrap();
+    let records = trace.records();
+    assert_eq!(
+        records.0[before..]
+            .iter()
+            .filter(|record| matches!(record.event, Event::Window { .. }))
+            .count(),
+        1,
+        "seventeen MiB back is a real seek"
+    );
+    assert_eq!(
+        records.0[before..]
+            .iter()
+            .filter_map(|record| match record.event {
+                Event::Segment {
+                    segment,
+                    step: Step::Queued,
+                    hedge: false,
+                } => Some(segment),
+                _ => None,
+            })
+            .max(),
+        Some(11),
+        "the restart uses the eight-segment initial cap on the sixteen MiB floor"
+    );
+}
+
+#[tokio::test]
+async fn strict_and_bulk_step_backs_still_restart() {
+    for strict in [false, true] {
+        let corpus = Corpus::generate(1025, 16, ARTICLE_SIZE);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let (client, layout) = setup(&corpus, &server);
+        let trace = Arc::new(Trace::new(10_000));
+        let mut reader = SegmentReader::new(client, layout, 8)
+            .with_whole_articles()
+            .with_read_ahead_hedges(0)
+            .with_trace(Arc::clone(&trace));
+        if strict {
+            reader = reader.with_strict();
+        } else {
+            reader = reader.with_bulk();
+        }
+        reader
+            .read_exact(&mut vec![0; 5 * ARTICLE_SIZE])
+            .await
+            .unwrap();
+        reader
+            .seek(SeekFrom::Start(ARTICLE_SIZE as u64))
+            .await
+            .unwrap();
+        let mut back = vec![0; 2 * ARTICLE_SIZE];
+        reader.read_exact(&mut back).await.unwrap();
+        assert_eq!(back, corpus.data[ARTICLE_SIZE..3 * ARTICLE_SIZE]);
+        assert_eq!(
+            trace
+                .records()
+                .0
+                .iter()
+                .filter(|record| matches!(record.event, Event::Window { .. }))
+                .count(),
+            2,
+            "strict={strict}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_short_step_back_with_a_full_budget_finishes() {
+    let corpus = Corpus::generate(1025, 16, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let budget = Budget::new(ARTICLE_SIZE);
+    let mut reader = SegmentReader::new(client, layout, 8)
+        .with_budget(budget.clone())
+        .with_whole_articles()
+        .with_read_ahead_hedges(0);
+    // Move beyond the current/previous-segment cache: seeking to zero must prepend a new
+    // head, not serve segment zero from bytes this reader already holds. Read-ahead takes
+    // the whole one-segment budget and queues behind the existing window.
+    reader
+        .read_exact(&mut vec![0; 3 * ARTICLE_SIZE])
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while budget.available() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("read-ahead fills the budget");
+
+    reader.seek(SeekFrom::Start(0)).await.unwrap();
+    let mut back = vec![0; ARTICLE_SIZE];
+    tokio::time::timeout(Duration::from_secs(5), reader.read_exact(&mut back))
+        .await
+        .expect("the prepended head bypasses the full budget")
+        .unwrap();
+    assert_eq!(back, corpus.data[..ARTICLE_SIZE]);
+    drop(reader);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while budget.available() != budget.capacity() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the reader returns its budget");
+}
+
+#[tokio::test]
+async fn mixed_forward_and_short_backward_reads_match_the_corpus() {
+    let corpus = Corpus::generate(1025, 24, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let mut reader = SegmentReader::new(client, layout, 10)
+        .with_whole_articles()
+        .with_read_ahead_hedges(0);
+    for (start, segments) in [
+        (0, 5),
+        (2, 3),
+        (5, 4),
+        (8, 2),
+        (6, 3),
+        (9, 4),
+        (20, 4),
+        (17, 3),
+        (20, 4),
+    ] {
+        reader
+            .seek(SeekFrom::Start((start * ARTICLE_SIZE) as u64))
+            .await
+            .unwrap();
+        let mut bytes = vec![0; segments * ARTICLE_SIZE];
+        reader.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(
+            bytes,
+            corpus.data[start * ARTICLE_SIZE..(start + segments) * ARTICLE_SIZE],
+            "start={start}, segments={segments}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn dropping_right_after_a_short_step_back_releases_permits_and_budget() {
+    let corpus = Corpus::generate(1025, 16, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let budget = Budget::new(4 * ARTICLE_SIZE);
+    let cap = ConnectionCap::new(2).unwrap();
+    let watch = Arc::new(Watch::default());
+    let total_permits = client.total_permits().unwrap();
+    let mut reader = SegmentReader::new(Arc::clone(&client), layout, 8)
+        .with_budget(budget.clone())
+        .with_connection_cap(Some(cap.clone()))
+        .with_watch(Arc::clone(&watch))
+        .with_whole_articles()
+        .with_read_ahead_hedges(0);
+    reader
+        .read_exact(&mut vec![0; 3 * ARTICLE_SIZE])
+        .await
+        .unwrap();
+    let (arrived, release) = server.hold_article(&corpus.articles[0].message_id);
+    reader.seek(SeekFrom::Start(0)).await.unwrap();
+    let (start, started) = tokio::sync::oneshot::channel();
+    let reading = tokio::spawn(async move {
+        let mut byte = [0; 1];
+        start.send(()).unwrap();
+        reader.read_exact(&mut byte).await.unwrap();
+        reader
+    });
+    started.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), arrived)
+        .await
+        .expect("the prepended head reaches the provider")
+        .unwrap();
+    reading.abort();
+    let _ = reading.await;
+    let _ = release.send(());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while budget.available() != budget.capacity()
+            || cap.available() != cap.limit()
+            || client.free_permits() != Some(total_permits)
+            || watch.budget() != 0
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("dropping the reader cancels every extended fetch once");
+}
+
+#[tokio::test]
 async fn bounded_reads_fetch_beyond_the_hint_only_on_demand() {
     let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
     let server = LoopbackServer::start(corpus.articles.clone())
@@ -788,6 +1216,64 @@ async fn warm_cached_probe_fires_zero_prefetch_and_preserves_access() {
         "crossing the lazy threshold must wake prefetch ahead of the cached prefix: {}",
         last_queued(&trace)
     );
+}
+
+#[tokio::test]
+async fn a_step_back_in_a_lazy_window_keeps_one_fetch_in_flight() {
+    const SEG_SIZE: usize = 750_000;
+    let corpus = Corpus::generate(1025, 16, SEG_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let cache = Arc::new(Cache::new(true, 64_000_000));
+    for (index, article) in corpus.articles.iter().take(4).enumerate() {
+        let start = index * SEG_SIZE;
+        let data = bytes::Bytes::copy_from_slice(&corpus.data[start..start + SEG_SIZE]);
+        cache.insert(&article.message_id, &kept(0, data));
+    }
+    let trace = Arc::new(Trace::new(10_000));
+    let mut reader = SegmentReader::new(client, layout, 8)
+        .with_cache(cache)
+        .with_trace(Arc::clone(&trace))
+        .with_read_ahead_hedges(0);
+    // Stay below the 2 MB lazy threshold, but beyond current/previous so segment 0 is not
+    // served from the reader itself and the step back reaches the window alignment.
+    reader
+        .read_exact(&mut vec![0; 2 * SEG_SIZE + SEG_SIZE / 2])
+        .await
+        .unwrap();
+    reader.seek(SeekFrom::Start(0)).await.unwrap();
+    let before = trace.records().0.len();
+    let mut back = vec![0; SEG_SIZE / 2];
+    reader.read_exact(&mut back).await.unwrap();
+    assert_eq!(back, corpus.data[..SEG_SIZE / 2]);
+    let records = trace.records();
+    assert!(
+        records.0[before..]
+            .iter()
+            .any(|record| matches!(record.event, Event::Window { segment: 0 })),
+        "a lazy step back restarts instead of prepending a fetch wave"
+    );
+    let queued: Vec<u32> = records.0[before..]
+        .iter()
+        .filter_map(|record| match record.event {
+            Event::Segment {
+                segment,
+                step: Step::Queued,
+                hedge: false,
+            } => Some(segment),
+            _ => None,
+        })
+        .collect();
+    // The restart queues its new head (0); serving it schedules the one lazy read-ahead (1).
+    // A prepend wave would queue the whole missed prefix 0..old_head instead.
+    assert_eq!(
+        queued,
+        [0, 1],
+        "a lazy restart queues only its head and one read-ahead"
+    );
+    assert_eq!(server.body_commands(), 0);
 }
 
 /// On a high-RTT loopback link, open-ended read-ahead in its initial ramp holds one body

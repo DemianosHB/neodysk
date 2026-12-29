@@ -98,6 +98,12 @@ is for concurrent full-speed reads such as copies. The kernel's queued-request w
 scales with this limit. See upstream
 [infinidysk#2403](https://github.com/infinidysk/infinidysk/issues/2403) for the measurements.
 
+When the kernel drops read-ahead pages under memory pressure and asks again a little behind
+the player, a step back within the opening byte floor extends the existing window instead of
+restarting it. Articles already in flight stay queued. This avoids duplicate provider requests
+in the loopback regression tests; no reduction in real traffic has been measured under memory
+pressure on a FUSE mount.
+
 ## Published figures
 
 Measured 2026-11-30 on the v2.0.0 line (commit `6b0abb70`), corpus seed 1025.
