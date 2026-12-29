@@ -243,7 +243,7 @@ async fn reads_the_tree_through_the_kernel() {
         assert_eq!(meta.uid(), 1234);
         assert_eq!(meta.blksize(), 1_048_576);
         let folder = std::fs::metadata(path.parent().unwrap()).unwrap();
-        assert_eq!(folder.blksize(), 4096);
+        assert_eq!(folder.blksize(), 128 * 1024);
         // No bytes of this inode have been read. A READ that meets a publication waits
         // for it, and the refresh after the writers leave must not deadlock with it.
         let uncached = std::fs::File::open(&path).unwrap();
