@@ -137,7 +137,10 @@ class OutstandingWorkTest(unittest.TestCase):
                 comment(4, reply_to=1),
             ]
         )
-        self.assertEqual([t["id"] for t in decide(api)["threads"]], [1])
+        (thread,) = decide(api)["threads"]
+        self.assertEqual(thread["id"], 1)
+        # The agent must read the new replies, not the answered first comment.
+        self.assertEqual(thread["comments"], [3, 4])
 
     def test_the_agent_login_is_configurable(self):
         api = FakeApi(comments=[comment(1), comment(2, login="agent-x", reply_to=1)])
@@ -281,11 +284,23 @@ class VerifyTest(unittest.TestCase):
     def test_a_push_passes_because_it_starts_the_next_round(self):
         self.assertTrue(self.verify(FakeApi(sha="sha-2", comments=[comment(1)])))
 
-    def test_red_ci_without_a_push_or_comment_fails(self):
-        state = {**self.STATE, "threads": [], "failed_jobs": [{"name": "lint", "job": "7"}]}
-        api = FakeApi()
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertFalse(gate.verify(api, state, branch=BRANCH, agent_login=AGENT))
+    def test_red_ci_or_a_review_needs_a_push_or_a_comment(self):
+        for work in ({"failed_jobs": [{"name": "lint", "job": "7"}]}, {"reviews": [5]}):
+            with self.subTest(work=work):
+                state = {"number": 42, "sha": "sha-1", "threads": [], **work}
+                state["started"] = "2026-12-28T11:00:00Z"
+                api = FakeApi()
+                answer = {"id": 1, "user": {"login": AGENT}, "body": "Done"}
+                for created_at, expected in (
+                    ("2026-12-28T10:59:00Z", False),
+                    ("2026-12-28T11:01:00Z", True),
+                ):
+                    api.issue_comments = [{**answer, "created_at": created_at}]
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(
+                            gate.verify(api, state, branch=BRANCH, agent_login=AGENT),
+                            expected,
+                        )
 
 
 class MainTest(unittest.TestCase):

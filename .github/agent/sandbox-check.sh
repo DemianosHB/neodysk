@@ -15,6 +15,7 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 state=${CHECK_STATE_DIR:-${TMPDIR:-/tmp}/neodysk-check}
 wait_seconds=${CHECK_WAIT_SECONDS:-100}     # below the 120 s default of a bash call
+start_seconds=${CHECK_START_SECONDS:-10}
 limit_seconds=${CHECK_LIMIT_SECONDS:-2700}  # a hung test must not run forever
 log=$state/log
 
@@ -59,7 +60,11 @@ start() {
     trap "" TERM; kill -- -$$
     echo "$code" >"$state/exit.new" && mv "$state/exit.new" "$state/exit"
   ' check "$state" "$limit_seconds" "${command[@]}" >"$log" 2>&1 </dev/null) &
-  while [ ! -s "$state/pid" ]; do sleep 0.1; done
+  local deadline=$((SECONDS + start_seconds))
+  while [ ! -s "$state/pid" ]; do
+    [ "$SECONDS" -lt "$deadline" ] || unavailable "the check did not start: $(tail -n 1 "$log")"
+    sleep 0.1
+  done
   echo "STARTED: ${command[*]}"
 }
 

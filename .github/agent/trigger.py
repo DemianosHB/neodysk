@@ -74,10 +74,13 @@ def _followup_prompt(state: dict) -> str:
         )
         work.append(f"- Failed check `{job['name']}`: {log}")
     for thread in state["threads"]:
+        read = ", ".join(
+            f"`gh api repos/DemianosHB/neodysk/pulls/comments/{comment} --jq .body`"
+            for comment in thread["comments"]
+        )
         work.append(
             f"- Review thread {thread['id']} on `{thread['path']}` line "
-            f"{thread['line']}: `gh api repos/DemianosHB/neodysk/pulls/"
-            f"comments/{thread['id']} --jq .body`"
+            f"{thread['line']}: {read}"
         )
     for review in state["reviews"]:
         work.append(

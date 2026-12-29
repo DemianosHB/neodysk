@@ -177,7 +177,9 @@ class BuildPromptTest(unittest.TestCase):
             "round": 2,
             "manual": False,
             "failed_jobs": [{"name": "lint", "job": "77"}],
-            "threads": [{"id": 88, "path": "rust/a.rs", "line": 5}],
+            "threads": [
+                {"id": 88, "comments": [90, 91], "path": "rust/a.rs", "line": 5}
+            ],
             "reviews": [99],
             **overrides,
         }
@@ -198,7 +200,9 @@ class BuildPromptTest(unittest.TestCase):
     def test_followup_prompt_names_exactly_the_open_work(self):
         prompt = self.followup_prompt()
         self.assertIn("gh run view --job 77 --log-failed", prompt)
-        self.assertIn("pulls/comments/88 ", prompt)
+        self.assertIn("Review thread 88 ", prompt)
+        self.assertIn("pulls/comments/90 ", prompt)
+        self.assertIn("pulls/comments/91 ", prompt)
         self.assertIn("pulls/456/reviews/99 ", prompt)
         self.assertIn("do not reply to other threads again", prompt)
         self.assertNotIn("started this round by hand", prompt)

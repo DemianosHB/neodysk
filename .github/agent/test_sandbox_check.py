@@ -47,7 +47,7 @@ class SandboxCheckTest(unittest.TestCase):
             },
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=15,
         )
 
     def test_clippy_runs_the_ci_command_in_the_workspace(self):
@@ -123,6 +123,14 @@ class SandboxCheckTest(unittest.TestCase):
         result = self.run_script("start", "clippy", path=str(self.tools))
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("UNAVAILABLE", result.stdout)
+
+    def test_a_launcher_that_cannot_start_does_not_hang(self):
+        self.tool("cargo", "exit 0")
+        self.tool("setsid", "echo 'no setsid here' >&2; exit 127")
+        result = self.run_script("start", "clippy", CHECK_START_SECONDS="1")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("UNAVAILABLE", result.stdout)
+        self.assertIn("no setsid here", result.stdout)
 
     def test_tests_need_a_crate(self):
         self.tool("cargo", "exit 0")

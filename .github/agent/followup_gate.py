@@ -46,9 +46,16 @@ def open_threads(comments: list, agent_login: str) -> list:
     for item in sorted(comments, key=lambda c: c["id"]):
         root = item.get("in_reply_to_id") or item["id"]
         if _is_bot(item):
-            threads.setdefault(
-                root, {"id": root, "path": item.get("path"), "line": item.get("line")}
+            thread = threads.setdefault(
+                root,
+                {
+                    "id": root,
+                    "comments": [],  # the unanswered ones, for the agent to read
+                    "path": item.get("path"),
+                    "line": item.get("line"),
+                },
             )
+            thread["comments"].append(item["id"])
         elif item["user"]["login"] == agent_login:
             threads.pop(root, None)
     return list(threads.values())
@@ -196,12 +203,12 @@ def verify(api, state: dict, *, branch: str, agent_login: str) -> bool:
     if unanswered:
         print(f"::error::No push and no reply in review threads {unanswered}.")
         return False
-    if state.get("failed_jobs") and not any(
+    if (state.get("failed_jobs") or state.get("reviews")) and not any(
         item["user"]["login"] == agent_login
         and item["created_at"] >= state.get("started", "")
         for item in api.get_all(f"issues/{number}/comments")
     ):
-        print("::error::Checks fail, but the agent neither pushed nor commented.")
+        print("::error::Failed checks or reviews are open, but the agent neither pushed nor commented.")
         return False
     print("Every handed-over item has an answer.")
     return True
