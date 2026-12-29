@@ -388,6 +388,7 @@ impl Budget {
         if usage.playback.waiting <= own.waiting {
             return None;
         }
+        // The successful lookup above guarantees at least this reader in the map.
         let share = self.bytes.saturating_sub(usage.other.bytes) / usage.readers.len();
         Some((if own.bytes > share { 0 } else { share }, own.bytes))
     }
@@ -1831,9 +1832,10 @@ impl SegmentReader {
     }
 
     /// Whether this reader can leave its surplus tail for a playback reader that waits.
-    /// Two successors stay scheduled, with 2 MB of complete successors and at least half
-    /// the charged bytes ready from the current position. A fast reader whose window is
-    /// mostly still in flight keeps its full tail.
+    /// Two successors stay scheduled. The retained range must contain 2 MB of successors
+    /// and at least half the charged bytes from the current position, with every fetch
+    /// through that range complete and serving provider data rather than zero-filled
+    /// gaps. A fast reader whose window is mostly still in flight keeps its full tail.
     fn has_ready_lead(&mut self, index: usize, held: usize) -> bool {
         let first = self.head.max(index + 1);
         let last = self
@@ -1857,10 +1859,11 @@ impl SegmentReader {
         }
         self.pending.iter_mut().take(through + 1).all(|fetch| {
             !fetch.waited
-                && fetch
-                    .task
-                    .completed()
-                    .is_some_and(|result| result.as_ref().is_ok_and(|((_, _, filled), _)| !filled))
+                && fetch.task.completed().is_some_and(|result| {
+                    result
+                        .as_ref()
+                        .is_ok_and(|((_, _, zero_filled), _)| !zero_filled)
+                })
         })
     }
 
