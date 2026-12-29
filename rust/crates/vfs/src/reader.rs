@@ -298,10 +298,10 @@ impl Reader {
     }
 }
 
-fn with_pace(reader: SegmentReader, pace: Option<&Pace>, share: bool) -> SegmentReader {
-    let reader = reader.with_paced_read_ahead(pace.is_some());
-    match pace.filter(|_| share) {
-        Some(pace) => reader.with_pace(pace),
+/// The segment reader of a wrapper, paced at the wrapper's own offsets.
+fn with_outer_pace(reader: SegmentReader, pace: Option<&Pace>) -> SegmentReader {
+    match pace {
+        Some(pace) => reader.with_paced_read_ahead(true).with_outer_pace(pace),
         None => reader,
     }
 }
@@ -685,22 +685,32 @@ impl Reader {
             | Self::Live(_)
             | Self::Subtitles(_)
             | Self::Shared(_) => self,
-            Self::Segments(r) => Self::Segments(with_pace(r, pace, true)),
-            // Wrapper offsets are plaintext/member offsets, while the inner reader records
-            // posted-layout offsets. Pace these readers within the request, but do not
-            // compare those unrelated coordinates across HTTP requests.
+            Self::Segments(r) => Self::Segments(match pace {
+                Some(pace) => r.with_paced_read_ahead(true).with_pace(pace),
+                None => r,
+            }),
+            // Member and plaintext offsets are not the posted layout's, so the wrapper
+            // reports its own position: see `pace_at`.
             Self::Parts(mut r) => {
-                r.inner = with_pace(r.inner, pace, false);
+                r.inner = with_outer_pace(r.inner, pace);
                 Self::Parts(r)
             }
             Self::Crypt(mut r) => {
-                r.inner.inner = with_pace(r.inner.inner, pace, false);
+                r.inner.inner = with_outer_pace(r.inner.inner, pace);
                 Self::Crypt(r)
             }
-            Self::Decode(mut r) => {
-                r.inner.inner = with_pace(r.inner.inner, pace, false);
-                Self::Decode(r)
-            }
+            // A compressed member's range has no known compressed end, so its segment
+            // reader stays open-ended and ramps within each request.
+            Self::Decode(r) => Self::Decode(r),
+        }
+    }
+
+    /// Reports a wrapper's position to the segment reader that paces for it.
+    fn pace_at(&mut self) {
+        match self {
+            Self::Parts(r) => r.inner.pace_at(r.pos),
+            Self::Crypt(r) => r.inner.inner.pace_at(r.pos),
+            _ => {}
         }
     }
 
@@ -777,7 +787,9 @@ impl AsyncRead for Reader {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        match self.get_mut() {
+        let this = self.get_mut();
+        this.pace_at();
+        let polled = match this {
             Self::Memory(r) => Pin::new(r).poll_read(cx, buf),
             Self::Local(r) => Pin::new(r).poll_read(cx, buf),
             Self::Segments(r) => Pin::new(r).poll_read(cx, buf),
@@ -787,7 +799,9 @@ impl AsyncRead for Reader {
             Self::Live(r) => Pin::new(r).poll_read(cx, buf),
             Self::Subtitles(r) => Pin::new(r.as_mut()).poll_read(cx, buf),
             Self::Shared(r) => Pin::new(r.as_mut()).poll_read(cx, buf),
-        }
+        };
+        this.pace_at();
+        polled
     }
 }
 
@@ -2992,6 +3006,32 @@ mod tests {
             assert_eq!(windows[0], full + 1, "the default opens the full window");
             let floor = 8_000_000_usize.div_ceil(SEG);
             assert_eq!(windows[1], floor + 1, "the paced window opens at the floor");
+
+            // The next range keeps the grown window although the wrapper's offsets are
+            // not the posted layout's. The cut is inside an AES block on purpose.
+            let cut = 40 * SEG + 5;
+            let pace = Pace::default();
+            let range = async |from: usize, take: usize| {
+                let trace = Arc::new(Trace::new(10_000));
+                let mut reader = open(meta, client, &trace, Some(&pace));
+                reader.set_end(plain_len.saturating_sub(1) as u64);
+                reader.seek(SeekFrom::Start(from as u64)).await.unwrap();
+                let mut bytes = vec![0; take];
+                reader.read_exact(&mut bytes).await.unwrap();
+                assert_eq!(bytes, expected_bytes[from..from + take]);
+                queued_unique(&trace).len()
+            };
+            range(0, cut).await;
+            let next = range(cut, 4096).await;
+            assert!(
+                next >= (posted_len / SEG) - 40,
+                "a consecutive range lost its window: {next}"
+            );
+            let gap = range(10 * SEG, 4096).await;
+            assert!(
+                gap <= floor + 2,
+                "a range with a gap opens at the floor: {gap}"
+            );
         }
     }
 }

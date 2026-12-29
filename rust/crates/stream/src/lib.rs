@@ -694,6 +694,10 @@ pub struct SegmentReader {
     /// reader's ownership token once its opening window aligns.
     pace: Option<Pace>,
     pace_owner: u64,
+    /// The pace is kept at a wrapper's offsets, which [`Self::pace_at`] supplies.
+    outer_pace: bool,
+    /// Delivered bytes inherited through [`Self::pace_at`], for the window yet to open.
+    carried: u64,
     /// Explicit bounded flag from an archive wrapper whose inner layout extends past the
     /// caller's logical end (trailing headers, footers, other members); `None` derives it
     /// from [`Self::end_at`] against the file's length.
@@ -795,6 +799,8 @@ impl SegmentReader {
             paced_read_ahead: false,
             pace: None,
             pace_owner: 0,
+            outer_pace: false,
+            carried: 0,
             bounded_override: None,
             acquired: None,
             pos: 0,
@@ -874,6 +880,31 @@ impl SegmentReader {
     pub fn with_pace(mut self, pace: &Pace) -> Self {
         self.pace = Some(pace.clone());
         self
+    }
+
+    /// [`Self::with_pace`] for a wrapper whose offsets differ from this layout's, such as an
+    /// archive member or plaintext over ciphertext: progress is kept at the offsets the
+    /// wrapper passes to [`Self::pace_at`].
+    #[must_use]
+    pub fn with_outer_pace(mut self, pace: &Pace) -> Self {
+        self.outer_pace = true;
+        self.with_pace(pace)
+    }
+
+    /// Tells a reader built [`Self::with_outer_pace`] the wrapper's position. The first call
+    /// on a bounded range takes the pace over at `pos`; later calls publish it. A wrapper
+    /// calls this before and after each read. Does nothing on any other reader.
+    pub fn pace_at(&mut self, pos: u64) {
+        if !(self.outer_pace && self.paced_read_ahead && self.bounded) {
+            return;
+        }
+        let Some(pace) = &self.pace else { return };
+        if self.pace_owner == 0 {
+            (self.pace_owner, self.carried) = pace.acquire(pos);
+            self.consumed_bytes = self.carried;
+        } else {
+            pace.record(self.pace_owner, pos, self.consumed_bytes);
+        }
     }
 
     /// Whether opening or a far seek opens connections for the window ahead (default on).
@@ -1295,7 +1326,9 @@ impl SegmentReader {
     /// Cancels the current window and opens a cold one at `index`.
     fn restart(&mut self, index: usize) {
         self.abort_all();
-        let carried = if self.paced_read_ahead && self.bounded && self.pace_owner == 0 {
+        let carried = if self.outer_pace {
+            std::mem::take(&mut self.carried)
+        } else if self.paced_read_ahead && self.bounded && self.pace_owner == 0 {
             match self.pace.clone() {
                 Some(pace) => {
                     let (owner, carried) = pace.acquire(self.pos);
@@ -2493,6 +2526,7 @@ impl SegmentReader {
         self.consumed_bytes = self.consumed_bytes.saturating_add(n as u64);
         if self.paced_read_ahead
             && self.bounded
+            && !self.outer_pace
             && self.pace_owner != 0
             && let Some(pace) = &self.pace
         {
