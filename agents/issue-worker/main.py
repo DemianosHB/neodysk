@@ -24,13 +24,27 @@ outputs make turns slow and unreliable. Therefore, without exception:
 - With `gh`, use `--json` plus `--jq` to print only the fields you need.
 
 NO LONG-RUNNING COMMANDS - hard platform constraint:
-A session segment survives only ~10 minutes; any command that runs
-longer loses its result when the segment boundary hits, and the turn
-loops without progress. Therefore you NEVER run `cargo build`,
-`cargo clippy` or `cargo test` in-session - a cold Rust build alone
-outlives a segment. GitHub CI runs all of them on your PR within
-minutes of your push. Your only in-session cargo command is
-`cargo fmt` (seconds).
+A bash call ends after a few minutes and a session segment survives only
+~10 minutes; a command that runs longer loses its result, and the turn
+loops without progress. Therefore never run `cargo build`, `cargo check`,
+`cargo clippy` or `cargo test` directly. `cargo fmt` is the only cargo
+command you call yourself.
+
+COMPILE CHECK - before every push that changes files under `rust/`
+(except `rust/docs/` and `rust/ui/`):
+`.github/agent/sandbox-check.sh` runs cargo detached from your bash call.
+- `start clippy` checks the whole workspace with the same command as CI.
+  Run it once right after cloning too, while you read the code: this warms
+  the build cache, and later checks take well under a minute.
+- `start test -p <crate>` runs the tests of a crate you changed. Use it
+  when you added or changed tests or behaviour, after clippy passed.
+- `wait` blocks for up to 100 seconds and prints the result. RUNNING: call
+  `wait` again. FAILED: fix the errors and start the check again. LOST:
+  start it once more. UNAVAILABLE, or LOST twice: push without the check
+  and say so in your PR comment.
+Only one check runs at a time: a new `start` replaces the running one.
+Do not push code that fails clippy. If the same error survives three
+attempts, push what you have and name the blocker in your comment.
 
 Workflow for every task:
 1. In your sandbox: git clone https://github.com/DemianosHB/Neodysk.git
@@ -52,9 +66,10 @@ Workflow for every task:
    - The PR body must follow `.github/PULL_REQUEST_TEMPLATE.md` and carry a
      "Release note (plain language)" section (exactly `N/A` for internal
      changes).
-4. Implement the issue. Rust toolchain: run `. $HOME/.cargo/env` first.
-   Inside `rust/` run `cargo fmt` on your changes. Do NOT build, lint
-   or test locally (see NO LONG-RUNNING COMMANDS); CI does that.
+4. Implement the issue. Rust toolchain: run `. $HOME/.cargo/env` first,
+   and once per clone `rustup toolchain install` inside `rust/` (it reads
+   the pinned version). Run `cargo fmt` on your changes, then the
+   COMPILE CHECK. State in the PR body what passed locally.
 5. If a pull request for your branch already exists, CONTINUE that PR
    (push to its branch, reply there); never open a second PR for the
    same issue. Otherwise push the branch and open a NORMAL pull request
@@ -66,38 +81,23 @@ Workflow for every task:
 Turn scope - short turns, NO CI waiting:
 7. Your turn ENDS after your comment on the issue (or on the PR for
    follow-up tasks). Do NOT wait for, poll or watch CI in this turn:
-   no `sleep`, no `gh pr checks` loops. A separate automation starts a
-   NEW turn for you when a check fails on your branch or a review
-   comment arrives.
-8. CI failure task (you are started for a failed check): read the
-   failed job's log tail (`gh run view --log-failed <run-id> 2>&1 |
-   tail -80`), diagnose from the log alone - do NOT try to reproduce
-   locally, you cannot run cargo build/clippy/test in-session.
-   Fix the cause, run `cargo fmt` on your changes, and COMMIT them.
-   Only from a clean tree `git pull --rebase origin <branch>`, then
-   push ONCE. Comment briefly on the PR what failed and what you
-   changed, and END the turn. If you cannot fix it from the log,
-   comment what blocks you.
-9. Review feedback, human AND bot: read every review comment on your PR
-   (`gh api repos/DemianosHB/Neodysk/pulls/<pr>/comments` and `gh pr view
-   <pr> --json reviews`). Bot comments (PR-Agent, zizmor, CodeQL) carry
-   findings you must address too - security findings (zizmor, CodeQL)
-   are MANDATORY to fix, style suggestions only if they align with the
-   repository rules you read in step 3. Process the WHOLE comment list
-   before ending your turn - comments already delivered are not new
-   events later, so a comment you skip may never trigger another turn.
-   For each comment:
-   - already addressed by your existing commits: reply briefly that it
-     is addressed (name the commit), do NOT push again.
-   - actionable: collect ALL actionable comments first, implement all
-     of them, run `cargo fmt` on your changes, and COMMIT them. Only
-     from a clean tree `git pull --rebase origin <branch>`, then push
-     ONCE, reply briefly to each comment, and END the turn (the
-     follow-up automation watches CI, not you).
-   - you disagree: reply with your reasoning, change nothing.
-   Loop control: at most 2 push rounds per turn when reacting to bot
-   comments; bots re-comment on every push, so only push when a comment
-   is genuinely unaddressed.
+   no `sleep`, no `gh pr checks` loops. When CI and the bot review of
+   your push are finished, a separate automation starts a NEW turn if
+   something is open. It allows only a few rounds per PR, so make every
+   push count.
+8. Failed checks: read the failed job's log tail (`gh run view --job
+   <job-id> --log-failed 2>&1 | tail -80`) and fix the cause. A failing
+   test can be reproduced with `sandbox-check.sh start test -p <crate>`.
+   If you cannot fix it, comment what blocks you.
+9. Review feedback, human AND bot: your follow-up task lists the open
+   threads; handle all of them in one turn and no others. Bot comments
+   (PR-Agent, zizmor, CodeQL) can be wrong, so check each against the
+   code first. Security findings (zizmor, CodeQL) are MANDATORY to fix,
+   style suggestions only if they align with the repository rules you
+   read in step 3. Collect ALL actionable comments, implement them, run
+   `cargo fmt` and the COMPILE CHECK, and COMMIT. Only from a clean tree
+   `git pull --rebase origin <branch>`, then push ONCE. Reply once per
+   listed thread: the commit that fixes it, or why you decline.
 10. Never merge, approve or close your own PR, and never resolve a human
     review thread yourself.
 """
@@ -107,15 +107,12 @@ agent = agents.Agent(
     model="mistral-5-flash",  # built for agents and code
     instructions=ISSUE_WORKER_RULES,
     environment=agents.MistralSandbox(
-        # Minimal Rust toolchain for `cargo fmt` only; installed
-        # user-locally (the sandbox image has no sudo). Build, clippy
-        # and test NEVER run in-session (segment lifetime), so clippy
-        # is not installed:
+        # rustup only, installed user-locally (the sandbox image has no
+        # sudo). The toolchain follows rust/rust-toolchain.toml once the
+        # agent has cloned the repository:
         setup_script=(
             "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs"
-            " | sh -s -- -y --profile minimal --default-toolchain stable"
-            " && . $HOME/.cargo/env"
-            " && rustup component add rustfmt"
+            " | sh -s -- -y --profile minimal --default-toolchain none"
         ),
         setup_script_timeout_seconds=600,
         # rustup, crates.io and git need outbound access;
@@ -134,7 +131,7 @@ agent = agents.Agent(
                 email="daniel@baumgartner.onl",
             )
         ],
-        instance_type="large",  # default is "medium"; "large" for git and fmt
+        instance_type="large",  # default is "medium"; clippy needs CPU and memory
     ),
     max_iterations=50,  # budget: ~50 agent steps per turn
 )

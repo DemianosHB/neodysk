@@ -1,9 +1,11 @@
 import contextlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import re
 import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -166,6 +168,50 @@ class FakeAgent:
 
 
 class BuildPromptTest(unittest.TestCase):
+    def followup_state(self, **overrides):
+        state = {
+            "number": 456,
+            "url": "https://example.invalid/pull/456",
+            "branch": "agent/issue-123",
+            "sha": "0123456789abcdef",
+            "round": 2,
+            "manual": False,
+            "failed_jobs": [{"name": "lint", "job": "77"}],
+            "threads": [{"id": 88, "path": "rust/a.rs", "line": 5}],
+            "reviews": [99],
+            **overrides,
+        }
+        file = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        self.addCleanup(Path(file.name).unlink)
+        with file:
+            json.dump(state, file)
+        return file.name
+
+    def followup_prompt(self, **overrides):
+        environment = {
+            "AGENT_TASK": "followup",
+            "FOLLOWUP_STATE": self.followup_state(**overrides),
+        }
+        with mock.patch.dict(trigger.os.environ, environment, clear=True):
+            return trigger.build_prompt()[1]
+
+    def test_followup_prompt_names_exactly_the_open_work(self):
+        prompt = self.followup_prompt()
+        self.assertIn("gh run view --job 77 --log-failed", prompt)
+        self.assertIn("pulls/comments/88 ", prompt)
+        self.assertIn("pulls/456/reviews/99 ", prompt)
+        self.assertIn("do not reply to other threads again", prompt)
+        self.assertNotIn("started this round by hand", prompt)
+
+    def test_manual_followup_also_reads_human_comments(self):
+        prompt = self.followup_prompt(manual=True, failed_jobs=[], threads=[], reviews=[])
+        self.assertIn("started this round by hand", prompt)
+        self.assertNotIn("Failed check", prompt)
+
+    def test_the_prompts_ask_for_the_compile_check(self):
+        self.assertIn("compile check", self.followup_prompt())
+        self.assertNotIn("never build", self.followup_prompt())
+
     def test_output_limits_are_in_every_prompt(self):
         cases = [
             (
@@ -181,9 +227,7 @@ class BuildPromptTest(unittest.TestCase):
                 "followup",
                 {
                     "AGENT_TASK": "followup",
-                    "PR_NUMBER": "456",
-                    "PR_URL": "https://example.invalid/pull/456",
-                    "BRANCH": "agent/issue-123",
+                    "FOLLOWUP_STATE": self.followup_state(),
                 },
             ),
         ]
@@ -284,8 +328,7 @@ class SessionKeyTest(unittest.TestCase):
         self.assertEqual(
             trigger._max_turns("followup"), trigger.FOLLOWUP_MAX_TURNS
         )
-        self.assertEqual(trigger._max_turns("review"), 3)
-        self.assertEqual(trigger._max_turns("ci"), 3)
+        self.assertEqual(trigger.FOLLOWUP_MAX_TURNS, 6)
 
 
 class RunAgentTurnTest(unittest.IsolatedAsyncioTestCase):

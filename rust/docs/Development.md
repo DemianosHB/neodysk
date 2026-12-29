@@ -128,11 +128,11 @@ PR-Agent ([`the-pr-agent/pr-agent`](https://github.com/the-pr-agent/pr-agent)) r
 
 Maintainers and collaborators can ask for more in a PR comment: `/review`, `/improve`, `/describe` or `/ask <question>`. Comments from anyone else are ignored, so outside contributors cannot spend the API budget. The workflow runs on `pull_request`, because GitHub blocks `pull_request_target` in public repositories by default. PRs from forks get no secrets there, so they are not reviewed automatically: a maintainer comments `/review` (and `/improve`) on them instead. The workflow never checks out or runs PR code.
 
-PR-Agent uses a dedicated GitHub App installation token instead of the automatic `GITHUB_TOKEN`. This allows its bot reviews and inline comments to trigger `.github/workflows/pr-agent-followup.yml`. Events created with the automatic token do not start that workflow. Ordinary PR conversation comments remain excluded; the follow-up workflow covers bot reviews, inline review comments and failed checks.
+PR-Agent uses a dedicated GitHub App installation token instead of the automatic `GITHUB_TOKEN`, so its comments carry their own `[bot]` login. When its run on an `agent/*` branch finishes, `.github/workflows/pr-agent-followup.yml` looks for its open review threads (see below).
 
 ## Issue Agent
 
-`.github/workflows/issue-agent.yml` and `.github/workflows/pr-agent-followup.yml` call `.github/agent/trigger.py`. The wrapper starts a dedicated Mistral session and logs the session ID, turn ID and every returned turn state. It keeps waiting after `Running` records. Only `Completed` without a `stop_reason` is success. Issue tasks get 12 turns in each budget and one new budget per workflow attempt; review and CI follow-ups stay bounded at 3 turns. A `Completed` turn with `stop_reason="iteration_limit"` and a retryable `Failed` state in a keyed issue session continue in the same session and sandbox while turns remain. The prompts require bounded command output, narrow file reads and small consistent slices without declaring the whole issue done after only one slice.
+`.github/workflows/issue-agent.yml` and `.github/workflows/pr-agent-followup.yml` call `.github/agent/trigger.py`. The wrapper starts a dedicated Mistral session and logs the session ID, turn ID and every returned turn state. It keeps waiting after `Running` records. Only `Completed` without a `stop_reason` is success. Issue tasks get 12 turns in each budget and one new budget per workflow attempt; a follow-up session gets 6 turns. A `Completed` turn with `stop_reason="iteration_limit"` and a retryable `Failed` state in a keyed issue session continue in the same session and sandbox while turns remain. The prompts require bounded command output, narrow file reads and small consistent slices without declaring the whole issue done after only one slice.
 
 For issue tasks, the session idempotency key contains the issue number and `GITHUB_RUN_ID`. Turn keys contain the budget and turn number and stay stable across attempts. Attempt N permits N budgets. **Re-run failed jobs** keeps the run ID, replays earlier keyed turns without starting them again and then uses fresh keys for the additional budget. This also resolves an uncertain network start without duplicating the turn. A new `auto` label event creates a new run ID and starts a fresh session instead of reusing a completed or cancelled key. If another turn is active, the wrapper waits for it. It does not duplicate a turn that completed successfully; after an iteration limit or retryable failure it retries its own keyed start. This follows Mistral's [session start](https://docs.mistral.ai/studio/agents/reference/agent#agent-start_session) and [turn idempotency](https://docs.mistral.ai/studio/agents/reference/session-and-turn#sessionstart_turn) semantics.
 
@@ -140,7 +140,25 @@ After all available budgets are exhausted or a client/network failure interrupts
 
 The 120-minute workflow timeout remains the cost bound, so one attempt is not a guarantee for an arbitrarily large issue. Mistral's default [session limits](https://docs.mistral.ai/studio/agents/learn/where-it-runs/session-lifecycle#session-limits) end a deployed session after 24 hours and release its sandbox compute after 4 hours idle. A later turn then gets a new empty sandbox. After cancellation or session expiry no new turn can resume the session. Sandbox release deletes the unpushed working tree; only already pushed Git state remains available for a fresh session.
 
-The unit tests in `.github/agent/test_trigger.py` use SDK fakes. They cover repeated `Running` records, bounded continuation, run-scoped session keys, stable turn keys, budget replay on re-run, uncertain starts, resumable and cancelled sessions, `Busy` handling, terminal failures, prompt output limits and cleanup after exceptions. They do not start a paid Mistral session.
+An issue run succeeds only with a visible result: `.github/agent/verify_issue.py` fails the job when the agent neither opened or updated the pull request of `agent/issue-<number>` nor commented on the issue.
+
+### Follow-up rounds
+
+A push to an `agent/*` branch is reported by two workflows, **Rust CI** and **PR Agent**. Each starts the follow-up workflow when it finishes, and `.github/agent/followup_gate.py` lets only the last one through. A session therefore sees the complete CI result and all review comments, and a push costs at most one session. The gate hands over only failed checks and bot threads without a later reply of the agent. Without open work no session starts.
+
+After 4 rounds the gate stops, adds the `needs-human` label and comments what is still open. The rounds are counted in one status comment on the pull request. For another round, or to have a human review addressed, run **Issue Agent PR follow-up** by hand with the head branch; a manual run ignores the limit. A session that leaves its threads unanswered without pushing fails the job.
+
+### Compile check in the sandbox
+
+The agent runs clippy and the tests of changed crates before it pushes, through `.github/agent/sandbox-check.sh`. A bash call of the agent lasts only a few minutes, so `start` runs cargo detached and `wait` reports the state in short steps. Without a C compiler in the sandbox the script reports `UNAVAILABLE`, and the agent leaves the check to CI. The agent's own rules live in `agents/issue-worker/main.py`; a change there takes effect only after the **Deploy Issue Agent** workflow ran.
+
+### A separate GitHub account for the agent
+
+The agent acts as the GitHub user connected to the Mistral account that owns `MISTRAL_API_KEY`. By default this is the repository owner, so the automation cannot tell the owner's comments from the agent's. With a machine account connected there, set the repository variable `ISSUE_AGENT_LOGIN` to its login. Give it write access, not admin.
+
+### Tests
+
+The tests in `.github/agent/test_*.py` run in the `workflow-scripts` job. `test_trigger.py` uses SDK fakes. It covers repeated `Running` records, bounded continuation, run-scoped session keys, stable turn keys, budget replay on re-run, uncertain starts, resumable and cancelled sessions, `Busy` handling, terminal failures, prompt output limits and cleanup after exceptions. No test starts a paid Mistral session.
 
 ## UI development
 
