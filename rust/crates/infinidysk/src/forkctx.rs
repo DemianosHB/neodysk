@@ -593,6 +593,12 @@ impl ForkContext for AppForkContext {
                 indexers: s.indexers.clone(),
                 manual_category: s.sab.manual_category.clone(),
                 public_url: s.network.public_url.clone(),
+                trusted_proxies: s
+                    .network
+                    .trusted_proxies
+                    .iter()
+                    .filter_map(|proxy| infinidysk_core::proxy::parse_proxy(proxy))
+                    .collect(),
                 stall_failover_enabled: s.grab.stall_failover_enabled,
                 stall_failover_window_seconds: s.grab.stall_failover_window_seconds(),
                 stall_failover_ceiling_seconds: s.grab.stall_failover_ceiling_seconds(),

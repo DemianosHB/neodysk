@@ -886,7 +886,7 @@ fn peer(extensions: &Extensions) -> Option<IpAddr> {
 
 /// Who a read is for in read history: the user agent and the peer address, or the
 /// forwarded client when the peer is a trusted proxy.
-fn client(headers: &HeaderMap, peer: Option<IpAddr>, trusted: &[IpNet]) -> String {
+pub fn client(headers: &HeaderMap, peer: Option<IpAddr>, trusted: &[IpNet]) -> String {
     let agent: String = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
