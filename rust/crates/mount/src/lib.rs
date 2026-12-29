@@ -56,11 +56,11 @@ const ATTR_TTL: Duration = Duration::from_secs(30);
 /// library symlink walk through `/.ids` revalidates only its final, database-backed name.
 const FIXED_TTL: Duration = Duration::from_hours(1);
 const ROOT: Inode = 1;
-/// `st_blksize`; stdio and copy tools size their reads from it.
+/// File and symlink `st_blksize` and the block size reported by `statfs`.
 const BLOCK_SIZE: u32 = 1 << 20;
-/// Folders use 4 KiB so glibc and Linux 6.16+ do not allocate a 1 MiB buffer for every
-/// directory read. File reads keep `BLOCK_SIZE`.
-const DIR_BLOCK_SIZE: u32 = 4096;
+/// glibc sizes `getdents64` from this hint. A smaller buffer saves work on small
+/// directories and still fits 512 short names in one READDIRPLUS reply.
+const DIR_BLOCK_SIZE: u32 = 128 * 1024;
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// `/proc/<pid>/status` is a few KB; never read more.
 const MAX_PROC: u64 = 16 * 1024;
@@ -2118,6 +2118,7 @@ mod tests {
         let folder = Item::child(&content, "folder", ItemKind::Directory).unwrap();
         let file = Item::child(&folder, "file", ItemKind::NzbFile).unwrap();
 
+        assert_eq!(DIR_BLOCK_SIZE, 128 * 1024);
         assert_eq!(fs.attr(ROOT, &Node::Root).blksize, DIR_BLOCK_SIZE);
         assert_eq!(fs.attr(2, &Node::Item(folder)).blksize, DIR_BLOCK_SIZE);
         assert_eq!(fs.attr(3, &Node::Item(file.clone())).blksize, BLOCK_SIZE);
