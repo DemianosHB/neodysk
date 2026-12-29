@@ -132,16 +132,17 @@ async fn paced_window_grows_with_delivered_bytes_and_stops_at_prefetch() {
     let trace = Arc::new(Trace::new(100_000));
     let mut reader = file.reader(128, true, &trace);
     reader.set_end((512 * ARTICLE) as u64);
-    read_at(&mut reader, &file, 0, 8 * MIB).await;
+    read_at(&mut reader, &file, 0, 4 * MIB).await;
     let grown = queued(&trace);
-    let head = 8 * MIB / ARTICLE;
-    let ramp = 20 * MIB / ARTICLE;
+    let head = 4 * MIB / ARTICLE;
+    // 2.5x the delivered bytes: past the opening floor, still below the ceiling of 128.
+    let ramp = 10 * MIB / ARTICLE;
     assert_eq!(grown.last(), Some(&u32::try_from(head + ramp - 1).unwrap()));
     assert!(grown.len() > 63, "the window did not grow: {}", grown.len());
 
-    read_at(&mut reader, &file, 8 * MIB, 32 * MIB).await;
+    read_at(&mut reader, &file, 4 * MIB, 32 * MIB).await;
     let full = queued(&trace);
-    let position = 40 * MIB / ARTICLE;
+    let position = 36 * MIB / ARTICLE;
     assert_eq!(
         full.last(),
         Some(&u32::try_from(position + 128 - 1).unwrap())
