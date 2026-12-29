@@ -262,7 +262,7 @@ async fn run_mount(
 }
 
 /// Wait for callbacks, destroy and the final normal unmount before remounting or
-/// closing the database. Keep a distinct second error in the original warning.
+/// closing the database. Keep a stop error that differs from the session error.
 async fn wait_for_stop(
     directory: Option<std::fs::File>,
     stop: impl Future<Output = std::io::Result<()>>,
@@ -277,14 +277,8 @@ async fn wait_for_stop(
     }
     let stopped = stop.await;
     drop(directory);
-    let error = stopped.err()?;
-    let Some(first) = first_error else {
-        // After a clean disconnect Linux may lack a unique mount ID to confirm detach.
-        debug!(reason = %error, "FUSE stop after external unmount");
-        return None;
-    };
-    let error = error.to_string();
-    (error != first).then_some(error)
+    let error = stopped.err()?.to_string();
+    (first_error != Some(error.as_str())).then_some(error)
 }
 
 /// Retries `attempt` while the OS refuses unmount with `EBUSY`, up to `budget`.
@@ -2593,8 +2587,8 @@ mod tests {
         assert_eq!(wait_for_stop(None, async { Ok(()) }, None).await, None);
         assert_eq!(
             wait_for_stop(None, async { Err(failure()) }, None).await,
-            None,
-            "an external unmount keeps its original reason"
+            Some("stop failed".to_owned()),
+            "a stop failure after an external unmount is not suppressed"
         );
         assert_eq!(
             wait_for_stop(None, async { Err(failure()) }, Some("stop failed")).await,
