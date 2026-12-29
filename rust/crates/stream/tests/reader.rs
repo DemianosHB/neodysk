@@ -605,6 +605,88 @@ async fn a_short_step_back_keeps_articles_in_flight() {
     }
 }
 
+/// With a connection cap, the read-ahead still waiting for a connection must not stay ahead
+/// of the head the reader steps back to: the next free connection is the head's.
+#[tokio::test]
+async fn a_short_step_back_takes_the_next_free_connection() {
+    for budgeted in [false, true] {
+        let corpus = Corpus::generate(1025, 24, ARTICLE_SIZE);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let (client, layout) = setup(&corpus, &server);
+        let trace = Arc::new(Trace::new(10_000));
+        let mut reader = SegmentReader::new(client, layout, 12)
+            .with_prewarm(false)
+            .with_whole_articles()
+            .with_read_ahead_hedges(0)
+            .with_connection_cap(ConnectionCap::new(2))
+            .with_trace(Arc::clone(&trace));
+        if budgeted {
+            reader = reader.with_budget(Budget::new(64 * ARTICLE_SIZE));
+        }
+        // Everything past the first six articles hangs: 6 and 7 hold both connections and
+        // the rest of the window waits for one.
+        let mut held: Vec<_> = corpus.articles[6..]
+            .iter()
+            .map(|article| server.hold_article(&article.message_id))
+            .collect();
+        reader
+            .read_exact(&mut vec![0; 6 * ARTICLE_SIZE])
+            .await
+            .unwrap();
+        for (arrived, _) in &mut held[..2] {
+            tokio::time::timeout(Duration::from_secs(5), arrived)
+                .await
+                .expect("both connections are busy")
+                .unwrap();
+        }
+
+        let before = trace.records().0.len();
+        reader
+            .seek(SeekFrom::Start(3 * ARTICLE_SIZE as u64))
+            .await
+            .unwrap();
+        let reading = tokio::spawn(async move {
+            let mut back = vec![0; ARTICLE_SIZE];
+            reader.read_exact(&mut back).await.unwrap();
+            back
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !trace.records().0[before..].iter().any(|record| {
+                matches!(
+                    record.event,
+                    Event::Segment {
+                        segment: 3,
+                        step: Step::Queued,
+                        ..
+                    }
+                )
+            }) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the step back queues its new head");
+
+        // One connection frees up. Every other queued article hangs, so the read only
+        // finishes if that connection goes to the new head.
+        let (_, release) = held.remove(0);
+        release.send(()).unwrap();
+        let back = tokio::time::timeout(Duration::from_secs(5), reading)
+            .await
+            .expect("the new head gets the next free connection")
+            .unwrap();
+        assert_eq!(back, corpus.data[3 * ARTICLE_SIZE..4 * ARTICLE_SIZE]);
+        let counts = server.body_counts();
+        assert_eq!(
+            counts.get(&corpus.articles[7].message_id),
+            Some(&1),
+            "the article still in flight is not requested again, budgeted={budgeted}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_step_back_beyond_the_byte_limit_restarts_at_the_opening_floor() {
     const SIZE: usize = 1024 * 1024;

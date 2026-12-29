@@ -483,6 +483,9 @@ struct Fetch {
     /// The duplicate was started for a body that went silent on a provider that still
     /// answers other requests, so its win says nothing against that provider.
     silent: bool,
+    /// Set by whoever gets there first: the task once it holds its connection permit and
+    /// may request, or a step back that withdraws it while it still waits.
+    claimed: Arc<AtomicBool>,
 }
 
 /// Whether a segment's bytes may reach the reader before the article has fully decoded and
@@ -1146,6 +1149,11 @@ impl SegmentReader {
             for index in index..old_head {
                 added.push(self.make_fetch(index));
             }
+            // Fetches still waiting for one of the session's connections would take the
+            // next free one before the new head does: queue them again, behind it.
+            if self.cap.is_some() {
+                self.requeue_unstarted(old_head);
+            }
             for fetch in added.into_iter().rev() {
                 self.pending.push_front(fetch);
             }
@@ -1159,6 +1167,21 @@ impl SegmentReader {
                 self.cancel(fetch, self.head);
             }
             self.head += 1;
+        }
+    }
+
+    /// Replaces each pending fetch that has no connection permit yet with a new one, so it
+    /// waits behind the fetches created since. Such a fetch has asked the provider for
+    /// nothing. `first` is the segment of the queue's front.
+    fn requeue_unstarted(&mut self, first: usize) {
+        for position in 0..self.pending.len() {
+            let fetch = &self.pending[position];
+            if fetch.hedge.is_some() || fetch.claimed.swap(true, Ordering::AcqRel) {
+                continue;
+            }
+            fetch.task.abort();
+            let replacement = self.make_fetch(first + position);
+            self.pending[position] = replacement;
         }
     }
 
@@ -1414,6 +1437,7 @@ impl SegmentReader {
                 hedged: false,
                 hedge_at: None,
                 silent: false,
+                claimed: Arc::new(AtomicBool::new(true)),
             };
         }
         let urgent = self.budget.as_ref().map(|_| Arc::new(Notify::new()));
@@ -1457,6 +1481,8 @@ impl SegmentReader {
         // fully arrives; strict and whole-article reads never stream.
         let (progress, partial) =
             self.partial_fetch(false, Arc::clone(&demand), self.watch.clone(), None);
+        let claimed = Arc::new(AtomicBool::new(false));
+        let claim = Arc::clone(&claimed);
         Fetch {
             task: infinidysk_nntp::spawn_named(name, async move {
                 // Waiting for publication must not hold memory needed to drain other readers.
@@ -1478,6 +1504,10 @@ impl SegmentReader {
                 });
                 // Taken after the budget, so a fetch waiting for memory holds no connection.
                 let connection = connection_permit(cap.as_ref()).await;
+                if claim.swap(true, Ordering::AcqRel) {
+                    // Withdrawn by a step back, which is aborting this task.
+                    std::future::pending::<()>().await;
+                }
                 let started = Instant::now();
                 let source = match &cache {
                     Some(cache) => Source::Shared(cache),
@@ -1507,6 +1537,7 @@ impl SegmentReader {
             hedged: false,
             hedge_at: None,
             silent: false,
+            claimed,
         }
     }
 
@@ -1961,6 +1992,7 @@ impl SegmentReader {
             hedged: false,
             hedge_at: None,
             silent: false,
+            claimed: Arc::new(AtomicBool::new(true)),
         };
         if raced {
             self.note_lost_hedge(index);
