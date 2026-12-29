@@ -44,9 +44,9 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      # Review events from the automatic GITHUB_TOKEN do not trigger other
-      # workflows. Use a dedicated app token so PR-Agent findings can start
-      # pr-agent-followup.yml; its existing [bot] gates need no changes.
+      # A dedicated app token gives PR-Agent its own [bot] login. When this
+      # workflow finishes, pr-agent-followup.yml looks for open threads of
+      # [bot] accounts. Keep the workflow name in step with that file.
       - name: Mint PR-Agent GitHub App token
         id: app-token
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0

@@ -9,15 +9,28 @@ on:
 # issue: a second trigger queues behind the running one instead of racing it.
 # "Re-run failed jobs" keeps the run ID and resumes its keyed session. A new
 # label event creates a new run ID and therefore starts a fresh session.
+#
+# Concurrency is evaluated BEFORE the job `if`, and a group holds only one
+# pending run. Every other label therefore gets a group of its own; it would
+# otherwise replace a pending 'auto' run. Keep the condition in step with the
+# job `if`.
 concurrency:
-  group: issue-agent-${{ github.event.issue.number }}
+  group: >-
+    ${{
+      ((github.event.action == 'opened' && github.event.issue.user.login == 'DemianosHB') ||
+       (github.event.action == 'labeled' && github.event.label.name == 'auto'))
+      && format('issue-agent-{0}', github.event.issue.number)
+      || format('skipped-{0}', github.run_id)
+    }}
   cancel-in-progress: false
 
-# The job itself never writes to GitHub: it only checks out trigger.py
-# and calls the Mistral API. All repository writes happen in the agent's
+# The job itself never writes to GitHub: it calls the Mistral API and reads
+# back whether the agent left a result. All repository writes happen in the agent's
 # sandbox, through the agent's own GitHub credential.
 permissions:
   contents: read
+  issues: read
+  pull-requests: read
 
 jobs:
   trigger:
@@ -46,3 +59,12 @@ jobs:
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_URL: ${{ github.event.issue.html_url }}
+      # A completed turn only says that the model stopped. Without a pull
+      # request or a comment, the run must not look successful.
+      - name: Check that the agent left a pull request or a comment
+        run: python3 .github/agent/verify_issue.py
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AGENT_LOGIN: ${{ vars.ISSUE_AGENT_LOGIN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          SINCE: ${{ github.event.issue.updated_at }}

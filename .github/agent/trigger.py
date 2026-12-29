@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import sys
 
@@ -6,7 +7,7 @@ from mistralai import agents
 
 
 MAX_TURNS = 12  # turns in one budget; each re-run adds one budget
-FOLLOWUP_MAX_TURNS = 3  # keep paid review/CI follow-ups tightly bounded
+FOLLOWUP_MAX_TURNS = 6  # one round per push; followup_gate.py bounds the rounds
 SESSION_KEY_VERSION = "resumable-v1"
 OUTPUT_DISCIPLINE_PROMPT = (
     "OUTPUT LIMITS - keep every tool result small: never print whole files, "
@@ -57,6 +58,62 @@ def _turn_key(session_key: str | None, budget: int, turn: int) -> str | None:
     return f"{session_key}:budget-{budget}:turn-{turn}"
 
 
+def _followup_prompt(state: dict) -> str:
+    """The work followup_gate.py found, as identifiers only.
+
+    Comment texts stay out: they are untrusted, and the agent reads them
+    itself under its rules for untrusted input.
+    """
+    number, branch = state["number"], state["branch"]
+    work = []
+    for job in state["failed_jobs"]:
+        log = (
+            f"`gh run view --job {job['job']} --log-failed 2>&1 | tail -80`"
+            if job["job"]
+            else f"see `gh pr checks {number}`"
+        )
+        work.append(f"- Failed check `{job['name']}`: {log}")
+    for thread in state["threads"]:
+        read = ", ".join(
+            f"`gh api repos/DemianosHB/neodysk/pulls/comments/{comment} --jq .body`"
+            for comment in thread["comments"]
+        )
+        work.append(
+            f"- Review thread {thread['id']} on `{thread['path']}` line "
+            f"{thread['line']}: {read}"
+        )
+    for review in state["reviews"]:
+        work.append(
+            f"- Review {review}: `gh api repos/DemianosHB/neodysk/pulls/"
+            f"{number}/reviews/{review} --jq .body`"
+        )
+    if state["manual"]:
+        work.append(
+            "- A maintainer started this round by hand: also read the newest "
+            "human review comments and PR comments and address the open ones."
+        )
+    items = "\n".join(work)
+    return (
+        f"Follow-up round {state['round']} on your pull request #{number} "
+        f"({state['url']}), branch `{branch}`, head {state['sha'][:8]}. CI and "
+        f"the bot review of this commit are finished. This is the complete "
+        f"list of open work; everything else is already answered, so do not "
+        f"reply to other threads again:\n{items}\n\n"
+        f"1) Fix the failed checks and the review findings that are right. "
+        f"Security findings (zizmor, CodeQL) are mandatory.\n"
+        f"2) Run cargo fmt and the compile check of your instructions, commit, "
+        f"rebase from a clean tree and push to the same branch ONCE. If "
+        f"nothing needed changes, do not push.\n"
+        f"3) Reply once in EVERY review thread listed above: 'Fixed in <short "
+        f"sha>', or the reason why you decline. These replies are REQUIRED; "
+        f"the automation uses them to tell open threads from answered ones.\n"
+        f"4) For failed checks and reviews, leave ONE short comment on the PR "
+        f"that says what you did or what blocks you.\n"
+        f"Then END your turn. Do NOT wait for CI: your push starts the next "
+        f"round when it is needed."
+    )
+
+
 def build_prompt() -> tuple[str, str]:
     task = os.environ.get("AGENT_TASK", "issue")
 
@@ -72,8 +129,8 @@ def build_prompt() -> tuple[str, str]:
             "Follow your instructions exactly: clone the repo in a fresh "
             "session, or keep the existing history and working tree when this "
             "workflow resumes one. Read AGENTS.md and rust/AGENTS.md first, "
-            "implement, run cargo fmt (your ONLY cargo "
-            "command - never build, clippy or test in-session), then open a "
+            "implement, run cargo fmt and the compile check of your "
+            "instructions (.github/agent/sandbox-check.sh), then open a "
             "pull request against `rust`, comment the PR link on issue "
             f"#{number}, and END your turn. Do not monitor or wait for CI; a "
             "separate automation starts a new turn for check failures and "
@@ -86,66 +143,9 @@ def build_prompt() -> tuple[str, str]:
         )
         return task, f"{prompt}\n\n{OUTPUT_DISCIPLINE_PROMPT}"
 
-    if task in ("followup", "review", "ci"):
-        # One combined task on purpose: the follow-up workflow serializes
-        # all PR events into ONE pending slot per branch, so whichever run
-        # survives must cover BOTH the current CI state and every review
-        # comment. No outstanding work may depend on the event type that
-        # happened to trigger this turn.
-        number = (os.environ.get("PR_NUMBER") or "").strip()
-        url = (os.environ.get("PR_URL") or "").strip()
-        branch = os.environ.get("BRANCH") or "(the PR's head branch)"
-        resolve = ""
-        if not number:
-            # e.g. a check_run not associated with a PR in its payload:
-            # resolve the PR from the branch before doing anything else.
-            resolve = (
-                f"PR number/URL were not passed to this turn: FIRST resolve "
-                f"the pull request with `gh pr list --head {branch} --json "
-                f"number,url` and use that number and URL in every command "
-                f"below. "
-            )
-            number = "<pr-number>"
-            url = "<pr-url>"
-        prompt = (
-            f"Follow-up work arrived on your pull request #{number} ({url}), "
-            f"branch `{branch}` - bot review comments and/or failed CI "
-            f"checks. {resolve}Process ALL outstanding work in THIS one turn:\n"
-            f"1) Current CI state: `gh pr list --head {branch} --json "
-            f"number,url`, then `gh pr checks <pr>`. For each failing "
-            f"check that a newer commit has not already fixed, read that "
-            f"job's log tail and fix the failure from the log alone (never "
-            f"run cargo build/clippy/test in-session). If everything is "
-            f"green or already fixed, skip this step.\n"
-            f"2) Read the review and EVERY review comment on this PR, "
-            f"including bot comments (PR-Agent, zizmor, CodeQL): `gh pr "
-            f"view {number} --json reviews` and `gh api --paginate "
-            f"'repos/DemianosHB/Neodysk/pulls/{number}/comments?per_page=100'` "
-            f"(the pagination flag is REQUIRED: the default page size of 30 "
-            f"misses later threads). Address each actionable comment per "
-            f"your rules - security findings (zizmor, CodeQL) are mandatory "
-            f"to fix.\n"
-            f"3) Commit your changes, rebase from a clean tree, and push to "
-            f"the same branch ONCE. If nothing needed changes, do not push.\n"
-            f"4) Then reply in EVERY bot comment thread you processed - "
-            f"'Fixed in <short sha>' or 'already addressed in <sha>'; these "
-            f"thread replies are REQUIRED, because the follow-up automation "
-            f"uses them to skip duplicate agent turns. Comments you "
-            f"disagree with get a brief reply with your reasons instead. "
-            f"If you processed work that has no inline thread (a human "
-            f"review, a CI failure), leave a short comment on the PR "
-            f"summarizing what you did - the automation also uses that "
-            f"activity to decide whether more work is outstanding.\n"
-            f"NEVER submit a pull request review yourself (no `gh pr "
-            f"review`, no review API call with an event): use inline "
-            f"thread replies and normal PR issue comments only. A review "
-            f"submission by you re-triggers this automation and causes a "
-            f"paid turn loop.\n"
-            f"Do NOT wait for CI; a separate automation starts another turn "
-            f"for further failures or comments. If nothing is actionable "
-            f"anywhere, say so in a PR comment and stop."
-        )
-        return task, f"{prompt}\n\n{OUTPUT_DISCIPLINE_PROMPT}"
+    if task == "followup":
+        with open(os.environ["FOLLOWUP_STATE"], encoding="utf-8") as file:
+            return task, f"{_followup_prompt(json.load(file))}\n\n{OUTPUT_DISCIPLINE_PROMPT}"
 
     raise SystemExit(f"unknown AGENT_TASK: {task}")
 
