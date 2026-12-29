@@ -612,9 +612,17 @@ struct PaceState {
     /// Identifies the reader currently allowed to publish progress. A newer reader takes
     /// this over atomically, so an older or parallel reader cannot overwrite its state.
     owner: u64,
+    /// When progress was last published, for the registry's expiry.
+    active: Option<std::time::Instant>,
 }
 
 impl Pace {
+    /// When a reader last published progress here; `None` before the first byte.
+    #[must_use]
+    pub fn last_active(&self) -> Option<std::time::Instant> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).active
+    }
+
     /// Takes ownership of this pace, inheriting progress only at the exact last position.
     /// Only one of two parallel successors gets the previous reader's owner token.
     fn acquire(&self, pos: u64) -> (u64, u64) {
@@ -645,6 +653,7 @@ impl Pace {
         if state.owner == owner {
             state.pos = pos;
             state.delivered = delivered;
+            state.active = Some(std::time::Instant::now());
         }
     }
 }
