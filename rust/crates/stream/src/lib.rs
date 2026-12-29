@@ -557,15 +557,19 @@ impl FetchTask {
     }
 
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<FetchResult> {
-        if let Self::Running(task) = self {
-            let result = std::task::ready!(Pin::new(task).poll(cx));
-            *self = Self::Taken;
-            return Poll::Ready(result.unwrap_or_else(|error| Err(io::Error::other(error))));
+        match std::mem::replace(self, Self::Taken) {
+            Self::Running(mut task) => match Pin::new(&mut task).poll(cx) {
+                Poll::Pending => {
+                    *self = Self::Running(task);
+                    Poll::Pending
+                }
+                Poll::Ready(result) => {
+                    Poll::Ready(result.unwrap_or_else(|error| Err(io::Error::other(error))))
+                }
+            },
+            Self::Ready(result) => Poll::Ready(*result),
+            Self::Taken => Poll::Ready(Err(io::Error::other("attempted to poll a consumed fetch"))),
         }
-        let Self::Ready(result) = std::mem::replace(self, Self::Taken) else {
-            unreachable!("a settled fetch is removed or its failure is retained");
-        };
-        Poll::Ready(*result)
     }
 
     fn completed(&mut self) -> Option<&FetchResult> {
@@ -3326,6 +3330,18 @@ fn resized(data: &[u8], size: usize) -> Bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polling_a_consumed_fetch_returns_an_error() {
+        let result = Ok(((Bytes::new(), None, false), Duration::ZERO));
+        let mut task = FetchTask::Ready(Box::new(result));
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(task.poll(&mut cx), Poll::Ready(Ok(_))));
+        let Poll::Ready(Err(error)) = task.poll(&mut cx) else {
+            panic!("a consumed fetch must return an error");
+        };
+        assert_eq!(error.to_string(), "attempted to poll a consumed fetch");
+    }
 
     #[test]
     fn pace_is_handed_to_only_one_consecutive_reader() {
