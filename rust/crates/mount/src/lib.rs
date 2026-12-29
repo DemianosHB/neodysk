@@ -40,7 +40,7 @@ use nix::libc;
 use nix::mount::MsFlags;
 use nix::unistd::SysconfVar;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace, warn};
 
@@ -174,7 +174,7 @@ async fn run_mount(
     warn_if_private(&dir).await;
     let mut recovery = stale::Recovery::default();
     let mut delay = Duration::from_secs(1);
-    loop {
+    while !cancel.is_cancelled() {
         let started = Instant::now();
         match mount(
             Arc::clone(&vfs),
@@ -193,16 +193,19 @@ async fn run_mount(
                     state.send_modify(|s| *s = Err(reason));
                 }
             }
-            Ok((mut handle, closed)) => {
+            Ok((mut handle, directory)) => {
                 info!(path = %dir.display(), "FUSE mounted");
                 let kernel = tune(&config).await;
                 state.send_modify(|s| *s = Ok(kernel));
                 // Stopping cancels reads in flight, so the unmount does not wait on Usenet.
                 tokio::select! {
                     ended = &mut handle => {
-                        let reason = ended.err().map_or_else(|| "unmounted externally".to_owned(), |e| e.to_string());
-                        warn!(path = %dir.display(), reason = %reason, "FUSE session ended; remounting");
-                        state.send_modify(|s| *s = Err(reason));
+                        let error = ended.err().map(|e| e.to_string());
+                        let reason = error.as_deref().unwrap_or("unmounted externally");
+                        state.send_modify(|s| *s = Err(reason.to_owned()));
+                        // The handle can resolve while its owner still has an unmount to try.
+                        let stop_error = wait_for_stop(directory, handle.stop(), error.as_deref()).await;
+                        warn!(path = %dir.display(), reason, stop_error, "FUSE session ended");
                     }
                     () = cancel.cancelled() => {
                         let open_files = vfs.sessions().open().len();
@@ -230,21 +233,16 @@ async fn run_mount(
                                 "FUSE unmounted"
                             ),
                             Err((error, attempts)) => {
+                                // unmount can report a session error even after a successful detach.
+                                let reason = error.to_string();
+                                let stop_error = wait_for_stop(directory, handle.stop(), Some(&reason)).await;
                                 warn!(
                                     path = %dir.display(),
                                     attempts,
-                                    reason = %error,
-                                    "FUSE unmount failed; leaving cleanup to the session"
+                                    reason,
+                                    stop_error,
+                                    "FUSE unmount failed"
                                 );
-                                // Do not detach by pathname here: the library owns mount
-                                // identity checks. Dropping the handle triggers session
-                                // teardown; await `closed` so callbacks and `destroy` finish
-                                // before the app saves read times and closes the database.
-                                // No timeout on purpose: an expired budget says nothing about
-                                // whether teardown finished, and skipping it would close the
-                                // database under running callbacks.
-                                drop(handle);
-                                let _ = closed.await;
                             }
                         }
                         return;
@@ -261,6 +259,32 @@ async fn run_mount(
         }
         delay = (delay * 2).min(MAX_BACKOFF);
     }
+}
+
+/// Wait for callbacks, destroy and the final normal unmount before remounting or
+/// closing the database. Keep a distinct second error in the original warning.
+async fn wait_for_stop(
+    directory: Option<std::fs::File>,
+    stop: impl Future<Output = std::io::Result<()>>,
+    first_error: Option<&str>,
+) -> Option<String> {
+    // During stop, statfs can return ENOTCONN before the last unmount by path.
+    // Exclude startup on the same parent while allowing other sessions to stop.
+    if let Some(dir) = &directory
+        && let Err(error) = dir.try_lock_shared()
+    {
+        debug!(reason = %error, "could not lock the FUSE directory during stop");
+    }
+    let stopped = stop.await;
+    drop(directory);
+    let error = stopped.err()?;
+    let Some(first) = first_error else {
+        // After a clean disconnect Linux may lack a unique mount ID to confirm detach.
+        debug!(reason = %error, "FUSE stop after external unmount");
+        return None;
+    };
+    let error = error.to_string();
+    (error != first).then_some(error)
 }
 
 /// Retries `attempt` while the OS refuses unmount with `EBUSY`, up to `budget`.
@@ -309,8 +333,8 @@ async fn mount(
     config: &Config,
     recovery: &mut stale::Recovery,
     stopping: CancellationToken,
-) -> std::io::Result<(MountHandle, oneshot::Receiver<()>)> {
-    let _recovery_lock = tokio::select! {
+) -> std::io::Result<(MountHandle, Option<std::fs::File>)> {
+    let directory = tokio::select! {
         () = stopping.cancelled() => return Err(std::io::ErrorKind::Interrupted.into()),
         result = recovery.clear(&config.mount_dir) => result?,
     };
@@ -326,15 +350,7 @@ async fn mount(
         .nonempty(true)
         .force_readdir_plus(true)
         .max_read(config.max_read);
-    let (closed_tx, closed) = oneshot::channel();
-    let mut fs = Fs::new(
-        vfs,
-        invalidator,
-        config.uid,
-        config.gid,
-        stopping,
-        Some(closed_tx),
-    );
+    let mut fs = Fs::new(vfs, invalidator, config.uid, config.gid, stopping);
     // The kernel keeps up to two readahead windows of reads in flight.
     fs.order_span = 2 * u64::from(config.max_readahead) + u64::from(config.max_read);
     fs.epoch_times = config.epoch_times;
@@ -350,7 +366,15 @@ async fn mount(
             .mount_with_unprivileged(fs, &config.mount_dir)
             .await?
     };
-    Ok((handle, closed))
+    // Let siblings start. Retain the descriptor so stop never needs a fresh path lookup.
+    let directory = directory.filter(|dir| match dir.unlock() {
+        Ok(()) => true,
+        Err(error) => {
+            debug!(reason = %error, "releasing the FUSE startup lock by closing the directory");
+            false
+        }
+    });
+    Ok((handle, directory))
 }
 
 fn has_fusermount3() -> bool {
@@ -772,8 +796,6 @@ struct Fs {
     max_background: u16,
     /// Called for every write the read-only mount refuses.
     events: Option<EventHook>,
-    /// Dropped last so teardown waiters resume only after `handles`, `inodes` and `vfs` drop.
-    _closed: Option<oneshot::Sender<()>>,
 }
 
 impl Drop for Fs {
@@ -1272,7 +1294,6 @@ impl Fs {
         uid: u32,
         gid: u32,
         stopping: CancellationToken,
-        closed: Option<oneshot::Sender<()>>,
     ) -> Self {
         let root: Arc<str> = "/".into();
         Self {
@@ -1296,7 +1317,6 @@ impl Fs {
             // The kernel's own default until the mount sets the configured limit.
             max_background: DEFAULT_MAX_BACKGROUND.get(),
             events: None,
-            _closed: closed,
         }
     }
 
@@ -2091,7 +2111,6 @@ mod tests {
             0,
             0,
             CancellationToken::new(),
-            None,
         )
     }
 
@@ -2565,6 +2584,27 @@ mod tests {
         assert_eq!(attempts, 1);
         assert_eq!(calls, 1);
         assert_eq!(first_busy, 0);
+    }
+
+    #[tokio::test]
+    async fn stop_reports_only_a_distinct_second_error() {
+        let failure = || std::io::Error::other("stop failed");
+
+        assert_eq!(wait_for_stop(None, async { Ok(()) }, None).await, None);
+        assert_eq!(
+            wait_for_stop(None, async { Err(failure()) }, None).await,
+            None,
+            "an external unmount keeps its original reason"
+        );
+        assert_eq!(
+            wait_for_stop(None, async { Err(failure()) }, Some("stop failed")).await,
+            None,
+            "the same error is not reported twice"
+        );
+        assert_eq!(
+            wait_for_stop(None, async { Err(failure()) }, Some("session failed")).await,
+            Some("stop failed".to_owned())
+        );
     }
 
     #[test]
