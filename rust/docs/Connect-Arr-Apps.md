@@ -18,7 +18,7 @@ In each Arr, add a **SABnzbd** download client (Settings → Download Clients �
 | API key | The API key shown in neodysk under **Settings → Automation → Download client → Arr connection → API key** |
 | Category | One of the categories under **Settings → Automation → Download client → Categories** in neodysk, e.g. `tv` or `movies` |
 
-The shared **Connection** panel shows the host, port, whether to **Use SSL**, and the URL base to copy into the client. Category names allow only letters A–Z, numbers and dashes; invalid characters stay visible with an error instead of disappearing. The default category always includes `uncategorized`.
+The **Connection** panel shows the host, port, whether to **Use SSL**, and the URL base to copy into the client. The **Arr connection** panel holds the API key for Arr apps. **Streaming client access (optional)** is a separate panel for the unread cleanup key used by streaming clients. Category names allow only letters A–Z, numbers and dashes; invalid characters stay visible with an error instead of disappearing. The default category always includes `uncategorized`.
 
 Typing over a stored key and then emptying the field keeps the old key. To replace it, enter the new key everywhere it is used before saving: the old key stops working when the save completes. Only **Clear saved key** removes the optional unread cleanup key.
 
