@@ -2036,6 +2036,21 @@ async fn a_client_delete_opt_in_moves_to_the_webdav_setting() {
         db.close().await;
     }
 
+    // A variable for the whole section takes the old opt-in unless it names the switch.
+    for (section, on) in [
+        (r#"{"user":"dav"}"#, true),
+        (r#"{"client_delete":false}"#, false),
+    ] {
+        let db = Db::connect("sqlite::memory:").await.expect("db");
+        let env = vars(&[
+            ("INFINIDYSK_EXPERIMENTS", "client-delete"),
+            ("INFINIDYSK__WEBDAV", section),
+        ]);
+        let store = ConfigStore::load(db.clone(), env).await.expect("load");
+        assert_eq!(store.settings().webdav.client_delete, on, "{section}");
+        db.close().await;
+    }
+
     // An explicit refusal wins over the old opt-in.
     let db = Db::connect("sqlite::memory:").await.expect("db");
     let env = vars(&[

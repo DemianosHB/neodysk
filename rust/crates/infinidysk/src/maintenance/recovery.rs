@@ -69,6 +69,8 @@ impl RecoveryReport {
     }
 }
 
+const SAVE_RECOVERY_OFF: &str = "Under Health monitoring, enable PAR2 repair in Advanced settings and Save recovery data in PAR2 storage first.";
+
 pub(super) fn ready(settings: &Settings, session: Option<&Session>) -> Result<u64, &'static str> {
     let session = session
         .filter(|s| s.write_mode.is_some() && !s.cancel.is_cancelled())
@@ -77,9 +79,7 @@ pub(super) fn ready(settings: &Settings, session: Option<&Session>) -> Result<u6
         || !settings.par2_bucket.enabled
         || !settings.par2_bucket.save_recovery
     {
-        return Err(
-            "Under Health monitoring, enable PAR2 repair in Advanced settings and Save recovery data in PAR2 storage first.",
-        );
+        return Err(SAVE_RECOVERY_OFF);
     }
     let budget = u64::from(settings.maintenance.recovery_download_mb) * MB;
     if budget < RunBudget::RESERVE {
