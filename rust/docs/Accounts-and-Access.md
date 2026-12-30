@@ -22,7 +22,7 @@ Deleting an account or changing its password immediately ends all of its session
 Set a new one from the host. This needs shell access to the machine neodysk runs on; the old password is not needed.
 
 1. Stop every neodysk instance that uses the database.
-2. Run `reset-password` with the service's configuration and database settings, in a foreground terminal that does not record keystrokes. With Docker Compose (replace `infinidysk` with your service name): `docker compose run --rm -it infinidysk reset-password`. For the bare binary: `infinidysk reset-password`, with the same `INFINIDYSK_CONFIG_DIR` and `INFINIDYSK_DATABASE_URL`.
+2. Run `reset-password` with the service's configuration and database settings, in a foreground terminal that does not record keystrokes. With the Docker Compose file from [Quick start](Quick-Start): `docker compose stop neodysk`, then `docker compose run --rm neodysk reset-password`, then `docker compose start neodysk`. For the bare binary: `infinidysk reset-password`, with the same `INFINIDYSK_CONFIG_DIR` and `INFINIDYSK_DATABASE_URL`.
 3. Type the new password twice (at least 8 characters, hidden while you type), then start neodysk again.
 
 It changes only the admin's password, on SQLite or PostgreSQL. Existing password sessions end. The username, other accounts, API keys, SSO sessions, the authenticator app and passkeys stay as they are (a lost authenticator app is reset as described below). The command refuses to run while the config folder is in use or a restore is pending. Older versions do not know the command and may start the server instead, so update first.
