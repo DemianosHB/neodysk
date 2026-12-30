@@ -48,6 +48,7 @@ mod rclone_rc;
 pub mod recommendations;
 mod release_notes;
 pub mod repair;
+mod reset_password;
 pub mod sab_forward;
 pub mod search;
 mod security_headers;

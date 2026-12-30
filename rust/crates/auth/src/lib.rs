@@ -52,6 +52,8 @@ const DUMMY_HASH: &str = "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$
 const SESSION_SECS: u64 = 30 * 24 * 60 * 60;
 const MIN_PASSWORD: usize = 8;
 const MAX_FIELD: usize = 1024;
+/// The longest password a sign-in accepts, for the password entry of `reset-password`.
+pub const MAX_PASSWORD_BYTES: usize = MAX_FIELD;
 /// How long the pending token of a sign-in that waits for its second factor lasts.
 const PENDING_SECS: u64 = 5 * 60;
 /// Shown by authenticator apps next to the username.
@@ -693,17 +695,13 @@ impl Auth {
 
     async fn hash(&self, password: String) -> Result<String, Fail> {
         let _permit = self.hashing.acquire().await.map_err(|_| Fail::Internal)?;
-        tokio::task::spawn_blocking(move || {
-            Argon2::default()
-                .hash_password(password.as_bytes())
-                .map(|h| h.to_string())
-        })
-        .await
-        .map_err(|_| Fail::Internal)?
-        .map_err(|error| {
-            tracing::warn!(reason = %error, "password hashing failed");
-            Fail::Internal
-        })
+        tokio::task::spawn_blocking(move || password_hash(&password))
+            .await
+            .map_err(|_| Fail::Internal)?
+            .map_err(|error| {
+                tracing::warn!(reason = %error, "password hashing failed");
+                Fail::Internal
+            })
     }
 
     async fn verify(&self, password: String, hash: String) -> Result<bool, Fail> {
@@ -718,6 +716,21 @@ impl Auth {
         .await
         .map_err(|_| Fail::Internal)
     }
+}
+
+fn password_hash(password: &str) -> argon2::password_hash::Result<String> {
+    Argon2::default()
+        .hash_password(password.as_bytes())
+        .map(|hash| hash.to_string())
+}
+
+/// The hash `reset-password` stores for a password typed twice.
+pub fn reset_password_hash(password: &str, confirmation: &str) -> Result<String, &'static str> {
+    check("admin", password).map_err(|_| "use at least 8 characters and at most 1024 bytes")?;
+    if password != confirmation {
+        return Err("the passwords do not match");
+    }
+    password_hash(password).map_err(|_| "could not hash the new password")
 }
 
 /// Mutating routes a [`Role::User`] may use: `(method, path)`, where `*` matches one path
@@ -2520,5 +2533,104 @@ mod tests {
         let path = cookie_path(&settings);
         assert_eq!(path, "/neodysk/");
         assert!(cookie_header(false, &path, "c", "v", 1, "Strict").contains("; Path=/neodysk/;"));
+    }
+
+    fn test_password() -> String {
+        format!("placeholder-{}", uuid::Uuid::new_v4().simple())
+    }
+
+    #[test]
+    fn reset_password_requires_matching_valid_input() {
+        let short = "é".repeat(MIN_PASSWORD - 1);
+        assert!(reset_password_hash(&short, &short).is_err());
+        let password = test_password();
+        assert!(reset_password_hash(&password, &format!("{password} ")).is_err());
+    }
+
+    #[tokio::test]
+    async fn reset_password_preserves_the_account_and_ends_password_sessions() {
+        let old = test_password();
+        let new = format!(" {old} ");
+        let dir = std::env::temp_dir().join(format!("infinidysk-auth-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temporary config folder");
+        let url = format!("sqlite:{}", dir.join("infinidysk.sqlite").display());
+        let load = async |db: &Db| {
+            // Keep the cookie signing key fixed across the restart.
+            let env = [(
+                "INFINIDYSK__AUTH__SESSION_KEY".to_owned(),
+                "placeholder-session-key".to_owned(),
+            )];
+            let store = ConfigStore::load(db.clone(), env)
+                .await
+                .expect("load settings");
+            Arc::new(
+                Auth::load(db.clone(), Arc::new(RwLock::new(store)))
+                    .await
+                    .expect("load admin"),
+            )
+        };
+        let credentials = |password: &str| {
+            Json(Login {
+                username: "Admin".to_owned(),
+                password: password.to_owned(),
+            })
+        };
+
+        let db = Db::connect(&url).await.expect("create database");
+        let before = load(&db).await;
+        let Ok(reply) = setup(
+            State(Arc::clone(&before)),
+            HeaderMap::new(),
+            Extensions::new(),
+            credentials(&old),
+        )
+        .await
+        else {
+            panic!("setup must succeed");
+        };
+        let cookie = reply.headers()[header::SET_COOKIE]
+            .to_str()
+            .expect("text cookie")
+            .split_once(';')
+            .expect("cookie attributes")
+            .0;
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, cookie.parse().expect("request cookie"));
+        assert!(before.session(&headers).await.is_some());
+        drop(before);
+        db.close().await;
+
+        let hash = reset_password_hash(&new, &new).expect("matching entries");
+        assert!(
+            infinidysk_db::reset_admin_password(&url, &hash)
+                .await
+                .expect("reset")
+        );
+
+        let db = Db::connect(&url).await.expect("reopen");
+        let after = load(&db).await;
+        let Json(state) = status(State(Arc::clone(&after)), headers, Extensions::new()).await;
+        assert!(state.account && !state.setup_required && state.user.is_none());
+        let (username, stored) = db.admin().await.expect("read").expect("existing admin");
+        assert_eq!(username, "Admin");
+        assert_eq!(stored, hash);
+        let try_login = async |password: &str| {
+            login(
+                State(Arc::clone(&after)),
+                HeaderMap::new(),
+                Extensions::new(),
+                credentials(password),
+            )
+            .await
+        };
+        assert!(matches!(try_login(&old).await, Err(Fail::WrongLogin)));
+        let Ok(reply) = try_login(&new).await else {
+            panic!("new password must sign in");
+        };
+        assert_eq!(reply.status(), StatusCode::NO_CONTENT);
+        assert!(reply.headers().contains_key(header::SET_COOKIE));
+        drop(after);
+        db.close().await;
+        std::fs::remove_dir_all(dir).expect("remove temporary folder");
     }
 }
