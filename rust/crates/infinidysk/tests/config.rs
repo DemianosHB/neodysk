@@ -2058,6 +2058,27 @@ async fn a_client_delete_opt_in_moves_to_the_webdav_setting() {
         db.close().await;
     }
 
+    // The older PAR2 experiment's variable is warned about and honoured the same way.
+    let db = Db::connect("sqlite::memory:").await.expect("db");
+    let env = vars(&[("INFINIDYSK_EXPERIMENTS", "par2-repair")]);
+    let store = ConfigStore::load(db.clone(), env).await.expect("load");
+    assert!(store.settings().health.par2_repair);
+    assert!(!store.settings().webdav.client_delete);
+    db.close().await;
+
+    // A change that does not fit the switch is refused, not guessed.
+    let db = Db::connect("sqlite::memory:").await.expect("db");
+    let store = ConfigStore::load(db.clone(), []).await.expect("load");
+    let changes = serde_json::json!({ "webdav": { "client_delete": "yes" } });
+    let error = store
+        .merged(changes.as_object().expect("object"))
+        .expect_err("not a switch");
+    assert!(
+        error.to_string().contains("not a settings change"),
+        "{error}"
+    );
+    db.close().await;
+
     // An explicit refusal wins over the old opt-in.
     let db = Db::connect("sqlite::memory:").await.expect("db");
     let env = vars(&[
