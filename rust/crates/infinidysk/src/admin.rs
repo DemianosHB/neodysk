@@ -944,7 +944,9 @@ async fn post_availability_key(
     applied.map_or(Ok(Json(view)), Err)
 }
 
-/// Replaces every setting; provider, `WebDAV` and Arr changes apply at once.
+/// Replaces every setting; provider, `WebDAV` and Arr changes apply at once. A document
+/// without `queue.history_retention_days`, such as one from an older client, keeps the
+/// saved period; send `null` to keep history forever.
 #[utoipa::path(put, path = "/api/v1/settings", tag = "settings", request_body = Settings,
     responses(
         (status = 200, body = SettingsView),
@@ -952,8 +954,20 @@ async fn post_availability_key(
     ))]
 async fn put_settings(
     State(admin): State<Arc<Admin>>,
-    Json(mut settings): Json<Settings>,
+    Json(body): Json<Value>,
 ) -> Result<Json<SettingsView>, Fail> {
+    let keep_history = body
+        .get("queue")
+        .is_none_or(|queue| queue.get("history_retention_days").is_none());
+    let mut settings: Settings = serde_json::from_value(body)
+        .map_err(|error| Fail::Bad(format!("invalid settings: {error}")))?;
+    let mut expected = None;
+    if keep_history {
+        let store = admin.config.read().await;
+        settings.queue.history_retention_days = store.settings().queue.history_retention_days;
+        // A save in between may have changed it.
+        expected = Some(store.revision());
+    }
     // A mode the write cannot parse would make the probed folder with the default one.
     settings.imports.check_modes()?;
     // The probe can hang on a dead share, so it runs before the settings lock.
@@ -969,7 +983,7 @@ async fn put_settings(
             format!("Cannot write STRM files in {dir:?}: {reason}"),
         ));
     }
-    let view = Box::pin(save_with_bucket(admin, settings, probed, None)).await?;
+    let view = Box::pin(save_with_bucket(admin, settings, probed, expected)).await?;
     Ok(Json(view))
 }
 

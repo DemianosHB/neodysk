@@ -178,8 +178,26 @@ for (const back of [false, true]) {
   });
 }
 
+test("an advanced value can be reset, and a shorter history period is confirmed", async ({ page }) => {
+  await page.goto("/settings/imports#queue-history-retention");
+  const days = page.locator("#queue-history-retention");
+  const save = page.getByRole("button", { name: "Save changes" });
+  await days.fill("10");
+  await page.getByRole("button", { name: /^Reset to default/ }).click();
+  await expect(days).toHaveValue("30");
+  await expect(days).toBeFocused();
+
+  await days.fill("10");
+  await save.click();
+  const dialog = page.getByRole("alertdialog", { name: "Keep less history?" });
+  await expect(dialog).toContainText("older than 10 days");
+  expect((await serverSettings(page)).queue.history_retention_days).toBe(30);
+  await dialog.getByRole("button", { name: "Save shorter period" }).click();
+  await expect.poll(async () => (await serverSettings(page)).queue.history_retention_days).toBe(10);
+});
+
 test("a cleared number blocks the save, and a typed 0 is saved", async ({ page }) => {
-  await page.goto("/settings/imports");
+  await page.goto("/settings/imports#queue-retention");
   const days = page.locator("#queue-retention");
   const save = page.getByRole("button", { name: "Save changes" });
   const before = (await serverSettings(page)).queue.nzb_retention_days;

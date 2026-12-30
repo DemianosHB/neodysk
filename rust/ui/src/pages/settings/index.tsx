@@ -51,6 +51,7 @@ export function Settings() {
   const bucketCheck = useBucketCheck();
   const bucketTest = useRef<HTMLButtonElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
+  const [shortenHistory, setShortenHistory] = useState(false);
   const [bucketOff, setBucketOff] = useState(false);
   const bucketEstimate = useBucketEstimate(slug === "health" && !!settings.data && bucketShown(settings.data));
   const auth = useAuth();
@@ -260,6 +261,13 @@ export function Settings() {
       bucketTest.current?.focus({ preventScroll: true });
       return;
     }
+    // A shorter period forgets history at the next cleanup, so it is confirmed first.
+    const days = draft.queue.history_retention_days;
+    const before = view.settings.queue.history_retention_days;
+    if (days != null && (before == null || days < before)) {
+      setShortenHistory(true);
+      return;
+    }
     // Eviction can change this count while the page is open. Always confirm.
     if (bucket.turningOff) {
       void bucketEstimate.refetch();
@@ -385,6 +393,14 @@ export function Settings() {
         </div>
       </div>
       <PreviewDialog request={preview} onClose={() => setPreview(null)} />
+      <ConfirmDialog
+        open={shortenHistory}
+        onOpenChange={setShortenHistory}
+        title={t("settings.imports.shorten_title")}
+        message={t("settings.imports.shorten_message", { count: draft.queue.history_retention_days ?? 30 })}
+        confirm={t("settings.imports.shorten_confirm")}
+        onConfirm={send}
+      />
       <ConfirmDialog
         open={bucketOff}
         onOpenChange={setBucketOff}

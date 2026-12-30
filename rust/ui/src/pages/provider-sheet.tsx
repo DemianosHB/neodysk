@@ -17,6 +17,7 @@ type Quota = Schemas["Quota"];
 /** Select values cannot be empty; these stand in for "no profile" and "no backbone". */
 const CUSTOM = "__custom";
 const NONE = "__none";
+const PIPELINE_DEPTH = 4;
 
 /** The fields a login check depends on. */
 const loginOf = (p: Provider) => JSON.stringify([p.profile, p.hostname, p.port, p.tls, p.username, p.password]);
@@ -32,7 +33,7 @@ export function blankProvider(priority: number): Provider {
     username: "",
     password: "",
     max_connections: 10,
-    pipeline_depth: 4,
+    pipeline_depth: PIPELINE_DEPTH,
     priority,
     backbone: null,
     enabled: true,
@@ -414,7 +415,10 @@ export function ProviderSheet({
             )}
           </FieldGroup>
 
-          <AdvancedSettings>
+          <AdvancedSettings
+            changed={draft.pipeline_depth === PIPELINE_DEPTH ? 0 : 1}
+            resets={draft.pipeline_depth === PIPELINE_DEPTH ? {} : { pipeline: () => set({ pipeline_depth: PIPELINE_DEPTH }) }}
+          >
             <Field id="pipeline" label={t("providers.sheet.pipeline")} layout="horizontal" hint={t("providers.sheet.pipeline_hint")}>
               <Input
                 id="pipeline"

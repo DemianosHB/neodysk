@@ -646,7 +646,7 @@ function BucketSummary({ bucket, status }: { bucket: Schemas["BucketStorage"]; s
 function EnableHint({ className }: { className: string }) {
   return (
     <p className={className}>
-      <Trans i18nKey="par2.enable_hint" components={{ link: <Link className="underline" to="/settings/health" /> }} />
+      <Trans i18nKey="par2.enable_advanced_hint" components={{ link: <Link className="underline" to="/settings/health#health-par2-repair" /> }} />
     </p>
   );
 }

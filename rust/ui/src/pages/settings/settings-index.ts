@@ -195,6 +195,17 @@ export const ssoDefaults = {
   "auth.oidc.user_role": "",
 } as const;
 
+/** The factory values of the advanced imports, health and mount fields. */
+export const tuningDefaults = {
+  "health.import_check_percent": 5,
+  "queue.verify_article_offsets": false,
+  "queue.history_retention_days": 30,
+  "queue.nzb_retention_days": 30,
+  "health.check_percent": 5,
+  "health.par2_repair": false,
+  "mount.epoch_times": false,
+} as const;
+
 /** How many of the settings under `prefix` are not at their default. */
 export function changedFrom(defaults: Readonly<Record<string, unknown>>, settings: unknown, prefix: string): number {
   return Object.entries(defaults).filter(([path, value]) => path.startsWith(prefix) && at(settings, path) !== value).length;

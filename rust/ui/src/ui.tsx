@@ -1,7 +1,7 @@
-import { type ComponentProps, type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, type Ref, useEffect, useId, useRef, useState, createContext, useContext } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { useLocation } from "react-router";
-import { ChevronLeft, ChevronRight, CircleAlert, Ellipsis, Info, Loader2, Plus, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, CircleAlert, Ellipsis, Info, Loader2, Plus, Trash2, RotateCcw } from "lucide-react";
 import { RadioGroup } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { FieldContext } from "@/lib/field";
@@ -205,12 +205,38 @@ export function Field({
   );
 }
 
+/** Keyed by control id: the reset of each field in an "Advanced settings" section that is not at its default. */
+export type AdvancedResets = Record<string, (() => void) | undefined>;
+const AdvancedReset = createContext<AdvancedResets>({});
+
 function FieldLabel({ id, label, aside }: { id?: string; label: ReactNode; aside?: ReactNode }) {
-  if (!aside) return <Label htmlFor={id}>{label}</Label>;
+  const { t } = useTranslation();
+  const reset = useContext(AdvancedReset)[id ?? ""];
+  if (!aside && !reset) return <Label htmlFor={id}>{label}</Label>;
   return (
     <div className="flex items-center gap-2">
-      <Label htmlFor={id}>{label}</Label>
+      <Label id={reset && `${id}-label`} htmlFor={id} className="min-w-0 has-[>.w-full]:flex-1">
+        {label}
+      </Label>
       {aside}
+      {id && reset && (
+        <IconButton
+          id={`${id}-reset`}
+          label={t("common.reset_default")}
+          aria-labelledby={`${id}-reset ${id}-label`}
+          size="icon-xs"
+          onClick={() => {
+            reset();
+            // The button goes away with the override, so the focus moves to the control.
+            requestAnimationFrame(() => {
+              const control = document.getElementById(id);
+              (control?.querySelector<HTMLElement>('[role="slider"]') ?? control)?.focus();
+            });
+          }}
+        >
+          <RotateCcw />
+        </IconButton>
+      )}
     </div>
   );
 }
@@ -426,6 +452,7 @@ export function AdvancedSettings({
   anchors,
   changed = 0,
   keepOpen = false,
+  resets = {},
   children,
 }: {
   /** Controlled, for a form that opens it to show a field it refuses. */
@@ -437,6 +464,7 @@ export function AdvancedSettings({
   changed?: number;
   /** A field inside is locked or refused, so it must not be hidden. */
   keepOpen?: boolean;
+  resets?: AdvancedResets;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -461,7 +489,7 @@ export function AdvancedSettings({
         {!shown && changed > 0 && <span className="normal-case">· {t("common.advanced_changed", { count: changed })}</span>}
       </CollapsibleTrigger>
       <CollapsibleContent ref={content} className="space-y-4">
-        {children}
+        <AdvancedReset value={resets}>{children}</AdvancedReset>
       </CollapsibleContent>
     </Collapsible>
   );

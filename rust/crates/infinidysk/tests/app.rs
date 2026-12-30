@@ -1563,6 +1563,36 @@ async fn patch_settings_applies_changes_and_refuses_a_stale_revision() {
     server.await.unwrap().unwrap();
 }
 
+/// A client from before the history setting sends a document without it, which must not
+/// turn "keep forever" back into the default period.
+#[tokio::test]
+async fn a_put_without_the_history_period_keeps_the_saved_one() {
+    let (addr, cancel, server, _) = start().await;
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    let mut settings = serde_json::from_str::<Value>(&body).unwrap()["settings"].clone();
+
+    settings["queue"]["history_retention_days"] = Value::Null;
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+
+    settings["queue"]
+        .as_object_mut()
+        .unwrap()
+        .remove("history_retention_days");
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        saved["settings"]["queue"]["history_retention_days"],
+        Value::Null
+    );
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
 /// A mode the save cannot parse stops it before its probe, so the folder the probe makes
 /// keeps the mode that is actually saved instead of the default one.
 #[tokio::test]

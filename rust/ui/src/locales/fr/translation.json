@@ -487,6 +487,7 @@
       "previous": "Précédent"
     },
     "remove": "Supprimer",
+    "reset_default": "Rétablir la valeur par défaut",
     "save": "Enregistrer",
     "save_changes": "Enregistrer les modifications",
     "saved": "Enregistré",
@@ -2288,7 +2289,7 @@
       "sync_undo": "infinidysk n'a pas pu confirmer sur le disque que la base conservée pour annuler la restauration à l'emplacement <code>{{path}}</code> a disparu ; les fichiers de réparation inutilisés sont donc conservés pour protéger un retour en arrière.",
       "title": "Le nettoyage des réparations est suspendu"
     },
-    "enable_hint": "Activez d’abord la réparation PAR2 dans <link>Paramètres → Surveillance d'intégrité</link>, puis redémarrez.",
+    "enable_advanced_hint": "Activez d’abord la réparation PAR2 dans <link>Paramètres → Surveillance d'intégrité → Paramètres avancés</link>, puis redémarrez.",
     "jobs": {
       "cancel": "Annuler la tâche",
       "current": "Tâche en cours",
@@ -3914,6 +3915,10 @@
       "retention_tip": "Ainsi, le même NZB renvoyé le réutilise. L'historique garde sa propre rétention ci-dessous ; les téléchargements restent dans tous les cas.",
       "sample": "Taille d'échantillon d'import",
       "availability_hint": "Vérifie la disponibilité des articles avant qu'un import ne se termine. À 100 %, un import réussi compte comme sa première vérification d'intégrité. L'échantillon seul peut manquer des articles mal placés.",
+      "shorten_confirm": "Enregistrer la durée plus courte",
+      "shorten_message_one": "Le prochain nettoyage supprime les entrées d’historique de plus d’un jour. Les téléchargements restent.",
+      "shorten_message_other": "Le prochain nettoyage supprime les entrées d’historique de plus de {{count, number}} jours. Les téléchargements restent.",
+      "shorten_title": "Conserver moins d’historique ?",
       "verify_offsets": "Vérifier la position des articles",
       "verify_offsets_hint": "Lit les fichiers entiers avant la fin de l'import pour trouver les parties manquantes masquées par des doublons. Cela ralentit les imports et peut consommer beaucoup de quota chez vos fournisseurs."
     },

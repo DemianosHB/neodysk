@@ -425,6 +425,7 @@
       "previous": "Zurück"
     },
     "remove": "Entfernen",
+    "reset_default": "Auf Standard zurücksetzen",
     "save": "Speichern",
     "save_changes": "Änderungen speichern",
     "saved": "Gespeichert",
@@ -2166,7 +2167,7 @@
       "sync_undo": "infinidysk konnte nicht auf dem Datenträger bestätigen, dass die Datenbank für das Rückgängigmachen der Wiederherstellung unter <code>{{path}}</code> weg ist, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
       "title": "Die Reparatur-Bereinigung ist pausiert"
     },
-    "enable_hint": "Aktiviere zuerst die PAR2-Reparatur unter <link>Einstellungen → Integritätsüberwachung</link> und starte neu.",
+    "enable_advanced_hint": "Aktivieren Sie zuerst die PAR2-Reparatur unter <link>Einstellungen → Integritätsüberwachung → Erweiterte Einstellungen</link> und starten Sie neu.",
     "jobs": {
       "cancel": "Aufgabe abbrechen",
       "current": "Aktuelle Aufgabe",
@@ -3826,6 +3827,10 @@
       "history_forever_tip": "Ausschalten, um wieder ab dem eingestellten Zeitraum zu löschen.",
       "sample": "Stichprobe beim Import",
       "availability_hint": "Prüft, ob die Artikel verfügbar sind, bevor ein Import abgeschlossen ist. Bei 100 % zählt ein bestandener Import als erste Integritätsprüfung. Falsch einsortierte Artikel kann die Stichprobe allein übersehen.",
+      "shorten_confirm": "Kürzeren Zeitraum speichern",
+      "shorten_message_one": "Die nächste Bereinigung entfernt Verlaufseinträge, die älter als ein Tag sind. Downloads bleiben erhalten.",
+      "shorten_message_other": "Die nächste Bereinigung entfernt Verlaufseinträge, die älter als {{count, number}} Tage sind. Downloads bleiben erhalten.",
+      "shorten_title": "Weniger Verlauf behalten?",
       "verify_offsets": "Artikelpositionen prüfen",
       "verify_offsets_hint": "Liest ganze Dateien, bevor ein Import abgeschlossen ist, und findet so fehlende Teile, die durch Duplikate verdeckt sind. Das verlangsamt Importe und kann viel Kontingent bei deinen Anbietern verbrauchen."
     },

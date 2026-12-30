@@ -485,6 +485,7 @@
     },
     "remove": "Remove",
     "remove_named": "Remove {{name}}",
+    "reset_default": "Reset to default",
     "save": "Save",
     "save_changes": "Save changes",
     "saved": "Saved",
@@ -2384,7 +2385,7 @@
       "without_set_one": "{{count, number}} posted files this file reads name no PAR2 set",
       "without_set_other": "{{count, number}} posted files this file reads name no PAR2 set"
     },
-    "enable_hint": "Enable PAR2 repair in <link>Settings → Health monitoring</link> and restart first.",
+    "enable_advanced_hint": "Enable PAR2 repair in <link>Settings → Health monitoring → Advanced settings</link> and restart first.",
     "jobs": {
       "cancel": "Cancel job",
       "current": "Current job",
@@ -3880,6 +3881,10 @@
       "retention_hint": "How long an NZB stays stored after its job and files are gone. 0 deletes it at once.",
       "retention_tip": "So the same NZB sent again reuses it. History keeps its own retention below; downloads stay either way.",
       "sample": "Import sample size",
+      "shorten_confirm": "Save shorter period",
+      "shorten_message_one": "The next cleanup removes history entries older than one day. Downloads stay.",
+      "shorten_message_other": "The next cleanup removes history entries older than {{count, number}} days. Downloads stay.",
+      "shorten_title": "Keep less history?",
       "verify_offsets": "Verify article offsets",
       "verify_offsets_hint": "Reads whole files before import completes to find missing parts hidden by duplicates. This slows imports and can use substantial provider quota."
     },
