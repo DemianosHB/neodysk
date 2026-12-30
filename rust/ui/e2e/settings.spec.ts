@@ -196,6 +196,23 @@ test("an advanced value can be reset, and a shorter history period is confirmed"
   await expect.poll(async () => (await serverSettings(page)).queue.history_retention_days).toBe(10);
 });
 
+test("the storage experiment link reveals the bucket settings while PAR2 repair is off", async ({ page }) => {
+  await page.goto("/settings/health#health-par2-repair");
+  const link = page.getByText("To store repairs in an S3-compatible bucket").getByRole("link");
+  const store = page.getByRole("switch", { name: "Store repairs in my bucket" });
+  await expect(store).toBeHidden();
+  await link.click();
+  await page.getByRole("switch", { name: "Keep PAR2 repairs in S3-compatible storage" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(async () => (await serverSettings(page)).experiments).toContain("par2-bucket");
+
+  await page.goto("/settings/health");
+  await expect(store).toBeVisible();
+  await expect(store).not.toBeChecked();
+  await expect(page.getByText("PAR2 storage · Experimental")).toBeVisible();
+  expect((await serverSettings(page)).health.par2_repair).toBe(false);
+});
+
 test("a cleared number blocks the save, and a typed 0 is saved", async ({ page }) => {
   await page.goto("/settings/imports#queue-retention");
   const days = page.locator("#queue-retention");

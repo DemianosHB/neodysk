@@ -1,19 +1,22 @@
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
+import { Link } from "react-router";
 import { pct } from "../../format";
 import { type Settings as Doc } from "../../settings";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { AdvancedSettings, Field, SettingsPanel, Toggle } from "../../ui";
 import { useTuning } from "./advanced";
-import { bucketShown } from "../../par2-bucket";
+import { bucketVisibility } from "../../par2-bucket";
 import { BucketSettings } from "../par2-bucket";
 import { CategoryHealthRules } from "./health-categories";
 import { Section } from "./nav";
+import { inlineLink } from "./model";
 import { useSettingsForm } from "./form";
 
 export function HealthSettings() {
   const { t } = useTranslation();
   const { bucket, bucketCheck, bucketTest, category, dirty, draft, fieldError, label, locked, patch, view } = useSettingsForm();
+  const bucketView = bucketVisibility(view);
   const advanced = useTuning({
     "health-percent": "health.check_percent",
     "health-par2-repair": "health.par2_repair",
@@ -91,19 +94,6 @@ export function HealthSettings() {
           />
         </div>
       </SettingsPanel>
-      {bucketShown(view) && (
-        <BucketSettings
-          view={view}
-          draft={draft.par2_bucket}
-          gate={bucket}
-          check={bucketCheck}
-          locked={locked}
-          dirty={dirty}
-          saveError={(path) => fieldError(path)}
-          testRef={bucketTest}
-          onChange={(value) => patch("par2_bucket", value)}
-        />
-      )}
       <AdvancedSettings {...advanced}>
         <SettingsPanel>
           <Field
@@ -135,13 +125,38 @@ export function HealthSettings() {
           <Toggle
             id="health-par2-repair"
             label={label(t("settings.health.par2_repair"), "health.par2_repair")}
-            hint={t("settings.health.par2_repair_hint")}
+            hint={
+              <>
+                {t("settings.health.par2_repair_hint")}
+                {bucketView === "link" && (
+                  <span className="mt-1 block">
+                    <Trans
+                      i18nKey="settings.health.par2_storage"
+                      components={{ settings_link: <Link className={inlineLink} to="/settings/experiments" /> }}
+                    />
+                  </span>
+                )}
+              </>
+            }
             disabled={locked("health.par2_repair")}
             checked={draft.health.par2_repair}
             onChange={(par2_repair) => patch("health", { par2_repair })}
           />
         </SettingsPanel>
       </AdvancedSettings>
+      {bucketView === "settings" && (
+        <BucketSettings
+          view={view}
+          draft={draft.par2_bucket}
+          gate={bucket}
+          check={bucketCheck}
+          locked={locked}
+          dirty={dirty}
+          saveError={(path) => fieldError(path)}
+          testRef={bucketTest}
+          onChange={(value) => patch("par2_bucket", value)}
+        />
+      )}
     </Section>
   );
 }

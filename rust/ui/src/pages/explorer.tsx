@@ -673,7 +673,7 @@ function RemoveDialog({
                       <Trans
                         i18nKey="explorer.remove.kept_configured"
                         components={{
-                          link: (
+                          settings_link: (
                             <Link
                               to="/settings/download-client"
                               className="text-foreground relative underline underline-offset-4 after:absolute after:-inset-y-1 after:inset-x-0"

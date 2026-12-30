@@ -546,7 +546,7 @@ function BucketAccess({ status }: { status: UseQueryResult<BucketStatus> }) {
             <p>
               <Trans
                 i18nKey="par2.bucket.detail.experiment_off"
-                components={{ link: <Link className="underline" to="/settings/experiments" /> }}
+                components={{ settings_link: <Link className="underline" to="/settings/experiments" /> }}
               />
             </p>
           )}
@@ -646,7 +646,7 @@ function BucketSummary({ bucket, status }: { bucket: Schemas["BucketStorage"]; s
 function EnableHint({ className }: { className: string }) {
   return (
     <p className={className}>
-      <Trans i18nKey="par2.enable_advanced_hint" components={{ link: <Link className="underline" to="/settings/health#health-par2-repair" /> }} />
+      <Trans i18nKey="par2.enable_advanced_hint" components={{ settings_link: <Link className="underline" to="/settings/health#health-par2-repair" /> }} />
     </p>
   );
 }

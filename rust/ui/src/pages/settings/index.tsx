@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { HttpError, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
 import { useQueryClient } from "@tanstack/react-query";
-import { bucketGate, bucketShown } from "../../par2-bucket";
+import { bucketGate, bucketVisibility } from "../../par2-bucket";
 import { bucketOffMessage, tested, useBucketCheck, useBucketEstimate } from "../par2-bucket";
 import { type Settings as Doc, type SettingsView, useSaveSettings, useSettings } from "../../settings";
 import { PreviewDialog, previewKind, type PreviewRequest } from "../../library";
@@ -53,7 +53,7 @@ export function Settings() {
   const saveButton = useRef<HTMLButtonElement>(null);
   const [shortenHistory, setShortenHistory] = useState(false);
   const [bucketOff, setBucketOff] = useState(false);
-  const bucketEstimate = useBucketEstimate(slug === "health" && !!settings.data && bucketShown(settings.data));
+  const bucketEstimate = useBucketEstimate(slug === "health" && !!settings.data && bucketVisibility(settings.data) === "settings");
   const auth = useAuth();
   const status = useStatus(slug === "mount" || slug === "access");
   const [draft, setDraft] = useState<Doc | null>(null);

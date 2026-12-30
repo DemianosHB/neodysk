@@ -747,7 +747,7 @@
       "done": "Supprimé",
       "failed": "Impossible de supprimer {{path}} : <error>{{error}}</error>",
       "forget": "Le retirer aussi de l'historique des téléchargements",
-      "kept_configured": "Cette catégorie est encore proposée aux clients de téléchargement, le dossier reviendrait donc. Retirez-la d'abord sous <link>Client de téléchargement</link>.",
+      "kept_configured": "Cette catégorie est encore proposée aux clients de téléchargement, le dossier reviendrait donc. Retirez-la d'abord sous <settings_link>Client de téléchargement</settings_link>.",
       "kept_not_empty": "Un dossier de catégorie ne peut être supprimé qu'une fois vide. Supprimez d'abord ce qu'il contient.",
       "kept_root": "Ce dossier fait partie de la structure de la bibliothèque et reste.",
       "links_break": "Les liens symboliques de la bibliothèque qui y pointent via le montage se casseront.",
@@ -905,7 +905,7 @@
       "recheck_health": "Revérifier l'intégrité",
       "remove": "Supprimer efface le fichier.",
       "remove_button": "Supprimer",
-      "repair_off": "La <link>réparation automatique</link> est désactivée, « Revérifier » ne fait donc que revérifier les fichiers et aucun remplaçant n'est proposé.",
+      "repair_off": "La <settings_link>réparation automatique</settings_link> est désactivée, « Revérifier » ne fait donc que revérifier les fichiers et aucun remplaçant n'est proposé.",
       "repair_on": "« Revérifier » relance la vérification et la réparation. « Essayer un autre remplaçant » met en file une demande à l'Arr pour une autre release.",
       "replace": "Essayer un autre remplaçant",
       "replace_off": "La réparation automatique est désactivée, aucun remplaçant n'est donc proposé.",
@@ -2289,7 +2289,7 @@
       "sync_undo": "infinidysk n'a pas pu confirmer sur le disque que la base conservée pour annuler la restauration à l'emplacement <code>{{path}}</code> a disparu ; les fichiers de réparation inutilisés sont donc conservés pour protéger un retour en arrière.",
       "title": "Le nettoyage des réparations est suspendu"
     },
-    "enable_advanced_hint": "Activez d’abord la réparation PAR2 dans <link>Paramètres → Surveillance d'intégrité → Paramètres avancés</link>, puis redémarrez.",
+    "enable_advanced_hint": "Activez d’abord la réparation PAR2 dans <settings_link>Paramètres → Surveillance d'intégrité → Paramètres avancés</settings_link>, puis redémarrez.",
     "jobs": {
       "cancel": "Annuler la tâche",
       "current": "Tâche en cours",
@@ -2403,7 +2403,7 @@
       "bucket_only_articles_other": "{{count, number}} articles réparés {{from_sources}}",
       "detail": {
         "detaching": "Une déconnexion remet les réparations sur le disque. Les envois restent en pause jusqu'à sa fin.",
-        "experiment_off": "L'expérience de stockage S3 des réparations PAR2 est désactivée : les réparations conservées uniquement dans le bucket sont illisibles. Activez-la dans <link>Paramètres → Expérimentations</link> et redémarrez.",
+        "experiment_off": "L'expérience de stockage S3 des réparations PAR2 est désactivée : les réparations conservées uniquement dans le bucket sont illisibles. Activez-la dans <settings_link>Paramètres → Expérimentations</settings_link> et redémarrez.",
         "mismatch": "Les paramètres enregistrés pointent vers un autre bucket que celui auquel ce serveur est lié. Rien n'est lu ni écrit tant qu'ils ne correspondent pas à nouveau.",
         "needs_write_test": "La lecture fonctionne. Testez la connexion et enregistrez les paramètres du bucket pour reprendre les envois.",
         "off": "L'accès au bucket est désactivé dans les paramètres. Les références enregistrées sont conservées pour sa réactivation.",
@@ -3868,6 +3868,7 @@
       "media_tip": "ffprobe lit chaque conteneur une fois, uniquement quand rien ne streame ni n'importe. L'image Docker inclut ffprobe.",
       "par2_repair": "Réparation PAR2",
       "par2_repair_hint": "Répare les fichiers endommagés à partir de leurs données de récupération PAR2 quand aucun remplacement n’est trouvé, et répare les fichiers dégradés avant qu’ils ne deviennent illisibles. Les réparations sont enregistrées sur le disque, jusqu’à 4 Go ; une seule réparation s’exécute à la fois et peut lire jusqu’à 100 Go chez vos fournisseurs. Un fichier réparé au moins une fois n’est jamais supprimé. Prend effet après un redémarrage.",
+      "par2_storage": "Pour conserver les réparations dans un bucket compatible S3, commencez dans <settings_link>Paramètres → Expérimentations</settings_link>.",
       "repair": "Réparation",
       "routine": "Vérifications de routine",
       "routine_hint": "Vérifie chaque fichier selon un planning qui ralentit avec l'âge. Les revérifications que vous lancez et les problèmes trouvés pendant la lecture sont traités dans tous les cas.",
@@ -3946,8 +3947,8 @@
       },
       "remove": "Supprimer {{name}}",
       "tls": {
-        "body_one": "{{names}} a <code>skipTlsVerification</code> activé, la clé API est donc envoyée sans validation de certificat et peut être interceptée par un homme du milieu. Ne gardez ceci que pour des indexeurs auto-signés sur un LAN de confiance — voir <link>risques acceptés</link>.",
-        "body_other": "{{names}} ont <code>skipTlsVerification</code> activé, la clé API est donc envoyée sans validation de certificat et peut être interceptée par un homme du milieu. Ne gardez ceci que pour des indexeurs auto-signés sur un LAN de confiance — voir <link>risques acceptés</link>.",
+        "body_one": "{{names}} a <code>skipTlsVerification</code> activé, la clé API est donc envoyée sans validation de certificat et peut être interceptée par un homme du milieu. Ne gardez ceci que pour des indexeurs auto-signés sur un LAN de confiance — voir <docs_link>risques acceptés</docs_link>.",
+        "body_other": "{{names}} ont <code>skipTlsVerification</code> activé, la clé API est donc envoyée sans validation de certificat et peut être interceptée par un homme du milieu. Ne gardez ceci que pour des indexeurs auto-signés sur un LAN de confiance — voir <docs_link>risques acceptés</docs_link>.",
         "flag": "skipTlsVerification est activé : la clé API est envoyée sans validation de certificat et peut être interceptée",
         "title_one": "La vérification TLS est désactivée pour un indexeur avec une clé API",
         "title_other": "La vérification TLS est désactivée pour {{count, number}} indexeurs avec une clé API"
@@ -4796,7 +4797,7 @@
         "rekeyed": "Un nouvel ID de clé d'accès exige de saisir à nouveau sa clé d'accès secrète."
       },
       "keys_hint": "La clé doit pouvoir lire et écrire des objets sous le préfixe. Elle n'a besoin d'aucune permission pour lister, supprimer ou créer des buckets.",
-      "not_running": "L'expérience de stockage S3 des réparations PAR2 n'est pas en cours d'exécution. Activez-la dans <link>Paramètres → Expérimentations</link> et redémarrez pour utiliser le bucket.",
+      "not_running": "L'expérience de stockage S3 des réparations PAR2 n'est pas en cours d'exécution. Activez-la dans <settings_link>Paramètres → Expérimentations</settings_link> et redémarrez pour utiliser le bucket.",
       "off": {
         "bucket_only_one": "{{count, number}} article réparé n'est conservé que dans le bucket. neodysk ne peut pas le lire tant que le stockage dans le bucket est désactivé. Rien n'est supprimé dans le bucket.",
         "bucket_only_many": "{{count, number}} articles réparés ne sont conservés que dans le bucket. neodysk ne peut pas les lire tant que le stockage dans le bucket est désactivé. Rien n'est supprimé dans le bucket.",
@@ -4857,6 +4858,7 @@
         "read_back": "Relecture",
         "repeat_create": "Répéter l'écriture « create-only »"
       },
+      "storage_experimental": "Stockage PAR2 · Expérimental",
       "store": "Stocker les réparations dans mon bucket",
       "store_hint": "Copie les réparations vérifiées dans votre bucket compatible S3, afin qu'elles survivent aux volumes PAR2. Les imports n'attendent jamais un envoi.",
       "test": {
@@ -4870,8 +4872,7 @@
         "passed": "La connexion fonctionne · {{time}}",
         "rejected": "Le service refuse les écritures « create-only ». neodysk lit chaque objet avant de l'écrire, ce qui n'est sûr que si ce préfixe n'a qu'un seul écrivain.",
         "stale": "Les paramètres ont été enregistrés depuis ce test. Testez à nouveau."
-      },
-      "title": "Bucket PAR2"
+      }
     },
     "find": {
       "api_key": "clé API, jeton",

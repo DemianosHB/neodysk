@@ -685,7 +685,7 @@
       "done": "Entfernt",
       "failed": "{{path}} konnte nicht entfernt werden: <error>{{error}}</error>",
       "forget": "Auch aus dem Download-Verlauf entfernen",
-      "kept_configured": "Diese Kategorie wird Download-Clients noch angeboten, daher würde der Ordner neu angelegt. Entferne sie zuerst unter <link>Download-Client</link>.",
+      "kept_configured": "Diese Kategorie wird Download-Clients noch angeboten, daher würde der Ordner neu angelegt. Entferne sie zuerst unter <settings_link>Download-Client</settings_link>.",
       "kept_not_empty": "Ein Kategorieordner kann entfernt werden, sobald keine Dateien mehr darin sind. Entferne zuerst die Einträge darin.",
       "kept_root": "Dieser Ordner gehört zum Aufbau der Bibliothek und bleibt bestehen.",
       "links_break": "Symlinks in der Bibliothek, die über den Mount hierauf zeigen, werden ungültig.",
@@ -843,7 +843,7 @@
       "recheck_health": "Integrität erneut prüfen",
       "remove": "„Entfernen“ löscht die Datei.",
       "remove_button": "Entfernen",
-      "repair_off": "Die <link>automatische Reparatur</link> ist aus, daher prüft „Erneut prüfen“ die Dateien nur erneut, und es wird kein Ersatz angeboten.",
+      "repair_off": "Die <settings_link>automatische Reparatur</settings_link> ist aus, daher prüft „Erneut prüfen“ die Dateien nur erneut, und es wird kein Ersatz angeboten.",
       "repair_on": "„Erneut prüfen“ startet Prüfung und Reparatur von vorn. „Anderen Ersatz versuchen“ stellt eine Anfrage in die Warteschlange, damit das Arr ein anderes Release holt.",
       "replace": "Anderen Ersatz versuchen",
       "replace_off": "Die automatische Reparatur ist aus, daher wird kein Ersatz angeboten.",
@@ -2167,7 +2167,7 @@
       "sync_undo": "infinidysk konnte nicht auf dem Datenträger bestätigen, dass die Datenbank für das Rückgängigmachen der Wiederherstellung unter <code>{{path}}</code> weg ist, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
       "title": "Die Reparatur-Bereinigung ist pausiert"
     },
-    "enable_advanced_hint": "Aktivieren Sie zuerst die PAR2-Reparatur unter <link>Einstellungen → Integritätsüberwachung → Erweiterte Einstellungen</link> und starten Sie neu.",
+    "enable_advanced_hint": "Aktivieren Sie zuerst die PAR2-Reparatur unter <settings_link>Einstellungen → Integritätsüberwachung → Erweiterte Einstellungen</settings_link> und starten Sie neu.",
     "jobs": {
       "cancel": "Aufgabe abbrechen",
       "current": "Aktuelle Aufgabe",
@@ -2271,7 +2271,7 @@
       "bucket_only_articles_other": "{{count, number}} reparierte Artikel {{from_sources}}",
       "detail": {
         "detaching": "Ein Trennen holt Reparaturen zurück auf die Platte. Uploads bleiben pausiert, bis es endet.",
-        "experiment_off": "Das Experiment für PAR2-Reparaturen im S3-Speicher ist aus, daher können Reparaturen, die nur im Bucket liegen, nicht gelesen werden. Schalte es unter <link>Einstellungen → Experimente</link> ein und starte neu.",
+        "experiment_off": "Das Experiment für PAR2-Reparaturen im S3-Speicher ist aus, daher können Reparaturen, die nur im Bucket liegen, nicht gelesen werden. Schalte es unter <settings_link>Einstellungen → Experimente</settings_link> ein und starte neu.",
         "mismatch": "Die gespeicherten Einstellungen zeigen auf einen anderen Bucket als den, an den dieser Server gebunden ist. Es wird nichts gelesen oder geschrieben, bis sie wieder passen.",
         "needs_write_test": "Lesen funktioniert. Teste die Verbindung und speichere die Bucket-Einstellungen, um Uploads fortzusetzen.",
         "off": "Der Bucket-Zugriff ist in den Einstellungen aus. Die gespeicherten Verweise bleiben für den Fall, dass er wieder eingeschaltet wird.",
@@ -3780,6 +3780,7 @@
       "media_tip": "ffprobe liest jeden Container einmal, und nur, während kein Stream und kein Import läuft. Das Docker-Image enthält ffprobe.",
       "par2_repair": "PAR2-Reparatur",
       "par2_repair_hint": "Repariert beschädigte Dateien mit ihren PAR2-Wiederherstellungsdaten, wenn kein Ersatz gefunden wird, und repariert beeinträchtigte Dateien, bevor sie ausfallen. Reparaturen werden auf der Festplatte gespeichert, bis zu 4 GB; es läuft immer nur eine Reparatur, die bis zu 100 GB von den Providern lesen kann. Eine Datei, die je repariert wurde, wird nie gelöscht. Wirkt nach einem Neustart.",
+      "par2_storage": "Um Reparaturen in einem S3-kompatiblen Bucket zu speichern, beginnen Sie unter <settings_link>Einstellungen → Experimente</settings_link>.",
       "repair": "Reparatur",
       "routine": "Regelmäßige Prüfungen",
       "routine_hint": "Prüft jede Datei regelmäßig, mit zunehmendem Alter seltener. Von dir gestartete erneute Prüfungen und bei der Wiedergabe gefundene Probleme werden in jedem Fall bearbeitet.",
@@ -3858,8 +3859,8 @@
       },
       "remove": "{{name}} entfernen",
       "tls": {
-        "body_one": "{{names}} hat <code>skipTlsVerification</code> aktiviert, daher wird der API-Schlüssel ohne Zertifikatsprüfung gesendet und kann von einem Man-in-the-Middle im Netz abgefangen werden. Behalte das nur für selbstsignierte Indexer in einem vertrauenswürdigen LAN – siehe <link>akzeptierte Risiken</link>.",
-        "body_other": "{{names}} haben <code>skipTlsVerification</code> aktiviert, daher wird der API-Schlüssel ohne Zertifikatsprüfung gesendet und kann von einem Man-in-the-Middle im Netz abgefangen werden. Behalte das nur für selbstsignierte Indexer in einem vertrauenswürdigen LAN – siehe <link>akzeptierte Risiken</link>.",
+        "body_one": "{{names}} hat <code>skipTlsVerification</code> aktiviert, daher wird der API-Schlüssel ohne Zertifikatsprüfung gesendet und kann von einem Man-in-the-Middle im Netz abgefangen werden. Behalte das nur für selbstsignierte Indexer in einem vertrauenswürdigen LAN – siehe <docs_link>akzeptierte Risiken</docs_link>.",
+        "body_other": "{{names}} haben <code>skipTlsVerification</code> aktiviert, daher wird der API-Schlüssel ohne Zertifikatsprüfung gesendet und kann von einem Man-in-the-Middle im Netz abgefangen werden. Behalte das nur für selbstsignierte Indexer in einem vertrauenswürdigen LAN – siehe <docs_link>akzeptierte Risiken</docs_link>.",
         "flag": "skipTlsVerification ist an: Der API-Schlüssel wird ohne Zertifikatsprüfung gesendet und kann abgefangen werden",
         "title_one": "Die TLS-Prüfung ist für einen Indexer mit API-Schlüssel aus",
         "title_other": "Die TLS-Prüfung ist für {{count, number}} Indexer mit API-Schlüssel aus"
@@ -4708,7 +4709,7 @@
         "rekeyed": "Eine neue Zugriffsschlüssel-ID braucht ihren geheimen Zugriffsschlüssel erneut."
       },
       "keys_hint": "Der Schlüssel muss Objekte unter dem Präfix lesen und schreiben können. Er braucht keine Berechtigung zum Auflisten, Löschen oder Erstellen von Buckets.",
-      "not_running": "Das Experiment für PAR2-Reparaturen im S3-Speicher läuft nicht. Schalte es unter <link>Einstellungen → Experimente</link> ein und starte neu, um den Bucket zu nutzen.",
+      "not_running": "Das Experiment für PAR2-Reparaturen im S3-Speicher läuft nicht. Schalte es unter <settings_link>Einstellungen → Experimente</settings_link> ein und starte neu, um den Bucket zu nutzen.",
       "off": {
         "bucket_only_one": "{{count, number}} reparierter Artikel liegt nur im Bucket. neodysk kann ihn nicht lesen, solange der Bucket-Speicher aus ist. Im Bucket wird nichts gelöscht.",
         "bucket_only_other": "{{count, number}} reparierte Artikel liegen nur im Bucket. neodysk kann sie nicht lesen, solange der Bucket-Speicher aus ist. Im Bucket wird nichts gelöscht.",
@@ -4766,6 +4767,7 @@
         "read_back": "Zurücklesen",
         "repeat_create": "Create-only-Schreibvorgang wiederholen"
       },
+      "storage_experimental": "PAR2-Speicher · Experimentell",
       "store": "Reparaturen in meinem Bucket speichern",
       "store_hint": "Kopiert geprüfte Reparaturen in deinen S3-kompatiblen Bucket, damit sie die PAR2-Volumes überdauern. Importe warten nie auf einen Upload.",
       "test": {
@@ -4779,8 +4781,7 @@
         "passed": "Verbindung funktioniert · {{time}}",
         "rejected": "Der Dienst lehnt Create-only-Schreibvorgänge ab. neodysk liest jedes Objekt vor dem Schreiben, was nur sicher ist, solange dieses Präfix einen Schreiber hat.",
         "stale": "Die Einstellungen wurden seit diesem Test gespeichert. Teste erneut."
-      },
-      "title": "PAR2-Bucket"
+      }
     },
     "find": {
       "api_key": "API-Schlüssel, Token",
