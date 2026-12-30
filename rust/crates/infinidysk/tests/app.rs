@@ -1593,6 +1593,32 @@ async fn a_put_without_the_history_period_keeps_the_saved_one() {
     server.await.unwrap().unwrap();
 }
 
+/// A client that does not know the delete switch must not turn it off.
+#[tokio::test]
+async fn a_put_without_the_delete_switch_keeps_the_saved_one() {
+    let (addr, cancel, server, _) = start().await;
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    let mut settings = serde_json::from_str::<Value>(&body).unwrap()["settings"].clone();
+
+    settings["webdav"]["client_delete"] = json!(true);
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+
+    settings["webdav"]
+        .as_object_mut()
+        .unwrap()
+        .remove("client_delete");
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(saved["settings"]["webdav"]["client_delete"], json!(true));
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
 /// A mode the save cannot parse stops it before its probe, so the folder the probe makes
 /// keeps the mode that is actually saved instead of the default one.
 #[tokio::test]

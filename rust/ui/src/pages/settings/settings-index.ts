@@ -50,6 +50,7 @@ export const settingsIndex: readonly SettingEntry[] = [
   { slug: "webdav", anchor: "dav-ro-user", label: "settings.webdav.read_only.panel", hint: "settings.webdav.read_only.user_hint", path: "webdav.read_only_user" },
   { slug: "webdav", anchor: "dav-download-key", label: "settings.webdav.download_key", hint: "settings.webdav.download_key_hint", path: "webdav.download_key" },
   { slug: "webdav", anchor: "dav-idle-timeout", label: "settings.webdav.idle_timeout", hint: "settings.webdav.idle_timeout_hint", path: "webdav.idle_timeout_seconds", keywords: words.timeout },
+  { slug: "webdav", anchor: "dav-client-delete", label: "settings.webdav.client_delete", hint: "settings.webdav.client_delete_hint", path: "webdav.client_delete" },
   { slug: "webdav", anchor: "rclone-rc-enabled", label: "settings.webdav.rclone_notify", hint: "settings.webdav.rclone_notify_hint", path: "rclone_rc.enabled", keywords: words.cache },
   { slug: "mount", anchor: "mount-fuse", label: "settings.mount.fuse", hint: "settings.mount.fuse_hint", path: "mount.fuse" },
   { slug: "mount", anchor: "mount-dir", label: "settings.mount.dir", hint: "settings.mount.dir_hint", path: "mount.dir" },
@@ -204,6 +205,7 @@ export const tuningDefaults = {
   "health.check_percent": 5,
   "health.par2_repair": false,
   "mount.epoch_times": false,
+  "webdav.client_delete": false,
 } as const;
 
 /** How many of the settings under `prefix` are not at their default. */

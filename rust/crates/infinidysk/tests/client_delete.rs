@@ -166,7 +166,7 @@ async fn start(
         ("INFINIDYSK__AUTH__API_KEY", "adminkey".to_owned()),
         ("INFINIDYSK__SAB__API_KEY", "sabkey".to_owned()),
         ("INFINIDYSK__WEBDAV__PASSWORD", "pw".to_owned()),
-        ("INFINIDYSK__EXPERIMENTS", r#"["client-delete"]"#.to_owned()),
+        ("INFINIDYSK__WEBDAV__CLIENT_DELETE", "true".to_owned()),
         (
             "INFINIDYSK__MOUNT__DIR",
             root.join("mnt").display().to_string(),

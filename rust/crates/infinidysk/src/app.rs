@@ -750,8 +750,12 @@ pub async fn serve_with_primary(
         let health = Arc::clone(&health);
         spawn_named("health", async move { health.run().await })
     };
-    if !infinidysk_core::experiments().is_empty() {
-        tracing::warn!(experiments = ?infinidysk_core::experiments(), "experiments on");
+    let experiments: Vec<&String> = infinidysk_core::experiments()
+        .iter()
+        .filter(|name| !config::promoted_experiment(name))
+        .collect();
+    if !experiments.is_empty() {
+        tracing::warn!(?experiments, "experiments on");
     }
     if boot.trace_minutes > 0 {
         info!(minutes = boot.trace_minutes, "tracing new reads");
@@ -1217,7 +1221,7 @@ pub async fn serve_with_primary(
         let notifier = Arc::clone(&notifier);
         discovery.set_import_hook(move |folder| notifier.note_scan_path(folder));
     }
-    if infinidysk_core::experiment(crate::client_delete::EXPERIMENT) {
+    if settings.webdav.client_delete {
         vfs.set_remover(crate::client_delete::remover(crate::client_delete::Parts {
             db: db.clone(),
             config: Arc::clone(&config),
@@ -1225,7 +1229,7 @@ pub async fn serve_with_primary(
         }));
     }
     // Spawned after the remover is installed, so the first FUSE lookup and delete see the
-    // `client-delete` experiment (writable folder modes included).
+    // remover (writable folder modes included).
     #[cfg(target_os = "linux")]
     let mount = fuse.then(|| {
         spawn_named(
@@ -1980,6 +1984,7 @@ impl Live {
         settings.mount.dir != self.mount_dir
             || settings.mount.fuse != self.fuse
             || settings.mount.epoch_times != self.epoch_times
+            || settings.webdav.client_delete != self.dav.vfs.can_remove()
             || tuning.meta_cache_mb != self.tuning.meta_cache_mb
             || tuning.fuse_max_readahead_kb != self.tuning.fuse_max_readahead_kb
             || tuning.fuse_max_background != self.tuning.fuse_max_background

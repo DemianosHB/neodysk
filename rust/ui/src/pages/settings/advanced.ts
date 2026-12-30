@@ -12,7 +12,7 @@ export function useTuning(fields: Record<string, keyof typeof tuningDefaults>) {
     const value = tuningDefaults[path];
     if (same(at(draft, path), value)) continue;
     changed += 1;
-    const [section, key] = path.split(".") as ["queue" | "health" | "mount", string];
+    const [section, key] = path.split(".") as ["queue" | "health" | "mount" | "webdav", string];
     if (!locked(path)) resets[id] = () => patch(section, { [key]: value });
   }
   return {

@@ -521,3 +521,23 @@ test("leaving after a lost save keeps the jobs waiting until the settings are re
   await expect(days).toHaveValue(before);
   await expect(page.getByText("Save these settings first to run it.")).toBeVisible();
 });
+
+test("file manager deletes need an advanced opt-in and a restart", async ({ page }) => {
+  await page.goto("/settings/webdav");
+  const advanced = page.getByRole("button", { name: /Advanced settings/ });
+  const allow = page.getByRole("switch", { name: "Allow deletions", exact: true });
+  const save = page.getByRole("button", { name: "Save changes" });
+  await expect(advanced).toHaveAttribute("aria-expanded", "false");
+  await expect(allow).toBeHidden();
+  await advanced.click();
+  await expect(allow).not.toBeChecked();
+  await expect(allow).toHaveAccessibleDescription("Anyone with the WebDAV login or write access to the FUSE mount can permanently delete downloads in categories no Arr uses. neodysk does not ask for confirmation. Changes take effect after a restart.");
+  await page.getByRole("button", { name: "How it works for deletions" }).click();
+  await expect(page.getByText("You cannot delete files that clients have open for reading or downloads imported by an Arr. If neodysk cannot check which categories an Arr uses, it refuses the delete.")).toBeVisible();
+  await allow.click();
+  await save.click();
+  await expect(save).toBeHidden();
+  await page.reload();
+  await advanced.click();
+  await expect(allow).toBeChecked();
+});

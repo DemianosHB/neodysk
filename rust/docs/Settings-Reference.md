@@ -106,6 +106,7 @@ A list of Trakt, MDBList or Plex watchlists, or Overseerr/Jellyseerr instances, 
 | `webdav.hash_key` | Empty | `INFINIDYSK__WEBDAV__HASH_KEY` | Key of the HMAC the two passwords are stored as; made on first start. |  |
 | `webdav.download_key` | Empty | `INFINIDYSK__WEBDAV__DOWNLOAD_KEY` | `downloadKey` that `/view` links must carry. |  |
 | `webdav.idle_timeout_seconds` | `300` | `INFINIDYSK__WEBDAV__IDLE_TIMEOUT_SECONDS` | Seconds an HTTP response (`WebDAV`, `/view`, play streams) may go unconsumed before the connection closes and its read leaves the active reads; 0 disables. Must exceed how long a player may pause reading with a full buffer (mobile and web players buffer 60-180 s of low-bitrate video). v1 `usenet.streaming-write-timeout-seconds`. | [Troubleshooting](Troubleshooting) |
+| `webdav.client_delete` | `false` | `INFINIDYSK__WEBDAV__CLIENT_DELETE` | Allow permanent deletes over `WebDAV` and FUSE in categories no Arr uses. Takes effect after a restart. | [Configuration](Configuration) |
 
 ## `rclone_rc`
 

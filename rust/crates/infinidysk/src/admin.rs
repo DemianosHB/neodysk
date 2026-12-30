@@ -807,7 +807,10 @@ fn view(admin: &Admin, store: &ConfigStore) -> SettingsView {
         locked: store.locked().collect(),
         restart_required: admin.live.restart_required(store.settings()),
         experiments: &config::EXPERIMENTS,
-        env_experiments: infinidysk_core::env_experiments(),
+        env_experiments: infinidysk_core::env_experiments()
+            .into_iter()
+            .filter(|name| !config::promoted_experiment(name))
+            .collect(),
     }
 }
 
@@ -945,8 +948,8 @@ async fn post_availability_key(
 }
 
 /// Replaces every setting; provider, `WebDAV` and Arr changes apply at once. A document
-/// without `queue.history_retention_days`, such as one from an older client, keeps the
-/// saved period; send `null` to keep history forever.
+/// without `queue.history_retention_days` or `webdav.client_delete`, such as one from an
+/// older client, keeps the saved values; send `null` to keep history forever.
 #[utoipa::path(put, path = "/api/v1/settings", tag = "settings", request_body = Settings,
     responses(
         (status = 200, body = SettingsView),
@@ -959,13 +962,21 @@ async fn put_settings(
     let keep_history = body
         .get("queue")
         .is_none_or(|queue| queue.get("history_retention_days").is_none());
+    let keep_client_delete = body
+        .get("webdav")
+        .is_none_or(|webdav| webdav.get("client_delete").is_none());
     let mut settings: Settings = serde_json::from_value(body)
         .map_err(|error| Fail::Bad(format!("invalid settings: {error}")))?;
     let mut expected = None;
-    if keep_history {
+    if keep_history || keep_client_delete {
         let store = admin.config.read().await;
-        settings.queue.history_retention_days = store.settings().queue.history_retention_days;
-        // A save in between may have changed it.
+        if keep_history {
+            settings.queue.history_retention_days = store.settings().queue.history_retention_days;
+        }
+        if keep_client_delete {
+            settings.webdav.client_delete = store.settings().webdav.client_delete;
+        }
+        // A save in between may have changed an omitted value.
         expected = Some(store.revision());
     }
     // A mode the write cannot parse would make the probed folder with the default one.

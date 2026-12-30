@@ -1178,3 +1178,22 @@ export function TextList({
     </div>
   );
 }
+
+/** The detailed rules behind a setting or job, collapsed under "How it works". */
+export function HowItWorks({ label, children }: { label: string; children: ReactNode }) {
+  const { t } = useTranslation();
+  return (
+    <Collapsible className="group/how mt-2">
+      <CollapsibleTrigger
+        aria-label={label}
+        className="text-muted-foreground hover:text-foreground relative flex items-center gap-1 rounded-sm text-xs font-medium after:absolute after:-inset-x-2 after:-inset-y-1.5"
+      >
+        <ChevronRight className="size-3.5 transition-transform group-data-[state=open]/how:rotate-90" />
+        {t("maintenance.job.how_it_works")}
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <ul className="text-muted-foreground mt-2 max-w-prose list-disc space-y-1 pl-4 text-xs">{children}</ul>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
