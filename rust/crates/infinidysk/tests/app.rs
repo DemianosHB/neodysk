@@ -1683,6 +1683,11 @@ async fn a_put_without_the_delete_switch_keeps_the_saved_one() {
     let saved: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(saved["settings"]["webdav"]["client_delete"], json!(true));
 
+    settings["webdav"]["client_delete"] = json!("yes");
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 400 Bad Request", "{body}");
+
     cancel.cancel();
     server.await.unwrap().unwrap();
 }

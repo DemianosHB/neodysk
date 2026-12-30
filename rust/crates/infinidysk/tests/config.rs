@@ -1987,6 +1987,13 @@ async fn a_par2_experiment_variable_keeps_repair_on_and_locks_it() {
 #[tokio::test]
 async fn a_client_delete_opt_in_moves_to_the_webdav_setting() {
     let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    // The warning about the old variable is formatted, as in the server.
+    let _log =
+        tracing::subscriber::set_default(tracing_subscriber::fmt().with_test_writer().finish());
+    for name in ["client-delete", "par2-repair"] {
+        assert!(infinidysk::config::promoted_experiment(name), "{name}");
+    }
+    assert!(!infinidysk::config::promoted_experiment("weight-large"));
     let vars = |pairs: &[(&str, &str)]| {
         pairs
             .iter()

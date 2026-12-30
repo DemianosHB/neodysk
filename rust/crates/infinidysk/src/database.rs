@@ -2324,6 +2324,18 @@ mod tests {
                 .await
                 .expect("empty install")
         );
+        // Neither an unknown kind of database nor an unreachable server reports success.
+        for url in [
+            "mysql://localhost/placeholder",
+            "postgres://user:placeholder-db-password@127.0.0.1:1/db",
+        ] {
+            assert!(
+                infinidysk_db::reset_admin_password(url, "placeholder-hash")
+                    .await
+                    .is_err(),
+                "{url}"
+            );
+        }
     }
 
     #[tokio::test]
