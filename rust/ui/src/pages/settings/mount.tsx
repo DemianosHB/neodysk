@@ -1,5 +1,6 @@
 import { Trans, useTranslation } from "react-i18next";
-import { Field, SettingsPanel, Status, Toggle } from "../../ui";
+import { AdvancedSettings, Field, SettingsPanel, Status, Toggle } from "../../ui";
+import { useTuning } from "./advanced";
 import { PerformanceSettings } from "../performance";
 import { Section } from "./nav";
 import { PreviewedInput } from "../../components/secret-field";
@@ -8,6 +9,7 @@ import { useSettingsForm } from "./form";
 export function MountSettings() {
   const { t } = useTranslation();
   const { category, draft, fieldError, label, locked, patch, previewChange, saved, status } = useSettingsForm();
+  const advanced = useTuning({ "mount-epoch-times": "mount.epoch_times" });
   return (
     <Section category={category}>
       <SettingsPanel>
@@ -50,15 +52,19 @@ export function MountSettings() {
             onPreview={(mount_dir) => previewChange({ mount_dir })}
           />
         </Field>
-        <Toggle
-          id="mount-epoch-times"
-          label={label(t("settings.mount.epoch"), "mount.epoch_times")}
-          hint={<Trans i18nKey="settings.mount.epoch_hint" components={{ code: <code /> }} />}
-          disabled={locked("mount.epoch_times")}
-          checked={draft.mount.epoch_times}
-          onChange={(epoch_times) => patch("mount", { epoch_times })}
-        />
       </SettingsPanel>
+      <AdvancedSettings {...advanced}>
+        <SettingsPanel>
+          <Toggle
+            id="mount-epoch-times"
+            label={label(t("settings.mount.epoch"), "mount.epoch_times")}
+            hint={<Trans i18nKey="settings.mount.epoch_hint" components={{ code: <code /> }} />}
+            disabled={locked("mount.epoch_times")}
+            checked={draft.mount.epoch_times}
+            onChange={(epoch_times) => patch("mount", { epoch_times })}
+          />
+        </SettingsPanel>
+      </AdvancedSettings>
     </Section>
   );
 }

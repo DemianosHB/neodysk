@@ -830,12 +830,136 @@ fn binary() -> tokio::process::Command {
         .env_clear()
         .env("RUST_LOG", "info")
         .kill_on_drop(true);
-    for key in ["PATH", "HOME", "TMPDIR"] {
+    // LLVM_PROFILE_FILE only says where a coverage run collects the child's profile.
+    for key in ["PATH", "HOME", "TMPDIR", "LLVM_PROFILE_FILE"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
     }
     command
+}
+
+#[tokio::test]
+async fn reset_password_refuses_unsafe_starts_without_printing_secrets() {
+    use infinidysk::instance::{Attempt, InstanceLock};
+
+    let dir = ShutdownTempDir::new("reset");
+    let run = async |args: &[&str], url: Option<&str>| {
+        let mut cmd = binary();
+        cmd.arg("reset-password")
+            .args(args)
+            .env("INFINIDYSK_CONFIG_DIR", &dir.0)
+            .env("RUST_BACKTRACE", "1")
+            .stdin(Stdio::null());
+        if let Some(url) = url {
+            cmd.env("INFINIDYSK_DATABASE_URL", url);
+        }
+        tokio::time::timeout(Duration::from_secs(10), cmd.output())
+            .await
+            .expect("command must not wait or serve")
+            .expect("run binary")
+    };
+    let failed = |out: std::process::Output, reason: &str| {
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(out.stdout, b"");
+        let line = String::from_utf8(out.stderr).expect("UTF-8 warning");
+        assert_eq!(line.lines().count(), 1);
+        assert!(line.contains("WARN") && line.contains("reason=") && line.contains(reason));
+        assert!(!line.contains("backtrace") && !line.contains("placeholder-"));
+    };
+    let usage = run(&["placeholder-argument"], None).await;
+    assert_eq!(usage.status.code(), Some(2));
+    assert_eq!(usage.stdout, b"");
+    assert_eq!(usage.stderr, b"usage: infinidysk reset-password\n");
+
+    let bad_url = "postgres://user:placeholder-db-password@localhost/db?unknown=placeholder-value";
+    failed(run(&[], Some(bad_url)).await, "database URL");
+    let Attempt::Acquired(lock) = InstanceLock::try_acquire(&dir.0).expect("lock") else {
+        panic!("test folder must be free");
+    };
+    failed(run(&[], None).await, "stop infinidysk");
+    drop(lock);
+    failed(run(&[], None).await, "interactive terminal");
+
+    let intent = dir.0.join("infinidysk.sqlite.restore.json");
+    std::fs::write(&intent, b"placeholder-intent").expect("stage intent");
+    failed(run(&[], None).await, "pending restore");
+    let postgres = "postgres://user:placeholder-db-password@localhost/db";
+    failed(run(&[], Some(postgres)).await, "pending restore");
+    assert_eq!(
+        std::fs::read(intent).expect("untouched intent"),
+        b"placeholder-intent"
+    );
+    for name in ["infinidysk.sqlite", "metrics.sqlite", "logs"] {
+        assert!(!dir.0.join(name).try_exists().expect("stat"));
+    }
+}
+
+/// Runs `reset-password` on a terminal of its own (`script`), answering each prompt once
+/// it shows, since the command drops input typed before.
+async fn reset_on_a_terminal(dir: &std::path::Path, entries: [&str; 2]) -> (bool, String) {
+    let shell = binary();
+    let mut command = tokio::process::Command::new("script");
+    command.env_clear().kill_on_drop(true);
+    for (key, value) in shell.as_std().get_envs() {
+        if let Some(value) = value {
+            command.env(key, value);
+        }
+    }
+    let program = env!("CARGO_BIN_EXE_infinidysk");
+    let mut child = command
+        .args(["-qec", &format!("'{program}' reset-password"), "/dev/null"])
+        .env("INFINIDYSK_CONFIG_DIR", dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start script");
+    let mut input = child.stdin.take().expect("stdin");
+    let mut output = child.stdout.take().expect("stdout");
+    let mut seen = Vec::new();
+    let exchange = async {
+        let prompts = ["New admin password: ", "Repeat new admin password: "];
+        for (prompt, entry) in prompts.into_iter().zip(entries) {
+            while !String::from_utf8_lossy(&seen).contains(prompt) {
+                let mut chunk = [0; 1024];
+                let count = output.read(&mut chunk).await.expect("read terminal");
+                assert_ne!(count, 0, "{}", String::from_utf8_lossy(&seen));
+                seen.extend_from_slice(&chunk[..count]);
+            }
+            input
+                .write_all(format!("{entry}\n").as_bytes())
+                .await
+                .expect("type");
+        }
+        output.read_to_end(&mut seen).await.expect("read rest");
+        child.wait().await.expect("exit").success()
+    };
+    let ok = tokio::time::timeout(Duration::from_secs(60), exchange)
+        .await
+        .expect("reset-password finishes");
+    (ok, String::from_utf8_lossy(&seen).into_owned())
+}
+
+#[tokio::test]
+async fn reset_password_on_a_terminal_replaces_the_hash_without_echoing() {
+    let dir = ShutdownTempDir::new("reset-tty");
+    let url = format!("sqlite:{}", dir.0.join("infinidysk.sqlite").display());
+    let db = Db::connect(&url).await.expect("create database");
+    assert!(db.create_admin("admin", "old-hash").await.expect("admin"));
+    db.close().await;
+
+    let (ok, shown) = reset_on_a_terminal(&dir.0, ["first-entry-1", "other-entry-2"]).await;
+    assert!(!ok, "{shown}");
+    assert!(!shown.contains("-entry-"), "{shown}");
+
+    let (ok, shown) = reset_on_a_terminal(&dir.0, ["new-entry-123", "new-entry-123"]).await;
+    assert!(ok, "{shown}");
+    assert!(!shown.contains("-entry-"), "{shown}");
+
+    let db = Db::connect(&url).await.expect("reopen");
+    let (_, stored) = db.admin().await.expect("read").expect("admin");
+    assert_ne!(stored, "old-hash");
+    db.close().await;
 }
 
 /// A config folder or saved settings that cannot be used stop startup with one warning,
@@ -1502,6 +1626,67 @@ async fn patch_settings_applies_changes_and_refuses_a_stale_revision() {
     let (_, body) = send(addr, &admin_request("GET", "/api/v1/openapi.json", "")).await;
     let spec: Value = serde_json::from_str(&body).unwrap();
     assert!(spec["paths"]["/api/v1/settings"]["patch"].is_object());
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+/// A client from before the history setting sends a document without it, which must not
+/// turn "keep forever" back into the default period.
+#[tokio::test]
+async fn a_put_without_the_history_period_keeps_the_saved_one() {
+    let (addr, cancel, server, _) = start().await;
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    let mut settings = serde_json::from_str::<Value>(&body).unwrap()["settings"].clone();
+
+    settings["queue"]["history_retention_days"] = Value::Null;
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+
+    settings["queue"]
+        .as_object_mut()
+        .unwrap()
+        .remove("history_retention_days");
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        saved["settings"]["queue"]["history_retention_days"],
+        Value::Null
+    );
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+/// A client that does not know the delete switch must not turn it off.
+#[tokio::test]
+async fn a_put_without_the_delete_switch_keeps_the_saved_one() {
+    let (addr, cancel, server, _) = start().await;
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    let mut settings = serde_json::from_str::<Value>(&body).unwrap()["settings"].clone();
+
+    settings["webdav"]["client_delete"] = json!(true);
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+
+    settings["webdav"]
+        .as_object_mut()
+        .unwrap()
+        .remove("client_delete");
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(saved["settings"]["webdav"]["client_delete"], json!(true));
+
+    settings["webdav"]["client_delete"] = json!("yes");
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 400 Bad Request", "{body}");
 
     cancel.cancel();
     server.await.unwrap().unwrap();

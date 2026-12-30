@@ -166,6 +166,8 @@ async fn start(
         ("INFINIDYSK__AUTH__API_KEY", "adminkey".to_owned()),
         ("INFINIDYSK__SAB__API_KEY", "sabkey".to_owned()),
         ("INFINIDYSK__WEBDAV__PASSWORD", "pw".to_owned()),
+        ("INFINIDYSK__WEBDAV__CLIENT_DELETE", "true".to_owned()),
+        // As an install from the experiment's time may still carry it.
         ("INFINIDYSK__EXPERIMENTS", r#"["client-delete"]"#.to_owned()),
         (
             "INFINIDYSK__MOUNT__DIR",
@@ -206,6 +208,11 @@ async fn deletes_only_downloads_no_arr_uses_and_only_what_is_named() {
     let (_, wildcard_dir, _) = download(&db, "old_manual", "wildcard", &["a.mkv"]).await;
 
     let (addr, server, cancel) = start(&root).await;
+
+    // The former experiment is a setting now, so it is not listed as switched on.
+    let (_, view) = admin(addr, "GET", "/api/v1/settings", "").await;
+    assert_eq!(view["env_experiments"], json!([]), "{view}");
+    assert_eq!(view["settings"]["webdav"]["client_delete"], json!(true));
 
     // While an Arr has not answered, which categories it uses is unknown.
     let closed = TcpListener::bind("127.0.0.1:0")

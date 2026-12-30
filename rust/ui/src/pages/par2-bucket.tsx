@@ -145,7 +145,7 @@ function KeyInput({
 }
 
 /**
- * Settings › Health › PAR2 bucket: the two storage choices, the connection and its test. The page's save sends them
+ * Settings › Health › PAR2 storage: the two storage choices, the connection and its test. The page's save sends them
  * with the rest of the category; `gate` tells it when a test must pass first.
  */
 export function BucketSettings({
@@ -267,12 +267,12 @@ export function BucketSettings({
           <Info />
           <AlertDescription>
             <p>
-              <Trans i18nKey="settings.par2_bucket.not_running" components={{ link: <Link className="underline" to="/settings/experiments" /> }} />
+              <Trans i18nKey="settings.par2_bucket.not_running" components={{ settings_link: <Link className="underline" to="/settings/experiments" /> }} />
             </p>
           </AlertDescription>
         </Alert>
       )}
-      <SettingsPanel title={t("settings.par2_bucket.title")}>
+      <SettingsPanel title={t("settings.par2_bucket.storage_experimental")}>
         <div className="space-y-3">
           <Toggle
             id="bucket-enabled"

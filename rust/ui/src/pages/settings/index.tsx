@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { HttpError, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
 import { useQueryClient } from "@tanstack/react-query";
-import { bucketGate, bucketShown } from "../../par2-bucket";
+import { bucketGate, bucketVisibility } from "../../par2-bucket";
 import { bucketOffMessage, tested, useBucketCheck, useBucketEstimate } from "../par2-bucket";
 import { type Settings as Doc, type SettingsView, useSaveSettings, useSettings } from "../../settings";
 import { PreviewDialog, previewKind, type PreviewRequest } from "../../library";
@@ -51,8 +51,9 @@ export function Settings() {
   const bucketCheck = useBucketCheck();
   const bucketTest = useRef<HTMLButtonElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
+  const [shortenHistory, setShortenHistory] = useState(false);
   const [bucketOff, setBucketOff] = useState(false);
-  const bucketEstimate = useBucketEstimate(slug === "health" && !!settings.data && bucketShown(settings.data));
+  const bucketEstimate = useBucketEstimate(slug === "health" && !!settings.data && bucketVisibility(settings.data) === "settings");
   const auth = useAuth();
   const status = useStatus(slug === "mount" || slug === "access");
   const [draft, setDraft] = useState<Doc | null>(null);
@@ -260,6 +261,13 @@ export function Settings() {
       bucketTest.current?.focus({ preventScroll: true });
       return;
     }
+    // A shorter period forgets history at the next cleanup, so it is confirmed first.
+    const days = draft.queue.history_retention_days;
+    const before = view.settings.queue.history_retention_days;
+    if (days != null && (before == null || days < before)) {
+      setShortenHistory(true);
+      return;
+    }
     // Eviction can change this count while the page is open. Always confirm.
     if (bucket.turningOff) {
       void bucketEstimate.refetch();
@@ -385,6 +393,14 @@ export function Settings() {
         </div>
       </div>
       <PreviewDialog request={preview} onClose={() => setPreview(null)} />
+      <ConfirmDialog
+        open={shortenHistory}
+        onOpenChange={setShortenHistory}
+        title={t("settings.imports.shorten_title")}
+        message={t("settings.imports.shorten_message", { count: draft.queue.history_retention_days ?? 30 })}
+        confirm={t("settings.imports.shorten_confirm")}
+        onConfirm={send}
+      />
       <ConfirmDialog
         open={bucketOff}
         onOpenChange={setBucketOff}

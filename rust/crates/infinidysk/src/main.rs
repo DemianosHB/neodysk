@@ -39,6 +39,22 @@ async fn run(
     allocator: infinidysk_allocator::Applied,
     primary: infinidysk_nntp::PrimaryHooks,
 ) -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("reset-password")) {
+        if std::env::args_os().nth(2).is_some() {
+            eprintln!("usage: infinidysk reset-password");
+            std::process::exit(2);
+        }
+        if let Err(reason) = app::reset_password().await {
+            tracing_subscriber::fmt()
+                .with_writer(std::io::stderr)
+                .with_ansi(false)
+                .init();
+            tracing::warn!(%reason, "could not reset the admin password");
+            std::process::exit(1);
+        }
+        println!("Admin password reset. Start infinidysk and sign in again.");
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("openapi") {
         println!("{}", infinidysk::admin::openapi_json()?);
         return Ok(());

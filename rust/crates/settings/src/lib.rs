@@ -175,8 +175,8 @@ impl EventKind {
     }
 }
 
-/// The `client-delete` experiment name: the settings list it, and the remover the binary
-/// installs checks it.
+/// The experiment `webdav.client_delete` was, as earlier versions saved it or read it from
+/// `INFINIDYSK_EXPERIMENTS`.
 pub const CLIENT_DELETE_EXPERIMENT: &str = "client-delete";
 
 /// v1 `preflight.*` — background verification of search candidates (Phase 3).

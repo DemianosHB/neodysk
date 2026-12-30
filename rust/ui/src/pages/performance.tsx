@@ -305,6 +305,9 @@ export function PerformanceSettings({
         anchors={["read-ahead-memory", "meta-cache-size", "read-ahead-races", "fuse-readahead", "fuse-background"]}
         changed={ADVANCED.filter((key) => value[key] != null).length}
         keepOpen={ADVANCED.some((key) => off(key))}
+        resets={Object.fromEntries(
+          ADVANCED.filter((key) => value[key] != null && !off(key)).map((key) => [ADVANCED_IDS[key], () => set(key, base[key])]),
+        )}
       >
         <SettingsPanel>
           <PowerSlider
@@ -374,6 +377,14 @@ export function PerformanceSettings({
 
 /** The values behind "Advanced settings"; unset means the preset decides. */
 const ADVANCED = ["read_ahead_memory_mb", "meta_cache_mb", "read_ahead_hedges", "fuse_max_readahead_kb", "fuse_max_background"] as const;
+
+const ADVANCED_IDS: Record<(typeof ADVANCED)[number], string> = {
+  read_ahead_memory_mb: "read-ahead-memory",
+  meta_cache_mb: "meta-cache-size",
+  read_ahead_hedges: "read-ahead-races",
+  fuse_max_readahead_kb: "fuse-readahead",
+  fuse_max_background: "fuse-background",
+};
 
 /** 25, 50, 75, 100 and 200% of a gigabit connection, in MB/s. */
 const DOWNLOAD_LIMIT_STOPS = [31, 63, 94, 125, 250];

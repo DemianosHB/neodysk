@@ -137,7 +137,7 @@ export function IndexersPanel({ title, description }: { title: string; descripti
                   values={{ names: insecureWithKey.map((ix) => ix.name).join(", ") }}
                   components={{
                     code: <code />,
-                    link: (
+                    docs_link: (
                       <a
                         href="https://github.com/DemianosHB/neodysk/blob/rust/SECURITY.md#accepted-risks"
                         target="_blank"

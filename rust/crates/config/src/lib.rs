@@ -1266,23 +1266,24 @@ pub struct Experiment {
 /// versions saved or read from `INFINIDYSK_EXPERIMENTS`.
 pub const PAR2_REPAIR: &str = "par2-repair";
 
-pub const EXPERIMENTS: [Experiment; 3] = [
+pub const EXPERIMENTS: [Experiment; 2] = [
     Experiment {
         name: "par2-bucket",
         title: "Keep PAR2 repairs in S3-compatible storage",
-        description: "Lets you connect your own S3-compatible bucket under Health → PAR2 and test it. Every bucket option stays off until you turn it on, and neodysk never deletes objects in the bucket. Storage, requests and downloads may cost money with your provider.",
+        description: "After a restart, connect and test your S3-compatible bucket under Settings → Health monitoring → PAR2 storage. Every bucket option stays off until you turn it on, and neodysk never deletes objects in the bucket. Storage, requests and downloads may cost money with your provider.",
     },
     Experiment {
         name: "weight-large",
         title: "Large articles use a whole connection",
         description: "Articles of 2.1 MB or more count as a full connection's pipeline, so a deep pipeline cannot stack them on one connection. Matters most with a high pipeline depth.",
     },
-    Experiment {
-        name: infinidysk_settings::CLIENT_DELETE_EXPERIMENT,
-        title: "Delete downloads from file managers",
-        description: "Lets WebDAV and FUSE mount clients delete folders and files of downloads in categories no Arr uses. Deletes are permanent. Downloads an Arr imported, Arr categories and files being played cannot be deleted.",
-    },
 ];
+
+/// Whether `name` was an experiment and is a setting now.
+#[must_use]
+pub fn promoted_experiment(name: &str) -> bool {
+    name == PAR2_REPAIR || name == infinidysk_settings::CLIENT_DELETE_EXPERIMENT
+}
 
 /// Keeps names from [`EXPERIMENTS`] once each; others (retired, or a typo) are dropped.
 fn known_experiments<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
@@ -2446,6 +2447,9 @@ pub struct WebDav {
     pub hash_key: Secret,
     /// `downloadKey` that `/view` links must carry.
     pub download_key: Secret,
+    /// Allow permanent deletes over `WebDAV` and FUSE in categories no Arr uses.
+    /// Takes effect after a restart.
+    pub client_delete: bool,
     /// Seconds an HTTP response (`WebDAV`, `/view`, play streams) may go unconsumed
     /// before the connection closes and its read leaves the active reads; 0 disables.
     /// Must exceed how long a player may pause reading with a full buffer (mobile and
@@ -2463,6 +2467,7 @@ impl Default for WebDav {
             read_only_password: Secret::default(),
             hash_key: Secret::default(),
             download_key: Secret::default(),
+            client_delete: false,
             idle_timeout_seconds: 300,
         }
     }
@@ -4114,18 +4119,40 @@ impl ConfigStore {
         default_cache_dir: String,
     ) -> Result<Self, Error> {
         let vars: Vec<(String, String)> = vars.into_iter().collect();
-        let legacy_par2 = par2_experiment_variable(&vars);
+        let legacy_par2 = experiment_variable(&vars, PAR2_REPAIR);
+        let legacy_delete =
+            experiment_variable(&vars, infinidysk_settings::CLIENT_DELETE_EXPERIMENT);
         let mut env = parse_overrides(vars)?;
         if let Some(variable) = legacy_par2 {
             tracing::warn!(
                 "{variable} names the former par2-repair experiment; PAR2 repair stays on \
                  while it does. Set INFINIDYSK__HEALTH__PAR2_REPAIR=true instead"
             );
-            keep_par2_repair_on(&mut env);
+            keep_on(&mut env, PAR2_REPAIR_PATH);
+        }
+        if let Some(variable) = legacy_delete {
+            tracing::warn!(
+                "{variable} names the former client-delete experiment; deletes stay allowed \
+                 while it does. Set INFINIDYSK__WEBDAV__CLIENT_DELETE=true instead"
+            );
+            // Deletes are permanent, so an explicit answer for the setting wins.
+            if !overrides_key(&env, CLIENT_DELETE_PATH) {
+                keep_on(&mut env, CLIENT_DELETE_PATH);
+            }
         }
 
         let mut stored = Self::stored_sections(&db).await?;
-        Self::migrate_par2_repair(&db, &mut stored).await?;
+        Self::migrate_experiment(&db, &mut stored, PAR2_REPAIR, PAR2_REPAIR_PATH).await?;
+        // A list a variable replaces is not in effect, so it must not start allowing deletes.
+        if !env.iter().any(|o| o.path == ["experiments"]) {
+            Self::migrate_experiment(
+                &db,
+                &mut stored,
+                infinidysk_settings::CLIENT_DELETE_EXPERIMENT,
+                CLIENT_DELETE_PATH,
+            )
+            .await?;
+        }
         let settings = effective(&stored, &env, &default_cache_dir)?;
         if let Some(old) = stored.get(DECYPHARR_MIXED_MOUNT) {
             check_mixed_mount(old.as_str().unwrap_or_default(), &settings.mount.dir).await?;
@@ -4149,30 +4176,34 @@ impl ConfigStore {
         })
     }
 
-    /// Moves an earlier version's `par2-repair` experiment to `health.par2_repair`, once.
-    async fn migrate_par2_repair(db: &Db, stored: &mut Map<String, Value>) -> Result<(), Error> {
+    /// Moves an earlier version's experiment to the setting it became, once. A saved
+    /// value of that setting stays.
+    async fn migrate_experiment(
+        db: &Db,
+        stored: &mut Map<String, Value>,
+        experiment: &str,
+        [section, key]: [&str; 2],
+    ) -> Result<(), Error> {
         let Some(Value::Array(names)) = stored.get_mut("experiments") else {
             return Ok(());
         };
         let before = names.len();
-        names.retain(|name| name.as_str() != Some(PAR2_REPAIR));
+        names.retain(|name| name.as_str() != Some(experiment));
         if names.len() == before {
             return Ok(());
         }
         let experiments = Value::Array(names.clone()).to_string();
-        let health = stored
-            .entry("health")
+        let target = stored
+            .entry(section)
             .or_insert_with(|| Value::Object(Map::new()));
-        if let Value::Object(health) = health {
-            health
-                .entry("par2_repair")
-                .or_insert_with(|| Value::Bool(true));
+        if let Value::Object(target) = target {
+            target.entry(key).or_insert_with(|| Value::Bool(true));
         }
-        let health = health.to_string();
+        let target = target.to_string();
         db.write_config(
             &[
                 ("experiments", experiments.as_str()),
-                ("health", health.as_str()),
+                (section, target.as_str()),
             ],
             &[],
         )
@@ -4650,23 +4681,31 @@ fn effective(
 
 const PAR2_REPAIR_PATH: [&str; 2] = ["health", "par2_repair"];
 
-/// The variable that still switches the former experiment on, if one does.
-fn par2_experiment_variable(vars: &[(String, String)]) -> Option<&'static str> {
+const CLIENT_DELETE_PATH: [&str; 2] = ["webdav", "client_delete"];
+
+/// The variable that still switches a former experiment on, if one does.
+fn experiment_variable(vars: &[(String, String)], experiment: &str) -> Option<&'static str> {
     let names = |value: &str| {
         value
             .split([',', '[', ']', '"'])
-            .any(|name| name.trim() == PAR2_REPAIR)
+            .any(|name| name.trim() == experiment)
     };
     ["INFINIDYSK_EXPERIMENTS", "INFINIDYSK__EXPERIMENTS"]
         .into_iter()
         .find(|variable| vars.iter().any(|(k, v)| k == variable && names(v)))
 }
 
-/// Locks `health.par2_repair` on. A variable for the whole section takes the key itself,
+/// Whether a variable answers for `path`, on its own or inside its section's.
+fn overrides_key(env: &[Override], [section, key]: [&str; 2]) -> bool {
+    env.iter()
+        .any(|o| o.path == [section, key] || (o.path == [section] && o.value.get(key).is_some()))
+}
+
+/// Locks the switch at `path` on. A variable for the whole section takes the key itself,
 /// since a save cannot tell two overrides of one section apart.
-fn keep_par2_repair_on(env: &mut Vec<Override>) {
-    let [section, key] = PAR2_REPAIR_PATH;
-    env.retain(|o| o.path != PAR2_REPAIR_PATH);
+fn keep_on(env: &mut Vec<Override>, path: [&str; 2]) {
+    let [section, key] = path;
+    env.retain(|o| o.path != path);
     if let Some(Value::Object(object)) = env
         .iter_mut()
         .find(|o| o.path == [section])
@@ -4676,7 +4715,7 @@ fn keep_par2_repair_on(env: &mut Vec<Override>) {
         return;
     }
     env.push(Override {
-        path: PAR2_REPAIR_PATH.map(str::to_owned).to_vec(),
+        path: path.map(str::to_owned).to_vec(),
         value: Value::Bool(true),
     });
 }

@@ -178,8 +178,43 @@ for (const back of [false, true]) {
   });
 }
 
+test("an advanced value can be reset, and a shorter history period is confirmed", async ({ page }) => {
+  await page.goto("/settings/imports#queue-history-retention");
+  const days = page.locator("#queue-history-retention");
+  const save = page.getByRole("button", { name: "Save changes" });
+  await days.fill("10");
+  await page.getByRole("button", { name: /^Reset to default/ }).click();
+  await expect(days).toHaveValue("30");
+  await expect(days).toBeFocused();
+
+  await days.fill("10");
+  await save.click();
+  const dialog = page.getByRole("alertdialog", { name: "Keep less history?" });
+  await expect(dialog).toContainText("older than 10 days");
+  expect((await serverSettings(page)).queue.history_retention_days).toBe(30);
+  await dialog.getByRole("button", { name: "Save shorter period" }).click();
+  await expect.poll(async () => (await serverSettings(page)).queue.history_retention_days).toBe(10);
+});
+
+test("the storage experiment link reveals the bucket settings while PAR2 repair is off", async ({ page }) => {
+  await page.goto("/settings/health#health-par2-repair");
+  const link = page.getByText("To store repairs in an S3-compatible bucket").getByRole("link");
+  const store = page.getByRole("switch", { name: "Store repairs in my bucket" });
+  await expect(store).toBeHidden();
+  await link.click();
+  await page.getByRole("switch", { name: "Keep PAR2 repairs in S3-compatible storage" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(async () => (await serverSettings(page)).experiments).toContain("par2-bucket");
+
+  await page.goto("/settings/health");
+  await expect(store).toBeVisible();
+  await expect(store).not.toBeChecked();
+  await expect(page.getByText("PAR2 storage · Experimental")).toBeVisible();
+  expect((await serverSettings(page)).health.par2_repair).toBe(false);
+});
+
 test("a cleared number blocks the save, and a typed 0 is saved", async ({ page }) => {
-  await page.goto("/settings/imports");
+  await page.goto("/settings/imports#queue-retention");
   const days = page.locator("#queue-retention");
   const save = page.getByRole("button", { name: "Save changes" });
   const before = (await serverSettings(page)).queue.nzb_retention_days;
@@ -485,4 +520,24 @@ test("leaving after a lost save keeps the jobs waiting until the settings are re
   await page.getByRole("button", { name: "Discard changes" }).click();
   await expect(days).toHaveValue(before);
   await expect(page.getByText("Save these settings first to run it.")).toBeVisible();
+});
+
+test("file manager deletes need an advanced opt-in and a restart", async ({ page }) => {
+  await page.goto("/settings/webdav");
+  const advanced = page.getByRole("button", { name: /Advanced settings/ });
+  const allow = page.getByRole("switch", { name: "Allow deletions", exact: true });
+  const save = page.getByRole("button", { name: "Save changes" });
+  await expect(advanced).toHaveAttribute("aria-expanded", "false");
+  await expect(allow).toBeHidden();
+  await advanced.click();
+  await expect(allow).not.toBeChecked();
+  await expect(allow).toHaveAccessibleDescription("Anyone with the WebDAV login or write access to the FUSE mount can permanently delete downloads in categories no Arr uses. neodysk does not ask for confirmation. Changes take effect after a restart.");
+  await page.getByRole("button", { name: "How it works for deletions" }).click();
+  await expect(page.getByText("You cannot delete files that clients have open for reading or downloads imported by an Arr. If neodysk cannot check which categories an Arr uses, it refuses the delete.")).toBeVisible();
+  await allow.click();
+  await save.click();
+  await expect(save).toBeHidden();
+  await page.reload();
+  await advanced.click();
+  await expect(allow).toBeChecked();
 });

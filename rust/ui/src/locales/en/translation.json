@@ -485,6 +485,7 @@
     },
     "remove": "Remove",
     "remove_named": "Remove {{name}}",
+    "reset_default": "Reset to default",
     "save": "Save",
     "save_changes": "Save changes",
     "saved": "Saved",
@@ -739,7 +740,7 @@
       "done": "Removed",
       "failed": "Could not remove {{path}}: <error>{{error}}</error>",
       "forget": "Also remove it from the download history",
-      "kept_configured": "This category is still offered to download clients, so the folder would come back. Remove it under <link>Download client</link> first.",
+      "kept_configured": "This category is still offered to download clients, so the folder would come back. Remove it under <settings_link>Download client</settings_link> first.",
       "kept_not_empty": "A category folder can be removed once no files are left in it. Remove the items inside it first.",
       "kept_root": "This folder is part of the library layout and stays.",
       "links_break": "Library symlinks pointing at it through the mount will break.",
@@ -896,7 +897,7 @@
       "recheck_health": "Re-check health",
       "remove": "Remove deletes the file.",
       "remove_button": "Remove",
-      "repair_off": "<link>Automatic repair</link> is off, so Re-check only checks the files again and replacements are not offered.",
+      "repair_off": "<settings_link>Automatic repair</settings_link> is off, so Re-check only checks the files again and replacements are not offered.",
       "repair_on": "Re-check starts the check and repair again. Try another replacement queues a request to the Arr for a different release.",
       "replace": "Try another replacement",
       "replace_off": "Automatic repair is off, so replacements are not offered.",
@@ -2269,7 +2270,7 @@
       "bucket_only_articles_other": "{{count, number}} repaired articles {{from_sources}}",
       "detail": {
         "detaching": "A detach is bringing repairs back to disk. Uploads stay paused until it ends.",
-        "experiment_off": "The S3 storage experiment for PAR2 repairs is off, so repairs kept only in the bucket cannot be read. Turn it on under <link>Settings → Experiments</link> and restart.",
+        "experiment_off": "The S3 storage experiment for PAR2 repairs is off, so repairs kept only in the bucket cannot be read. Turn it on under <settings_link>Settings → Experiments</settings_link> and restart.",
         "mismatch": "The saved settings point to another bucket than the one this server is bound to. Nothing is read or written until they point back.",
         "needs_write_test": "Reads work. Test the connection and save the bucket settings to resume uploads.",
         "off": "Bucket access is off in the settings. The saved references stay for when it is turned on again.",
@@ -2384,7 +2385,7 @@
       "without_set_one": "{{count, number}} posted files this file reads name no PAR2 set",
       "without_set_other": "{{count, number}} posted files this file reads name no PAR2 set"
     },
-    "enable_hint": "Enable PAR2 repair in <link>Settings → Health monitoring</link> and restart first.",
+    "enable_advanced_hint": "Enable PAR2 repair in <settings_link>Settings → Health monitoring → Advanced settings</settings_link> and restart first.",
     "jobs": {
       "cancel": "Cancel job",
       "current": "Current job",
@@ -3833,6 +3834,7 @@
       "media_tip": "ffprobe reads each container once, only while nothing is streaming or importing. The Docker image includes ffprobe.",
       "par2_repair": "PAR2 repair",
       "par2_repair_hint": "Repairs damaged files with their PAR2 recovery data when no replacement is found, and repairs degraded files before they fail. Repairs are stored on disk, up to 4 GB; one repair runs at a time and can read up to 100 GB from your providers. A file that was ever repaired is never deleted. Applies after a restart.",
+      "par2_storage": "To store repairs in an S3-compatible bucket, start in <settings_link>Settings → Experiments</settings_link>.",
       "repair": "Repair",
       "routine": "Routine checks",
       "routine_hint": "Checks every file on a schedule that slows as it ages. Re-checks you start and problems found during playback are handled either way.",
@@ -3880,6 +3882,10 @@
       "retention_hint": "How long an NZB stays stored after its job and files are gone. 0 deletes it at once.",
       "retention_tip": "So the same NZB sent again reuses it. History keeps its own retention below; downloads stay either way.",
       "sample": "Import sample size",
+      "shorten_confirm": "Save shorter period",
+      "shorten_message_one": "The next cleanup removes history entries older than one day. Downloads stay.",
+      "shorten_message_other": "The next cleanup removes history entries older than {{count, number}} days. Downloads stay.",
+      "shorten_title": "Keep less history?",
       "verify_offsets": "Verify article offsets",
       "verify_offsets_hint": "Reads whole files before import completes to find missing parts hidden by duplicates. This slows imports and can use substantial provider quota."
     },
@@ -3950,8 +3956,8 @@
         "unreachable": "The indexer cannot be reached. Check the address and that it is running."
       },
       "tls": {
-        "body_one": "{{names}} has <code>skipTlsVerification</code> enabled, so the API key is sent without certificate validation and can be intercepted by a network man-in-the-middle. Only keep this for self-signed indexers on a trusted LAN — see <link>accepted risks</link>.",
-        "body_other": "{{names}} have <code>skipTlsVerification</code> enabled, so the API key is sent without certificate validation and can be intercepted by a network man-in-the-middle. Only keep this for self-signed indexers on a trusted LAN — see <link>accepted risks</link>.",
+        "body_one": "{{names}} has <code>skipTlsVerification</code> enabled, so the API key is sent without certificate validation and can be intercepted by a network man-in-the-middle. Only keep this for self-signed indexers on a trusted LAN — see <docs_link>accepted risks</docs_link>.",
+        "body_other": "{{names}} have <code>skipTlsVerification</code> enabled, so the API key is sent without certificate validation and can be intercepted by a network man-in-the-middle. Only keep this for self-signed indexers on a trusted LAN — see <docs_link>accepted risks</docs_link>.",
         "flag": "skipTlsVerification is on: the API key is sent without certificate validation and can be intercepted",
         "title_one": "TLS verification is off for an indexer with an API key",
         "title_other": "TLS verification is off for {{count, number}} indexers with an API key"
@@ -4171,7 +4177,7 @@
         "rekeyed": "A new access key ID needs its secret access key entered again."
       },
       "keys_hint": "The key needs to read and write objects below the prefix. It needs no permission to list, delete or create buckets.",
-      "not_running": "The S3 storage experiment for PAR2 repairs is not running. Turn it on under <link>Settings → Experiments</link> and restart to use the bucket.",
+      "not_running": "The S3 storage experiment for PAR2 repairs is not running. Turn it on under <settings_link>Settings → Experiments</settings_link> and restart to use the bucket.",
       "off": {
         "bucket_only_one": "{{count, number}} repaired article is kept only in the bucket. neodysk cannot read it while bucket storage is off. Nothing in the bucket is deleted.",
         "bucket_only_other": "{{count, number}} repaired articles are kept only in the bucket. neodysk cannot read them while bucket storage is off. Nothing in the bucket is deleted.",
@@ -4229,6 +4235,7 @@
         "read_back": "Read back",
         "repeat_create": "Repeat create-only write"
       },
+      "storage_experimental": "PAR2 storage · Experimental",
       "store": "Store repairs in my bucket",
       "store_hint": "Copies verified repairs to your S3-compatible bucket, so they outlive the PAR2 volumes. Imports never wait for an upload.",
       "test": {
@@ -4242,8 +4249,7 @@
         "passed": "Connection works · {{time}}",
         "rejected": "The service refuses create-only writes. neodysk reads each object before writing it, which is safe only while this prefix has one writer.",
         "stale": "Settings were saved since this test. Test again."
-      },
-      "title": "PAR2 bucket"
+      }
     },
     "play": {
       "abandon_marking": {
@@ -4536,7 +4542,7 @@
     "restart": {
       "banner": "Some changes take effect after a restart.",
       "confirm": "Restart now",
-      "description": "The mount directory, mount file dates, read-ahead memory, FUSE tuning and experiments apply after a restart, which takes a few seconds.",
+      "description": "The mount directory, mount file dates, file manager permissions, read-ahead memory, FUSE tuning and experiments apply after a restart, which takes a few seconds.",
       "done": "Restarted",
       "idle": "Nothing is streaming or importing right now.",
       "imports_one": "{{count, number}} import will continue after the restart.",
@@ -4794,6 +4800,12 @@
       "address": "Address",
       "address_copy": "Copy address",
       "clear_password": "Clear saved password",
+      "client_delete": "Allow deletions",
+      "client_delete_hint": "Anyone with the WebDAV login or write access to the FUSE mount can permanently delete downloads in categories no Arr uses. neodysk does not ask for confirmation. Changes take effect after a restart.",
+      "client_delete_history": "Deleting a download folder removes its history entry. Deleting files inside it keeps the entry.",
+      "client_delete_how": "How it works for deletions",
+      "client_delete_limits": "You cannot delete files that clients have open for reading or downloads imported by an Arr. If neodysk cannot check which categories an Arr uses, it refuses the delete.",
+      "client_delete_scope": "You can delete download folders and their contents under <code>/content</code>. Category folders stay.",
       "connection": "Connection",
       "download_key": "Download key",
       "download_key_copy": "Copy download key",

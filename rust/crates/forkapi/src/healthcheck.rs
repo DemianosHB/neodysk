@@ -327,8 +327,10 @@ mod tests {
         while asking.load(Ordering::Acquire) {
             tokio::task::yield_now().await;
         }
-        assert_eq!(bounded(&asking, limit, || Ok(())).await, Ok(()));
-        let error = bounded(&asking, limit, || Err(std::io::Error::other("gone"))).await;
+        // These answer, so only a slow runner could make them miss a short limit.
+        let ample = Duration::from_secs(60);
+        assert_eq!(bounded(&asking, ample, || Ok(())).await, Ok(()));
+        let error = bounded(&asking, ample, || Err(std::io::Error::other("gone"))).await;
         assert_eq!(error, Err("gone".to_owned()));
     }
 

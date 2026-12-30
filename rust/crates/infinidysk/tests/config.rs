@@ -1981,3 +1981,111 @@ async fn a_par2_experiment_variable_keeps_repair_on_and_locks_it() {
         db.close().await;
     }
 }
+
+/// The former `client-delete` experiment becomes `webdav.client_delete`, and an explicit
+/// refusal in the environment always wins, because deletes are permanent.
+#[tokio::test]
+async fn a_client_delete_opt_in_moves_to_the_webdav_setting() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    // The warning about the old variable is formatted, as in the server.
+    let _log =
+        tracing::subscriber::set_default(tracing_subscriber::fmt().with_test_writer().finish());
+    for name in ["client-delete", "par2-repair"] {
+        assert!(infinidysk::config::promoted_experiment(name), "{name}");
+    }
+    assert!(!infinidysk::config::promoted_experiment("weight-large"));
+    let vars = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect::<Vec<_>>()
+    };
+
+    // Saved in Settings.
+    let db = Db::connect("sqlite::memory:").await.expect("db");
+    db.write_config(
+        &[("experiments", r#"["client-delete","weight-large"]"#)],
+        &[],
+    )
+    .await
+    .expect("saved opt-in");
+    let store = ConfigStore::load(db.clone(), []).await.expect("load");
+    assert!(store.settings().webdav.client_delete);
+    assert_eq!(store.settings().experiments, ["weight-large"]);
+    let reloaded = ConfigStore::load(db.clone(), []).await.expect("reload");
+    assert!(reloaded.settings().webdav.client_delete);
+    db.close().await;
+
+    // A list the environment replaces was not in effect, so it must not start allowing deletes.
+    let db = Db::connect("sqlite::memory:").await.expect("db");
+    db.write_config(&[("experiments", r#"["client-delete"]"#)], &[])
+        .await
+        .expect("saved opt-in");
+    let env = vars(&[("INFINIDYSK__EXPERIMENTS", "[]")]);
+    let store = ConfigStore::load(db.clone(), env).await.expect("load");
+    assert!(!store.settings().webdav.client_delete);
+    db.close().await;
+
+    // Set in the environment: on and locked.
+    for (name, value) in [
+        ("INFINIDYSK_EXPERIMENTS", "weight-large,client-delete"),
+        ("INFINIDYSK__EXPERIMENTS", r#"["client-delete"]"#),
+    ] {
+        let db = Db::connect("sqlite::memory:").await.expect("db");
+        let env = vars(&[(name, value)]);
+        let mut store = ConfigStore::load(db.clone(), env).await.expect("load");
+        assert!(store.settings().webdav.client_delete, "{name}");
+        assert!(store.locked().any(|path| path == "webdav.client_delete"));
+        let mut next = store.settings().masked();
+        next.webdav.client_delete = false;
+        let error = store.save(next).await.expect_err("locked");
+        assert!(matches!(error, Error::Locked(_)), "{error}");
+        db.close().await;
+    }
+
+    // A variable for the whole section takes the old opt-in unless it names the switch.
+    for (section, on) in [
+        (r#"{"user":"dav"}"#, true),
+        (r#"{"client_delete":false}"#, false),
+    ] {
+        let db = Db::connect("sqlite::memory:").await.expect("db");
+        let env = vars(&[
+            ("INFINIDYSK_EXPERIMENTS", "client-delete"),
+            ("INFINIDYSK__WEBDAV", section),
+        ]);
+        let store = ConfigStore::load(db.clone(), env).await.expect("load");
+        assert_eq!(store.settings().webdav.client_delete, on, "{section}");
+        db.close().await;
+    }
+
+    // The older PAR2 experiment's variable is warned about and honoured the same way.
+    let db = Db::connect("sqlite::memory:").await.expect("db");
+    let env = vars(&[("INFINIDYSK_EXPERIMENTS", "par2-repair")]);
+    let store = ConfigStore::load(db.clone(), env).await.expect("load");
+    assert!(store.settings().health.par2_repair);
+    assert!(!store.settings().webdav.client_delete);
+    db.close().await;
+
+    // A change that does not fit the switch is refused, not guessed.
+    let db = Db::connect("sqlite::memory:").await.expect("db");
+    let store = ConfigStore::load(db.clone(), []).await.expect("load");
+    let changes = serde_json::json!({ "webdav": { "client_delete": "yes" } });
+    let error = store
+        .merged(changes.as_object().expect("object"))
+        .expect_err("not a switch");
+    assert!(
+        error.to_string().contains("not a settings change"),
+        "{error}"
+    );
+    db.close().await;
+
+    // An explicit refusal wins over the old opt-in.
+    let db = Db::connect("sqlite::memory:").await.expect("db");
+    let env = vars(&[
+        ("INFINIDYSK_EXPERIMENTS", "client-delete"),
+        ("INFINIDYSK__WEBDAV__CLIENT_DELETE", "false"),
+    ]);
+    let store = ConfigStore::load(db.clone(), env).await.expect("load");
+    assert!(!store.settings().webdav.client_delete);
+    db.close().await;
+}

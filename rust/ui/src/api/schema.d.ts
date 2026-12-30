@@ -2586,7 +2586,11 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_settings"];
-        /** Replaces every setting; provider, `WebDAV` and Arr changes apply at once. */
+        /**
+         * Replaces every setting; provider, `WebDAV` and Arr changes apply at once. A document
+         *     without `queue.history_retention_days` or `webdav.client_delete`, such as one from an
+         *     older client, keeps the saved values; send `null` to keep history forever.
+         */
         put: operations["put_settings"];
         post?: never;
         delete?: never;
@@ -7454,7 +7458,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2ad3f-402f-76e5-9a76-3b94203ac09f
+             * @default 01a2c825-d387-7181-b0a6-3f6dd814b018
              */
             id: string;
             /**
@@ -9431,6 +9435,7 @@ export interface components {
             watchtower: components["schemas"]["Watchtower"];
             /**
              * @default {
+             *       "client_delete": false,
              *       "download_key": "",
              *       "hash_key": "",
              *       "idle_timeout_seconds": 300,
@@ -10492,6 +10497,12 @@ export interface components {
         };
         /** @description `WebDAV` login, separate from the UI login. */
         WebDav: {
+            /**
+             * @description Allow permanent deletes over `WebDAV` and FUSE in categories no Arr uses.
+             *     Takes effect after a restart.
+             * @default false
+             */
+            client_delete: boolean;
             /**
              * @description `downloadKey` that `/view` links must carry.
              * @default

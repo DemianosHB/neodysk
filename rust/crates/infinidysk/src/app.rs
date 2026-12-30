@@ -121,6 +121,71 @@ impl Boot {
     }
 }
 
+/// Replaces the local admin's password from a terminal while the server is stopped.
+/// The returned reason is safe to display even if a setting or driver error holds a secret.
+pub async fn reset_password() -> Result<(), String> {
+    use std::io::IsTerminal as _;
+
+    use infinidysk_db::Error as DbError;
+
+    use crate::instance::{Attempt, Error as LockError, InstanceLock};
+
+    // Resolve the same home as startup, without creating an empty config folder.
+    let setting = config_dir_var()
+        .and_then(|value| config_dir_setting(value.as_deref()))
+        .map_err(|_| "check INFINIDYSK_CONFIG_DIR")?;
+    let _instance = match InstanceLock::try_acquire(&home(setting.as_deref())) {
+        Ok(Attempt::Acquired(lock)) => lock,
+        Ok(Attempt::Busy(_)) => {
+            return Err("stop infinidysk before resetting the password".into());
+        }
+        Err(LockError::Open { .. }) => {
+            return Err("cannot open the config lock, check the folder and permissions".into());
+        }
+        Err(LockError::Lock { .. }) => {
+            return Err("password recovery requires file locking on the config folder".into());
+        }
+    };
+    let boot = Boot::from_env(setting.as_deref())
+        .map_err(|_| "check the service environment and database.toml")?;
+    // Before asking for a password the update could not use.
+    infinidysk_db::check_postgres_url(&boot.database_url)
+        .map_err(|_| "check the database URL in the service environment and database.toml")?;
+    // Startup could replace the database we are about to edit, or refuse to open it.
+    let (paths, _) = crate::backup::boot::Paths::of(&boot);
+    if paths
+        .intent()
+        .try_exists()
+        .map_err(|_| "cannot check for a pending restore")?
+    {
+        return Err("finish the pending restore or undo before resetting the password".into());
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err("run reset-password in an interactive terminal".into());
+    }
+
+    let hash = crate::reset_password::prompt_password_hash().await?;
+    let update = infinidysk_db::reset_admin_password(&boot.database_url, &hash);
+    let result = if boot.database_url.starts_with("sqlite:") {
+        // The SQLite worker must finish and close before we release the lock.
+        update.await
+    } else {
+        tokio::time::timeout(Duration::from_secs(30), update)
+            .await
+            .map_err(|_| "PostgreSQL timed out, the password update is unconfirmed")?
+    };
+    let changed = result.map_err(|error| match error {
+        DbError::PostgresConnect(_)
+        | DbError::UnsupportedUrl
+        | DbError::UnsupportedUrlParameter => error.to_string(),
+        _ => "could not confirm the update, check the selected database and permissions".to_owned(),
+    })?;
+    if !changed {
+        return Err("no local admin account exists in this database".into());
+    }
+    Ok(())
+}
+
 /// The base folder: `INFINIDYSK_CONFIG_DIR` (`setting`), else the folder of a `sqlite:`
 /// `database_url`, else `/config`.
 fn base_dir(setting: Option<&Path>, database_url: &str) -> PathBuf {
@@ -685,8 +750,12 @@ pub async fn serve_with_primary(
         let health = Arc::clone(&health);
         spawn_named("health", async move { health.run().await })
     };
-    if !infinidysk_core::experiments().is_empty() {
-        tracing::warn!(experiments = ?infinidysk_core::experiments(), "experiments on");
+    let experiments: Vec<&String> = infinidysk_core::experiments()
+        .iter()
+        .filter(|name| !config::promoted_experiment(name))
+        .collect();
+    if !experiments.is_empty() {
+        tracing::warn!(?experiments, "experiments on");
     }
     if boot.trace_minutes > 0 {
         info!(minutes = boot.trace_minutes, "tracing new reads");
@@ -1152,7 +1221,7 @@ pub async fn serve_with_primary(
         let notifier = Arc::clone(&notifier);
         discovery.set_import_hook(move |folder| notifier.note_scan_path(folder));
     }
-    if infinidysk_core::experiment(crate::client_delete::EXPERIMENT) {
+    if settings.webdav.client_delete {
         vfs.set_remover(crate::client_delete::remover(crate::client_delete::Parts {
             db: db.clone(),
             config: Arc::clone(&config),
@@ -1160,7 +1229,7 @@ pub async fn serve_with_primary(
         }));
     }
     // Spawned after the remover is installed, so the first FUSE lookup and delete see the
-    // `client-delete` experiment (writable folder modes included).
+    // remover (writable folder modes included).
     #[cfg(target_os = "linux")]
     let mount = fuse.then(|| {
         spawn_named(
@@ -1915,6 +1984,7 @@ impl Live {
         settings.mount.dir != self.mount_dir
             || settings.mount.fuse != self.fuse
             || settings.mount.epoch_times != self.epoch_times
+            || settings.webdav.client_delete != self.dav.vfs.can_remove()
             || tuning.meta_cache_mb != self.tuning.meta_cache_mb
             || tuning.fuse_max_readahead_kb != self.tuning.fuse_max_readahead_kb
             || tuning.fuse_max_background != self.tuning.fuse_max_background

@@ -106,3 +106,10 @@ test("no catalog shows a message ID instead of a text", () => {
   }
   assert.deepEqual(ids, []);
 });
+
+test("no catalog tags a link <link>, which the parser reads as an empty HTML element", () => {
+  for (const tag of ["en", "de", "fr"]) {
+    const file = new URL(`../src/locales/${tag}/translation.json`, import.meta.url);
+    assert.doesNotMatch(readFileSync(file, "utf8"), /<\/?link>/, tag);
+  }
+});

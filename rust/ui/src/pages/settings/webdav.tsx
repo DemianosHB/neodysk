@@ -1,14 +1,16 @@
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { NumberInput } from "@/components/number-input";
 import { Input } from "@/components/ui/input";
-import { Field, SettingsPanel, Toggle } from "../../ui";
+import { AdvancedSettings, Field, HowItWorks, SettingsPanel, Toggle } from "../../ui";
 import { Section } from "./nav";
 import { CopyField, SecretField } from "../../components/secret-field";
 import { useSettingsForm } from "./form";
+import { useTuning } from "./advanced";
 
 export function WebdavSettings() {
   const { t } = useTranslation();
   const { address, addressHint, category, draft, fieldError, label, locked, patch, rejected, saved, secrets } = useSettingsForm();
+  const advanced = useTuning({ "dav-client-delete": "webdav.client_delete" });
   return (
     <Section category={category}>
       <SettingsPanel title={t("settings.webdav.connection")}>
@@ -169,6 +171,27 @@ export function WebdavSettings() {
           </>
         )}
       </SettingsPanel>
+      <AdvancedSettings {...advanced}>
+        <SettingsPanel>
+          <div>
+            <Toggle
+              id="dav-client-delete"
+              label={label(t("settings.webdav.client_delete"), "webdav.client_delete")}
+              hint={t("settings.webdav.client_delete_hint")}
+              disabled={locked("webdav.client_delete")}
+              checked={draft.webdav.client_delete}
+              onChange={(client_delete) => patch("webdav", { client_delete })}
+            />
+            <HowItWorks label={t("settings.webdav.client_delete_how")}>
+              <li>
+                <Trans i18nKey="settings.webdav.client_delete_scope" components={{ code: <code /> }} />
+              </li>
+              <li>{t("settings.webdav.client_delete_limits")}</li>
+              <li>{t("settings.webdav.client_delete_history")}</li>
+            </HowItWorks>
+          </div>
+        </SettingsPanel>
+      </AdvancedSettings>
     </Section>
   );
 }

@@ -1,5 +1,5 @@
-//! Deletes downloads a client asks to delete over `WebDAV` or FUSE, while the `client-delete`
-//! experiment is on: only in categories no Arr uses, and never what an Arr imported.
+//! Deletes downloads a client asks to delete over `WebDAV` or FUSE, while
+//! `webdav.client_delete` is on: only in categories no Arr uses, and never what an Arr imported.
 //! [`infinidysk_vfs::Vfs::remove`] checks the path and open readers first.
 
 use std::sync::Arc;
@@ -10,10 +10,6 @@ use tokio::sync::RwLock;
 
 use crate::arr::Discovery;
 use crate::config::ConfigStore;
-
-/// The `client-delete` fork experiment; the name lives in `infinidysk-settings` because the
-/// settings list it.
-pub use infinidysk_settings::CLIENT_DELETE_EXPERIMENT as EXPERIMENT;
 
 pub struct Parts {
     pub db: Db,
