@@ -580,6 +580,7 @@ async fn repair_refuses_a_release_over_16_gb_across_recovery_sets() {
                 id: format!("{name}-{number}@test"),
                 bytes: 3_000_000_000,
                 number,
+                disputed: false,
             })
             .collect();
         other
@@ -614,6 +615,7 @@ fn the_release_size_limit_is_exactly_16_gb() {
                 id: format!("size-{number}@test"),
                 bytes,
                 number,
+                disputed: false,
             })
             .collect();
         infinidysk_queue::repair::check_release_size(&nzb)
@@ -5072,6 +5074,13 @@ async fn offset_verification_waits_for_repair_before_publishing_a_repost() {
     .await;
 }
 
+#[tokio::test]
+async fn a_leading_duplicate_keeps_the_middle_repair_on_retry() {
+    for kind in [Duplicate::LeadingRepost, Duplicate::LeadingRepeat] {
+        repair_duplicate(kind, None, 20_000, 100_000, 40_000, Fault::None).await;
+    }
+}
+
 #[path = "support/sevenzip.rs"]
 mod archive_fixture;
 
@@ -5113,6 +5122,8 @@ enum Duplicate {
     Repeated,
     Repost,
     VerifiedRepost,
+    LeadingRepost,
+    LeadingRepeat,
     /// The NZB lists every article; the provider lacks one.
     Listed,
 }
@@ -5159,7 +5170,10 @@ async fn repair_duplicate(
     let parts = post("a", name, &posted, size);
     let mut listing = parts.clone();
     let gap = offset / size;
-    let duplicate = gap.min(1);
+    let duplicate = match listing_kind {
+        Duplicate::LeadingRepost | Duplicate::LeadingRepeat => 0,
+        _ => gap.min(1),
+    };
     if listing_kind != Duplicate::Listed {
         listing.remove(gap);
         listing.insert(duplicate, parts.last().unwrap().clone());
@@ -5181,7 +5195,10 @@ async fn repair_duplicate(
         .enumerate()
         .filter_map(|(i, a)| (i != gap).then_some(a))
         .collect::<Vec<_>>();
-    if !matches!(listing_kind, Duplicate::Repeated | Duplicate::Listed) {
+    if !matches!(
+        listing_kind,
+        Duplicate::Repeated | Duplicate::LeadingRepeat | Duplicate::Listed
+    ) {
         "extra@test".clone_into(&mut listing[duplicate].message_id);
         served.push(listing[duplicate].clone());
     }

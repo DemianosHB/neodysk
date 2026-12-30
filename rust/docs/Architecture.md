@@ -46,13 +46,15 @@ The in-memory article cache keeps half of its budget for recently added articles
 
 ## How an import places articles
 
-Posters split a file into equal parts, so the importer reads the first and last article and derives every offset in between. When the NZB listing contradicts that (an article listed twice, for example), it reads every listed article and places each one by the offset its yEnc header states. A part the NZB never lists has no message ID. PAR2 repair can rebuild it as an *omitted range*, stored under the NZB, the protected file and the byte range. The next import uses the repair only where the neighbouring articles end and begin exactly at that range.
+Posters split a file into equal parts, so the importer reads the first and last article and derives every offset in between. If that first entry belongs later in the file, the importer tries the next distinct listed ID for byte zero and checks every listed position before publishing, while retaining the original listing for PAR2 repair and retry. A part the NZB never lists has no message ID. PAR2 repair can rebuild it as an *omitted range*, stored under the NZB, the protected file and the byte range. The next import uses the repair only where the neighbouring articles end and begin exactly at that range.
 
 Some posts leave the file size out of the article header. The import accepts them and measures the file from its articles. It then needs proof that nothing is missing: the part count the articles state, or the file length from a PAR2 file. Some posts also write the start and end of a part in the wrong order. Such a part counts only if exactly that many bytes decode. PAR2 repair and the one-time 1.x, AltMount and Decypharr imports need the file size. They treat a copy without it as corrupt and ask the next provider.
 
 A later read, such as an archive header, can still find an article at another offset than planned. The import then marks that file, drops what it held and plans again, this time measuring the marked files. Each further pass needs at least one newly marked file, so the loop ends. A file whose skipped part numbers point to a repost is measured from the start.
 
 When the first article is missing or damaged and a committed PAR2 repair holds its bytes, the import takes the file's start from the repair: format detection, the PAR2 match and the archive headers all read the repaired bytes. Without a PAR2 proof for the file, more than one candidate for the first range is refused rather than guessed.
+
+When different valid message IDs claim the same NZB part number, the importer keeps the first ID and checks up to four disputed interior positions on an otherwise uniform import. A mismatch triggers placement of the whole file, including fitting backup copies. Ordinary listings keep the same request budget, and NZB previews skip these extra probes.
 
 `queue.verify_article_offsets` (**Settings → Automation → Imports → Verify article offsets**, off by default) reads every article of a file during import and checks its decoded offset, which also finds reposts that leave no trace in the listing. It downloads whole files, so it costs import time and provider quota. The bodies read only for this check stay out of the playback cache, and NZB previews ignore the setting.
 

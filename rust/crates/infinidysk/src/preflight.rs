@@ -1122,6 +1122,7 @@ mod tests {
                             id: format!("seg{i}@x"),
                             bytes: b,
                             number: i64::try_from(i).unwrap_or(i64::MAX) + 1,
+                            disputed: false,
                         })
                         .collect(),
                 })
