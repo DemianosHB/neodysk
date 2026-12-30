@@ -7,11 +7,10 @@ use std::sync::Arc;
 
 use infinidysk_archive::{Format, rar};
 use infinidysk_core::{FileMeta, MultipartFile, Unverified, media};
-use infinidysk_nntp::Expect;
 
 use super::{
-    Error, Job, NameSource, Origin, Output, Volume, blocked, fetch, layout, missing, path_of,
-    posted_volume, scan_rar, suspects,
+    Error, Job, NameSource, Origin, Output, Probes, Volume, blocked, header, layout, missing,
+    path_of, posted_volume, scan_rar, suspects,
 };
 use crate::names::{self, Kind};
 use crate::nzb::{self, Nzb};
@@ -101,15 +100,24 @@ async fn read(job: &Arc<Job>, file: &nzb::File) -> Result<Scanned, Error> {
     let Some(head) = file.segments.first() else {
         return Err(missing(&name));
     };
-    let Some(first) = fetch(job, &head.id, Some(Expect::at(0))).await? else {
+    let next = file
+        .segments
+        .get(1)
+        .filter(|segment| segment.id != head.id)
+        .map(|segment| segment.id.clone());
+    let (first, _) = header(job, head.id.clone(), next, 0, false).await?;
+    let Some(first) = first else {
         return Err(missing(&name));
     };
     let ids = file.segments.iter().map(|s| s.id.clone()).collect();
-    let pairs = suspects(&file.segments);
+    let probes = Probes {
+        pairs: suspects(&file.segments),
+        disputed: Vec::new(),
+    };
     let volume = layout(
         job,
         name,
-        (ids, &pairs),
+        (ids, &probes),
         first,
         (None, None),
         (file.gap, false),
