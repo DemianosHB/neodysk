@@ -190,7 +190,9 @@ function Brand() {
 
 function Version() {
   const { t } = useTranslation();
-  const status = useQuery({ queryKey: ["status"], queryFn: () => body(api.GET("/api/v1/status")) }).data;
+  const query = useQuery({ queryKey: ["status"], queryFn: () => body(api.GET("/api/v1/status")) });
+  const status = query.data;
+  if (query.isPending) return <div className="h-12.5" />;
   if (!status) return null;
   const label = status.version;
   // No `aria-label`: the name is the text the link shows, so the two cannot differ in any language (WCAG 2.5.3).
@@ -226,11 +228,13 @@ function Version() {
 function Now() {
   const { t } = useTranslation();
   // Kept fresh by the `live` server-sent event.
-  const live = useQuery({
+  const query = useQuery({
     queryKey: ["live"],
     queryFn: () => body(api.GET("/api/v1/live")),
     staleTime: Infinity,
-  }).data;
+  });
+  const live = query.data;
+  if (query.isPending) return <div className="h-11.5" />;
   if (!live) return null;
   const busy = live.providers.reduce((n, p) => n + p.active, 0);
   const max = live.providers.reduce((n, p) => n + p.max_connections, 0);
@@ -511,6 +515,7 @@ class PageBoundary extends Component<{ path: string; children: ReactNode }, { er
   }
 }
 
+/** The live status and the version keep their places while they load, so the account button between them stays put. */
 function Footer() {
   return (
     <div className="space-y-1 border-t p-2">
@@ -561,7 +566,8 @@ export function Layout() {
       >
         {t("layout.skip_to_content")}
       </a>
-      <div className="bg-sidebar sticky top-0 hidden h-screen w-56 shrink-0 flex-col border-r lg:flex">
+      {/* The banner of the page from `lg`, as the top bar is below it: exactly one of the two shows. */}
+      <header className="bg-sidebar sticky top-0 hidden h-screen w-56 shrink-0 flex-col border-r lg:flex">
         <div className="flex h-12 items-center border-b px-4">
           <Brand />
         </div>
@@ -569,7 +575,7 @@ export function Layout() {
           <Nav />
         </div>
         <Footer />
-      </div>
+      </header>
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="bg-sidebar sticky top-0 z-30 border-b lg:hidden">
           <div className="flex h-12 items-center justify-between px-3">

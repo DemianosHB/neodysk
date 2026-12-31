@@ -456,7 +456,10 @@ function DownloadLimit({ value, disabled, onChange }: { value: number; disabled:
       layout="row"
       label={
         <span className="flex w-full flex-wrap justify-between gap-x-3 gap-y-1">
-          {t("performance.download.speed")}
+          <span className="flex min-w-0 flex-wrap items-center gap-1">
+            {t("performance.download.speed")}
+            <Locked locked={disabled} />
+          </span>
           <span className="font-mono tabular-nums">{mbps(value, 3, true)}</span>
         </span>
       }

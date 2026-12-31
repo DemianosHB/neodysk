@@ -148,6 +148,7 @@ export function HealthSettings() {
         <BucketSettings
           view={view}
           draft={draft.par2_bucket}
+          repairOn={draft.health.par2_repair}
           gate={bucket}
           check={bucketCheck}
           locked={locked}

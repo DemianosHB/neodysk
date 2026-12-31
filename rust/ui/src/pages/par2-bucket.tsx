@@ -7,6 +7,7 @@ import { CircleAlert, Info, Loader2, PlugZap, TriangleAlert, Unplug } from "luci
 import { toast } from "sonner";
 import { api, body, HttpError, type Schemas } from "../api/client";
 import { bytes, millis } from "../format";
+import { inlineLink } from "./settings/model";
 import type { MessageKey } from "../i18n";
 import { par2Jobs, useBucketStatus } from "../par2";
 import { type BucketGate, keyProblem, sameConnection } from "../par2-bucket";
@@ -151,6 +152,7 @@ function KeyInput({
 export function BucketSettings({
   view,
   draft,
+  repairOn,
   gate,
   check,
   locked,
@@ -161,6 +163,8 @@ export function BucketSettings({
 }: {
   view: View;
   draft: Bucket;
+  /** PAR2 repair as the page has it, saved or not: its switch is on this page too. */
+  repairOn: boolean;
   gate: BucketGate;
   check: Check;
   locked: (path: string) => boolean;
@@ -181,8 +185,7 @@ export function BucketSettings({
   const state = status?.connection;
   // Unknown until the status loads; the test itself then answers.
   const running = state?.state !== "disabled";
-  const repairOn = view.settings.health.par2_repair;
-  const fieldLocked = (field: keyof Bucket) => locked(`${PATH}.${field}`);
+    const fieldLocked = (field: keyof Bucket) => locked(`${PATH}.${field}`);
 
   const envKey = fieldLocked("access_key_id") || fieldLocked("secret_access_key");
   const keys = keyProblem(draft, saved, { keyId: fieldLocked("access_key_id"), secret: fieldLocked("secret_access_key") });
@@ -277,7 +280,19 @@ export function BucketSettings({
           <Toggle
             id="bucket-enabled"
             label={label(t("settings.par2_bucket.store"), "enabled")}
-            hint={t("settings.par2_bucket.store_hint")}
+            hint={
+              <>
+                {t("settings.par2_bucket.store_hint")}
+                {draft.enabled && !repairOn && (
+                  <span className="mt-1 block">
+                    <Trans
+                      i18nKey="settings.par2_bucket.store_needs_par2"
+                      components={{ settings_link: <Link className={inlineLink} to="#health-par2" /> }}
+                    />
+                  </span>
+                )}
+              </>
+            }
             disabled={fieldLocked("enabled")}
             checked={draft.enabled}
             onChange={(enabled) => onChange({ enabled })}

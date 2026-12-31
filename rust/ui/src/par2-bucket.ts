@@ -70,3 +70,6 @@ export function keyProblem(draft: Bucket, saved: Bucket, locked: { keyId: boolea
   if (!keyIdKept && draft.access_key_id !== "" && secretKept && !locked.secret) return "rekeyed";
   return null;
 }
+
+/** The experiment the bucket runs behind. */
+export const BUCKET_EXPERIMENT = "par2-bucket";

@@ -505,8 +505,8 @@
     "type_to_confirm": "Saisissez <code>{{expected}}</code> pour confirmer",
     "remove_named": "Supprimer {{name}}",
     "details": "Détails",
-    "advanced_changed_one": "{{count}} modifié",
-    "advanced_changed_other": "{{count}} modifiés",
+    "advanced_changed_one": "{{count, number}} personnalisé",
+    "advanced_changed_other": "{{count, number}} personnalisés",
     "advanced_changed_many": "{{count}} modifiés"
   },
   "database": {
@@ -2411,7 +2411,8 @@
         "paused": "La lecture fonctionne. Les nouvelles réparations restent sur le disque jusqu'à la reprise des envois.",
         "reconnect": "Testez la connexion et enregistrez les paramètres du bucket pour vous reconnecter.",
         "unavailable": "neodysk réessaie. Tant qu'il n'est pas connecté, les réparations conservées uniquement dans le bucket sont illisibles et rien n'est envoyé.",
-        "unbound": "Testez la connexion et enregistrez les paramètres du bucket pour vous connecter."
+        "unbound": "Testez la connexion et enregistrez les paramètres du bucket pour vous connecter.",
+        "experiment_restart": "L’expérience de stockage compatible S3 est activée. Redémarrez neodysk pour terminer l’activation."
       },
       "elsewhere": "Laissé dans un bucket précédent",
       "elsewhere_count_one": "{{count, number}} index de jeu ou paquet de récupération",
@@ -3827,7 +3828,7 @@
       }
     },
     "description": "Les modifications enregistrées s'appliquent immédiatement, sauf indication contraire",
-    "every_segment": "Chaque segment",
+    "every_segment": "Chaque article",
     "experiments": {
       "unfinished_warning": "Les expérimentations sont inachevées. Chacune s'applique après un redémarrage ; désactivez-la à nouveau si quelque chose empire."
     },
@@ -3898,11 +3899,11 @@
       "blocklist_remove": "Supprimer le motif bloqué {{index, number}}",
       "clear_stuck": "Vider les imports bloqués",
       "clear_stuck_about": "À propos de vider les imports bloqués",
-      "clear_stuck_hint": "Supprime les téléchargements terminés que l'Arr n'importera pas pour une raison connue.",
+      "clear_stuck_hint": "Quand l’Arr donne une raison connue de ne pas importer un téléchargement terminé, le retire de la file de l’Arr et de l’historique de neodysk. Les fichiers restent.",
       "clear_stuck_tip": "Comme les échantillons ou les fichiers que l'Arr a déjà. Les mauvaises releases sont mises en liste de blocage pour que l'Arr recherche à nouveau ; le reste reste pour que vous tranchiez.",
       "concurrency": "Imports simultanés",
       "concurrency_about": "À propos des imports simultanés",
-      "concurrency_hint": "Plus en vide une longue file plus vite mais partage vos connexions aux fournisseurs.",
+      "concurrency_hint": "Augmentez pour vider plus vite une longue file. Les imports utilisent alors davantage de connexions fournisseur.",
       "concurrency_tip": "La lecture passe toujours en premier. Baisser ceci laisse les imports en cours se terminer.",
       "history_forever": "Conserver l'historique indéfiniment",
       "history_forever_about": "À propos de conserver l'historique indéfiniment",
@@ -4893,7 +4894,8 @@
         "passed": "La connexion fonctionne · {{time}}",
         "rejected": "Le service refuse les écritures « create-only ». neodysk lit chaque objet avant de l'écrire, ce qui n'est sûr que si ce préfixe n'a qu'un seul écrivain.",
         "stale": "Les paramètres ont été enregistrés depuis ce test. Testez à nouveau."
-      }
+      },
+      "store_needs_par2": "Sans la réparation PAR2, seules les réparations existantes sont copiées. Activez la <settings_link>réparation PAR2</settings_link> et redémarrez pour en ajouter."
     },
     "find": {
       "api_key": "clé API, jeton",

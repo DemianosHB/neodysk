@@ -444,8 +444,8 @@
     "type_to_confirm": "Zum Bestätigen <code>{{expected}}</code> eingeben",
     "remove_named": "{{name}} entfernen",
     "details": "Details",
-    "advanced_changed_one": "{{count}} geändert",
-    "advanced_changed_other": "{{count}} geändert"
+    "advanced_changed_one": "{{count, number}} angepasst",
+    "advanced_changed_other": "{{count, number}} angepasst"
   },
   "database": {
     "cancel": {
@@ -2279,7 +2279,8 @@
         "paused": "Lesen funktioniert. Neue Reparaturen bleiben auf der Platte, bis Uploads fortgesetzt werden.",
         "reconnect": "Teste die Verbindung und speichere die Bucket-Einstellungen, um neu zu verbinden.",
         "unavailable": "neodysk versucht es weiter. Bis die Verbindung steht, können Reparaturen, die nur im Bucket liegen, nicht gelesen werden und es wird nichts hochgeladen.",
-        "unbound": "Teste die Verbindung und speichere die Bucket-Einstellungen, um zu verbinden."
+        "unbound": "Teste die Verbindung und speichere die Bucket-Einstellungen, um zu verbinden.",
+        "experiment_restart": "Das Experiment für S3-kompatiblen Speicher ist eingeschaltet. neodysk neu starten, um es zu aktivieren."
       },
       "elsewhere": "Bei einem früheren Bucket zurückgelassen",
       "elsewhere_count_one": "{{count, number}} Set-Index oder Wiederherstellungspaket",
@@ -3738,7 +3739,7 @@
       "prompt": "Text kopieren"
     },
     "description": "Gespeicherte Änderungen gelten sofort, sofern nicht anders angegeben",
-    "every_segment": "Jedes Segment",
+    "every_segment": "Jeder Artikel",
     "experiments": {
       "unfinished_warning": "Experimente sind unfertig. Jedes gilt nach einem Neustart; schalte es wieder aus, wenn etwas schlechter wird.",
       "warning": "Ein Experiment kann die Wiedergabe sowohl langsamer als auch schneller machen. Jedes greift erst nach einem Neustart; schalte es wieder aus, wenn etwas schlechter wird."
@@ -3810,11 +3811,11 @@
       "blocklist_remove": "Gesperrtes Muster {{index, number}} entfernen",
       "clear_stuck": "Hängende Importe aufräumen",
       "clear_stuck_about": "Info zu „Hängende Importe aufräumen“",
-      "clear_stuck_hint": "Entfernt fertige Downloads, die das Arr aus einem bekannten Grund nicht importiert.",
+      "clear_stuck_hint": "Nennt das Arr einen bekannten Grund, einen fertigen Download nicht zu importieren, wird er aus der Arr-Warteschlange und aus dem neodysk-Verlauf entfernt. Die Dateien bleiben.",
       "clear_stuck_tip": "Etwa Samples oder Dateien, die das Arr schon hat. Schlechte Releases kommen auf die Sperrliste, damit das Arr neu sucht; alles andere bleibt liegen, bis du es klärst.",
       "concurrency": "Gleichzeitige Importe",
       "concurrency_about": "Info zu „Gleichzeitige Importe“",
-      "concurrency_hint": "Mehr gleichzeitige Importe arbeiten eine lange Warteschlange schneller ab, teilen sich aber die Verbindungen zu deinen Anbietern.",
+      "concurrency_hint": "Höher setzen, um eine lange Warteschlange schneller abzuarbeiten. Importe nutzen dann mehr Provider-Verbindungen.",
       "concurrency_tip": "Die Wiedergabe hat immer Vorrang. Wird der Wert gesenkt, laufen begonnene Importe noch zu Ende.",
       "panel": "Importe",
       "remove_unimportable": "Nicht importierbare entfernen",
@@ -4802,7 +4803,8 @@
         "passed": "Verbindung funktioniert · {{time}}",
         "rejected": "Der Dienst lehnt Create-only-Schreibvorgänge ab. neodysk liest jedes Objekt vor dem Schreiben, was nur sicher ist, solange dieses Präfix einen Schreiber hat.",
         "stale": "Die Einstellungen wurden seit diesem Test gespeichert. Teste erneut."
-      }
+      },
+      "store_needs_par2": "Ohne PAR2-Reparatur werden nur vorhandene Reparaturen kopiert. <settings_link>PAR2-Reparatur</settings_link> einschalten und neu starten, um neue hinzuzufügen."
     },
     "find": {
       "api_key": "API-Schlüssel, Token",

@@ -245,7 +245,8 @@ function FieldLabel({ id, label, aside }: { id?: string; label: ReactNode; aside
 export function Locked({ locked }: { locked: boolean }) {
   const { t } = useTranslation();
   return locked ? (
-    <Badge variant="outline" className="text-muted-foreground ml-1">
+    // The only badge with a sentence in it, so its text wraps before it covers what is beside the label.
+    <Badge variant="outline" className="text-muted-foreground ml-1 h-auto min-h-5 shrink whitespace-normal">
       {t("common.set_by_environment")}
     </Badge>
   ) : null;
