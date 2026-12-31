@@ -125,14 +125,12 @@ Local checks verify the change. PR CI verifies the workspace.
 
 - For Rust changes, run `cargo fmt --all --check` and the smallest test that exercises the changed behavior. For UI changes, run `npm run lint` in `rust/ui` as well. For docs-only changes, skip builds and tests.
 - Reuse a passing local result while its inputs are unchanged. Committing, pushing, opening a PR, or editing its description is not a reason to rerun a check.
-- Leave workspace-wide Clippy, the full test suite, dependency checks, and production builds to PR CI. Run a broader check locally only when the maintainer asks, when diagnosing a specific failure, or when CI does not cover the behavior you need to verify. PR CI runs the full suite via `cargo nextest run --workspace --locked` (no release build; see `rust/docs/Development.md` for the jobs and their caches); locally, plain `cargo test` remains the tool. Coverage is its own weekly workflow (`.github/workflows/rust-coverage.yml`), not part of PR CI: instrumenting the suite doubled the per-PR test time.
+- Leave workspace-wide Clippy, the full test suite, dependency checks, and production builds to PR CI. Run a broader check locally only when the maintainer asks, when diagnosing a specific failure, or when CI does not cover the behavior you need to verify. PR CI runs the full suite via `cargo nextest run --workspace --locked` (no release build; see `rust/docs/Development.md` for the jobs and their caches); locally, plain `cargo test` remains the tool.
 - In the PR test plan, distinguish checks passed locally from checks left to CI. Do not report pending checks as passed.
 
-### Tests and coverage
+### Tests
 
-- Coverage never regresses: a PR must not lower the line coverage of any file it touches, and new code ships with tests in the same PR. The per-file backfill targets for the current low-coverage backlog live in [#200](https://github.com/DemianosHB/neodysk/issues/200), not here.
-- Every PR that adds or changes tests states the before/after line coverage of the touched files in the PR description. Run `cargo llvm-cov` locally. No PR run produces coverage numbers: the `rust-coverage-lcov` artifact comes from the weekly run of `.github/workflows/rust-coverage.yml`, and a manual dispatch of that workflow measures whichever branch it runs on.
-
+- New code ships with tests in the same PR. Measuring coverage is not required, and a PR states no coverage numbers.
 - The UI has a Playwright browser suite in `ui/e2e` (`npm run test:e2e`, the `e2e` CI job; how to run it locally is in the Browser tests section of `docs/Development.md`). A UI PR that fixes a flow bug (setup wizard, Settings, sign-in) adds or extends a test there. Tests run against the real binary; stub only what cannot run in CI (the provider connection check) or what the test is about (an injected failed save), never `/api` to make a UI bug pass.
 
 ### Fuzzing
