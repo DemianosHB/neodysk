@@ -411,7 +411,7 @@ impl Capture {
                 all: VecDeque::new(),
                 tasks: None,
             };
-            history.extend(logs.all.drain(..));
+            history.append(&mut logs.all);
             for entry in history {
                 rings.push(entry);
             }

@@ -86,4 +86,8 @@ jobs:
           tool: cargo-audit,cargo-outdated
       - name: cargo outdated
         working-directory: rust
+        # The report is about the newest releases, so it looks past the publish age in
+        # rust/.cargo/config.toml.
+        env:
+          CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE: allow
         run: cargo outdated

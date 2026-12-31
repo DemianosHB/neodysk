@@ -25,9 +25,18 @@ pub(crate) use infinidysk_http::policy::{
 const TOTAL: Duration = Duration::from_mins(1);
 const MAX_REDIRECTS: usize = 10;
 /// Many indexers only hand NZBs to clients that look like SABnzbd.
-pub(crate) const USER_AGENT: &str = "SABnzbd/5.2.0";
+pub(crate) const DEFAULT_USER_AGENT: &str = "SABnzbd/5.2.0";
 /// The job name newznab indexers send.
 const DNZB_NAME: &str = "x-dnzb-name";
+
+/// The header for the saved `search.user_agent`. A blank value, or one that no header can
+/// carry, sends the default instead of failing every download.
+pub(crate) fn user_agent(saved: &str) -> HeaderValue {
+    Some(saved.trim())
+        .filter(|saved| !saved.is_empty())
+        .and_then(|saved| HeaderValue::from_str(saved).ok())
+        .unwrap_or_else(|| HeaderValue::from_static(DEFAULT_USER_AGENT))
+}
 
 /// The policy `settings` describe for NZB fetches. Webhooks keep their own policy: the NZB
 /// allowlist never restricts them.
@@ -126,22 +135,24 @@ impl Fetcher {
     /// Downloads `url`. The error is a reason fit for history: it never contains the URL,
     /// which may carry an indexer API key. `trusted_host` is the host of the configured
     /// indexer the link belongs to, under [`hop_policy`]; it comes from the settings, never
-    /// from a request. `mode=addurl` passes `None`.
+    /// from a request. `mode=addurl` passes `None`. `agent` is sent on every redirect hop.
     pub async fn fetch(
         &self,
         url: &str,
+        agent: &HeaderValue,
         policy: &Policy,
         trusted_host: Option<&str>,
     ) -> Result<Fetched, String> {
         let source = url_name_source(url);
         let url = Url::parse(url).map_err(|_| "The URL is not valid.".to_owned())?;
-        tokio::time::timeout(TOTAL, self.follow(policy, trusted_host, url, source))
+        tokio::time::timeout(TOTAL, self.follow(agent, policy, trusted_host, url, source))
             .await
             .unwrap_or_else(|_| Err("Fetching the NZB timed out after 60 seconds.".to_owned()))
     }
 
     async fn follow(
         &self,
+        agent: &HeaderValue,
         policy: &Policy,
         trusted_host: Option<&str>,
         mut url: Url,
@@ -157,7 +168,7 @@ impl Fetcher {
             audit(&url, true, "allowed");
             let http = http_client(host, policy.allow_private).map_err(|e| e.to_string())?;
             let mut response = infinidysk_http::nzb_request(&http, &url)
-                .header(reqwest::header::USER_AGENT, USER_AGENT)
+                .header(reqwest::header::USER_AGENT, agent)
                 .send()
                 .await
                 .map_err(|e| refusal_reason(&e).unwrap_or_else(|| reason(&e)))?;
@@ -601,6 +612,14 @@ mod tests {
         (addr, seen)
     }
 
+    #[test]
+    fn a_saved_agent_that_no_header_can_carry_falls_back_to_the_default() {
+        assert_eq!(user_agent(" MyClient/2 "), "MyClient/2");
+        for unusable in ["", "  ", "line\nbreak"] {
+            assert_eq!(user_agent(unusable), DEFAULT_USER_AGENT, "{unusable:?}");
+        }
+    }
+
     #[tokio::test]
     async fn fetch_tunnels_through_global_socks5_as_domain_when_not_bypassed() {
         const BODY: &[u8] = b"<nzb><!-- fake nzb body --></nzb>";
@@ -613,7 +632,7 @@ mod tests {
         let fetcher = Fetcher::new().expect("fetcher");
         let url = format!("http://nzb.example:{}/release.nzb", http_addr.port());
         let fetched = fetcher
-            .fetch(&url, &Policy::default(), None)
+            .fetch(&url, &user_agent(""), &Policy::default(), None)
             .await
             .expect("fetch ok");
         assert_eq!(fetched.body, BODY);
@@ -644,6 +663,7 @@ mod tests {
         let fetched = fetcher
             .fetch(
                 &url,
+                &user_agent(""),
                 &Policy {
                     allow_private: true,
                     ..Policy::default()

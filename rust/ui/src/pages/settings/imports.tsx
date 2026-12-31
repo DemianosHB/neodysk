@@ -89,7 +89,7 @@ export function ImportsSettings() {
           onChange={(remove_unimportable) => patch("arr", { remove_unimportable })}
         />
       </SettingsPanel>
-      <AdvancedSettings {...advanced}>
+      <AdvancedSettings summary={t("settings.imports.advanced")} {...advanced}>
         <SettingsPanel>
           <Field
             id="health-import-percent"

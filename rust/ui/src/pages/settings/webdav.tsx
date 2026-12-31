@@ -171,7 +171,7 @@ export function WebdavSettings() {
           </>
         )}
       </SettingsPanel>
-      <AdvancedSettings {...advanced}>
+      <AdvancedSettings summary={t("settings.webdav.advanced")} {...advanced}>
         <SettingsPanel>
           <div>
             <Toggle

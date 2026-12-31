@@ -451,8 +451,8 @@
   },
   "common": {
     "actions": "Actions",
-    "advanced_changed_one": "{{count}} changed",
-    "advanced_changed_other": "{{count}} changed",
+    "advanced_changed_one": "{{count, number}} customized",
+    "advanced_changed_other": "{{count, number}} customized",
     "advanced_settings": "Advanced settings",
     "cancel": "Cancel",
     "clear_filters": "Clear filters",
@@ -2007,6 +2007,7 @@
         "nzbs": "NZBs",
         "queued": "Queued jobs"
       },
+      "file_dates": "If the built-in mount replaces an rclone mount that used <code>--no-modtime</code>, turn on <settings_link>Mount → Disable file timestamps</settings_link> and restart neodysk before your media server scans, so it does not re-read every file. The setting does not affect an rclone mount you keep.",
       "full_report": "Full report",
       "not_carried_over": "Not carried over",
       "notes": "Notes",
@@ -2271,6 +2272,7 @@
       "detail": {
         "detaching": "A detach is bringing repairs back to disk. Uploads stay paused until it ends.",
         "experiment_off": "The S3 storage experiment for PAR2 repairs is off, so repairs kept only in the bucket cannot be read. Turn it on under <settings_link>Settings → Experiments</settings_link> and restart.",
+        "experiment_restart": "The S3-compatible storage experiment is on. Restart neodysk to finish turning it on.",
         "mismatch": "The saved settings point to another bucket than the one this server is bound to. Nothing is read or written until they point back.",
         "needs_write_test": "Reads work. Test the connection and save the bucket settings to resume uploads.",
         "off": "Bucket access is off in the settings. The saved references stay for when it is turned on again.",
@@ -2466,13 +2468,14 @@
   "performance": {
     "advanced": {
       "fuse_background": "Mount background requests",
-      "fuse_background_hint": "Kernel requests in flight on the mount. Takes effect after a restart.",
+      "fuse_background_hint": "How many background reads the kernel may have waiting on the mount. Raise it if playback slows down when many files are open; with a lower value the kernel holds reads back sooner. Takes effect after a restart.",
       "fuse_readahead": "Mount read-ahead",
-      "fuse_readahead_hint": "How far the kernel reads ahead on the mount. Takes effect after a restart.",
+      "fuse_readahead_hint": "How far ahead the kernel reads on the mount. Higher values help fast reads from start to end; lower values waste less after a seek. In Docker this needs the /sys/devices/virtual/bdi volume. Takes effect after a restart.",
       "read_ahead_hedges": "Read-ahead races",
       "read_ahead_hedges_hint": "Segments ahead of the player whose provider has not answered yet are requested again in parallel, so a stalled article is fetched before playback reaches it. 0 turns the races off.",
       "read_ahead_memory": "Read-ahead memory, all files",
-      "read_ahead_memory_hint": "Upper bound on data fetched ahead across every open file. Takes effect after a restart."
+      "read_ahead_memory_hint": "Memory that all open files share for data fetched ahead. Raise it so more files can play at full read-ahead; lower it to save memory. Takes effect after a restart.",
+      "summary": "Read-ahead memory, metadata cache and FUSE mount tuning"
     },
     "cache": {
       "title": "Read-ahead and cache"
@@ -2496,7 +2499,8 @@
       "label": "Disk cache",
       "size": "Size limit",
       "size_hint": "Shrinks to leave 1 GB free.",
-      "size_hint_in_use": "Shrinks to leave 1 GB free. {{used}} of {{capacity}} in use."
+      "size_hint_in_use": "Shrinks to leave 1 GB free. {{used}} of {{capacity}} in use.",
+      "unconfirmed": "The last save is not confirmed, so you cannot turn this off yet. Save again, or discard your changes."
     },
     "download": {
       "limit": "Limit download speed",
@@ -2802,6 +2806,7 @@
     },
     "sheet": {
       "add_anyway": "Add anyway",
+      "advanced": "Pipeline depth",
       "backbone": "Backbone",
       "backbone_hint": "Providers on the same backbone share articles, so a miss on one is not retried on the other.",
       "backbone_none": "Unknown (its own group)",
@@ -3494,6 +3499,7 @@
       "login_alert": {
         "admins_only": "Watch the admin account only",
         "admins_only_hint": "Turn this off to watch the other accounts too.",
+        "advanced": "How often alerts repeat",
         "enabled": "Alert on a sign-in from a new device",
         "enabled_hint": "Sends a notification when an account signs in from an address or browser it has not used before. Needs a notification channel under Notifications; subscribe it to the “Sign-in from a new device” event. Failed sign-ins never trigger it.",
         "known_ip_only": "Only alert for a new address",
@@ -3551,6 +3557,7 @@
       "sso": {
         "admin_role": "Admin role",
         "admin_role_hint": "The role claim value that signs in as admin; any other value is read-only.",
+        "advanced": "Scopes and username claim",
         "client_id": "Client ID",
         "client_secret": "Client secret",
         "client_secret_clear": "Clear saved secret",
@@ -3570,7 +3577,7 @@
         "user_role": "User role",
         "user_role_hint": "The role claim value that signs in as a user, who can search, queue and fix content but not change settings. Empty turns this off; the admin role wins if both match.",
         "username_claim": "Username claim",
-        "username_claim_hint": "Falls back to preferred_username, email, then sub."
+        "username_claim_hint": "The token field that names the signed-in user. Falls back to preferred_username, email, then sub."
       },
       "totp": {
         "code": "Code",
@@ -3766,7 +3773,7 @@
       }
     },
     "description": "Saved changes apply right away unless noted",
-    "every_segment": "Every segment",
+    "every_segment": "Every article",
     "experiments": {
       "unfinished_warning": "Experiments are unfinished. Each applies after a restart; turn it off again if anything gets worse."
     },
@@ -3775,6 +3782,7 @@
       "cache": "cache, caching",
       "category": "category, categories",
       "connections": "connections",
+      "deletion": "delete, deleting, remove",
       "fallback": "fallback, failover, backup",
       "language": "language, translation",
       "media_server": "Plex, Jellyfin, Emby, media server, rescan",
@@ -3789,6 +3797,7 @@
       "strategy": "symlink, strm, import strategy",
       "theme": "theme, dark mode, light mode, appearance",
       "timeout": "timeout, waiting time",
+      "timestamps": "1.x timestamps, modtime, file dates",
       "two_factor": "2FA, two-factor, TOTP, authenticator"
     },
     "grab": {
@@ -3813,6 +3822,7 @@
       "system": "System"
     },
     "health": {
+      "advanced": "Check sample size and PAR2 repair",
       "auto_repair": "Replace broken files automatically",
       "auto_repair_hint": "Asks the Arr that imported a broken file to find another release. When off, broken files wait in Needs action.",
       "categories": {
@@ -3848,6 +3858,7 @@
       "unowned_keep": "Keep them in Needs action"
     },
     "imports": {
+      "advanced": "Sample size, article offsets, and how long history and NZBs are kept",
       "arr_queue": "Arr queue",
       "availability_hint": "Checks article availability before import completes. At 100%, a passed import counts as its first health check. The sample alone can miss misplaced articles.",
       "blocklist": "Blocked files",
@@ -3858,11 +3869,11 @@
       "blocklist_remove": "Remove blocked pattern {{index, number}}",
       "clear_stuck": "Clear stuck imports",
       "clear_stuck_about": "About clear stuck imports",
-      "clear_stuck_hint": "Removes finished downloads the Arr will not import for a known reason.",
+      "clear_stuck_hint": "When the Arr names a known reason for not importing a finished download, clears it from the Arr’s queue and from neodysk’s history. The files stay.",
       "clear_stuck_tip": "Such as samples or files the Arr already has. Bad releases are blocklisted so the Arr searches again; anything else stays for you to settle.",
       "concurrency": "Imports at once",
       "concurrency_about": "About imports at once",
-      "concurrency_hint": "More clear a long queue sooner but share your provider connections.",
+      "concurrency_hint": "Raise it to finish a long queue sooner. Imports then use more of your provider connections.",
       "concurrency_tip": "Playback always goes first. Lowering it lets running imports finish.",
       "history_forever": "Keep history forever",
       "history_forever_about": "About keeping history forever",
@@ -3904,6 +3915,7 @@
       },
       "edit": "Edit {{name}}",
       "editor": {
+        "advanced_summary": "Limits, timeouts, user agents and proxy",
         "bad_url": "Enter an address that starts with http:// or https://",
         "download_limit": "Downloads per day",
         "duplicate": "Another indexer already has this name",
@@ -4037,11 +4049,13 @@
       }
     },
     "mount": {
+      "advanced": "File timestamps",
       "dir": "Directory",
       "dir_hint": "An absolute path. Takes effect after a restart; symlinks in your library folders are rewritten then.",
       "epoch": "Disable file timestamps",
       "epoch_hint": "Every file shows a 1970 date. Turn on if your old rclone mount used <code>--no-modtime</code>, before your media server scans, so it does not re-read every file. Takes effect after a restart.",
       "fuse": "Built-in FUSE mount",
+      "fuse_deletions": "Deleting downloads on the mount is off unless you turn on <settings_link>WebDAV → Allow deletions</settings_link>.",
       "fuse_hint": "Turn off if you do not use the built-in FUSE mount. Takes effect after a restart.",
       "status_mounted": "Mounted",
       "status_off": "Built-in FUSE mount off",
@@ -4049,6 +4063,7 @@
     },
     "nav": {
       "category": "Settings category",
+      "elsewhere": "Theme and language are in the account menu. Logs are on the System page.",
       "in_account_menu": "in the account menu",
       "no_results": "No settings match “{{query}}”.",
       "results_one": "{{count, number}} category found",
@@ -4238,6 +4253,7 @@
       "storage_experimental": "PAR2 storage · Experimental",
       "store": "Store repairs in my bucket",
       "store_hint": "Copies verified repairs to your S3-compatible bucket, so they outlive the PAR2 volumes. Imports never wait for an upload.",
+      "store_needs_par2": "Without PAR2 repair, only the repairs you already have are copied. Turn on <settings_link>PAR2 repair</settings_link> and restart to add new ones.",
       "test": {
         "conditional": "The service supports create-only writes, so an upload never replaces an object.",
         "failed": "Connection failed · {{time}}",
@@ -4256,6 +4272,7 @@
         "hint": "A player that reads only the start of a release and gives up, twice in a row without seeking, marks that release. The next click then serves the next candidate. Uses the stall mark lifetime; advisory only, fails open when every candidate is marked.",
         "label": "Mark releases the player abandons"
       },
+      "advanced": "Candidate limits, timeouts and failover",
       "budget": {
         "hint_v2": "Longer tries more releases before a click gives up; shorter fails sooner: 3–180, default 30.",
         "label": "Total time budget (seconds)"
@@ -4353,6 +4370,7 @@
       }
     },
     "preflight": {
+      "advanced": "Cache lifetime and waiting times",
       "indexer_wait": {
         "hint": "How long to wait for indexer responses during preflight: 0–120, default 5.",
         "label": "Indexer max wait (seconds)"
@@ -4542,7 +4560,7 @@
     "restart": {
       "banner": "Some changes take effect after a restart.",
       "confirm": "Restart now",
-      "description": "The mount directory, mount file dates, file manager permissions, read-ahead memory, FUSE tuning and experiments apply after a restart, which takes a few seconds.",
+      "description": "Changes to the mount, the metadata cache, read-ahead memory, FUSE mount tuning, Allow deletions, rclone notifications, PAR2 repair, HTTPS, the NNTP listener and experiments take effect after a restart, which takes a few seconds.",
       "done": "Restarted",
       "idle": "Nothing is streaming or importing right now.",
       "imports_one": "{{count, number}} import will continue after the restart.",
@@ -4657,7 +4675,7 @@
         "label": "Search result cache (seconds)"
       },
       "retrieval_agent": {
-        "hint": "Sent when downloading NZBs; default SABnzbd/5.1.0.",
+        "hint": "Sent when downloading NZBs, including added URLs and provider speed tests; default SABnzbd/5.2.0.",
         "label": "NZB retrieval User-Agent"
       },
       "search_agent": {
@@ -4708,6 +4726,7 @@
       "port_hint": "Default 3443. Needs a restart."
     },
     "watchtower": {
+      "advanced": "Probe limits, throughput and logging",
       "auto_throughput": "Auto throughput staging",
       "auto_throughput_hint": "Also measure how fast a ready release can be read.",
       "backups": {
@@ -4799,6 +4818,7 @@
     "webdav": {
       "address": "Address",
       "address_copy": "Copy address",
+      "advanced": "Deleting downloads through WebDAV and the FUSE mount",
       "clear_password": "Clear saved password",
       "client_delete": "Allow deletions",
       "client_delete_hint": "Anyone with the WebDAV login or write access to the FUSE mount can permanently delete downloads in categories no Arr uses. neodysk does not ask for confirmation. Changes take effect after a restart.",

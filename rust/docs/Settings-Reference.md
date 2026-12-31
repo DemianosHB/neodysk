@@ -2,7 +2,7 @@
 
 Every setting of the settings document (`GET /api/v1/settings`), with its default and the environment variable that sets it. The **Settings** page edits all of them; this page is for scripts, compose files and looking a key up. How the layers work (UI, stored value, environment): [Configuration → Environment variables](Configuration#environment-variables).
 
-The search box on the Settings page finds single settings by name, by everyday words (password, umask, timeout, 2FA) and by the key in this table, and jumps to the field. Settings most people never change are behind **Advanced settings** on their page; a closed section says how many of them differ from the default.
+The search box on the Settings page finds single settings by name, by everyday words (password, umask, timeout, 2FA) and by the key in this table, and jumps to the field. It also finds maintenance jobs and the backup settings, lists whole-word matches first, shows why a result was found when its name does not say so, and opens with Ctrl+K (⌘K on a Mac). Settings most people never change are behind **Advanced settings** on their page; a closed section says how many of them differ from the default.
 
 How to read the tables:
 
@@ -282,7 +282,7 @@ Needs the `par2-bucket` experiment ([Configuration → Experiments](Configuratio
 | Key | Default | Environment variable | What it does | More |
 |---|---|---|---|---|
 | `search.exclude_patterns` | Empty | `INFINIDYSK__SEARCH__EXCLUDE_PATTERNS` | One exclude regex per line (bare .NET body or `/body/flags`); matching titles drop. |  |
-| `search.user_agent` | `SABnzbd/5.1.0` | `INFINIDYSK__SEARCH__USER_AGENT` | User-Agent for NZB retrieval ; default `SABnzbd/5.1.0`. |  |
+| `search.user_agent` | `SABnzbd/5.2.0` | `INFINIDYSK__SEARCH__USER_AGENT` | User-Agent for NZB retrieval, added URLs and provider speed tests included; blank sends `SABnzbd/5.2.0`. |  |
 | `search.search_user_agent` | `nzbdav/0.0.0` | `INFINIDYSK__SEARCH__SEARCH_USER_AGENT` | User-Agent for indexer search requests . |  |
 | `search.resolvers_enabled` | On | `INFINIDYSK__SEARCH__RESOLVERS_ENABLED` | Master switch for the external-ID resolvers (TVmaze/Wikidata/Kitsu/anime-lists). |  |
 | `search.result_cache_seconds` | `30` | `INFINIDYSK__SEARCH__RESULT_CACHE_SECONDS` | Seconds a search result is reused when the same profile asks for the same type and id again (clamp 0–300; `0` = off). Repeated stream-list requests then cost no indexer API hits. See [Stremio addons](Stremio-Addons). |  |

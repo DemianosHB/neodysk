@@ -676,6 +676,38 @@ async fn addurl_names_the_job_from_the_best_usable_source() {
 }
 
 #[tokio::test]
+async fn addurl_uses_the_saved_user_agent_on_every_hop() {
+    use axum::middleware::{Next, from_fn};
+    use axum::response::Redirect;
+    use axum::routing::get as route;
+
+    for (saved, sent) in [("MyClient/1.0", "MyClient/1.0"), (" ", "SABnzbd/5.2.0")] {
+        let indexer = Router::new()
+            .route("/start", route(|| async { Redirect::to("/job.nzb") }))
+            .route("/job.nzb", route(|| async { NZB }))
+            .layer(from_fn(move |req: Request<Body>, next: Next| async move {
+                if !req.headers().get_all(header::USER_AGENT).iter().eq([sent]) {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                Ok(next.run(req).await)
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, indexer).await });
+        let (app, db) = setup_with(&[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__SEARCH__USER_AGENT", saved),
+        ])
+        .await;
+
+        let query = format!("mode=addurl&name={base}/start&apikey=key");
+        let (code, body) = send(&app, get(&query)).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert_eq!(db.queue().await.unwrap().len(), 1, "{saved:?}");
+    }
+}
+
+#[tokio::test]
 async fn addurl_follows_redirects_and_records_failures() {
     use axum::response::Redirect;
     use axum::routing::get as route;

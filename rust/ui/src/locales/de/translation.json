@@ -444,8 +444,8 @@
     "type_to_confirm": "Zum Bestätigen <code>{{expected}}</code> eingeben",
     "remove_named": "{{name}} entfernen",
     "details": "Details",
-    "advanced_changed_one": "{{count}} geändert",
-    "advanced_changed_other": "{{count}} geändert"
+    "advanced_changed_one": "{{count, number}} angepasst",
+    "advanced_changed_other": "{{count, number}} angepasst"
   },
   "database": {
     "cancel": {
@@ -1921,7 +1921,8 @@
       "not_carried_over": "Nicht übernommen",
       "notes": "Hinweise",
       "nothing_left_behind": "Alle Dateien und Jobs in der Warteschlange wurden übernommen.",
-      "queued_jobs": "Jobs in der Warteschlange"
+      "queued_jobs": "Jobs in der Warteschlange",
+      "file_dates": "Ersetzt der eingebaute Mount einen rclone-Mount mit <code>--no-modtime</code>, vor dem Scan des Medienservers <settings_link>Mount → Dateizeitstempel deaktivieren</settings_link> einschalten und neodysk neu starten, damit er nicht jede Datei neu einliest. Auf einen beibehaltenen rclone-Mount wirkt die Einstellung nicht."
     },
     "indexers": {
       "column": {
@@ -2278,7 +2279,8 @@
         "paused": "Lesen funktioniert. Neue Reparaturen bleiben auf der Platte, bis Uploads fortgesetzt werden.",
         "reconnect": "Teste die Verbindung und speichere die Bucket-Einstellungen, um neu zu verbinden.",
         "unavailable": "neodysk versucht es weiter. Bis die Verbindung steht, können Reparaturen, die nur im Bucket liegen, nicht gelesen werden und es wird nichts hochgeladen.",
-        "unbound": "Teste die Verbindung und speichere die Bucket-Einstellungen, um zu verbinden."
+        "unbound": "Teste die Verbindung und speichere die Bucket-Einstellungen, um zu verbinden.",
+        "experiment_restart": "Das Experiment für S3-kompatiblen Speicher ist eingeschaltet. neodysk neu starten, um es zu aktivieren."
       },
       "elsewhere": "Bei einem früheren Bucket zurückgelassen",
       "elsewhere_count_one": "{{count, number}} Set-Index oder Wiederherstellungspaket",
@@ -2375,13 +2377,14 @@
   "performance": {
     "advanced": {
       "fuse_background": "Hintergrundanfragen im Mount",
-      "fuse_background_hint": "Gleichzeitig laufende Kernel-Anfragen im Mount. Wird nach einem Neustart wirksam.",
+      "fuse_background_hint": "Wie viele Hintergrund-Lesevorgänge der Kernel auf dem Mount ausstehen haben darf. Höher setzen, wenn die Wiedergabe bei vielen offenen Dateien langsamer wird; bei niedrigerem Wert hält der Kernel früher zurück. Wirkt nach einem Neustart.",
       "fuse_readahead": "Vorauslesen im Mount",
-      "fuse_readahead_hint": "Wie weit der Kernel im Mount vorausliest. Wird nach einem Neustart wirksam.",
+      "fuse_readahead_hint": "Wie weit der Kernel auf dem Mount vorausliest. Höhere Werte helfen schnellem Lesen von Anfang bis Ende; niedrigere verschwenden nach einem Sprung weniger. Unter Docker braucht es das Volume /sys/devices/virtual/bdi. Wirkt nach einem Neustart.",
       "read_ahead_memory": "Vorauslese-Speicher, alle Dateien",
-      "read_ahead_memory_hint": "Obergrenze für vorausgeladene Daten über alle offenen Dateien. Wird nach einem Neustart wirksam.",
+      "read_ahead_memory_hint": "Speicher, den sich alle offenen Dateien für vorab geladene Daten teilen. Höher: mehr Dateien laufen mit vollem Read-ahead; niedriger: weniger Speicherbedarf. Wirkt nach einem Neustart.",
       "read_ahead_hedges": "Rennen im Voraus",
-      "read_ahead_hedges_hint": "Segmente vor der Wiedergabe, deren Provider noch nicht geantwortet hat, werden parallel erneut angefragt, damit ein hängender Artikel geholt ist, bevor die Wiedergabe ihn braucht. 0 schaltet die Rennen ab."
+      "read_ahead_hedges_hint": "Segmente vor der Wiedergabe, deren Provider noch nicht geantwortet hat, werden parallel erneut angefragt, damit ein hängender Artikel geholt ist, bevor die Wiedergabe ihn braucht. 0 schaltet die Rennen ab.",
+      "summary": "Read-ahead-Speicher, Metadaten-Cache und FUSE-Mount-Feineinstellung"
     },
     "cache": {
       "title": "Vorauslesen und Cache",
@@ -2406,7 +2409,8 @@
       "label": "Festplatten-Cache",
       "size": "Größenlimit",
       "size_hint": "Verkleinert sich, damit 1 GB frei bleibt.",
-      "size_hint_in_use": "Verkleinert sich, damit 1 GB frei bleibt. {{used}} von {{capacity}} belegt."
+      "size_hint_in_use": "Verkleinert sich, damit 1 GB frei bleibt. {{used}} von {{capacity}} belegt.",
+      "unconfirmed": "Das letzte Speichern ist nicht bestätigt, daher lässt sich das noch nicht abschalten. Erneut speichern oder die Änderungen verwerfen."
     },
     "download": {
       "limit": "Download-Geschwindigkeit begrenzen",
@@ -2780,7 +2784,8 @@
       "use_custom": "Eigenen Server verwenden",
       "username": "Benutzername",
       "profile_required": "Wähle deinen Anbieter. Für einen anderen Server wähle „Eigener Server“.",
-      "test_needs_server": "Wähle einen Anbieter oder gib einen Hostnamen ein, um die Anmeldung zu testen."
+      "test_needs_server": "Wähle einen Anbieter oder gib einen Hostnamen ein, um die Anmeldung zu testen.",
+      "advanced": "Pipeline-Tiefe"
     },
     "test": {
       "already_fastest": "Tiefe {{depth, number}} ist bereits die schnellste.",
@@ -3458,7 +3463,8 @@
         "known_ip_only_hint": "Bleibt still, wenn eine bekannte Adresse sich mit einem neuen Browser anmeldet.",
         "min_interval_hint": "Höchstens ein Alarm pro Konto in dieser Zeit, damit ein Scanner mit gültigem Passwort deine Kanäle nicht überflutet. 0 sendet jeden Alarm.",
         "min_interval_seconds": "Pause zwischen Alarmen (Sekunden)",
-        "panel": "Anmelde-Alarme"
+        "panel": "Anmelde-Alarme",
+        "advanced": "Wie oft Warnungen wiederholt werden"
       },
       "mode": {
         "disabled": "Nie",
@@ -3507,7 +3513,8 @@
         "user_role": "Benutzerrolle",
         "user_role_hint": "Der Wert im Rollen-Claim, der als Benutzer anmeldet. Benutzer können suchen, einreihen und Dateien reparieren, aber keine Einstellungen ändern. Leer schaltet das aus; passen beide, gewinnt die Admin-Rolle.",
         "username_claim": "Claim für den Benutzernamen",
-        "username_claim_hint": "Ersatzweise werden preferred_username, email und dann sub verwendet."
+        "username_claim_hint": "Das Token-Feld, das den angemeldeten Benutzer benennt. Sonst preferred_username, dann email, dann sub.",
+        "advanced": "Scopes und Claim für den Benutzernamen"
       },
       "users": {
         "add": "Benutzer hinzufügen",
@@ -3732,7 +3739,7 @@
       "prompt": "Text kopieren"
     },
     "description": "Gespeicherte Änderungen gelten sofort, sofern nicht anders angegeben",
-    "every_segment": "Jedes Segment",
+    "every_segment": "Jeder Artikel",
     "experiments": {
       "unfinished_warning": "Experimente sind unfertig. Jedes gilt nach einem Neustart; schalte es wieder aus, wenn etwas schlechter wird.",
       "warning": "Ein Experiment kann die Wiedergabe sowohl langsamer als auch schneller machen. Jedes greift erst nach einem Neustart; schalte es wieder aus, wenn etwas schlechter wird."
@@ -3791,7 +3798,8 @@
       "unowned": "Defekte Dateien, die kein Arr importiert hat",
       "unowned_delete": "Löschen",
       "unowned_hint": "Dateien, die von Hand oder von einem nicht mehr eingerichteten Arr hinzugefügt wurden, können nicht ersetzt werden.",
-      "unowned_keep": "Unter „Eingreifen nötig“ behalten"
+      "unowned_keep": "Unter „Eingreifen nötig“ behalten",
+      "advanced": "Stichprobengröße der Prüfung und PAR2-Reparatur"
     },
     "imports": {
       "arr_queue": "Arr-Warteschlange",
@@ -3803,11 +3811,11 @@
       "blocklist_remove": "Gesperrtes Muster {{index, number}} entfernen",
       "clear_stuck": "Hängende Importe aufräumen",
       "clear_stuck_about": "Info zu „Hängende Importe aufräumen“",
-      "clear_stuck_hint": "Entfernt fertige Downloads, die das Arr aus einem bekannten Grund nicht importiert.",
+      "clear_stuck_hint": "Nennt das Arr einen bekannten Grund, einen fertigen Download nicht zu importieren, wird er aus der Arr-Warteschlange und aus dem neodysk-Verlauf entfernt. Die Dateien bleiben.",
       "clear_stuck_tip": "Etwa Samples oder Dateien, die das Arr schon hat. Schlechte Releases kommen auf die Sperrliste, damit das Arr neu sucht; alles andere bleibt liegen, bis du es klärst.",
       "concurrency": "Gleichzeitige Importe",
       "concurrency_about": "Info zu „Gleichzeitige Importe“",
-      "concurrency_hint": "Mehr gleichzeitige Importe arbeiten eine lange Warteschlange schneller ab, teilen sich aber die Verbindungen zu deinen Anbietern.",
+      "concurrency_hint": "Höher setzen, um eine lange Warteschlange schneller abzuarbeiten. Importe nutzen dann mehr Provider-Verbindungen.",
       "concurrency_tip": "Die Wiedergabe hat immer Vorrang. Wird der Wert gesenkt, laufen begonnene Importe noch zu Ende.",
       "panel": "Importe",
       "remove_unimportable": "Nicht importierbare entfernen",
@@ -3833,7 +3841,8 @@
       "shorten_message_other": "Die nächste Bereinigung entfernt Verlaufseinträge, die älter als {{count, number}} Tage sind. Downloads bleiben erhalten.",
       "shorten_title": "Weniger Verlauf behalten?",
       "verify_offsets": "Artikelpositionen prüfen",
-      "verify_offsets_hint": "Liest ganze Dateien, bevor ein Import abgeschlossen ist, und findet so fehlende Teile, die durch Duplikate verdeckt sind. Das verlangsamt Importe und kann viel Kontingent bei deinen Anbietern verbrauchen."
+      "verify_offsets_hint": "Liest ganze Dateien, bevor ein Import abgeschlossen ist, und findet so fehlende Teile, die durch Duplikate verdeckt sind. Das verlangsamt Importe und kann viel Kontingent bei deinen Anbietern verbrauchen.",
+      "advanced": "Stichprobengröße, Artikel-Offsets und wie lange Verlauf und NZBs bleiben"
     },
     "indexers": {
       "add": "Indexer hinzufügen",
@@ -3902,7 +3911,8 @@
         "title_view": "{{name}}",
         "tv_categories": "Zusätzliche Serien-Kategorien",
         "user_agent": "User-Agent für beides",
-        "username_hint": "Für einen Newznab-Indexer leer lassen. Mit Benutzername ist der Eintrag ein Easynews-Konto: als URL https://members.easynews.com und unten das Konto-Passwort eintragen."
+        "username_hint": "Für einen Newznab-Indexer leer lassen. Mit Benutzername ist der Eintrag ein Easynews-Konto: als URL https://members.easynews.com und unten das Konto-Passwort eintragen.",
+        "advanced_summary": "Limits, Zeitlimits, User-Agents und Proxy"
       },
       "test": {
         "action": "Verbindung testen",
@@ -3995,7 +4005,9 @@
       "fuse_hint": "Ausschalten, wenn du den eingebauten FUSE-Mount nicht nutzt. Wird nach einem Neustart wirksam.",
       "status_mounted": "Eingehängt",
       "status_off": "Eingebauter FUSE-Mount aus",
-      "status_unmounted": "Nicht eingehängt"
+      "status_unmounted": "Nicht eingehängt",
+      "advanced": "Dateizeitstempel",
+      "fuse_deletions": "Downloads auf dem Mount lassen sich nur löschen, wenn <settings_link>WebDAV → Löschen erlauben</settings_link> aktiv ist."
     },
     "nav": {
       "category": "Einstellungsbereich",
@@ -4007,7 +4019,8 @@
       "setting_results_one": "{{count}} Einstellung gefunden",
       "setting_results_other": "{{count}} Einstellungen gefunden",
       "single_settings": "Einzelne Einstellungen",
-      "in_account_menu": "im Kontomenü"
+      "in_account_menu": "im Kontomenü",
+      "elsewhere": "Design und Sprache sind im Kontomenü. Die Protokolle stehen auf der Seite System."
     },
     "network": {
       "fetch_allow_hosts": "Erlaubte NZB-Hosts",
@@ -4164,7 +4177,8 @@
       "watchdog": {
         "hint": "Der Watchdog prüft und wärmt wahrscheinliche Kandidaten vor der Wiedergabe.",
         "label": "Watchdog"
-      }
+      },
+      "advanced": "Kandidatenlimits, Zeitlimits und Ausweichverhalten"
     },
     "preflight": {
       "indexer_wait": {
@@ -4198,7 +4212,8 @@
       "ttl": {
         "hint": "Wie lange ein Ergebnis der Vorabprüfung wiederverwendet wird: 10–1800, Standard 120.",
         "label": "Lebensdauer des Ergebnisses (Sekunden)"
-      }
+      },
+      "advanced": "Cache-Dauer und Wartezeiten"
     },
     "preview_change": "Vorschau der Änderung anzeigen",
     "profiles": {
@@ -4356,7 +4371,7 @@
     "restart": {
       "banner": "Einige Änderungen werden erst nach einem Neustart wirksam.",
       "confirm": "Jetzt neu starten",
-      "description": "Mount-Verzeichnis, Datei-Zeitstempel im Mount, Löschrechte für Dateimanager, Vorauslese-Speicher, FUSE-Tuning und Experimente werden nach einem Neustart wirksam, der wenige Sekunden dauert.",
+      "description": "Änderungen an Mount, Metadaten-Cache, Read-ahead-Speicher, FUSE-Mount-Feineinstellung, Löschen erlauben, rclone-Benachrichtigungen, PAR2-Reparatur, HTTPS, NNTP-Listener und Experimenten wirken nach einem Neustart, der ein paar Sekunden dauert.",
       "done": "Neu gestartet",
       "idle": "Gerade läuft kein Stream und kein Import.",
       "imports_one": "{{count, number}} Import läuft nach dem Neustart weiter.",
@@ -4454,7 +4469,7 @@
         "label": "Cache für Suchergebnisse (Sekunden)"
       },
       "retrieval_agent": {
-        "hint": "Wird beim Herunterladen von NZBs gesendet; Standard SABnzbd/5.1.0.",
+        "hint": "Wird beim Herunterladen von NZBs gesendet, auch bei hinzugefügten URLs und Provider-Geschwindigkeitstests; Standard SABnzbd/5.2.0.",
         "label": "User-Agent für den NZB-Abruf"
       },
       "search_agent": {
@@ -4624,7 +4639,8 @@
         "hint": "Wartezeit, nachdem nichts Brauchbares gefunden wurde."
       },
       "auto_throughput_hint": "Zusätzlich messen, wie schnell eine bereite Veröffentlichung gelesen werden kann.",
-      "verbose_logging_hint": "Jeden Schritt ins Protokoll schreiben, zur Fehlersuche."
+      "verbose_logging_hint": "Jeden Schritt ins Protokoll schreiben, zur Fehlersuche.",
+      "advanced": "Prüflimits, Durchsatz und Protokollierung"
     },
     "webdav": {
       "address": "Adresse",
@@ -4662,7 +4678,8 @@
         "panel": "Schreibgeschütztes Login",
         "user_hint": "Ein zweites WebDAV-Login, das stöbern und streamen, aber niemals hochladen oder löschen kann. Leer schaltet es aus."
       },
-      "user": "Benutzername"
+      "user": "Benutzername",
+      "advanced": "Downloads über WebDAV und den FUSE-Mount löschen"
     },
     "par2_bucket": {
       "bucket": "Bucket",
@@ -4787,7 +4804,8 @@
         "passed": "Verbindung funktioniert · {{time}}",
         "rejected": "Der Dienst lehnt Create-only-Schreibvorgänge ab. neodysk liest jedes Objekt vor dem Schreiben, was nur sicher ist, solange dieses Präfix einen Schreiber hat.",
         "stale": "Die Einstellungen wurden seit diesem Test gespeichert. Teste erneut."
-      }
+      },
+      "store_needs_par2": "Ohne PAR2-Reparatur werden nur vorhandene Reparaturen kopiert. <settings_link>PAR2-Reparatur</settings_link> einschalten und neu starten, um neue hinzuzufügen."
     },
     "find": {
       "api_key": "API-Schlüssel, Token",
@@ -4808,7 +4826,9 @@
       "strategy": "Symlink, STRM, Importstrategie",
       "theme": "Design, Theme, Dunkelmodus, Hellmodus, Darstellung",
       "timeout": "Zeitlimit, Timeout, Wartezeit",
-      "two_factor": "2FA, Zwei-Faktor, TOTP, Authenticator"
+      "two_factor": "2FA, Zwei-Faktor, TOTP, Authenticator",
+      "deletion": "löschen, entfernen",
+      "timestamps": "1.x-Zeitstempel, modtime, Dateidatum"
     }
   },
   "stats": {

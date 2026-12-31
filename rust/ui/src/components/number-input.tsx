@@ -11,6 +11,16 @@ export function NumberInput({ value, onChange, ...props }: { value: number; onCh
 }
 
 /**
+ * Points at the first empty or out-of-range number of a form. A button that sends a draft without submitting the form
+ * asks this first, because an empty number would reach the server as null.
+ */
+export function hasInvalidNumber(form: HTMLFormElement | null) {
+  const input = form?.querySelector<HTMLInputElement>('input[type="number"]:invalid');
+  input?.reportValidity();
+  return !!input;
+}
+
+/**
  * A stored number typed in a larger unit, such as bytes as MB. Only typing changes the stored value, so one that
  * is not a whole number of units stays as it is. Empty is `NaN`, as in `NumberInput`; `min` and `max` are in the unit.
  */

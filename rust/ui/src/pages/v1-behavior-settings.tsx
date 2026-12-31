@@ -268,7 +268,7 @@ export function PreflightSettings({ title, description }: SectionProps) {
         <NumberInput id="preflight-parallel-checks" min={1} max={10} className="font-mono" disabled={locked("preflight.parallelChecks")} value={p.parallelChecks} onChange={num("parallelChecks")} />
       </Field>
       </SettingsPanel>
-      <AdvancedSettings {...advanced("preflight.")}>
+      <AdvancedSettings summary={t("settings.preflight.advanced")} {...advanced("preflight.")}>
         <SettingsPanel>
       <Field id="preflight-ttl" label={<>{t("settings.preflight.ttl.label")} <Locked locked={locked("preflight.ttlSeconds")} /></>} hint={t("settings.preflight.ttl.hint")}>
         <NumberInput id="preflight-ttl" min={10} max={1800} className="font-mono" disabled={locked("preflight.ttlSeconds")} value={p.ttlSeconds} onChange={num("ttlSeconds")} />
@@ -393,7 +393,7 @@ export function PlaySettings({ title, description }: SectionProps) {
         />
       </Field>
       </SettingsPanel>
-      <AdvancedSettings {...advanced("play.")}>
+      <AdvancedSettings summary={t("settings.play.advanced")} {...advanced("play.")}>
         <SettingsPanel>
       {numField(
         "play-verify-samples",

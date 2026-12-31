@@ -12,6 +12,7 @@ import { parseImportReport } from "../import-report";
 import { deliveryLabel } from "../lib/delivery";
 import { playbacks } from "../lib/playbacks";
 import { caller } from "../lib/sessions";
+import { inlineLink } from "./settings/model";
 import { GettingStarted, useChecklist } from "../components/getting-started";
 import { ProbeBadge } from "../components/probe";
 import { nextReset, usageBar } from "../lib/indexer";
@@ -526,6 +527,16 @@ export function ImportReportDialog({
             )}
           </>
         )}
+        {/* The importer cannot see the old rclone command, so the report always says when this matters. */}
+        <Alert>
+          <Info />
+          <AlertDescription>
+            <Trans
+              i18nKey="overview.import_report.file_dates"
+              components={{ code: <code />, settings_link: <Link to="/settings/mount#mount-epoch-times" className={inlineLink} /> }}
+            />
+          </AlertDescription>
+        </Alert>
         {/* The server writes the report, and users paste it into support issues. Unparsed, it is all there is. */}
         {parsed ? (
           <ReportGroup title={<span className="text-muted-foreground text-xs font-medium tracking-wide uppercase">{t("overview.import_report.full_report")}</span>}>

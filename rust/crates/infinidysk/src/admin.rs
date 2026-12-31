@@ -21,6 +21,7 @@ use infinidysk_db::{
     Change, Guarded, HealthCheck, HealthFilter, HealthResult, HealthState, HistoryQuery, JobStatus,
     Recheck, Repair, UserAction, UserRequest,
 };
+use infinidysk_forkapi::healthcheck::{ProbeError, bounded};
 use infinidysk_health::Health;
 use infinidysk_nntp::{Client, catalog};
 use infinidysk_profiles::SearchService;
@@ -81,6 +82,7 @@ pub struct Admin {
     pub search: Arc<SearchService>,
     pub repairs: Arc<crate::repair::Repairs>,
     pub live: Live,
+    pub(crate) space_preview: SpacePreview,
     pub metrics: Arc<Metrics>,
     pub arr: Arc<arr::Discovery>,
     pub tests: provider_test::Tests,
@@ -1762,11 +1764,12 @@ pub(crate) async fn queue_from_url(
     if url.is_empty() || !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(Fail::Bad("A http(s) NZB URL is required".to_owned()));
     }
-    let (sab, fetch_policy, indexers) = {
+    let (sab, agent, fetch_policy, indexers) = {
         let store = admin.config.read().await;
         let settings = store.settings();
         let out = (
             settings.sab.clone(),
+            crate::fetch::user_agent(&settings.search.user_agent),
             crate::fetch::policy_from_settings(settings),
             settings.indexers.clone(),
         );
@@ -1780,7 +1783,9 @@ pub(crate) async fn queue_from_url(
     };
     let fetcher = crate::fetch::Fetcher::new().map_err(|_| Fail::Internal)?;
     let trusted = indexer_host(&indexers, url);
-    let fetched = fetcher.fetch(url, &fetch_policy, trusted.as_deref()).await;
+    let fetched = fetcher
+        .fetch(url, &agent, &fetch_policy, trusted.as_deref())
+        .await;
     if !record_failure && fetched.is_err() {
         return Err(Fail::Failed(
             "The NZB could not be fetched from the indexer".to_owned(),
@@ -3231,6 +3236,41 @@ struct CacheView {
     bytes_served: u64,
 }
 
+/// Overlapping edits wait their turn. If a request goes away, only the worker
+/// keeps its slot, so a stuck filesystem cannot collect more blocked threads.
+#[derive(Default)]
+pub(crate) struct SpacePreview {
+    serial: tokio::sync::Mutex<()>,
+    asking: Arc<AtomicBool>,
+}
+
+impl SpacePreview {
+    async fn probe(
+        &self,
+        deadline: tokio::time::Instant,
+        call: impl FnOnce() -> Option<u64> + Send + 'static,
+    ) -> Option<u64> {
+        let turn = tokio::time::timeout_at(deadline, self.serial.lock())
+            .await
+            .ok()?;
+        // Tokio can return a ready lock or reply even after the deadline.
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        let result = bounded(&self.asking, "free-space", deadline, call).await;
+        drop(turn);
+        let reason = match result {
+            Ok(bytes) if tokio::time::Instant::now() < deadline => return bytes,
+            Err(ProbeError::Busy) => return None,
+            Ok(_) | Err(ProbeError::TimedOut) => "the check timed out".to_owned(),
+            Err(ProbeError::Spawn(error)) => format!("could not start the check: {error}"),
+            Err(ProbeError::Panicked) => "the check panicked".to_owned(),
+        };
+        tracing::warn!(%reason, "could not preview free disk space");
+        None
+    }
+}
+
 /// Presets, effective tuning and live cache counters.
 #[utoipa::path(get, path = "/api/v1/performance", tag = "settings", params(PerformanceQuery),
     responses((status = 200, body = PerformanceView)))]
@@ -3246,11 +3286,23 @@ async fn get_performance(
     let dir = query
         .dir
         .unwrap_or_else(|| effective.disk_cache_dir.clone());
-    let free_bytes = std::path::Path::new(&dir)
-        .is_absolute()
-        .then(|| infinidysk_stream::free_space(dir.as_ref()))
-        .flatten();
     let s = admin.live.cache().stats();
+    let missing_hits = admin.client.missing_hits();
+    let mount = admin.live.mount_dir();
+    let path = std::path::Path::new(&dir);
+    let free_bytes = if !path.is_absolute() || (!mount.is_empty() && path.starts_with(mount)) {
+        None
+    } else {
+        // Even a path outside the mount can resolve through FUSE. The same runtime
+        // serves the mount, so every lookup, including parent fallback, runs off it.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        admin
+            .space_preview
+            .probe(deadline, move || {
+                infinidysk_stream::free_space(dir.as_ref())
+            })
+            .await
+    };
     let disk = s.disk.as_ref();
     Json(PerformanceView {
         presets: config::Preset::ALL
@@ -3279,7 +3331,7 @@ async fn get_performance(
             misses: s.misses,
             bytes_served: s.bytes_served,
         },
-        missing_hits: admin.client.missing_hits(),
+        missing_hits,
         free_bytes,
     })
 }
@@ -3848,6 +3900,44 @@ fn trace_coverage(session: &Session, dropped: u64) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn previews_queue_until_the_caller_leaves_but_never_stack_workers() {
+        use futures_util::FutureExt as _;
+
+        let preview = SpacePreview::default();
+        let by = tokio::time::Instant::now() + Duration::from_secs(5);
+        // An already expired request can acquire a free mutex on the first poll.
+        let (started, called) = tokio::sync::oneshot::channel();
+        let expired = preview.probe(tokio::time::Instant::now(), move || {
+            let _ = started.send(());
+            Some(0)
+        });
+        assert_eq!(expired.await, None);
+        assert!(tokio::time::timeout_at(by, called).await.unwrap().is_err());
+
+        let (release, held) = std::sync::mpsc::channel();
+        let mut first = std::pin::pin!(preview.probe(by, move || {
+            held.recv_timeout(Duration::from_secs(5)).ok()
+        }));
+        assert!(first.as_mut().now_or_never().is_none());
+        let mut next = std::pin::pin!(preview.probe(by, || Some(2)));
+        assert!(next.as_mut().now_or_never().is_none());
+        release.send(1).unwrap();
+        assert_eq!(first.await, Some(1));
+        assert_eq!(next.await, Some(2));
+
+        let (release, held) = std::sync::mpsc::channel();
+        let mut cancelled =
+            Box::pin(preview.probe(by, move || held.recv_timeout(Duration::from_secs(5)).ok()));
+        assert!(cancelled.as_mut().now_or_never().is_none());
+        let mut queued = std::pin::pin!(preview.probe(by, || Some(4)));
+        assert!(queued.as_mut().now_or_never().is_none());
+        drop(cancelled);
+        // The caller released its turn, but the worker is still in the syscall.
+        assert_eq!(queued.now_or_never(), Some(None));
+        release.send(3).unwrap();
+    }
+
     #[test]
     fn the_provider_test_job_route_is_registered() {
         let routes = format!("{:?}", super::provider_test_job_route());

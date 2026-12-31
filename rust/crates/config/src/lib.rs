@@ -230,7 +230,8 @@ impl fmt::Debug for Secret {
 pub struct Search {
     /// One exclude regex per line (bare .NET body or `/body/flags`); matching titles drop.
     pub exclude_patterns: String,
-    /// User-Agent for NZB retrieval (v1 `api.user-agent`); default `SABnzbd/5.1.0`.
+    /// User-Agent for NZB retrieval (v1 `api.user-agent`), added URLs and provider speed
+    /// tests included; default `SABnzbd/5.2.0`.
     pub user_agent: String,
     /// User-Agent for indexer search requests (v1 `api.search-user-agent`).
     pub search_user_agent: String,
@@ -272,7 +273,7 @@ impl Default for Search {
     fn default() -> Self {
         Self {
             exclude_patterns: String::new(),
-            user_agent: "SABnzbd/5.1.0".to_owned(),
+            user_agent: "SABnzbd/5.2.0".to_owned(),
             search_user_agent: format!("nzbdav/{}", env!("CARGO_PKG_VERSION")),
             resolvers_enabled: true,
             result_cache_seconds: DEFAULT_SEARCH_RESULT_CACHE_SECONDS,

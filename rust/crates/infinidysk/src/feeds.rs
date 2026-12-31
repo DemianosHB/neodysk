@@ -140,7 +140,13 @@ impl Feeds {
     }
 
     async fn poll(&self, source: &FeedSource, policy: &Policy, cancel: &CancellationToken) {
-        let result = feed::fetch(&source.url.0, crate::fetch::USER_AGENT, policy, cancel).await;
+        let result = feed::fetch(
+            &source.url.0,
+            crate::fetch::DEFAULT_USER_AGENT,
+            policy,
+            cancel,
+        )
+        .await;
         let outcome = match result {
             Ok(items) => self.accept(source, items).await,
             Err(error) => Err(error.to_string()),

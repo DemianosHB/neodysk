@@ -720,7 +720,7 @@ mod tests {
         weight: usize,
         demand: Option<&Arc<Demand>>,
     ) -> Option<Permit> {
-        let mut acquire = Box::pin(downloads.acquire_weighted(lane, weight, weight, demand));
+        let mut acquire = std::pin::pin!(downloads.acquire_weighted(lane, weight, weight, demand));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         match acquire.as_mut().poll(&mut cx) {
             std::task::Poll::Ready(permit) => permit,
@@ -795,9 +795,11 @@ mod tests {
         let held = now(&downloads, Lane::Readahead, 8, None).unwrap();
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         let (older, newer) = (Demand::blocking(), Demand::blocking());
-        let mut older = Box::pin(downloads.acquire_weighted(Lane::Readahead, 3, 3, Some(&older)));
+        let mut older =
+            std::pin::pin!(downloads.acquire_weighted(Lane::Readahead, 3, 3, Some(&older)));
         assert!(older.as_mut().poll(&mut cx).is_pending(), "3 do not fit");
-        let mut newer = Box::pin(downloads.acquire_weighted(Lane::Readahead, 1, 1, Some(&newer)));
+        let mut newer =
+            std::pin::pin!(downloads.acquire_weighted(Lane::Readahead, 1, 1, Some(&newer)));
         assert!(newer.as_mut().poll(&mut cx).is_pending(), "it queues");
         drop(held);
         assert!(older.as_mut().poll(&mut cx).is_ready());

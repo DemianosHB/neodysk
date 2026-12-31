@@ -5,6 +5,8 @@ import { Trans, useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import { api, body, type Schemas } from "./api/client";
+import { BUCKET_EXPERIMENT } from "./par2-bucket";
+import { useSettings } from "./settings";
 import { ago, bytes, duration, num, stamp } from "./format";
 import type { MessageKey } from "./i18n";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -517,6 +519,7 @@ function BucketAccess({ status }: { status: UseQueryResult<BucketStatus> }) {
   const { t } = useTranslation();
   const uploads = useBucketUploads();
   const data = status.data;
+  const experiments = useSettings().data?.settings.experiments;
   const a = data && access(data);
   const reason = data && problem(data);
   const known = reason != null && Object.hasOwn(problems, reason) ? reason : undefined;
@@ -542,7 +545,8 @@ function BucketAccess({ status }: { status: UseQueryResult<BucketStatus> }) {
               )}
             </p>
           )}
-          {a === "experiment_off" && (
+          {a === "experiment_off" && experiments?.includes(BUCKET_EXPERIMENT) && <p>{t("par2.bucket.detail.experiment_restart")}</p>}
+          {a === "experiment_off" && !experiments?.includes(BUCKET_EXPERIMENT) && (
             <p>
               <Trans
                 i18nKey="par2.bucket.detail.experiment_off"

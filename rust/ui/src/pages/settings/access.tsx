@@ -22,6 +22,7 @@ export function AccessSettings() {
   const advanced = (prefix: string, defaults: Readonly<Record<string, unknown>>) => {
     const paths = Object.keys(defaults).filter((path) => path.startsWith(prefix));
     return {
+      refused: settingsIndex.find((s) => s.path && paths.includes(s.path) && rejected(s.path))?.anchor,
       anchors: settingsIndex.flatMap((s) => (s.path && s.anchor && paths.includes(s.path) ? [s.anchor] : [])),
       changed: changedFrom(defaults, draft, prefix),
       keepOpen: paths.some((path) => locked(path) || rejected(path)),
@@ -164,7 +165,7 @@ export function AccessSettings() {
                 patch("auth", { login_alert: { ...draft.auth.login_alert, admins_only } })
               }
             />
-            <AdvancedSettings {...advanced("auth.login_alert.", advancedDefaults)} anchors={["login-alert-interval"]}>
+            <AdvancedSettings summary={t("settings.access.login_alert.advanced")} {...advanced("auth.login_alert.", advancedDefaults)} anchors={["login-alert-interval"]}>
             <Field
               id="login-alert-interval"
               layout="row"
@@ -248,7 +249,7 @@ export function AccessSettings() {
           error={fieldError("auth.oidc.client_secret", "auth.oidc.issuer")}
           onChange={(client_secret) => oidc({ client_secret })}
         />
-        <AdvancedSettings {...advanced("auth.oidc.", ssoDefaults)}>
+        <AdvancedSettings summary={t("settings.access.sso.advanced")} {...advanced("auth.oidc.", ssoDefaults)}>
         <Field
           id="oidc-redirect-uri"
           label={label(t("settings.access.sso.redirect_uri"), "auth.oidc.redirect_uri")}

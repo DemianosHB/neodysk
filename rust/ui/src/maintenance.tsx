@@ -466,7 +466,7 @@ function BackupStep({
   const mine = running?.job === job.job ? running : null;
   const r = job.report;
   return (
-    <div className="bg-card flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border p-4">
+    <div id={`card-${job.job}`} className="bg-card flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border p-4">
       <div className="min-w-0">
         <div className="flex items-center gap-1.5 font-medium">
           <StepNumber step={step} />
@@ -752,7 +752,7 @@ export function JobCard({
   const other = !!running && !mine;
 
   return (
-    <div className="bg-card rounded-lg border">
+    <div id={`card-${job.job}`} className="bg-card rounded-lg border">
       {/* Wraps on phones, so a Set by environment badge moves the switch below instead of squeezing the title. */}
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 p-4">
         <div className="min-w-0 flex-1 basis-56">
@@ -812,7 +812,7 @@ export function JobCard({
             </div>
             <div className="bg-muted h-1.5 overflow-hidden rounded-full">
               <div
-                className={mine.total ? "bg-primary h-full transition-[width]" : "bg-primary/40 h-full w-1/3 animate-pulse"}
+                className={mine.total ? "bg-primary h-full transition-[width]" : "bg-primary/40 h-full w-1/3 motion-safe:animate-pulse"}
                 style={mine.total ? { width: `${(mine.done / mine.total) * 100}%` } : undefined}
               />
             </div>

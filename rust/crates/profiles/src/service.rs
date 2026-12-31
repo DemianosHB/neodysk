@@ -53,7 +53,7 @@ pub struct SearchSettings {
     pub exclude_patterns_raw: String,
     /// v1 `GetSearchUserAgent()` default `nzbdav/{version}`.
     pub search_user_agent: String,
-    /// v1 `GetUserAgent()` default `SABnzbd/5.1.0`.
+    /// v1 `GetUserAgent()` default `SABnzbd/5.2.0`.
     pub user_agent: String,
     /// v1 `IsWatchtowerEnabled()` — gates the `warmer` candidate-warming hook.
     pub watchtower_enabled: bool,
@@ -74,7 +74,7 @@ impl Default for SearchSettings {
             indexers: IndexerConfig::default(),
             exclude_patterns_raw: String::new(),
             search_user_agent: format!("nzbdav/{}", env!("CARGO_PKG_VERSION")),
-            user_agent: "SABnzbd/5.1.0".to_owned(),
+            user_agent: "SABnzbd/5.2.0".to_owned(),
             watchtower_enabled: false,
             warden_hide_dead: false,
             result_cache_seconds: 0,
