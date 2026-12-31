@@ -86,6 +86,12 @@ free memory. On a smaller machine, run them one at a time
   these curves: short seeks queue less speculative traffic, and the first seconds of a cold
   open may show a lower p05 window throughput on some traces while the ramp climbs.
 
+## Presets and your own values
+
+Choosing a preset on **Settings → Platform → Performance** puts the values the preset sets back to
+its own. The disk cache size, its age limit and the pinned-file space are not part of any preset, so
+they stay as you set them. Values set by an environment variable stay too.
+
 ## FUSE background requests
 
 `performance.fuse_max_background` limits the requests the kernel may queue on the FUSE mount.
