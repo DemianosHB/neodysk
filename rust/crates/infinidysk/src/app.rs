@@ -1388,6 +1388,7 @@ pub async fn serve_with_primary(
         search: Arc::clone(&search.service),
         repairs,
         live,
+        space_preview: admin::SpacePreview::default(),
         metrics,
         arr: discovery,
         tests: crate::provider_test::Tests::load(db.clone())
