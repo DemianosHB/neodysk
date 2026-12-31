@@ -30,6 +30,12 @@ Pinning needs the disk cache enabled (Settings → Platform → Performance → 
 
 To keep a whole category (music, audiobooks) on disk, use **Pin everything inside** in the row menu of its folder in the Explorer; single files have **Pin** / **Unpin** in their row menu too. The folder is pinned in path order until the pinned-files limit or the free-space floor is reached; the files that did not fit are named in the message and stay unpinned (raise the limit, or unpin something, and run it again — what is already pinned stays). **Unpin everything inside** in the same menu releases every pinned file below a folder at once, after a confirmation; nothing is deleted. Nothing is ever pinned automatically.
 
+## Remove an item from the library
+
+An admin can remove a file or folder under `/content` with **Remove** in its Explorer row menu or file details. The confirmation first counts what the removal takes: its files, folders and size, and whether library symlinks through the mount would break. For a file inside a folder below a category, the dialog can remove just that file or the whole folder. Removing more than one file asks you to type the file count; if the contents change after the preview, neodysk refuses the removal with a conflict instead of deleting something you did not confirm. The download history entry stays unless you also select **Also remove it from the download history**.
+
+The library layout stays protected. The top-level folders cannot be removed, a category still offered to download clients cannot be removed (remove the category under **Settings → Automation → Download client** first), and a category folder can be removed only after its files are gone. This Explorer removal is separate from [deletions from a file manager](Configuration#experiments), which need `webdav.client_delete` and work over WebDAV or FUSE.
+
 ## Keep an eye on the library
 
 The menu groups the pages by task: **Operate** (Overview, Queue, Explorer, Search), **Automate** (Watchtower, Feeds, Watchlists), **Diagnose** (Library health, Watchdog, Stats, System) and **More** (Recommendations, Settings). Every page keeps its address. In the status block at the bottom, **warm** connections are open connections waiting for work; a play reuses them without a new handshake.
