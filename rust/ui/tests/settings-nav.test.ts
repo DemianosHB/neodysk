@@ -65,7 +65,8 @@ test("a search that matches nothing returns an empty list, and spaces alone retu
   assert.equal(filterCategories("   ", categories, german).length, 28);
 });
 
-const found = (query: string, t: readonly ((key: string) => string)[] = [en]) => findSettings(query, settingsIndex, t as never);
+const matches = (query: string, t: readonly ((key: string) => string)[] = [en]) => findSettings(query, settingsIndex, t as never);
+const found = (query: string, t?: readonly ((key: string) => string)[]) => matches(query, t).map((m) => m.entry);
 const terms = ["password", "theme", "language", "regex", "retention", "umask", "fallback", "category", "symlink", "strm", "plex", "public url", "2fa", "two-factor", "rate limit", "timeout", "cache", "connections"];
 
 test("every everyday term finds a setting or the page it lives on, in every shown language", () => {
@@ -82,6 +83,27 @@ test("a config key, accents, a translated label and a synonym match single setti
   assert.ok(found("reverse proxy").some((s) => s.anchor === "trusted-proxies"));
   assert.deepEqual(found("zzzzqq"), []);
   assert.deepEqual(found("  "), []);
+});
+
+test("whole words come before a match inside a word, and a name before the other text", () => {
+  const ports = found("port");
+  // The HTTPS port has the word; "Import" only holds the letters.
+  assert.equal(ports[0]?.anchor, "tls-port");
+  assert.ok(ports.some((s) => s.anchor === "import-strategy"));
+});
+
+test("a result says why it was found when its name does not", () => {
+  assert.equal(matches("queue.nzb_retention_days")[0]?.why, "queue.nzb_retention_days");
+  assert.equal(matches(en("settings.mount.epoch")).find((m) => m.entry.anchor === "mount-epoch-times")?.why, undefined);
+  // A word from the hint brings its sentence; a search word is never shown.
+  const spare = matches("disk space").find((m) => m.entry.anchor === "card-compact-database");
+  assert.match(spare?.why ?? "", /disk/);
+  assert.ok(matches("Jellyfin").every((m) => m.why !== en("settings.find.media_server")));
+});
+
+test("maintenance jobs and backup storage are found", () => {
+  assert.equal(found("compact database")[0]?.anchor, "card-compact-database");
+  assert.ok(found("backup folder").some((s) => s.anchor === "backup-dir"));
 });
 
 test("every indexed setting has its messages in en, de and fr, and an address", () => {

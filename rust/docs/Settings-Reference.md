@@ -2,7 +2,7 @@
 
 Every setting of the settings document (`GET /api/v1/settings`), with its default and the environment variable that sets it. The **Settings** page edits all of them; this page is for scripts, compose files and looking a key up. How the layers work (UI, stored value, environment): [Configuration → Environment variables](Configuration#environment-variables).
 
-The search box on the Settings page finds single settings by name, by everyday words (password, umask, timeout, 2FA) and by the key in this table, and jumps to the field. Settings most people never change are behind **Advanced settings** on their page; a closed section says how many of them differ from the default.
+The search box on the Settings page finds single settings by name, by everyday words (password, umask, timeout, 2FA) and by the key in this table, and jumps to the field. It also finds maintenance jobs and the backup settings, lists whole-word matches first, shows why a result was found when its name does not say so, and opens with Ctrl+K (⌘K on a Mac). Settings most people never change are behind **Advanced settings** on their page; a closed section says how many of them differ from the default.
 
 How to read the tables:
 

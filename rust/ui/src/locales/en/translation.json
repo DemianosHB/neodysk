@@ -3782,6 +3782,7 @@
       "cache": "cache, caching",
       "category": "category, categories",
       "connections": "connections",
+      "deletion": "delete, deleting, remove",
       "fallback": "fallback, failover, backup",
       "language": "language, translation",
       "media_server": "Plex, Jellyfin, Emby, media server, rescan",
@@ -3796,6 +3797,7 @@
       "strategy": "symlink, strm, import strategy",
       "theme": "theme, dark mode, light mode, appearance",
       "timeout": "timeout, waiting time",
+      "timestamps": "1.x timestamps, modtime, file dates",
       "two_factor": "2FA, two-factor, TOTP, authenticator"
     },
     "grab": {
@@ -4061,6 +4063,7 @@
     },
     "nav": {
       "category": "Settings category",
+      "elsewhere": "Theme and language are in the account menu. Logs are on the System page.",
       "in_account_menu": "in the account menu",
       "no_results": "No settings match “{{query}}”.",
       "results_one": "{{count, number}} category found",

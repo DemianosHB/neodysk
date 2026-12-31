@@ -1,4 +1,4 @@
-import { type KeyboardEvent, memo, type ReactNode, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, NavLink, useNavigate } from "react-router";
 import { Search, X } from "lucide-react";
@@ -7,11 +7,21 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { Input } from "@/components/ui/input";
 import { SettingsSection } from "../../ui";
 import { categories, categoryDescriptions, categoryTitles, groupLabels, groups, type Category } from "./model";
-import { filterCategories, findSettings } from "./search";
+import { filterCategories, findSettings, type Found } from "./search";
 import { type SettingEntry, settingsIndex } from "./settings-index";
 import { openAccountMenu } from "../../lib/account-menu";
 
 const resultClass = "hover:bg-accent/60 hover:text-foreground flex min-h-8 w-full items-center rounded-md px-2 py-1 text-left transition-colors";
+
+/** A result's name and, when the name does not say why it was found, the line that does. */
+function Result({ name, why }: { name: string; why?: string }) {
+  return (
+    <span className="min-w-0">
+      <span className="block">{name}</span>
+      {why && <span className="text-muted-foreground block text-xs wrap-anywhere">{why}</span>}
+    </span>
+  );
+}
 
 export function Section({ category, children }: { category: Category; children: ReactNode }) {
   const { t } = useTranslation();
@@ -40,11 +50,23 @@ export const CategoryNav = memo(function CategoryNav({ current }: { current: Cat
   const searching = query.trim() !== "";
   // The matching settings under their category, the categories in the order of their first match.
   const grouped = useMemo(() => {
-    const groups = new Map<SettingEntry["slug"], SettingEntry[]>();
-    for (const entry of settings) groups.set(entry.slug, [...(groups.get(entry.slug) ?? []), entry]);
+    const groups = new Map<SettingEntry["slug"], Found[]>();
+    for (const found of settings) groups.set(found.entry.slug, [...(groups.get(found.entry.slug) ?? []), found]);
     return groups;
   }, [settings]);
   const results = useRef<HTMLDivElement>(null);
+  // Ctrl+K, or ⌘K on a Mac, goes to the search from anywhere on the page.
+  useEffect(() => {
+    const open = (e: globalThis.KeyboardEvent) => {
+      if (e.key.toLowerCase() !== "k" || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      // A dialog holds the keyboard, and the search is behind it.
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      e.preventDefault();
+      results.current?.querySelector("input")?.focus();
+    };
+    document.addEventListener("keydown", open);
+    return () => document.removeEventListener("keydown", open);
+  }, []);
   /** The category links and setting results on screen, in the order they are read. */
   const items = () => [...(results.current?.querySelectorAll<HTMLElement>("[data-result]") ?? [])].filter((el) => el.offsetParent !== null);
   const arrows = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -71,6 +93,7 @@ export const CategoryNav = memo(function CategoryNav({ current }: { current: Cat
           className="px-8 [&::-webkit-search-cancel-button]:hidden"
           placeholder={t("settings.nav.search")}
           aria-label={t("settings.nav.search")}
+          aria-keyshortcuts="Control+K Meta+K"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
@@ -101,7 +124,10 @@ export const CategoryNav = memo(function CategoryNav({ current }: { current: Cat
         {!searching ? (
           ""
         ) : found.length + settings.length === 0 ? (
-          t("settings.nav.no_results", { query: query.trim() })
+          <>
+            <span className="block">{t("settings.nav.no_results", { query: query.trim() })}</span>
+            <span className="block">{t("settings.nav.elsewhere")}</span>
+          </>
         ) : (
           <>
             <span className="block">{t("settings.nav.results", { count: found.length })}</span>
@@ -166,11 +192,11 @@ export const CategoryNav = memo(function CategoryNav({ current }: { current: Cat
                 {slug ? t(categoryTitles[slug]) : t("settings.nav.in_account_menu")}
               </p>
               <ul className="flex flex-col gap-0.5">
-                {entries.map((s) => (
+                {entries.map(({ entry: s, why }) => (
                   <li key={`${s.anchor}-${s.label}`}>
                     {slug ? (
                       <Link to={`/settings/${slug}${s.anchor ? `#${s.anchor}` : ""}`} onClick={() => setQuery("")} data-result className={resultClass}>
-                        {t(s.label)}
+                        <Result name={t(s.label)} why={why} />
                       </Link>
                     ) : (
                       <button
@@ -182,7 +208,7 @@ export const CategoryNav = memo(function CategoryNav({ current }: { current: Cat
                           openAccountMenu();
                         }}
                       >
-                        {t(s.label)}
+                        <Result name={t(s.label)} why={why} />
                       </button>
                     )}
                   </li>

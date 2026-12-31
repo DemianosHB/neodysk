@@ -4019,7 +4019,8 @@
       "setting_results_one": "{{count}} Einstellung gefunden",
       "setting_results_other": "{{count}} Einstellungen gefunden",
       "single_settings": "Einzelne Einstellungen",
-      "in_account_menu": "im Kontomenü"
+      "in_account_menu": "im Kontomenü",
+      "elsewhere": "Design und Sprache sind im Kontomenü. Die Protokolle stehen auf der Seite System."
     },
     "network": {
       "fetch_allow_hosts": "Erlaubte NZB-Hosts",
@@ -4825,7 +4826,9 @@
       "strategy": "Symlink, STRM, Importstrategie",
       "theme": "Design, Theme, Dunkelmodus, Hellmodus, Darstellung",
       "timeout": "Zeitlimit, Timeout, Wartezeit",
-      "two_factor": "2FA, Zwei-Faktor, TOTP, Authenticator"
+      "two_factor": "2FA, Zwei-Faktor, TOTP, Authenticator",
+      "deletion": "löschen, entfernen",
+      "timestamps": "1.x-Zeitstempel, modtime, Dateidatum"
     }
   },
   "stats": {

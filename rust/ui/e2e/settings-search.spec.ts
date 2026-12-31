@@ -84,7 +84,7 @@ test("playback and preflight keep the expert settings closed and say how many we
   await advanced.click();
   await page.locator("#preflight-ttl").fill("60");
   await advanced.click();
-  await expect(page.getByRole("button", { name: "Advanced settings · 1 changed" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Advanced settings · 1 customized" })).toBeVisible();
 });
 
 test("a section with a value out of bounds stays open, so the save still refuses it", async ({ page }) => {
@@ -92,4 +92,24 @@ test("a section with a value out of bounds stays open, so the save still refuses
   await page.locator("#preflight-ttl").fill("0");
   await page.getByRole("button", { name: "Advanced settings" }).click();
   await expect(page.locator("#preflight-ttl")).toBeVisible();
+});
+
+test("Ctrl+K goes to the search, and a result says why it was found", async ({ page }) => {
+  await page.goto("/settings/webdav");
+  const search = page.getByRole("searchbox", { name: "Search settings" });
+  await expect(search).toBeVisible();
+  await page.keyboard.press("Control+k");
+  await expect(search).toBeFocused();
+  await search.fill("queue.nzb_retention_days");
+  await expect(page.getByRole("region", { name: "Single settings" }).getByRole("link").first()).toContainText("queue.nzb_retention_days");
+  await search.fill("zzzzqq");
+  await expect(page.getByRole("status").filter({ hasText: "account menu" })).toBeVisible();
+});
+
+test("a maintenance job is found and brought into view", async ({ page }) => {
+  await page.goto("/settings/webdav");
+  await page.getByRole("searchbox", { name: "Search settings" }).fill("compact database");
+  await page.getByRole("region", { name: "Single settings" }).getByRole("link", { name: /Compact database/ }).click();
+  await expect(page).toHaveURL(/\/settings\/maintenance#card-compact-database$/);
+  await expect(page.locator("#card-compact-database")).toBeInViewport();
 });

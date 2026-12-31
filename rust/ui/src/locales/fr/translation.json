@@ -4108,7 +4108,8 @@
       "setting_results_other": "{{count}} paramètres trouvés",
       "single_settings": "Paramètres",
       "in_account_menu": "dans le menu du compte",
-      "setting_results_many": "{{count}} paramètres trouvés"
+      "setting_results_many": "{{count}} paramètres trouvés",
+      "elsewhere": "Le thème et la langue sont dans le menu du compte. Les journaux sont sur la page Système."
     },
     "network": {
       "fetch_allow_hosts": "Hôtes NZB autorisés",
@@ -4916,7 +4917,9 @@
       "strategy": "lien symbolique, symlink, STRM, stratégie d’import",
       "theme": "thème, mode sombre, mode clair, apparence",
       "timeout": "délai d’expiration, timeout, attente",
-      "two_factor": "2FA, double authentification, deux facteurs, TOTP"
+      "two_factor": "2FA, double authentification, deux facteurs, TOTP",
+      "deletion": "supprimer, suppression, retirer",
+      "timestamps": "horodatage 1.x, modtime, dates des fichiers"
     }
   },
   "setup": {
