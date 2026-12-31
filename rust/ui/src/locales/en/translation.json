@@ -4657,7 +4657,7 @@
         "label": "Search result cache (seconds)"
       },
       "retrieval_agent": {
-        "hint": "Sent when downloading NZBs; default SABnzbd/5.1.0.",
+        "hint": "Sent when downloading NZBs, including added URLs and provider speed tests; default SABnzbd/5.2.0.",
         "label": "NZB retrieval User-Agent"
       },
       "search_agent": {

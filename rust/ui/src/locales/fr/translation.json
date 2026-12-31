@@ -4552,7 +4552,7 @@
         "label": "Cache des résultats de recherche (secondes)"
       },
       "retrieval_agent": {
-        "hint": "Envoyé lors du téléchargement des NZB ; SABnzbd/5.1.0 par défaut.",
+        "hint": "Envoyé lors du téléchargement des NZB, y compris pour les URL ajoutées et les tests de débit des fournisseurs ; SABnzbd/5.2.0 par défaut.",
         "label": "User-Agent de récupération des NZB"
       },
       "search_agent": {

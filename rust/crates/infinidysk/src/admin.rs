@@ -1764,11 +1764,12 @@ pub(crate) async fn queue_from_url(
     if url.is_empty() || !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(Fail::Bad("A http(s) NZB URL is required".to_owned()));
     }
-    let (sab, fetch_policy, indexers) = {
+    let (sab, agent, fetch_policy, indexers) = {
         let store = admin.config.read().await;
         let settings = store.settings();
         let out = (
             settings.sab.clone(),
+            crate::fetch::user_agent(&settings.search.user_agent),
             crate::fetch::policy_from_settings(settings),
             settings.indexers.clone(),
         );
@@ -1782,7 +1783,9 @@ pub(crate) async fn queue_from_url(
     };
     let fetcher = crate::fetch::Fetcher::new().map_err(|_| Fail::Internal)?;
     let trusted = indexer_host(&indexers, url);
-    let fetched = fetcher.fetch(url, &fetch_policy, trusted.as_deref()).await;
+    let fetched = fetcher
+        .fetch(url, &agent, &fetch_policy, trusted.as_deref())
+        .await;
     if !record_failure && fetched.is_err() {
         return Err(Fail::Failed(
             "The NZB could not be fetched from the indexer".to_owned(),

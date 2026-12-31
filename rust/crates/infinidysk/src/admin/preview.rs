@@ -123,11 +123,12 @@ async fn fetched(admin: &Admin, url: &str) -> Result<crate::fetch::Fetched, Fail
     }
     let store = admin.config.read().await;
     let policy = crate::fetch::policy_from_settings(store.settings());
+    let agent = crate::fetch::user_agent(&store.settings().search.user_agent);
     let trusted = super::indexer_host(&store.settings().indexers, url);
     drop(store);
     let fetcher = crate::fetch::Fetcher::new().map_err(|_| Fail::Internal)?;
     fetcher
-        .fetch(url, &policy, trusted.as_deref())
+        .fetch(url, &agent, &policy, trusted.as_deref())
         .await
         .map_err(Fail::Bad)
 }

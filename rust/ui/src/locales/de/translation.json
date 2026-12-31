@@ -4454,7 +4454,7 @@
         "label": "Cache für Suchergebnisse (Sekunden)"
       },
       "retrieval_agent": {
-        "hint": "Wird beim Herunterladen von NZBs gesendet; Standard SABnzbd/5.1.0.",
+        "hint": "Wird beim Herunterladen von NZBs gesendet, auch bei hinzugefügten URLs und Provider-Geschwindigkeitstests; Standard SABnzbd/5.2.0.",
         "label": "User-Agent für den NZB-Abruf"
       },
       "search_agent": {

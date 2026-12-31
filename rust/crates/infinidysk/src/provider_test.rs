@@ -19,6 +19,7 @@ use infinidysk_nntp::{
     PoolConfig, PoolConnectError, PoolConnectErrorKind, PrewarmReport, Usage,
 };
 use infinidysk_queue::nzb;
+use reqwest::header::HeaderValue;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
@@ -388,7 +389,6 @@ impl Tests {
         let http = reqwest::Client::builder()
             // The S3 client turns on reqwest's HTTP/2; this one stays on HTTP/1.1.
             .http1_only()
-            .user_agent(crate::fetch::USER_AGENT)
             .timeout(Duration::from_secs(30))
             .https_only(true)
             .redirect(reqwest::redirect::Policy::limited(3))
@@ -403,7 +403,7 @@ impl Tests {
         })
     }
 
-    pub(super) async fn manifest(&self) -> Result<Arc<Corpus>, String> {
+    pub(super) async fn manifest(&self, agent: HeaderValue) -> Result<Arc<Corpus>, String> {
         let mut cached = self.manifest.lock().await;
         if let Some(corpus) = &*cached {
             return Ok(Arc::clone(corpus));
@@ -412,6 +412,7 @@ impl Tests {
         let mut response = self
             .http
             .get(MANIFEST)
+            .header(reqwest::header::USER_AGENT, agent)
             .send()
             .await
             .and_then(reqwest::Response::error_for_status)
@@ -746,8 +747,9 @@ async fn run(
     // start new provider work while a test runs. In-memory: a crash or restart clears it.
     let _gate = admin.benchmark.enter();
     edit(0, &|r| "downloading the test NZB".clone_into(&mut r.phase));
+    let agent = crate::fetch::user_agent(&admin.config.read().await.settings().search.user_agent);
     let ids = tokio::select! {
-        ids = admin.tests.manifest() => ids,
+        ids = admin.tests.manifest(agent) => ids,
         () = cancel.cancelled() => Err("cancelled".to_owned()),
     };
     let ids = match ids {

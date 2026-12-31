@@ -100,10 +100,11 @@ async fn execute(
             "playback is active; try again when nothing is playing",
         ));
     };
+    let agent = crate::fetch::user_agent(&admin.config.read().await.settings().search.user_agent);
     let corpus = tokio::select! {
         biased;
         () = cancel.cancelled() => return Err(stop_problem(admin, cancel, None)),
-        corpus = admin.tests.manifest() => corpus.map_err(|e| Problem::new(Reason::TestNzb, e))?,
+        corpus = admin.tests.manifest(agent) => corpus.map_err(|e| Problem::new(Reason::TestNzb, e))?,
     };
     let workload_len = corpus.len();
     let median_bytes = corpus.median_bytes();

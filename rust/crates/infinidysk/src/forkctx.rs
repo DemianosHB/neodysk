@@ -733,10 +733,11 @@ impl ForkContext for AppForkContext {
             // Policy and indexer attribution from one settings read, as v1 took them: a
             // Prowlarr sync in between must not let the fetch and the attribution see
             // different configurations. The clones keep the guard out of the fetch.
-            let (policy, indexers) = {
+            let (agent, policy, indexers) = {
                 let store = self.config.read().await;
                 let settings = store.settings();
                 let out = (
+                    crate::fetch::user_agent(&settings.search.user_agent),
                     crate::fetch::policy_from_settings(settings),
                     settings.indexers.clone(),
                 );
@@ -748,7 +749,7 @@ impl ForkContext for AppForkContext {
                 .map(|matched| matched.name.clone());
             let nzb = match self.fetcher() {
                 Ok(fetcher) => fetcher
-                    .fetch(url, &policy, None)
+                    .fetch(url, &agent, &policy, None)
                     .await
                     .map(|fetched| SabFetched {
                         names: fetched.names,
