@@ -648,8 +648,8 @@ pub(super) fn clean_up(dir: &Path) -> io::Result<()> {
             !dir.join(format!("{stem}.sql")).exists()
                 && !dir.join(format!("{stem}.sql{AGE_SUFFIX}")).exists()
         };
-        let repairs_leftover = name.strip_suffix(".repairs").is_some_and(&orphan)
-            || name.strip_suffix(".repairs.part").is_some_and(&orphan);
+        let repairs_leftover = name.strip_suffix(".repairs").is_some_and(orphan)
+            || name.strip_suffix(".repairs.part").is_some_and(orphan);
         if repairs_leftover && item.file_type()?.is_dir() {
             fs::remove_dir_all(item.path())?;
         }

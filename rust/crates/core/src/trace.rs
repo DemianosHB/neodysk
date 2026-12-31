@@ -822,7 +822,7 @@ impl Summary {
     #[must_use]
     #[allow(clippy::cast_precision_loss)] // Byte counters stay far below 2^52.
     pub fn body_mb_per_s(&self) -> Option<f64> {
-        (self.body_ns > 0).then(|| self.body_bytes as f64 / self.body_ns as f64 * 1_000.0)
+        (self.body_ns > 0).then_some(self.body_bytes as f64 / self.body_ns as f64 * 1_000.0)
     }
 
     /// `records` in time order, up to the last of them.
