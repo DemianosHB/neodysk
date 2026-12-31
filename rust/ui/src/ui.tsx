@@ -452,6 +452,8 @@ export function AdvancedSettings({
   anchors,
   changed = 0,
   keepOpen = false,
+  refused,
+  summary,
   resets = {},
   children,
 }: {
@@ -464,6 +466,10 @@ export function AdvancedSettings({
   changed?: number;
   /** A field inside is locked or refused, so it must not be hidden. */
   keepOpen?: boolean;
+  /** The id of the field inside that the last save was refused for; it takes the focus. */
+  refused?: string;
+  /** Names what the closed group holds, so people find a setting without opening every group. */
+  summary?: string;
   resets?: AdvancedResets;
   children: ReactNode;
 }) {
@@ -477,17 +483,40 @@ export function AdvancedSettings({
   }, [linked, key]);
   const shown = keepOpen || (open ?? own);
   const content = useRef<HTMLDivElement>(null);
+  const summaryId = useId();
+  // Focus waits for the frame that has the opened group on the page: a field in a closed one cannot take it.
+  useEffect(() => {
+    if (!refused) return;
+    const frame = requestAnimationFrame(() => {
+      const control = document.getElementById(refused);
+      control?.scrollIntoView({ block: "center" });
+      (control?.querySelector<HTMLElement>('[role="slider"]') ?? control)?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [refused]);
   // Closing unmounts the fields, and with them the browser's refusal of a value out of bounds, so such a field stays.
   const change = (next: boolean) => {
     if (next || !content.current?.querySelector(":invalid")) (onOpenChange ?? setOwn)(next);
   };
   return (
     <Collapsible open={shown} onOpenChange={change} className="group/advanced space-y-4">
-      <CollapsibleTrigger className="text-muted-foreground hover:text-foreground relative flex items-center gap-1 rounded-sm text-xs font-medium tracking-wide uppercase after:absolute after:-inset-x-2 after:-inset-y-3">
-        <ChevronRight className="size-3.5 transition-transform group-data-[state=open]/advanced:rotate-90" />
-        {t("common.advanced_settings")}
-        {!shown && changed > 0 && <span className="normal-case">· {t("common.advanced_changed", { count: changed })}</span>}
-      </CollapsibleTrigger>
+      <div className="space-y-1">
+        <h3>
+          <CollapsibleTrigger
+            aria-describedby={summary && !shown ? summaryId : undefined}
+            className="text-muted-foreground hover:text-foreground relative flex items-center gap-1 rounded-sm text-xs font-medium tracking-wide uppercase after:absolute after:-inset-x-2 after:-inset-y-3"
+          >
+            <ChevronRight className="size-3.5 transition-transform group-data-[state=open]/advanced:rotate-90" />
+            {t("common.advanced_settings")}
+            {!shown && changed > 0 && <span className="normal-case">· {t("common.advanced_changed", { count: changed })}</span>}
+          </CollapsibleTrigger>
+        </h3>
+        {summary && !shown && (
+          <p id={summaryId} className="text-muted-foreground pl-4.5 text-xs">
+            {summary}
+          </p>
+        )}
+      </div>
       <CollapsibleContent ref={content} className="space-y-4">
         <AdvancedReset value={resets}>{children}</AdvancedReset>
       </CollapsibleContent>
@@ -503,6 +532,7 @@ export function Toggle({
   hint,
   checked,
   disabled,
+  waits,
   onChange,
 }: {
   id: string;
@@ -512,6 +542,8 @@ export function Toggle({
   hint?: ReactNode;
   checked: boolean;
   disabled?: boolean;
+  /** Off limits for now. Unlike a `disabled` switch it keeps focus, so its hint can say why. */
+  waits?: boolean;
   onChange: (checked: boolean) => void;
 }) {
   return (
@@ -526,11 +558,12 @@ export function Toggle({
       </div>
       <Switch
         id={id}
-        className="mt-px"
+        className="mt-px aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+        aria-disabled={waits || undefined}
         aria-describedby={hint ? `${id}-hint` : undefined}
         checked={checked}
         disabled={disabled}
-        onCheckedChange={onChange}
+        onCheckedChange={(next) => !waits && onChange(next)}
       />
     </div>
   );

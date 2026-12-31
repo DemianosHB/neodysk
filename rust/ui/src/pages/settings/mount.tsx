@@ -1,4 +1,6 @@
 import { Trans, useTranslation } from "react-i18next";
+import { Link } from "react-router";
+import { inlineLink } from "./model";
 import { AdvancedSettings, Field, SettingsPanel, Status, Toggle } from "../../ui";
 import { useTuning } from "./advanced";
 import { PerformanceSettings } from "../performance";
@@ -34,7 +36,17 @@ export function MountSettings() {
         <Toggle
           id="mount-fuse"
           label={label(t("settings.mount.fuse"), "mount.fuse")}
-          hint={t("settings.mount.fuse_hint")}
+          hint={
+            <>
+              {t("settings.mount.fuse_hint")}
+              <span className="mt-1 block">
+                <Trans
+                  i18nKey="settings.mount.fuse_deletions"
+                  components={{ settings_link: <Link to="/settings/webdav#dav-client-delete" className={inlineLink} /> }}
+                />
+              </span>
+            </>
+          }
           disabled={locked("mount.fuse")}
           checked={draft.mount.fuse}
           onChange={(fuse) => patch("mount", { fuse })}
@@ -53,7 +65,7 @@ export function MountSettings() {
           />
         </Field>
       </SettingsPanel>
-      <AdvancedSettings {...advanced}>
+      <AdvancedSettings summary={t("settings.mount.advanced")} {...advanced}>
         <SettingsPanel>
           <Toggle
             id="mount-epoch-times"
@@ -70,11 +82,14 @@ export function MountSettings() {
 }
 
 export function PerformanceSection() {
-  const { category, draft, invalid, locked, patch, setDraft } = useSettingsForm();
+  const { category, draft, invalid, locked, patch, saved, secrets, setDraft, unsettled } = useSettingsForm();
   return (
     <Section category={category}>
       <PerformanceSettings
         value={draft.performance}
+        saved={saved.performance}
+        saving={secrets.saving}
+        unconfirmed={unsettled && !secrets.saving}
         locked={locked}
         invalid={invalid}
         onChange={(performance) => setDraft((d) => (d ? { ...d, performance } : d))}

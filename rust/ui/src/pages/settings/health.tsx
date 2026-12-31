@@ -94,7 +94,7 @@ export function HealthSettings() {
           />
         </div>
       </SettingsPanel>
-      <AdvancedSettings {...advanced}>
+      <AdvancedSettings summary={t("settings.health.advanced")} {...advanced}>
         <SettingsPanel>
           <Field
             id="health-percent"

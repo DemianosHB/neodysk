@@ -409,7 +409,7 @@ function IndexerSheet({
           </div>
         </Field>
         <Toggle id="ix-enabled" label={t("settings.indexers.editor.enabled")} checked={draft.enabled} onChange={(enabled) => set({ enabled })} />
-        <AdvancedSettings open={advanced} onOpenChange={setAdvanced}>
+        <AdvancedSettings summary={t("settings.indexers.editor.advanced_summary")} open={advanced} onOpenChange={setAdvanced}>
           {NUMBERS.map((n) => (
             <Field key={n.key} id={`ix-${n.key}`} label={t(n.label)} error={problems[n.key]}>
               <Input

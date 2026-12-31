@@ -20,6 +20,7 @@ import { GrabSettings, PlaySettings, PreflightSettings, RepairSettings, SearchSe
 import { WardenPanel } from "../warden";
 import { NotificationsPanel } from "../notifications";
 import { Button } from "@/components/ui/button";
+import { focusSectionTitle } from "@/components/ui/return-focus";
 import { ConfirmDialog, DiscardDialog, Failure, InfoTip, Loading, Locked, PageHeader } from "../../ui";
 import { ArrInstances } from "../arr";
 import { Providers } from "../providers";
@@ -40,6 +41,32 @@ import { MountSettings, PerformanceSection } from "./mount";
 import { NetworkSettings } from "./network";
 import { NntpSettings } from "./nntp";
 import { ImportsSettings } from "./imports";
+
+/** Keeps a focused control above the save bar: the browser scrolls as if the page ended where the bar starts. */
+const reserveSaveBar = (bar: HTMLDivElement | null) => {
+  if (!bar) return;
+  const page = document.documentElement;
+  let height = innerHeight;
+  const reserve = () => {
+    const before = height;
+    height = innerHeight;
+    page.style.scrollPaddingBottom = `${bar.offsetHeight}px`;
+    // The bar also appears over a field that is being edited. A control below the window is one the user scrolled away from.
+    const focused = document.activeElement;
+    if (!focused || bar.contains(focused) || !bar.closest("main")?.contains(focused)) return;
+    const { top, bottom } = focused.getBoundingClientRect();
+    if (top < before && bottom > bar.getBoundingClientRect().top) focused.scrollIntoView({ block: "nearest" });
+  };
+  // Its height changes with the message in it and with the width of the page.
+  const observer = new ResizeObserver(reserve);
+  observer.observe(bar);
+  addEventListener("resize", reserve);
+  return () => {
+    observer.disconnect();
+    removeEventListener("resize", reserve);
+    page.style.scrollPaddingBottom = "";
+  };
+};
 
 export function Settings() {
   const { t } = useTranslation();
@@ -149,7 +176,7 @@ export function Settings() {
   const discard = async () => {
     if (unread === null) {
       reset(view.settings);
-      focusHeading();
+      focusSectionTitle();
       return;
     }
     const clicked = latest.current;
@@ -158,7 +185,7 @@ export function Settings() {
     setDiscarding(false);
     if (read.isSuccess) {
       reset(read.data.settings);
-      focusHeading();
+      focusSectionTitle();
       // What was typed while the read ran was not part of what the user discarded.
       setDraft((d) => (d ? (rebase(latest.current, [clicked], read.data.settings) as Doc) : d));
     }
@@ -209,9 +236,6 @@ export function Settings() {
   const callback = `${draft.network.public_url || appOrigin()}${draft.network.public_url ? BASE_PATH : ""}/auth/oidc/callback`;
   const bucket = bucketGate(view.settings.par2_bucket, view.revision, draft.par2_bucket, tested(bucketCheck));
   const stale = (error: Error | null) => error instanceof HttpError && error.status === 409;
-  /** The save bar goes away with the edits; keep focus on the category heading instead of <body>. */
-  const focusHeading = (options?: FocusOptions) =>
-    document.querySelector<HTMLElement>('main [data-slot="section-title"]')?.focus(options);
   const send = () => {
     submitted.current = draft;
     inFlight.current.push(draft);
@@ -228,7 +252,7 @@ export function Settings() {
         void client.invalidateQueries({ queryKey: ["par2"] });
         void client.invalidateQueries({ queryKey: ["par2-jobs"] });
         // The save bar goes away unless edits followed; the page must not jump to its top on every save.
-        if (document.activeElement === saveButton.current && same(latest.current, draft)) focusHeading({ preventScroll: true });
+        if (document.activeElement === saveButton.current && same(latest.current, draft)) focusSectionTitle({ preventScroll: true });
         // The save bar stays for those edits, and the usual corner would cover its buttons.
         toast.success(t("settings.save.done"), same(latest.current, draft) ? undefined : { position: "top-right" });
       },
@@ -425,7 +449,7 @@ export function Settings() {
       />
 
       {(dirty || save.isError) && (
-        <div className="bg-background/90 sticky bottom-0 -mx-4 mt-8 flex items-center justify-end gap-2 border-t px-4 py-3 backdrop-blur lg:-mx-8 lg:px-8">
+        <div ref={reserveSaveBar} className="bg-background/90 sticky bottom-0 -mx-4 mt-8 flex items-center justify-end gap-2 border-t px-4 py-3 backdrop-blur lg:-mx-8 lg:px-8">
           {save.isError || (refused && dirty) ? (
             <p role="alert" className="text-destructive mr-auto flex items-start gap-2">
               <CircleAlert className="mt-0.5 size-4 shrink-0" />

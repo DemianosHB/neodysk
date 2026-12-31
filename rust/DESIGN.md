@@ -588,7 +588,7 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 | One of 2–3 options that need a sentence each | `OptionCards` (Radix `RadioGroup`) |
 | A choice that runs a preview or conversion | Action cards, not a radio: the current option is a static card marked `Current`, each other is a button card ("Switch to …") |
 | One of many, or long labels | `Select` |
-| A value on a stepped scale | `Slider` with the value shown in the label row |
+| A value on a stepped scale | `Slider` with the value shown in the label row. Pass uneven steps as `stops`; never keep a place in that list, because it can change during a drag. A swipe up or down scrolls the page and leaves the value |
 | A few free-form tokens | `TagInput` chips |
 
 - Segmented control (Supabase Toggle Group › Segmented): never empty (ignore deselection), filters get an explicit "All", `aria-label` names the axis. One look app-wide: `variant="outline"`, selected item `bg-primary/15 text-primary`. Swapping whole panels is navigation or tabs; persisted settings use a switch or option cards.
@@ -709,7 +709,7 @@ The signature control of the Providers settings (`AGENTS.md`: cascade routing is
 - **Label**: `Label htmlFor` the control's `id`; a noun phrase naming the field ("Default category"), not an instruction.
 - **Description**: `text-xs text-muted-foreground`; constraints or effects in the present tense ("Created if missing."); one or two short sentences, longer explanations in an `InfoTip`.
 - **Error**: under the control in `text-xs text-destructive`, linked with `aria-describedby`; the control gets `aria-invalid`. Native constraints (`required`, `pattern`, `min`, `type`) catch the basics; server errors about a field go to that field.
-- **Number**: a cleared field stays empty and counts as unsaved; it is never read as 0 (`NumberInput`).
+- **Number**: a cleared field stays empty and counts as unsaved; it is never read as 0 (`NumberInput`). A button that sends the draft without submitting the form checks `hasInvalidNumber` first.
 - **Locked**: a value set by an environment variable renders disabled with a `Set by environment` outline badge after the label, the visible reason for the disabled control.
 
 **Layout** (Supabase picks the layout by available width)
@@ -723,15 +723,16 @@ The signature control of the Providers settings (`AGENTS.md`: cascade routing is
 **Grouping**
 
 - Related fields form a group: a bordered panel whose fields are rows split by 1px dividers (`SettingsPanel`; Supabase: one `CardContent` per field in a `Card`), or a meta-label heading followed by its fields. Download client shows the connection details every client shares in one panel, then the Arr and streaming-client credentials in separate visible panels, so people can compare their permissions before copying a key.
-- Optional and advanced fields sit behind a collapsible "Advanced settings" trigger in the meta-label style (`AdvancedSettings`; Supabase `CollapsibleCardSection`). Visible is what a user decides on purpose; behind "Advanced" is what is changed only to solve a problem. A closed section says how many of its fields differ from the default, stays open while one is locked, refused or out of bounds, and there is no global expert mode. A field that differs from its default has a `RotateCcw` reset beside its label, named with the field; it edits the draft, so Save and Discard still apply, and a locked field has none. Saving a shorter history period asks first, because the next cleanup forgets entries. In sheets, `FieldGroup` gives each group a meta-label heading.
-- **Allow deletions** sits under **WebDAV → Advanced settings**. One switch covers WebDAV and the FUSE mount; its hint names who can delete permanently without confirmation, which categories qualify and that a restart applies it. Protected files and the history effect go under **How it works**.
+- Optional and advanced fields sit behind a collapsible "Advanced settings" trigger in the meta-label style (`AdvancedSettings`; Supabase `CollapsibleCardSection`). Visible is what a user decides on purpose; behind "Advanced" is what is changed only to solve a problem. A closed section says how many of its fields differ from the default, stays open while one is locked, refused or out of bounds, and there is no global expert mode. A field that differs from its default has a `RotateCcw` reset beside its label, named with the field; it edits the draft, so Save and Discard still apply, and a locked field has none. Saving a shorter history period asks first, because the next cleanup forgets entries. The trigger sits in an `h3`, and while the group is closed a muted line below it names what it holds (`summary`). A refused save opens the group and focuses the field. For a tuning value, the hint says what raising and lowering it does. In sheets, `FieldGroup` gives each group a meta-label heading.
+- **Allow deletions** sits under **WebDAV → Advanced settings**. One switch covers WebDAV and the FUSE mount; its hint names who can delete permanently without confirmation, which categories qualify and that a restart applies it. Protected files and the history effect go under **How it works**. **Mount → Built-in FUSE mount** links to it.
+- A performance preset sets read-ahead, the memory cache and FUSE tuning. It never changes the disk cache or pinned space, and it skips values set by the environment.
 
 **Saving**
 
 - Save is unavailable until something changed; Discard appears only when there is something to discard, or a save error to dismiss.
-- A settings category is one `<form id="settings">`. Its actions live in a sticky save bar at the bottom of the page that submits through `form="settings"` (Supabase: use a form ID when the submit button is outside the form). This replaces Supabase's per-card footer because a category saves as a whole. The bar shows while the form is dirty or the last save failed: the state on the left ("You have unsaved changes." or the save error, which also shows under the field it names through the error's `path`), then `Discard` (outline) and `Save changes` (primary).
+- A settings category is one `<form id="settings">`. Its actions live in a sticky save bar at the bottom of the page that submits through `form="settings"` (Supabase: use a form ID when the submit button is outside the form). This replaces Supabase's per-card footer because a category saves as a whole. While it shows, the page reserves its height as `scroll-padding-bottom`, so it never covers the focused control. The bar shows while the form is dirty or the last save failed: the state on the left ("You have unsaved changes." or the save error, which also shows under the field it names through the error's `path`), then `Discard` (outline) and `Save changes` (primary).
 - Typing only changes the draft: no field saves on a key press, and no number is corrected while it is typed (typing 300 passes 3 and 30). Numbers use `NumberInput`, which keeps an empty field empty instead of turning it into 0; its limits are `min` and `max`, checked on save. A panel that cannot sit inside the form joins its inputs with `form="settings"`.
-- Pending: the submit button uses `aria-disabled` and shows a spinner; slow saves read "Saving changes…". It keeps keyboard focus instead of becoming natively disabled.
+- Pending: the submit button uses `aria-disabled` and shows a spinner; slow saves read "Saving changes…". It keeps keyboard focus instead of becoming natively disabled. A control that puts saved values back into the form, such as turning the disk cache off, waits until the page knows how the save ended (`Toggle` `waits`).
 - Success: a short toast ("Settings saved"); the bar goes away, unless the user edited the form while the save ran. Those edits stay unsaved, and the toast shows at the top right so it does not cover the bar.
 - Failure: shown beside the actions with `role="alert"`, edits kept; never only a toast. Field errors stay on their fields. The page then reads the settings again, because a failed save may have been stored. When it cannot read them, the form stays, Save and Discard stay enabled, and jobs that run with saved settings wait.
 - A settings category saves on the revision its draft started from (`useSaveSettings`). When the settings changed since, the server refuses the save once; the page takes in the other change, keeps the edits and asks to save again. Lists that save at once do the same with the revision they were built from; a dialog stays open until its save went through.
@@ -1035,7 +1036,7 @@ Before shipping: every interactive element is keyboard-focusable; unavailable ac
 
 **Unavailable actions**
 
-- Native `disabled` removes a control from the Tab order. When the reason isn't obvious, keep it focusable (`aria-disabled="true"`, guard the handler) and explain it in a tooltip (Supabase `focusableWhenDisabled`). The shadcn `Button` sets `disabled:pointer-events-none`, so a natively disabled button can't show a tooltip.
+- Native `disabled` removes a control from the Tab order. When the reason isn't obvious, keep it focusable (`aria-disabled="true"`, guard the handler) and explain it in a tooltip (Supabase `focusableWhenDisabled`) or in its visible hint. The shadcn `Button` sets `disabled:pointer-events-none`, so a natively disabled button can't show a tooltip.
 - Significant restrictions also get visible page context: an `Alert` or the `Set by environment` badge.
 
 **Screen readers**

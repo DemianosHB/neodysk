@@ -150,6 +150,7 @@ export function WatchtowerSettings({ title, description }: { title: string; desc
           {toggle("seasonBundleFallback", "wt-fallback", t("settings.watchtower.episode_fallback.label"), t("settings.watchtower.episode_fallback.hint"))}
         </SettingsPanel>
         <AdvancedSettings
+          summary={t("settings.watchtower.advanced")}
           open={advanced}
           // A field that would refuse the save stays in view.
           onOpenChange={(open) => setAdvanced(open || !!advancedRef.current?.querySelector(":invalid"))}

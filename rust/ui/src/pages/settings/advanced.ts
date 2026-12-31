@@ -16,6 +16,7 @@ export function useTuning(fields: Record<string, keyof typeof tuningDefaults>) {
     if (!locked(path)) resets[id] = () => patch(section, { [key]: value });
   }
   return {
+    refused: Object.keys(fields).find((id) => rejected(fields[id]!)),
     anchors: Object.keys(fields),
     changed,
     keepOpen: Object.values(fields).some((path) => locked(path) || rejected(path)),

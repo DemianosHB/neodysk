@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { RotateCcw } from "lucide-react";
@@ -9,6 +10,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NumberInput } from "@/components/number-input";
+import { focusSectionTitle } from "@/components/ui/return-focus";
 import { Slider } from "@/components/ui/slider";
 
 type Perf = Schemas["Performance"];
@@ -27,28 +30,29 @@ const presetBlurbs: Record<Schemas["Preset"], MessageKey> = {
   low_resources: "performance.preset_blurb.low_resources",
 };
 
-const keys: Key[] = [
+/**
+ * What a preset sets. Not the disk cache or the pinned space on it: every preset has the same ones, and only their own
+ * fields may change them.
+ */
+const presetKeys: Key[] = [
   "read_ahead_mb",
   "memory_cache_enabled",
   "memory_cache_mb",
   "meta_cache_mb",
-  "disk_cache_enabled",
-  "disk_cache_dir",
-  "disk_cache_gb",
-  "disk_cache_max_age_hours",
-  "pin_cache_gb",
   "read_ahead_memory_mb",
   "read_ahead_hedges",
   "fuse_max_readahead_kb",
   "fuse_max_background",
 ];
-const cleared = Object.fromEntries(keys.map((k) => [k, null])) as Omit<Perf, "preset">;
 
 /** Seconds of video `mb` holds at a typical 4K bitrate of 5 MB/s. */
 const videoTime = (mb: number) => `${fixed(Math.max(1, Math.round(mb / 5)))} s`;
 
 export function PerformanceSettings({
   value,
+  saved,
+  saving,
+  unconfirmed,
   locked,
   invalid,
   onChange,
@@ -58,6 +62,10 @@ export function PerformanceSettings({
   onConnections,
 }: {
   value: Perf;
+  saved: Perf;
+  /** While a save runs, or when it failed and nobody knows how it ended, the server may hold newer values than `saved`. */
+  saving: boolean;
+  unconfirmed: boolean;
   locked: (path: string) => boolean;
   /** The save error about the setting at a dotted path. */
   invalid: (path: string) => string | undefined;
@@ -70,6 +78,7 @@ export function PerformanceSettings({
   onConnections: (value: number | null) => void;
 }) {
   const { t } = useTranslation();
+  const presets = useRef<HTMLDivElement>(null);
   const dir = value.disk_cache_dir;
   const view = useQuery({
     queryKey: ["performance", dir],
@@ -77,36 +86,54 @@ export function PerformanceSettings({
     placeholderData: keepPreviousData,
     refetchInterval: 5000,
   });
-  if (view.isPending) return <Loading />;
-  if (view.isError) return <Failure error={view.error} />;
+  // A new folder is a new query. When that or a refresh fails, the form keeps the last answer: it may hold edits, and
+  // only a field on the page stops a save of an empty number.
+  const [answer, setAnswer] = useState(view.data);
+  if (view.data && view.data !== answer) setAnswer(view.data);
+  const data = view.data ?? answer;
+  if (!data) return view.isError ? <Failure error={view.error} /> : <Loading />;
 
-  const base = view.data.presets.find((p) => p.preset === value.preset)?.tuning ?? view.data.effective;
+  const base = data.presets.find((p) => p.preset === value.preset)?.tuning ?? data.effective;
   const get = <K extends Key>(k: K) => (value[k] ?? base[k]) as Tuning[K];
   // An override equal to the preset's value is stored as none, so the preset stays in charge of it.
   const set = <K extends Key>(k: K, v: Tuning[K]) => onChange({ ...value, [k]: v === base[k] ? null : v });
   const off = (k: Key) => locked(`performance.${k}`);
-  const custom = keys.some((k) => value[k] != null);
-  const free = view.data.free_bytes;
-  const cache = view.data.cache;
+  /** What a slider can start from: the preset's value and the saved one, which may both lie between its round stops. */
+  const starts = (k: "read_ahead_mb" | "memory_cache_mb" | "meta_cache_mb" | "read_ahead_memory_mb" | "fuse_max_readahead_kb" | "fuse_max_background") => [
+    base[k],
+    saved[k] ?? base[k],
+  ];
+  const custom = presetKeys.some((k) => value[k] != null);
+  // A value set by the environment stays: the server refuses a save that changes it.
+  const resettable = presetKeys.filter((k) => value[k] != null && !off(k));
+  const cleared = Object.fromEntries(resettable.map((k) => [k, null])) as Partial<Perf>;
+  const free = view.data?.free_bytes;
+  const cache = data.cache;
   const inUse = (n: number, of: number) => ({ used: bytes(n, true), capacity: bytes(of, true) });
 
   return (
     <>
-      <SinceStart view={view.data} />
-      <div id="performance-preset" className="space-y-2">
+      {view.isError && <Failure error={view.error} />}
+      <SinceStart view={data} />
+      <div id="performance-preset" ref={presets} className="space-y-2">
         <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <Label>
             {t("performance.preset.label")}
             <Locked locked={locked("performance.preset")} />
           </Label>
-          {custom && (
+          {resettable.length > 0 && (
             <Button
               type="button"
               variant="link"
               size="sm"
               className="h-auto p-0"
-              disabled={locked("performance")}
-              onClick={() => onChange({ ...value, ...cleared })}
+              onClick={() => {
+                onChange({ ...value, ...cleared });
+                // This button goes away with the overrides.
+                const card = presets.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]:enabled');
+                if (card) card.focus();
+                else focusSectionTitle();
+              }}
             >
               <RotateCcw />
               {t("performance.preset.reset", { name: t(presetTitles[value.preset]) })}
@@ -118,7 +145,7 @@ export function PerformanceSettings({
           value={value.preset}
           disabled={locked("performance.preset")}
           onChange={(preset) => onChange({ ...value, ...cleared, preset })}
-          options={view.data.presets.map(({ preset, tuning }) => ({
+          options={data.presets.map(({ preset, tuning }) => ({
             value: preset,
             title: (
               <>
@@ -137,6 +164,7 @@ export function PerformanceSettings({
           id="read-ahead"
           label={t("performance.read_ahead.label")}
           value={get("read_ahead_mb")}
+          starts={starts("read_ahead_mb")}
           min={1}
           max={16000}
           unit="MB"
@@ -164,6 +192,7 @@ export function PerformanceSettings({
             id="memory-cache-size"
             label={t("performance.memory_cache.size")}
             value={get("memory_cache_mb")}
+            starts={starts("memory_cache_mb")}
             min={16}
             max={65536}
             unit="MB"
@@ -184,10 +213,25 @@ export function PerformanceSettings({
               <Locked locked={off("disk_cache_enabled")} />
             </>
           }
-          hint={t("performance.disk_cache.hint")}
+          hint={unconfirmed && get("disk_cache_enabled") ? t("performance.disk_cache.unconfirmed") : t("performance.disk_cache.hint")}
           checked={get("disk_cache_enabled")}
           disabled={off("disk_cache_enabled")}
-          onChange={(v) => set("disk_cache_enabled", v)}
+          // Turning it off goes back to `saved`, which would undo what the save stores.
+          waits={(saving || unconfirmed) && get("disk_cache_enabled")}
+          onChange={(v) =>
+            onChange({
+              ...value,
+              // Turning the cache off hides its fields. Their edits go too, because the server checks them all the same
+              // and no field would be there to show why it refused one.
+              ...(!v && {
+                disk_cache_dir: saved.disk_cache_dir,
+                disk_cache_gb: saved.disk_cache_gb,
+                disk_cache_max_age_hours: saved.disk_cache_max_age_hours,
+                pin_cache_gb: saved.pin_cache_gb,
+              }),
+              disk_cache_enabled: v === base.disk_cache_enabled ? null : v,
+            })
+          }
         />
         {get("disk_cache_enabled") && (
           <>
@@ -232,7 +276,11 @@ export function PerformanceSettings({
               min={1}
               max={8760}
               disabled={off("disk_cache_max_age_hours")}
-              hint={t("performance.disk_cache.age_hint", { count: get("disk_cache_max_age_hours") / 24, days: fixed(get("disk_cache_max_age_hours") / 24, 1, true) })}
+              hint={
+                Number.isNaN(get("disk_cache_max_age_hours"))
+                  ? undefined
+                  : t("performance.disk_cache.age_hint", { count: get("disk_cache_max_age_hours") / 24, days: fixed(get("disk_cache_max_age_hours") / 24, 1, true) })
+              }
               error={invalid("performance.disk_cache_max_age_hours")}
               onChange={(v) => set("disk_cache_max_age_hours", v)}
             />
@@ -302,6 +350,7 @@ export function PerformanceSettings({
       </SettingsPanel>
 
       <AdvancedSettings
+        summary={t("performance.advanced.summary")}
         anchors={["read-ahead-memory", "meta-cache-size", "read-ahead-races", "fuse-readahead", "fuse-background"]}
         changed={ADVANCED.filter((key) => value[key] != null).length}
         keepOpen={ADVANCED.some((key) => off(key))}
@@ -314,6 +363,7 @@ export function PerformanceSettings({
             id="read-ahead-memory"
             label={t("performance.advanced.read_ahead_memory")}
             value={get("read_ahead_memory_mb")}
+            starts={starts("read_ahead_memory_mb")}
             min={64}
             max={65536}
             unit="MB"
@@ -325,6 +375,7 @@ export function PerformanceSettings({
             id="meta-cache-size"
             label={t("performance.metadata.label")}
             value={get("meta_cache_mb")}
+            starts={starts("meta_cache_mb")}
             min={16}
             max={65536}
             unit="MB"
@@ -352,6 +403,7 @@ export function PerformanceSettings({
             id="fuse-readahead"
             label={t("performance.advanced.fuse_readahead")}
             value={get("fuse_max_readahead_kb")}
+            starts={starts("fuse_max_readahead_kb")}
             min={128}
             max={65536}
             unit="KB"
@@ -363,6 +415,7 @@ export function PerformanceSettings({
             id="fuse-background"
             label={t("performance.advanced.fuse_background")}
             value={get("fuse_max_background")}
+            starts={starts("fuse_max_background")}
             min={1}
             max={1024}
             disabled={off("fuse_max_background")}
@@ -394,7 +447,9 @@ const DEFAULT_CONNECTION_CAP = 20;
 
 function DownloadLimit({ value, disabled, onChange }: { value: number; disabled: boolean; onChange: (value: number) => void }) {
   const { t } = useTranslation();
-  const at = DOWNLOAD_LIMIT_STOPS.findIndex((v) => v >= value);
+  // The saved limit is a stop too, so going back to it is exact.
+  const [first] = useState(value);
+  const stops = [...new Set([...DOWNLOAD_LIMIT_STOPS, first])].sort((a, b) => a - b);
   return (
     <Field
       id="download-limit-speed"
@@ -411,12 +466,10 @@ function DownloadLimit({ value, disabled, onChange }: { value: number; disabled:
         id="download-limit-speed"
         aria-label={t("performance.download.slider")}
         aria-valuetext={mbps(value, 3, true)}
-        min={0}
-        max={DOWNLOAD_LIMIT_STOPS.length - 1}
-        step={1}
+        stops={stops}
         disabled={disabled}
-        value={[at === -1 ? DOWNLOAD_LIMIT_STOPS.length - 1 : at]}
-        onValueChange={([i]) => onChange(DOWNLOAD_LIMIT_STOPS[i!]!)}
+        value={[value]}
+        onValueChange={([v]) => onChange(v!)}
       />
     </Field>
   );
@@ -425,14 +478,14 @@ function DownloadLimit({ value, disabled, onChange }: { value: number; disabled:
 /** Round sizes per decade, so slider stops read as plain decimal numbers. */
 const STEPS = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8];
 
-function ladder(min: number, max: number): number[] {
-  const out = new Set<number>();
+function ladder(min: number, max: number, starts: number[]): number[] {
+  const out = new Set(starts);
   for (let decade = 1; decade <= max; decade *= 10)
     for (const step of STEPS) {
       const v = Math.round(step * decade);
       if (v >= min && v <= max) out.add(v);
     }
-  return [...out];
+  return [...out].sort((a, b) => a - b);
 }
 
 /** A slider over round decimal sizes, for sizes that span several orders of magnitude. */
@@ -440,6 +493,7 @@ function PowerSlider({
   id,
   label,
   value,
+  starts,
   min,
   max,
   unit,
@@ -452,6 +506,7 @@ function PowerSlider({
   id: string;
   label: string;
   value: number;
+  starts: number[];
   min: number;
   max: number;
   unit?: "KB" | "MB";
@@ -462,8 +517,7 @@ function PowerSlider({
   disabled: boolean;
   onChange: (value: number) => void;
 }) {
-  const stops = ladder(min, max);
-  const at = stops.findIndex((v) => v >= value);
+  const stops = ladder(min, max, starts);
   return (
     <Field
       id={id}
@@ -484,12 +538,10 @@ function PowerSlider({
         id={id}
         aria-label={label}
         aria-valuetext={setting(value, unit)}
-        min={0}
-        max={stops.length - 1}
-        step={1}
+        stops={stops}
         disabled={disabled}
-        value={[at === -1 ? stops.length - 1 : at]}
-        onValueChange={([i]) => onChange(stops[i!]!)}
+        value={[value]}
+        onValueChange={([v]) => onChange(v!)}
       />
     </Field>
   );
@@ -513,7 +565,7 @@ function NumberField({
   value: number;
   min: number;
   max: number;
-  hint: string;
+  hint?: string;
   error?: string;
   disabled: boolean;
   onChange: (value: number) => void;
@@ -532,16 +584,14 @@ function NumberField({
       error={error}
     >
       <div className="relative">
-        <Input
+        <NumberInput
           id={id}
-          type="number"
           className="pr-16 tabular-nums"
-          required
           min={min}
           max={max}
           disabled={disabled}
           value={value}
-          onChange={(e) => e.target.value !== "" && onChange(Math.trunc(e.target.valueAsNumber))}
+          onChange={onChange}
         />
         <span className="text-muted-foreground pointer-events-none absolute inset-y-0 right-8 flex items-center text-xs">{unit}</span>
       </div>
