@@ -507,7 +507,7 @@ export function Providers({ title, description }: { title: string; description: 
         stored={view.settings.providers.find((p) => p.id === editing?.entry.id)}
         revision={view.revision}
         catalog={catalog.data}
-        error={editing ? (save.error ?? settings.error) : null}
+        error={editing ? save.error : null}
         saving={save.isPending}
         onSave={onSave}
         onClose={() => setEditing(null)}

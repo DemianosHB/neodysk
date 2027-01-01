@@ -139,7 +139,7 @@ export function ArrInstances({ title, description }: { title: string; descriptio
         revision={view.revision}
         locked={locked}
         status={status.data?.instances.find((s) => s.id === editing?.entry.id)}
-        error={editing ? (save.error ?? settings.error) : null}
+        error={editing ? save.error : null}
         saving={save.isPending}
         onSave={(a) => store(stored ? arr.map((x) => (x.id === a.id ? a : x)) : [...arr, a], () => setEditing(null))}
         onClose={() => setEditing(null)}

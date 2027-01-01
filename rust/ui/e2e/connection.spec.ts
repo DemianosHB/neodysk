@@ -106,6 +106,11 @@ test("a page that cannot load says so and opens by itself", async ({ page }) => 
 
 test("Overview names a check it could not make, and keeps its chart when a refresh fails", async ({ page }) => {
   await page.clock.install();
+  // The history section is hidden on an unused install. This read is what the test exercises, not the provider setup.
+  await page.route(
+    (url) => url.pathname === "/api/v1/settings/checklist",
+    (route) => route.fulfill({ json: { used: true, imported: false, items: [] } }),
+  );
   let failing = ["/api/v1/health/summary"];
   await page.route("**/api/v1/**", (route) =>
     failing.includes(new URL(route.request().url()).pathname)

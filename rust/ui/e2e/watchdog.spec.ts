@@ -100,13 +100,14 @@ test("Only failures hides the clean click, keeps a mixed click whole, and turns 
 test("Pause stops the automatic refresh and Resume loads at once, by keyboard", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto("/watchdog");
-  await expect(page.getByRole("status")).toHaveText("Refreshing automatically");
+  const status = page.locator('span[role="status"]');
+  await expect(status).toHaveText("Refreshing automatically");
 
   const pause = page.getByRole("button", { name: "Pause refresh" });
   await pause.focus();
   await page.keyboard.press("Enter");
   await expect(pause).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("status")).toHaveText("Refresh paused");
+  await expect(status).toHaveText("Refresh paused");
   // Longer than one refresh period: no request goes out while paused.
   const before = polls;
   await page.waitForTimeout(6_000);
@@ -114,7 +115,7 @@ test("Pause stops the automatic refresh and Resume loads at once, by keyboard", 
 
   await page.keyboard.press("Enter");
   await expect(pause).toHaveAttribute("aria-pressed", "false");
-  await expect(page.getByRole("status")).toHaveText("Refreshing automatically");
+  await expect(status).toHaveText("Refreshing automatically");
   await expect.poll(() => polls).toBeGreaterThan(before);
 });
 

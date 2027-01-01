@@ -797,12 +797,17 @@ export const par2Jobs = () => body(api.GET("/api/v1/health/par2"));
 /**
  * The repair cleanup pause when `resolution` resolves it, and the read. A failed read must not look like "not paused",
  * and a pause kept from an earlier read may be stale, so callers show its `ReadFailure` beside it. Shares the
- * `par2-jobs` query with Health.
+ * `par2-jobs` query with Health. `error` stays for callers that only need the read's failure.
  */
 export function useCleanupPause(resolution: Schemas["CleanupResolution"]) {
   const query = useQuery({ queryKey: ["par2-jobs"], queryFn: par2Jobs });
   const pause = query.data?.cleanup_pause;
-  return { pause: pause?.resolution === resolution ? pause : undefined, query };
+  return {
+    pause: pause?.resolution === resolution ? pause : undefined,
+    // Kept alongside `query` so adding the read does not break the hook's existing result.
+    error: query.isError ? query.error : null,
+    query,
+  };
 }
 
 export function Par2Jobs() {
