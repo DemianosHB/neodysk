@@ -27,7 +27,7 @@ static ALT_EPISODE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid regex")
 });
 static SEASON_WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(?:season|series)[. _]*(\d{1,2})\b").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:season|series)[. _-]*(\d{1,2})\b").expect("valid regex"));
 static SEASON_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bs(\d{1,2})(?![. _-]?e\d|[. _-]\d{1,2}\b|\d)\b").expect("valid regex")
 });
@@ -641,6 +641,7 @@ mod tests {
         wanted.air_date = Some((2026, 1, 2));
         for (name, verdict) in [
             ("Show.S01E05.1080p", Match),
+            ("Show.Season-2.1080p", Mismatch),
             ("Show.S01E04-E06", Match),
             ("Show.S01E04", Mismatch),
             ("Show.S02E05", Mismatch),
