@@ -106,6 +106,17 @@ export const keepFocus = (button: HTMLElement | null) => () => {
   });
 };
 
+/**
+ * `query` with its last error kept while it tries again. A query without data drops the error then and is as pending as
+ * on the first try, which would put a placeholder back where the error and its "Try again" were.
+ */
+export function useKeptError<T>(query: UseQueryResult<T>): UseQueryResult<T> {
+  const [last, setLast] = useState<Error | null>(null);
+  if (query.error && query.error !== last) setLast(query.error);
+  if (query.data !== undefined || query.error || !query.isFetched || !last) return query;
+  return { ...query, error: last } as unknown as UseQueryResult<T>;
+}
+
 /** One read, or several that fill the same place and share one notice. */
 type Reads = UseQueryResult<unknown> | UseQueryResult<unknown>[];
 const each = (reads: Reads) => (Array.isArray(reads) ? reads : [reads]);

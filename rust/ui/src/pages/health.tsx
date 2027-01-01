@@ -41,6 +41,7 @@ import {
   SelectionBar,
   Status,
   TextConfirmDialog,
+  useKeptError,
   useReadFailed,
 } from "../ui";
 
@@ -125,10 +126,10 @@ const stateAbout: Record<Schemas["ItemHealth"], MessageKey> = {
 
 function Summary() {
   const { t } = useTranslation();
-  const summary = useQuery({
+  const summary = useKeptError(useQuery({
     queryKey: ["health", "summary"],
     queryFn: () => body(api.GET("/api/v1/health/summary")),
-  });
+  }));
   // `Disabled`, right above, has nothing to say without them.
   const settings = useSettings();
   if (!summary.data && !summary.error) return <Loading />;
@@ -182,10 +183,10 @@ function DirectPlay() {
 function Reconcile() {
   const { t } = useTranslation();
   const client = useQueryClient();
-  const held = useQuery({
+  const held = useKeptError(useQuery({
     queryKey: ["arr-reconcile"],
     queryFn: () => body(api.GET("/api/v1/arr/reconcile")),
-  });
+  }));
   const act = useMutation({
     mutationFn: ({ instance, at, confirm }: { instance: string; at: number; confirm: boolean }) => {
       const path = { instance, at };
@@ -495,11 +496,11 @@ function Attention() {
   const [asking, setAsking] = useState<{ action: Action; ids: string[] }>();
   const [outcome, setOutcome] = useState<{ action: Action; requested: number; result: ActionResult; kept: boolean }>();
   const query = { limit: PAGE, offset };
-  const list = useQuery({
+  const list = useKeptError(useQuery({
     queryKey: ["health", "action-needed", query],
     queryFn: () => body(api.GET("/api/v1/health/action-needed", { params: { query } })),
     placeholderData: keepPreviousData,
-  });
+  }));
   const data = list.data;
   const failed = useReadFailed(list);
   const total = data?.total ?? 0;
@@ -889,10 +890,10 @@ const REJECTED_ROWS = 10;
 function Rejected() {
   const { t } = useTranslation();
   const [limit, setLimit] = useState(REJECTED_ROWS);
-  const rejected = useQuery({
+  const rejected = useKeptError(useQuery({
     queryKey: ["health", "rejected"],
     queryFn: () => body(api.GET("/api/v1/health/rejected")),
-  });
+  }));
   const failed = useReadFailed(rejected);
   if (!rejected.data && !rejected.error) return <Loading />;
   if (!rejected.data?.length)
@@ -987,11 +988,11 @@ function Disabled() {
 
 function Schedule() {
   const { t } = useTranslation();
-  const schedule = useQuery({
+  const schedule = useKeptError(useQuery({
     queryKey: ["health", "schedule"],
     queryFn: () => body(api.GET("/api/v1/health/schedule")),
     refetchInterval: 60_000,
-  });
+  }));
   return (
     <section className="mb-6">
       <h2 className="mb-3 font-medium">{t("health.schedule.title")}</h2>
@@ -1043,16 +1044,16 @@ export function Health() {
   const filtered = term !== "" || result !== "any";
   const enabled = useSettings().data?.settings.health.enabled ?? true;
   const query = { limit: PAGE + 1, offset, search: term || undefined, result: result === "any" ? undefined : result };
-  const health = useQuery({
+  const health = useKeptError(useQuery({
     queryKey: ["health", query],
     queryFn: () => body(api.GET("/api/v1/health", { params: { query } })),
     placeholderData: keepPreviousData,
-  });
+  }));
 
   return (
     // No skeleton can match lists of any length, so what follows one stays hidden until its first answer. The page then
-    // fills from the top, and nothing on it moves. A failure is an answer too: `isPending` is true again when a query
-    // without data loads once more, so each list asks `isFetched`.
+    // fills from the top, and nothing on it moves. A failure is an answer too: a query without data drops its error
+    // when it loads once more, so each list keeps it (`useKeptError`).
     <div className="[&>[aria-busy]~*]:hidden">
       <PageHeader
         title={t("health.heading")}

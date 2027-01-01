@@ -327,3 +327,33 @@ test("a read that fails after the outage it began in gets one more try", async (
   failure.open();
   await expect(page.locator("#public-url")).toBeVisible();
 });
+
+test("a failed section of Library health keeps its error and the page below while it tries again", async ({ page }) => {
+  let hold = false;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(
+    (url) => url.pathname === "/api/v1/health/rejected",
+    async (route) => {
+      if (hold) await held;
+      await route.fulfill({ status: 500, json: { error: FAULT } });
+    },
+  );
+  await page.goto("/health");
+  const below = page.getByRole("heading", { name: msg("health.schedule.title") });
+  const retry = page.getByRole("button", { name: msg("common.try_again") });
+  await expect(page.getByText(FAULT)).toBeVisible();
+  await expect(below).toBeVisible();
+
+  hold = true;
+  // A failed first read offers no button of its own, so it is read again as after a lost network.
+  const asked = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/v1/health/rejected");
+  await page.context().setOffline(true);
+  await page.context().setOffline(false);
+  await asked;
+  // The retry is on its way: nothing goes back to a placeholder.
+  await expect(page.getByText(FAULT)).toBeVisible();
+  await expect(below).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  release();
+});
