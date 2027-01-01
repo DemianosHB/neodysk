@@ -2,7 +2,7 @@ name: Issue Agent
 
 on:
   issues:
-    types: [opened, labeled]
+    types: [labeled]
 
 # The job waits for the agent's turns (trigger.py blocks until they reach a
 # terminal state), so this group serializes the actual Mistral sessions per
@@ -17,8 +17,7 @@ on:
 concurrency:
   group: >-
     ${{
-      ((github.event.action == 'opened' && github.event.issue.user.login == 'DemianosHB') ||
-       (github.event.action == 'labeled' && github.event.label.name == 'auto'))
+      github.event.label.name == 'auto'
       && format('issue-agent-{0}', github.event.issue.number)
       || format('skipped-{0}', github.run_id)
     }}
@@ -34,12 +33,10 @@ permissions:
 
 jobs:
   trigger:
-    # Anti-abuse on a public repo: only the owner's own new issues start
-    # the agent directly. Any other issue needs the 'auto' label from a
-    # maintainer - that label is the approval step.
-    if: >-
-      (github.event.action == 'opened' && github.event.issue.user.login == 'DemianosHB') ||
-      (github.event.action == 'labeled' && github.event.label.name == 'auto')
+    # Opening an issue never starts the agent, whoever opens it. Only the
+    # 'auto' label does. Setting a label needs triage access, so on a public
+    # repo that label is the approval step.
+    if: github.event.label.name == 'auto'
     runs-on: ubuntu-latest
     # Cap paid work per attempt. After recoverable turn exhaustion, use
     # "Re-run failed jobs" to resume the same session with a fresh turn budget.
