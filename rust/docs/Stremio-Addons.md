@@ -115,7 +115,7 @@ The installation stays a **custom addon**: nothing about how AIOStreams, Nuvio o
 
 ### Same quality for the next episode
 
-A player starts the next episode with the first stream that has the same `bingeGroup` as the running one. `play.bingeGroup` (**Settings → Play → Next episode follows**) says what that group is made of:
+A player starts the next episode with the first stream that has the same `bingeGroup` as the running one. `play.bingeGroup` (**Settings → Play → Advanced settings → Next episode follows**) says what that group is made of:
 
 | Value | `bingeGroup` | Effect |
 |---|---|---|

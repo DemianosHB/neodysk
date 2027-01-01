@@ -5968,18 +5968,25 @@ fn listed_indexer(c: &Candidate) -> &str {
         .unwrap_or(&c.indexer_name)
 }
 
+/// A name as one part of a `bingeGroup`, whose parts `|` separates.
+fn part(name: &str) -> String {
+    name.replace('|', "-")
+}
+
 /// The `bingeGroup` of a release's stream entry (`play.binge_group`, #1377). The player
 /// starts the next episode with the first stream of the same group.
 fn binge_group(c: &Candidate, ty: &str, mode: &str) -> String {
     let resolution = || resolution_tier(&c.title).unwrap_or("unknown");
     match mode {
-        "indexer" => format!("nzbdav|{}|{ty}", listed_indexer(c)),
+        "indexer" => format!("nzbdav|{}|{ty}", part(listed_indexer(c))),
         "release_group" => format!(
             "nzbdav|{ty}|{}|{}",
             resolution(),
-            Attributes::parse(&c.title)
-                .group
-                .unwrap_or_else(|| "unknown".to_owned())
+            part(
+                &Attributes::parse(&c.title)
+                    .group
+                    .unwrap_or_else(|| "unknown".to_owned())
+            )
         ),
         _ => format!("nzbdav|{ty}|{}", resolution()),
     }
@@ -6713,7 +6720,7 @@ mod tests {
         );
         assert_eq!(
             binge_group(&c, "series", "indexer"),
-            "nzbdav|idx|one|series"
+            "nzbdav|idx-one|series"
         );
     }
 
@@ -6727,6 +6734,10 @@ mod tests {
                 "{title}"
             );
         }
+        assert_eq!(
+            binge_group(&release("[a|b] Show - 01", "a"), "series", "release_group"),
+            "nzbdav|series|unknown|a-b"
+        );
     }
 
     #[test]

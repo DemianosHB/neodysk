@@ -177,6 +177,7 @@ export const settingsIndex: readonly SettingEntry[] = [
 
 /** The defaults of the settings behind "Advanced settings", to say how many differ. Checked against the reference. */
 export const advancedDefaults = {
+  "play.bingeGroup": "resolution",
   "play.verifySampleCount": 3,
   "play.totalBudgetSeconds": 30,
   "play.archiveInspectTimeoutSeconds": 20,
