@@ -27,7 +27,7 @@ use tokio::time::{Instant, Sleep, sleep_until};
 
 pub use cache::{Cache, CacheConfig, CacheStats, DiskConfig};
 pub use disk::{DiskStats, RESERVE, free_space};
-pub use gaps::Gaps;
+pub use gaps::{GapPlan, Gaps};
 pub use geometry::{GeometryCache, HealedGeometry};
 
 /// Least segments fetched ahead right after opening or a far seek, capping the opening

@@ -10,9 +10,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
-use bytes::Bytes;
 use infinidysk_core::{ItemId, mkv_voids};
-use infinidysk_stream::Gaps;
+use infinidysk_stream::{GapPlan, Gaps};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeek, AsyncSeekExt as _, ReadBuf};
 
 use crate::{Error, Reader};
@@ -28,7 +27,7 @@ const AFTER: [u64; 3] = [256 << 10, 4 << 20, 16 << 20];
 pub(crate) type Surroundings = Arc<dyn Fn() -> Result<Reader, Error> + Send + Sync>;
 
 /// A settled gap: where it starts and what it is served as.
-type Plan = (u64, Bytes);
+type Plan = (u64, Arc<GapPlan>);
 
 pub struct VoidReader {
     inner: Reader,
@@ -40,7 +39,7 @@ pub struct VoidReader {
     pos: u64,
     /// Where `inner` stands.
     inner_pos: u64,
-    planning: Option<Pin<Box<dyn Future<Output = io::Result<Plan>> + Send>>>,
+    planning: Option<Pin<Box<dyn Future<Output = Plan> + Send>>>,
 }
 
 impl VoidReader {
@@ -77,11 +76,12 @@ impl VoidReader {
     }
 
     /// Copies what `plan` holds from the current position on.
-    fn serve(&mut self, (start, bytes): &Plan, buf: &mut ReadBuf<'_>, most: usize) {
-        let from = usize::try_from(self.pos - start).unwrap_or(usize::MAX);
-        let rest = bytes.get(from..).unwrap_or_default();
-        let n = rest.len().min(most).min(buf.remaining());
-        buf.put_slice(&rest[..n]);
+    fn serve(&mut self, (start, plan): &Plan, buf: &mut ReadBuf<'_>, most: usize) {
+        let from = self.pos - start;
+        let rest = usize::try_from(plan.len().saturating_sub(from)).unwrap_or(usize::MAX);
+        let n = rest.min(most).min(buf.remaining());
+        plan.fill(from, buf.initialize_unfilled_to(n));
+        buf.advance(n);
         self.pos += n as u64;
     }
 
@@ -122,7 +122,7 @@ impl VoidReader {
         };
         let plan = ready!(planning.as_mut().poll(cx));
         self.planning = None;
-        self.serve(&plan?, buf, usize::MAX);
+        self.serve(&plan, buf, usize::MAX);
         Poll::Ready(Ok(()))
     }
 }
@@ -191,36 +191,51 @@ async fn voids(reader: &mut Reader, gap: &Range<u64>, len: u64) -> Result<Vec<u8
     Err("no safe rewrite".to_owned())
 }
 
+/// Finds the whole gap around `hole` and settles what it is served as. Zeros, which the
+/// gap was filled with, whenever no safe rewrite can be had: playback goes on as before.
 async fn plan_gap(
     surroundings: Surroundings,
     gaps: Arc<Gaps>,
     hole: Range<u64>,
     len: u64,
     item: ItemId,
-) -> io::Result<Plan> {
-    let mut reader = surroundings().map_err(io::Error::other)?;
-    let gap = whole_gap(&mut reader, hole, len).await?;
-    if let Some(settled) = gaps.plan_at(gap.start) {
-        return Ok(settled);
-    }
-    let (planned, reason) = match voids(&mut reader, &gap, len).await {
-        Ok(planned) => (planned, None),
-        // Zeros are what the gap was filled with, so playback goes on as before.
+) -> Plan {
+    let found = async {
+        let mut reader = surroundings().map_err(|e| e.to_string())?;
+        let gap = whole_gap(&mut reader, hole.clone(), len)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>((reader, gap))
+    };
+    let (mut reader, gap) = match found.await {
+        Ok(found) => found,
+        // Not settled: the gap's extent is unknown, and a later read may learn it.
         Err(reason) => {
-            let size = usize::try_from(gap.end - gap.start).map_err(io::Error::other)?;
-            (vec![0; size], Some(reason))
+            let start = hole.start;
+            tracing::warn!(%item, start, reason, "serving a gap as zeros");
+            return (start, Arc::new(GapPlan::zeros(hole.end - start)));
         }
     };
-    let (bytes, first) = gaps.settle(gap.start, planned.into());
+    let size = gap.end - gap.start;
+    if let Some((start, settled)) = gaps.plan_at(gap.start)
+        && start + settled.len() >= gap.end
+    {
+        return (start, settled);
+    }
+    let (planned, reason) = match voids(&mut reader, &gap, len).await {
+        Ok(planned) => (GapPlan::new(&planned), None),
+        Err(reason) => (GapPlan::zeros(size), Some(reason)),
+    };
+    let (plan, first) = gaps.settle(gap.start, planned);
     if first {
-        let (start, size) = (gap.start, bytes.len());
+        let start = gap.start;
         if let Some(reason) = reason {
             tracing::warn!(%item, start, size, reason, "serving a gap as zeros");
         } else {
             tracing::info!(%item, start, size, "serving a gap as Matroska void elements");
         }
     }
-    Ok((gap.start, bytes))
+    (gap.start, plan)
 }
 
 impl AsyncRead for VoidReader {
@@ -354,32 +369,35 @@ mod tests {
         (server, client)
     }
 
+    fn open_plain(
+        meta: &Arc<FileMeta>,
+        client: &Arc<Client>,
+        gaps: &Arc<Gaps>,
+    ) -> Result<Reader, Error> {
+        Ok(Reader::new(
+            meta,
+            None,
+            client,
+            &Budget::new(1 << 20),
+            None,
+            1 << 16,
+            None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            0,
+            None,
+            None,
+        )?
+        .with_filler(meta, "x.mkv")
+        .with_gaps(Arc::clone(gaps)))
+    }
+
     /// A reader as playback builds it, sharing `gaps` with the file's other readers.
     fn open(meta: &Arc<FileMeta>, client: &Arc<Client>, gaps: &Arc<Gaps>) -> Reader {
-        let plain = {
-            let (meta, client, gaps) = (Arc::clone(meta), Arc::clone(client), Arc::clone(gaps));
-            move || -> Result<Reader, Error> {
-                Ok(Reader::new(
-                    &meta,
-                    None,
-                    &client,
-                    &Budget::new(1 << 20),
-                    None,
-                    1 << 16,
-                    None,
-                    infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
-                    0,
-                    None,
-                    None,
-                )?
-                .with_filler(&meta, "x.mkv")
-                .with_gaps(Arc::clone(&gaps)))
-            }
-        };
-        let inner = plain().unwrap();
+        let inner = open_plain(meta, client, gaps).unwrap();
+        let (around, client, shared) = (Arc::clone(meta), Arc::clone(client), Arc::clone(gaps));
         Reader::Voids(Box::new(VoidReader::new(
             inner,
-            Arc::new(move || plain().map(Reader::uncounted)),
+            Arc::new(move || open_plain(&around, &client, &shared).map(Reader::uncounted)),
             Arc::clone(gaps),
             meta.size(),
             ItemId::new(),
@@ -494,5 +512,42 @@ mod tests {
             all(&mut open(&meta, &client, &Arc::default())).await,
             expected
         );
+    }
+
+    #[tokio::test]
+    async fn an_earlier_shorter_plan_never_ends_the_file_early() {
+        let file = matroska();
+        let articles = post("mkv", "x.mkv", &file, ARTICLE);
+        let (_server, client) = serve(articles.clone()).await;
+        let meta = plain_meta(&articles, file.len(), &[3, 4]);
+        let gaps = Arc::<Gaps>::default();
+        // Settled while only the first of the two missing articles was known to be gone.
+        gaps.settle(3 * ARTICLE as u64, GapPlan::zeros(ARTICLE as u64));
+        let mut reader = open(&meta, &client, &gaps);
+        reader
+            .seek(SeekFrom::Start(4 * ARTICLE as u64 + 9))
+            .await
+            .unwrap();
+        assert_eq!(all(&mut reader).await.len(), file.len() - (4 * ARTICLE + 9));
+    }
+
+    #[tokio::test]
+    async fn a_failure_to_read_around_a_gap_serves_zeros() {
+        let file = matroska();
+        let articles = post("mkv", "x.mkv", &file, ARTICLE);
+        let (_server, client) = serve(articles.clone()).await;
+        let meta = plain_meta(&articles, file.len(), &[3]);
+        let gaps = Arc::<Gaps>::default();
+        let inner = open_plain(&meta, &client, &gaps).unwrap();
+        let mut reader = Reader::Voids(Box::new(VoidReader::new(
+            inner,
+            Arc::new(|| Err(Error::ShuttingDown)),
+            Arc::clone(&gaps),
+            meta.size(),
+            ItemId::new(),
+        )));
+        let mut expected = file.clone();
+        expected[3 * ARTICLE..4 * ARTICLE].fill(0);
+        assert_eq!(all(&mut reader).await, expected);
     }
 }
