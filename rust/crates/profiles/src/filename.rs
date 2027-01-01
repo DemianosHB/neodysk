@@ -26,14 +26,15 @@ static ALT_EPISODE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?<![a-z0-9])(\d{1,2})x(\d{1,3})(?:[-x](\d{1,3}))?(?![a-z0-9])")
         .expect("valid regex")
 });
-static SEASON_WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(?:season|series)[. _-]*(\d{1,2})\b").expect("valid regex"));
+static SEASON_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:seasons?|series)[. _-]*(\d{1,2})\b").expect("valid regex")
+});
 static SEASON_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bs(\d{1,2})(?![. _-]?e\d|[. _-]\d{1,2}\b|\d)\b").expect("valid regex")
 });
 
 static SEASON_RANGE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:s|seasons?[. _]?)(\d{1,2})(?:-|\s?-\s?(?:s|season[. _]?))(\d{1,2})\b")
+    Regex::new(r"(?i)\b(?:(?:s|seasons?[. _]?)(\d{1,2})(?:-|\s?-\s?(?:s|season[. _]?))|seasons[. _]?(\d{1,2})\s?-\s?)(\d{1,2})\b")
         .expect("valid regex")
 });
 
@@ -210,7 +211,10 @@ pub fn judge(title: &str, wanted: &Wanted) -> Verdict {
         }
     };
     if let Ok(Some(range)) = SEASON_RANGE.captures(title)
-        && let (Some(first), Some(last)) = (group_i32(&range, 1), group_i32(&range, 2))
+        && let (Some(first), Some(last)) = (
+            group_i32(&range, 1).or_else(|| group_i32(&range, 2)),
+            group_i32(&range, 3),
+        )
         && first < last
         && parse_episode(Some(title)).is_none_or(|tag| tag.episode.is_none())
     {
@@ -642,6 +646,8 @@ mod tests {
         for (name, verdict) in [
             ("Show.S01E05.1080p", Match),
             ("Show.Season-2.1080p", Mismatch),
+            ("Show.Seasons.2.1080p", Mismatch),
+            ("Show Seasons 1 - 3", Unknown),
             ("Show.S01E04-E06", Match),
             ("Show.S01E04", Mismatch),
             ("Show.S02E05", Mismatch),
