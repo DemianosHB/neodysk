@@ -53,11 +53,10 @@ pub async fn run(
             daily(&db).await;
             drop(writing);
             let enabled = arrs.borrow().clone();
-            let writing = db.write_permit().await;
+            // Takes a permit around each of its writes: an Arr can take long to answer.
             retry = discovery.reconcile(enabled).await;
             retry_asked.clear();
             retry_at.restart();
-            drop(writing);
             let writing = db.write_permit().await;
             handoff.sweep(&db).await;
             drop(writing);
@@ -76,11 +75,11 @@ pub async fn run(
                     };
                     let due = pick(&retry);
                     let asked = pick(&retry_asked);
-                    let _writing = db.write_permit().await;
                     retry = discovery.reconcile(due).await;
                     retry_asked = discovery.reconcile_each(asked, &mut retry).await;
                     retry_at.retried(Instant::now());
                     // Retention expiry follows discovery.
+                    let _writing = db.write_permit().await;
                     expire(&db).await;
                 }
             }
@@ -95,11 +94,11 @@ pub async fn run(
                     .filter(|a| asked.contains(&a.id))
                     .cloned()
                     .collect();
-                let _writing = db.write_permit().await;
                 let failed = discovery.reconcile_each(due, &mut retry).await;
                 retry_asked.retain(|id| !asked.contains(id));
                 retry_asked.extend(failed.into_iter().filter(|id| !retry.contains(id)));
                 // Aligned with discovery, so retention expiry follows it.
+                let _writing = db.write_permit().await;
                 expire(&db).await;
             }
         }
