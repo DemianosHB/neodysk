@@ -17,6 +17,7 @@ use infinidysk_db::{Db, Item};
 use infinidysk_nntp::Client;
 use infinidysk_stream::{Access, Budget, Cache, Gaps, GeometryCache, Report};
 
+use crate::voids::VoidReader;
 use crate::{Error, FaultReport, GapEntries, ReadAhead, ReadVersion, Reader, pace::PaceOptions};
 
 type Loading = Pin<Box<dyn Future<Output = io::Result<Reader>> + Send>>;
@@ -132,7 +133,47 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
+    /// [`Self::build_plain`], and for a Matroska file that may be filled, its gaps served
+    /// as `Void` elements (#1373).
     fn build(
+        &self,
+        meta: &Arc<FileMeta>,
+        source: Option<(BlobId, i64)>,
+        version: Option<&ReadVersion>,
+    ) -> Result<Reader, Error> {
+        let reader = self.build_plain(meta, source, version)?;
+        let Some((entries, tolerance)) =
+            self.gaps.as_ref().filter(|_| rewritable(meta, &self.item))
+        else {
+            return Ok(reader);
+        };
+        let gaps = gaps(entries, &self.item, meta, version, *tolerance);
+        let mut around = self.clone();
+        around.read_ahead = ReadAhead::Fixed(SURROUNDINGS_READ_AHEAD);
+        around.read_ahead_repair = None;
+        around.trace = None;
+        around.watch = None;
+        around.observer = None;
+        around.paced_read_ahead = None;
+        around.failover = None;
+        around.swaps = None;
+        around.bulk = false;
+        let (around_meta, around_version) = (Arc::clone(meta), version.cloned());
+        let surroundings = Arc::new(move || {
+            around
+                .build_plain(&around_meta, source, around_version.as_ref())
+                .map(Reader::uncounted)
+        });
+        Ok(Reader::Voids(Box::new(VoidReader::new(
+            reader,
+            surroundings,
+            gaps,
+            meta.size(),
+            self.item.id,
+        ))))
+    }
+
+    fn build_plain(
         &self,
         meta: &Arc<FileMeta>,
         source: Option<(BlobId, i64)>,
@@ -393,6 +434,25 @@ impl Opened {
             LiveReader::new(reader, version, size, reload).with_failover(failover),
         )))
     }
+}
+
+/// What the reader of a gap's surroundings fetches ahead of itself.
+const SURROUNDINGS_READ_AHEAD: u64 = 4 << 20;
+
+/// A Matroska file whose offsets are the posted bytes', with sizes that can be trusted:
+/// not a compressed or encrypted member.
+fn rewritable(meta: &FileMeta, item: &Item) -> bool {
+    let named = item.name.rsplit_once('.').is_some_and(|(_, ext)| {
+        ext.eq_ignore_ascii_case("mkv") || ext.eq_ignore_ascii_case("webm")
+    });
+    named
+        && match meta {
+            FileMeta::Nzb(file) => file.segments.sizes_trusted,
+            FileMeta::Multipart(file) => {
+                file.crypt.is_none() && file.parts.iter().all(|p| p.segments.sizes_trusted)
+            }
+            FileMeta::Archive(_) | FileMeta::Sliced(_) => false,
+        }
 }
 
 fn gaps(

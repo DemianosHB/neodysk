@@ -1544,3 +1544,88 @@ async fn a_derived_volume_that_does_not_check_out_is_not_served() {
     assert!(!unverified.failed());
     assert!(unverified.needs_check(0));
 }
+
+/// #1373 through the path playback takes: the reader `Vfs::open` builds.
+#[tokio::test]
+async fn an_opened_matroska_file_serves_a_missing_article_as_void_elements() {
+    use infinidysk_core::mkv_voids;
+
+    fn el(id: &[u8], payload: &[u8]) -> Vec<u8> {
+        let size = u32::try_from(payload.len()).unwrap() | 0x1000_0000;
+        [id, &size.to_be_bytes(), payload].concat()
+    }
+    let mut data = el(&[0x1A, 0x45, 0xDF, 0xA3], &[0x55; 20]);
+    // Long enough that one article stays under the damage cap.
+    for c in 0..80_u8 {
+        let mut children = el(&[0xE7], &[c]);
+        for b in 0..6_u8 {
+            let mut block = vec![0x81, 0, b, 0x80];
+            block.extend([0x42; 700]);
+            children.extend(el(&[0xA3], &block));
+        }
+        data.extend(el(&[0x1F, 0x43, 0xB6, 0x75], &children));
+    }
+    let gap = 3 * ARTICLE..4 * ARTICLE;
+
+    let articles = post("voids", "1.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let endpoint = Endpoint::new(
+        "127.0.0.1",
+        server.addr().port(),
+        TlsMode::Plain,
+        None,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let pool = Pool::new(
+        endpoint,
+        PoolConfig {
+            max_connections: 2,
+            pipeline_depth: 2,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        },
+        Downloads::new(4),
+    )
+    .unwrap();
+    let client = Arc::new(Client::new([Provider {
+        pool,
+        key: "p".into(),
+        name: "p".into(),
+        priority: 0,
+        backbone: None,
+    }]));
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+    let release = Item::child(&content, "r", ItemKind::Directory).unwrap();
+    let mut holed = segments(&articles, data.len());
+    holed.items[3].id = "gone@test".into();
+    let meta = FileMeta::Nzb(NzbFile {
+        segments: holed,
+        proof: None,
+    });
+    let mut blobs = Vec::new();
+    let media = file(&release, "1.mkv", &meta, &mut blobs);
+    let blob_refs: Vec<(BlobId, &[u8])> = blobs.iter().map(|(id, b)| (*id, b.as_slice())).collect();
+    db.import_items_with_legacy_paths(
+        &[
+            (release, HealthStatus::default()),
+            (media, HealthStatus::default()),
+        ],
+        &blob_refs,
+        &[],
+    )
+    .await
+    .unwrap();
+
+    let vfs = Vfs::new(db, client, Budget::new(1 << 20), 1 << 20, "/mnt");
+    let node = vfs.lookup("/content/r/1.mkv").await.unwrap().unwrap();
+
+    let cluster = mkv_voids::last_cluster(&data[..gap.start]).unwrap();
+    let planned = mkv_voids::plan(&data[cluster..gap.start], ARTICLE, &data[gap.end..]).unwrap();
+    assert!(planned.contains(&0xEC));
+    let mut expected = data.clone();
+    expected[gap].copy_from_slice(&planned);
+    assert_eq!(read_all(&vfs, &node).await, expected);
+}

@@ -18,14 +18,14 @@ const LANGUAGE: u64 = 0x0022_B59C;
 const NAME: u64 = 0x536E;
 const FLAG_FORCED: u64 = 0x55AA;
 const FLAG_DEFAULT: u64 = 0x88;
-const CLUSTER: u64 = 0x1F43_B675;
-const BLOCK_GROUP: u64 = 0xA0;
-const BLOCK: u64 = 0xA1;
-const SIMPLE_BLOCK: u64 = 0xA3;
+pub(crate) const CLUSTER: u64 = 0x1F43_B675;
+pub(crate) const BLOCK_GROUP: u64 = 0xA0;
+pub(crate) const BLOCK: u64 = 0xA1;
+pub(crate) const SIMPLE_BLOCK: u64 = 0xA3;
 /// `TrackType` of a subtitle track.
 const TRACK_TYPE_SUBTITLE: u64 = 0x11;
 /// Marks an element size of unknown length (all bits set).
-const UNKNOWN: u64 = u64::MAX;
+pub(crate) const UNKNOWN: u64 = u64::MAX;
 
 /// How a subtitle track's block payload is served: original text format, no conversion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +78,7 @@ fn read_vint(buf: &[u8], pos: usize, keep_marker: bool) -> Option<(u64, usize)> 
 }
 
 /// One element header: id, payload size and header length.
-fn read_element(buf: &[u8], pos: usize) -> Option<(u64, u64, usize)> {
+pub(crate) fn read_element(buf: &[u8], pos: usize) -> Option<(u64, u64, usize)> {
     let (id, id_len) = read_vint(buf, pos, true)?;
     let (size, size_len) = read_vint(buf, pos + id_len, false)?;
     Some((id, size, id_len + size_len))

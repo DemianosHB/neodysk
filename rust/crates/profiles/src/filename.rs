@@ -646,6 +646,8 @@ mod tests {
             ("Show.1x05", Match),
             ("[Grp] Show - 05 (1080p)", Match),
             ("[Grp] Show - 05 [1080]", Match),
+            ("[Grp] Show - 1071 (1080p)", Mismatch),
+            ("[Grp] Show - 1999", Unknown),
             ("[Grp] Show - 05v2 [720p].mkv", Match),
             ("[Grp] Show - 06 (1080p)", Mismatch),
             ("[Grp] Show - 01-12 [1080p]", Match),

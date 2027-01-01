@@ -12,6 +12,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 infinidysk-archive = { path = "../crates/archive" }
+infinidysk-core = { path = "../crates/core" }
 infinidysk-indexer = { path = "../crates/indexer" }
 infinidysk-nntp = { path = "../crates/nntp" }
 infinidysk-nntpd = { path = "../crates/nntpd" }
@@ -77,3 +78,7 @@ sqlx-sqlite = { path = "../vendor/sqlx-sqlite" }
 [[bin]]
 name = "nntp_listener_cmd"
 path = "fuzz_targets/nntp_listener_cmd.rs"
+
+[[bin]]
+name = "mkv_voids"
+path = "fuzz_targets/mkv_voids.rs"

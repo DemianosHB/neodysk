@@ -85,6 +85,8 @@ pub enum Reader {
     Crypt(Box<CryptReader>),
     Decode(Box<DecodeReader>),
     Live(Box<crate::live::LiveReader>),
+    /// A Matroska file whose filled gaps are rewritten into `Void` elements.
+    Voids(Box<crate::voids::VoidReader>),
     /// One embedded subtitle track extracted on the fly from a Matroska/WebM parent (#192).
     Subtitles(Box<SubtitlesReader>),
     /// One embedded subtitle track as its shared extraction produces it (#473).
@@ -98,6 +100,7 @@ impl Reader {
     pub(crate) fn effective_len(&self) -> Option<u64> {
         match self {
             Self::Segments(reader) => Some(reader.effective_len()),
+            Self::Voids(reader) => reader.effective_len(),
             _ => None,
         }
     }
@@ -557,6 +560,7 @@ impl Reader {
             Self::Memory(_)
             | Self::Local(_)
             | Self::Live(_)
+            | Self::Voids(_)
             | Self::Subtitles(_)
             | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_access(access)),
@@ -582,6 +586,7 @@ impl Reader {
             Self::Memory(_)
             | Self::Local(_)
             | Self::Live(_)
+            | Self::Voids(_)
             | Self::Subtitles(_)
             | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_gaps(gaps)),
@@ -607,6 +612,7 @@ impl Reader {
             Self::Memory(_)
             | Self::Local(_)
             | Self::Live(_)
+            | Self::Voids(_)
             | Self::Subtitles(_)
             | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_item(item)),
@@ -632,6 +638,7 @@ impl Reader {
             Self::Memory(_)
             | Self::Local(_)
             | Self::Live(_)
+            | Self::Voids(_)
             | Self::Subtitles(_)
             | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_watch(watch)),
@@ -658,6 +665,7 @@ impl Reader {
             Self::Memory(_)
             | Self::Local(_)
             | Self::Live(_)
+            | Self::Voids(_)
             | Self::Subtitles(_)
             | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_bulk()),
@@ -683,6 +691,7 @@ impl Reader {
             Self::Memory(_)
             | Self::Local(_)
             | Self::Live(_)
+            | Self::Voids(_)
             | Self::Subtitles(_)
             | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(match pace {
@@ -714,6 +723,29 @@ impl Reader {
         }
     }
 
+    /// A reader that only looks at what surrounds a gap: it counts no damage.
+    #[must_use]
+    pub(crate) fn uncounted(self) -> Self {
+        match self {
+            Self::Segments(r) => Self::Segments(r.uncounted()),
+            Self::Parts(mut r) => {
+                r.inner = r.inner.uncounted();
+                Self::Parts(r)
+            }
+            other => other,
+        }
+    }
+
+    /// The range of this file holding `pos` that is a hole: a plain file or a stored
+    /// member, the ones whose offsets are the posted bytes'.
+    pub(crate) fn hole_at(&self, pos: u64) -> Option<std::ops::Range<u64>> {
+        match self {
+            Self::Segments(r) => r.hole_at(pos),
+            Self::Parts(r) => r.hole_at(pos),
+            _ => None,
+        }
+    }
+
     /// Fails reads instead of serving bytes that are not exactly as posted.
     #[must_use]
     pub(crate) fn into_strict(self) -> Self {
@@ -723,6 +755,8 @@ impl Reader {
             | Self::Live(_)
             | Self::Subtitles(_)
             | Self::Shared(_) => self,
+            // A rewritten gap is not what was posted.
+            Self::Voids(r) => r.into_inner().into_strict(),
             Self::Segments(r) => Self::Segments(r.with_strict()),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_strict();
@@ -748,6 +782,7 @@ impl Reader {
             Self::Memory(_)
             | Self::Local(_)
             | Self::Live(_)
+            | Self::Voids(_)
             | Self::Subtitles(_)
             | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_whole_articles()),
@@ -771,6 +806,7 @@ impl Reader {
         match self {
             Self::Memory(_) | Self::Local(_) | Self::Subtitles(_) | Self::Shared(_) => {}
             Self::Live(r) => r.set_end(end),
+            Self::Voids(r) => r.set_end(end),
             Self::Segments(r) => r.set_end(end),
             Self::Parts(r) => r.set_end(end),
             Self::Crypt(r) => r.set_end(end),
@@ -797,6 +833,7 @@ impl AsyncRead for Reader {
             Self::Crypt(r) => Pin::new(r).poll_read(cx, buf),
             Self::Decode(r) => Pin::new(r).poll_read(cx, buf),
             Self::Live(r) => Pin::new(r).poll_read(cx, buf),
+            Self::Voids(r) => Pin::new(r).poll_read(cx, buf),
             Self::Subtitles(r) => Pin::new(r.as_mut()).poll_read(cx, buf),
             Self::Shared(r) => Pin::new(r.as_mut()).poll_read(cx, buf),
         };
@@ -815,6 +852,7 @@ impl AsyncSeek for Reader {
             Self::Crypt(r) => Pin::new(r).start_seek(position),
             Self::Decode(r) => Pin::new(r).start_seek(position),
             Self::Live(r) => Pin::new(r).start_seek(position),
+            Self::Voids(r) => Pin::new(r).start_seek(position),
             Self::Subtitles(r) => Pin::new(r.as_mut()).start_seek(position),
             Self::Shared(r) => Pin::new(r.as_mut()).start_seek(position),
         }
@@ -829,6 +867,7 @@ impl AsyncSeek for Reader {
             Self::Crypt(r) => Pin::new(r).poll_complete(cx),
             Self::Decode(r) => Pin::new(r).poll_complete(cx),
             Self::Live(r) => Pin::new(r).poll_complete(cx),
+            Self::Voids(r) => Pin::new(r).poll_complete(cx),
             Self::Subtitles(r) => Pin::new(r.as_mut()).poll_complete(cx),
             Self::Shared(r) => Pin::new(r.as_mut()).poll_complete(cx),
         }
@@ -884,6 +923,18 @@ impl AsyncRead for PartsReader {
 }
 
 impl PartsReader {
+    /// A segment's hole, cut to the part of it this member holds, in member offsets.
+    fn hole_at(&self, pos: u64) -> Option<std::ops::Range<u64>> {
+        if pos >= self.len {
+            return None;
+        }
+        let span = self.starts.partition_point(|&s| s <= pos) - 1;
+        let (start, at) = (self.starts[span], self.ats[span]);
+        let end = self.starts.get(span + 1).copied().unwrap_or(self.len);
+        let hole = self.inner.hole_at(at + (pos - start))?;
+        Some(start + hole.start.saturating_sub(at)..(start + (hole.end - at)).min(end))
+    }
+
     fn set_end(&mut self, end: u64) {
         self.set_end_bounded(end, end < self.len);
     }
