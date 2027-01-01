@@ -194,7 +194,7 @@ jobs:
           shared-key: test
           add-job-id-key: false
           save-if: ${{ github.ref == 'refs/heads/rust' }}
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-nextest
       - name: cargo nextest run --workspace (shard ${{ matrix.shard }}/3)
@@ -287,7 +287,7 @@ jobs:
           shared-key: test
           add-job-id-key: false
           save-if: false
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-nextest
       - name: Select the tests that reach PostgreSQL
