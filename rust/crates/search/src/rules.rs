@@ -676,6 +676,7 @@ mod tests {
         assert_eq!(Kind::of_name("Show Season 2"), Kind::SeasonPack);
         assert_eq!(Kind::of_name("Show.Seasons.1-3"), Kind::SeasonPack);
         assert_eq!(Kind::of_name("Show.2026.01.14.1080p"), Kind::Episode);
+        assert_eq!(Kind::of_name("Show Seasons 1 - 3"), Kind::SeasonPack);
         assert_eq!(Kind::of_name(WEB), Kind::Movie);
     }
 
