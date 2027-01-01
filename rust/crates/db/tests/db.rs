@@ -6,6 +6,7 @@ use infinidysk_db::{
     ProbeAttempt, ProbeOutcome, QueueEntry, Recheck, Rejection, Repair, SubtreeStats,
     UnownedDelete, UserAction,
 };
+use uuid::Uuid;
 
 /// Exercises the tree, blob and config paths that must behave the same on both backends.
 async fn exercise(db: &Db) {
@@ -823,8 +824,8 @@ async fn exercise(db: &Db) {
         .await,
         []
     );
-    // An in-place override clears the file id while keeping ownership; a rename or delete
-    // under the new id still matches by path.
+    // An in-place override clears the file id while keeping ownership; a rename under the
+    // new id still matches by path.
     assert!(db.clear_owner_file(a, 7).await.expect("clear"));
     assert!(
         !db.clear_owner_file(a, 7).await.expect("clear"),
@@ -852,12 +853,11 @@ async fn exercise(db: &Db) {
         .await
         .expect("rename mismatch");
     assert_eq!(db.owners(a).await.expect("query")[0].path, "/tv/S/g.mkv");
-    assert!(db.clear_owner_file(a, 12).await.expect("clear"));
     assert_eq!(
         forget(
             a,
             OwnedFile::File {
-                id: 14,
+                id: 12,
                 path: "/tv/S/g.mkv".into()
             }
         )
@@ -4476,6 +4476,82 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
     remove_set(&path);
 }
 
+/// An Arr with a new database numbers its files anew: what we know as file 8 is its file 5 now,
+/// which we know another file by.
+async fn reused_file_ids(db: &Db) {
+    let root = db
+        .item(ItemId::CONTENT)
+        .await
+        .expect("query")
+        .expect("root");
+    let dir = Item::child(&root, "reused", ItemKind::Directory).expect("directory");
+    let [first, second, pending] = ["a.mkv", "b.mkv", "p.mkv"]
+        .map(|name| Item::child(&dir, name, ItemKind::NzbFile).expect("file"));
+    let items = [dir.clone(), first.clone(), second.clone(), pending.clone()];
+    db.insert(&items, &[]).await.expect("insert");
+    let arr = Uuid::now_v7();
+    for (item, id, path) in [
+        (&first, 5, "/tv/a.mkv"),
+        (&second, 8, "/tv/b.mkv"),
+        (&pending, 9, "/tv/p.mkv"),
+    ] {
+        db.record_owner(arr, item.id, Some(id), path, None)
+            .await
+            .expect("record");
+    }
+    // A conversion still waits for this one.
+    db.move_owner(arr, pending.id, Some(9), "/tv/p.mkv", "/tv/p.mkv", true)
+        .await
+        .expect("pending");
+    let read = async |item: &Item| {
+        let (_, owner) = db.item_owners(item.id).await.expect("owners").remove(0);
+        owner
+    };
+    let at = async |item: &Item| {
+        let owner = read(item).await;
+        (owner.file_id, owner.path)
+    };
+    let forget = async |id, path: &str| {
+        let path = path.to_owned();
+        db.forget_owners(arr, &OwnedFile::File { id, path })
+            .await
+            .expect("forget")
+    };
+
+    // The id is one file's, the path another's.
+    db.rename_owner(arr, Some(5), "/tv/b.mkv", "/tv/c.mkv")
+        .await
+        .expect("rename");
+    assert_eq!(forget(5, "/tv/b.mkv").await, []);
+    assert_eq!(at(&first).await, (Some(5), "/tv/a.mkv".to_owned()));
+    assert_eq!(at(&second).await, (Some(8), "/tv/b.mkv".to_owned()));
+
+    // A link proves which file it is. The owner recorded for that one loses the id.
+    let refit = async |owner: &ArrOwner, id, path| {
+        db.refit_owner(arr, owner, id, path).await.expect("refit")
+    };
+    let before = read(&second).await;
+    assert!(refit(&before, 5, "/tv/a.mkv").await);
+    assert_eq!(at(&second).await, (Some(5), "/tv/a.mkv".to_owned()));
+    assert_eq!(at(&first).await, (None, "/tv/a.mkv".to_owned()));
+    assert!(refit(&read(&first).await, 7, "/tv/c.mkv").await);
+    // It changed since it was read, or a conversion waits: nobody loses anything.
+    assert!(!refit(&before, 7, "/tv/c.mkv").await);
+    assert!(!refit(&read(&pending).await, 7, "/tv/c.mkv").await);
+    assert!(!refit(&read(&first).await, 9, "/tv/p.mkv").await);
+    assert_eq!(at(&first).await, (Some(7), "/tv/c.mkv".to_owned()));
+    assert_eq!(at(&pending).await, (Some(9), "/tv/p.mkv".to_owned()));
+
+    // Its folder moved, which no event tells, and then it got another name.
+    db.rename_owner(arr, Some(7), "/new/c.mkv", "/new/d.mkv")
+        .await
+        .expect("rename");
+    assert_eq!(at(&first).await, (Some(7), "/new/d.mkv".to_owned()));
+
+    assert_eq!(forget(5, "/tv/a.mkv").await, [second.id]);
+    db.delete_item(dir.id).await.expect("clean up");
+}
+
 /// A verified link another instance's download claim blocks protects the file from
 /// deletion without granting ownership; only a verified replacement retires the hold.
 async fn shared_link(db: &Db) {
@@ -4580,6 +4656,7 @@ async fn sqlite_storage_round_trips() {
     play_cache(&db).await;
     sab_forwards(&db).await;
     shared_link(&db).await;
+    reused_file_ids(&db).await;
     adoption_during_cleanup_keeps_the_item(&db, &url).await;
     let names = unicode_names(&db).await;
     unicode_names_match(&db, &names).await;
@@ -4669,6 +4746,7 @@ async fn postgres_storage_round_trips() {
     sab_forwards(&db).await;
     indexer_direct_plays(&db).await;
     shared_link(&db).await;
+    reused_file_ids(&db).await;
     adoption_during_cleanup_keeps_the_item(&db, &url).await;
     let names = unicode_names(&db).await;
     unicode_names_match(&db, &names).await;
