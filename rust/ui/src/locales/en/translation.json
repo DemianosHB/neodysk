@@ -1911,6 +1911,8 @@
       "health_repaired": "File repaired",
       "import_completed_grouped": "Import completed (grouped for 30 seconds)",
       "import_failed": "Import failed",
+      "indexer_failing": "Indexer failing",
+      "indexer_recovered": "Indexer works again",
       "ip_blocked": "Address blocked after failed sign-ins",
       "ip_unblocked": "Address unblocked",
       "login_new_device": "Sign-in from a new device",
@@ -3997,6 +3999,10 @@
       },
       "empty": "No indexers — add one below or sync from Prowlarr.",
       "enable": "Enable {{name}}",
+      "failing": {
+        "badge": "Failing",
+        "since": "Since {{time}}: {{reason}}"
+      },
       "field": {
         "api_key": "API key",
         "name": "Name",

@@ -1953,7 +1953,9 @@
       "takedown": "Takedown détecté",
       "watchtower_found": "Watchtower a trouvé une release",
       "watchtower_grab_failed": "Échec de la récupération watchtower",
-      "write_rejected": "Écriture refusée (lecture seule)"
+      "write_rejected": "Écriture refusée (lecture seule)",
+      "indexer_failing": "Indexeur en panne",
+      "indexer_recovered": "Indexeur de nouveau opérationnel"
     },
     "failed": "échec",
     "field": {
@@ -4059,6 +4061,10 @@
         "key_refused": "L’indexeur a refusé la clé API.",
         "not_newznab": "L’adresse répond, mais pas comme une API Newznab. Vérifiez le chemin.",
         "failed": "L’indexeur a répondu par une erreur."
+      },
+      "failing": {
+        "badge": "En panne",
+        "since": "Depuis {{time}} : {{reason}}"
       }
     },
     "library": {

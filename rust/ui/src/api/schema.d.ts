@@ -1511,6 +1511,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/indexers/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_indexer_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/indexers/test": {
         parameters: {
             query?: never;
@@ -4527,7 +4543,7 @@ export interface components {
          * @description What happened. Serialized as the dotted name webhooks are subscribed to.
          * @enum {string}
          */
-        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "provider.recovered" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed" | "ip.blocked" | "ip.unblocked" | "login.new_device";
+        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "provider.recovered" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed" | "ip.blocked" | "ip.unblocked" | "login.new_device" | "indexer.failing" | "indexer.recovered";
         /** @description An unfinished change users may switch on while it is measured. */
         Experiment: {
             description: string;
@@ -4987,6 +5003,14 @@ export interface components {
              * @default null
              */
             timeoutSeconds: number | null;
+        };
+        /** @description An indexer that is failing now. */
+        IndexerFailingView: {
+            name: string;
+            /** @description Why, in words that never hold the URL, the key or what the indexer sent. */
+            reason: string;
+            /** Format: int64 */
+            since_ms: number;
         };
         /**
          * @description What the test found.
@@ -13706,6 +13730,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_indexer_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IndexerFailingView"][];
                 };
             };
         };

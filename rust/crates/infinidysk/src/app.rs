@@ -1033,6 +1033,15 @@ pub async fn serve_with_primary(
         hits,
         groups, selections, "hydrated persisted search state after start"
     );
+    spawn_named(
+        "indexer-alerts",
+        crate::indexer_alerts::run(
+            Arc::clone(&search_service),
+            Arc::clone(&config),
+            Arc::clone(&notifier),
+            cancel.clone(),
+        ),
+    );
     // Fork-API seam: one context backs the forkapi services (SAB API, warden, watchdog,
     // prowlarr sync).
     let fork_ctx_impl = Arc::new(crate::forkctx::AppForkContext::new(

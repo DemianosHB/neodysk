@@ -181,10 +181,22 @@ impl NewznabClient {
             let url = self.build_url(&extra);
             let client = self.http_client()?;
             let resp = http::get(&client, &url, &self.user_agent, ct, 2).await?;
-            let resp = resp.error_for_status().map_err(|e| match e.status() {
-                Some(s) => Error::Status(s),
-                None => Error::Transport,
-            })?;
+            let refused = resp.status();
+            if refused.is_client_error() || refused.is_server_error() {
+                let code = http::read_bounded(resp, self.max_response_bytes)
+                    .await
+                    .ok()
+                    .and_then(|body| xml::parse(&body).ok())
+                    .filter(|root| root.ns.is_none() && root.local == "error")
+                    .and_then(|root| root.attr("code").and_then(|c| c.parse().ok()));
+                return Err(match code {
+                    Some(code) => Error::Refused {
+                        status: refused,
+                        code,
+                    },
+                    None => Error::Status(refused),
+                });
+            }
             let status = resp.status().as_u16();
             let content_type = http::safe_media_type(resp.headers());
             let body = http::read_bounded(resp, self.max_response_bytes).await?;
@@ -195,10 +207,13 @@ impl NewznabClient {
                 let desc = root
                     .attr("description")
                     .unwrap_or("Indexer returned an error.");
-                return Err(Error::Indexer(match code {
-                    Some(c) => format!("[{c}] {desc}"),
-                    None => desc.to_owned(),
-                }));
+                return Err(Error::Indexer {
+                    code: code.and_then(|c| c.parse().ok()),
+                    message: match code {
+                        Some(c) => format!("[{c}] {desc}"),
+                        None => desc.to_owned(),
+                    },
+                });
             }
             let Some(channel) = root.child("channel") else {
                 return Ok(Vec::new());

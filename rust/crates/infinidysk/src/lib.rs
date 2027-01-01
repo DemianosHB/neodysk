@@ -36,6 +36,7 @@ pub mod notifications;
 pub mod nzb_fetch;
 pub mod playback;
 pub use infinidysk_auth::oidc;
+mod indexer_alerts;
 mod monitoring;
 mod pin;
 pub mod preflight;

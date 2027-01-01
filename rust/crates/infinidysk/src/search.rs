@@ -8,6 +8,8 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use infinidysk_forkapi::NzbFetchRequest;
+use infinidysk_forkapi::NzbMiss;
+use infinidysk_profiles::health;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::resolvers::ResolverConfig;
 use infinidysk_profiles::{Resolvers, SearchService, SearchSettings};
@@ -60,6 +62,22 @@ pub(crate) async fn transfer_nzb(
             .hit_tracker()
             .record(indexer, HitType::Download, jiff::Timestamp::now())
             .await;
+    }
+    match &fetched {
+        Ok(Some(_)) => search.indexer_health().downloaded(indexer),
+        Err(FetchError::Failed(miss @ (NzbMiss::TimedOut | NzbMiss::Transport))) => {
+            let reason = match miss {
+                NzbMiss::TimedOut => "it did not send an NZB in time",
+                _ => "an NZB download from it failed",
+            };
+            search.indexer_health().failed(
+                indexer,
+                None,
+                health::Failure::Temporary(reason.to_owned()),
+                jiff::Timestamp::now(),
+            );
+        }
+        _ => {}
     }
     fetched
 }

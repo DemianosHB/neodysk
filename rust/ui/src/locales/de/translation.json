@@ -1831,7 +1831,9 @@
       "takedown": "Takedown erkannt",
       "watchtower_found": "Watchtower hat ein Release gefunden",
       "watchtower_grab_failed": "Watchtower konnte kein Release holen",
-      "write_rejected": "Schreiben abgelehnt (schreibgeschützt)"
+      "write_rejected": "Schreiben abgelehnt (schreibgeschützt)",
+      "indexer_failing": "Indexer gestört",
+      "indexer_recovered": "Indexer funktioniert wieder"
     },
     "failed": "fehlgeschlagen",
     "field": {
@@ -3971,6 +3973,10 @@
         "key_refused": "Der Indexer hat den API-Schlüssel abgelehnt.",
         "not_newznab": "Die Adresse antwortet, aber nicht wie eine Newznab-API. Prüfen Sie den Pfad.",
         "failed": "Der Indexer hat mit einem Fehler geantwortet."
+      },
+      "failing": {
+        "badge": "Gestört",
+        "since": "Seit {{time}}: {{reason}}"
       }
     },
     "library": {

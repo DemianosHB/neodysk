@@ -30,6 +30,7 @@ use crate::access::{Access, AccessTokens};
 use crate::cache::{Candidate, ResolutionCache};
 use crate::exclude::{self, ParsedPattern};
 use crate::filename;
+use crate::health::{self, IndexerHealth};
 use crate::hits::{HitTracker, HitType};
 use crate::identity::{self, ExpectedIdentity};
 use crate::ratelimit::RateLimiter;
@@ -138,6 +139,7 @@ pub struct SearchService {
     warmer: std::sync::RwLock<Option<WarmerHook>>,
     /// Short-lived search results (#761), see [`SearchService::search`].
     result_cache: std::sync::Mutex<HashMap<String, CachedSearch>>,
+    indexer_health: IndexerHealth,
 }
 
 /// Upper bound of [`SearchService::result_cache`]; expired entries go first, then the oldest.
@@ -200,6 +202,7 @@ impl SearchService {
             on_preflight: std::sync::RwLock::new(None),
             warmer: std::sync::RwLock::new(None),
             result_cache: std::sync::Mutex::new(HashMap::new()),
+            indexer_health: IndexerHealth::default(),
         }
     }
 
@@ -280,6 +283,12 @@ impl SearchService {
     #[must_use]
     pub fn selections(&self) -> &AddonSelections {
         &self.selections
+    }
+
+    /// Which indexers fail, judged by the searches and downloads made anyway.
+    #[must_use]
+    pub fn indexer_health(&self) -> &IndexerHealth {
+        &self.indexer_health
     }
 
     /// Installs the database handle so the hit tracker, the play-token cache and the
@@ -1342,9 +1351,21 @@ impl SearchService {
                 .iter()
                 .map(|(k, v)| (k.as_str(), v.as_str()))
                 .collect();
+            let fingerprint = health::fingerprint(&x.url, &x.api_key);
             let page_items = match client.query(&pairs, ct).await {
-                Ok(items) => items,
+                Ok(items) => {
+                    self.indexer_health.succeeded(&x.name, fingerprint);
+                    items
+                }
                 Err(e) => {
+                    if let Some(failure) = health::classify(&e) {
+                        self.indexer_health.failed(
+                            &x.name,
+                            Some(fingerprint),
+                            failure,
+                            Timestamp::now(),
+                        );
+                    }
                     if !matches!(e, infinidysk_indexer::Error::Cancelled) {
                         tracing::warn!("Indexer {} search failed: {e}", x.name);
                     }
