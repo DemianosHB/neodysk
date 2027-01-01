@@ -1023,14 +1023,29 @@ impl SearchService {
                     let variant_per_indexer = self
                         .run_per_indexer_query(
                             &indexers,
-                            variant.as_slice(),
+                            &variant.params,
                             &indexer_cfg,
                             global_proxy.as_deref(),
                             now,
                             ct,
                         )
                         .await;
-                    combined.extend(variant_per_indexer.into_iter().flatten());
+                    let found = variant_per_indexer.into_iter().flatten();
+                    let before = combined.len();
+                    combined.extend(found.filter(|h| {
+                        !variant.season_only
+                            || pack_or_episode(&h.item.title, req_season, req_episode)
+                    }));
+                    tracing::info!(
+                        "Profile {} {type}/{id}: {} variant kept {} result(s)",
+                        profile.name,
+                        if variant.season_only {
+                            "season-pack"
+                        } else {
+                            "text"
+                        },
+                        combined.len() - before
+                    );
                     let mut distinct = HashMap::new();
                     for h in &combined {
                         if h.item.nzb_url.trim().is_empty()
@@ -1418,7 +1433,7 @@ impl SearchService {
         client_query: Option<&str>,
         mode: FallbackMode,
         ct: &CancellationToken,
-    ) -> Vec<Vec<(String, String)>> {
+    ) -> Vec<Variant> {
         let imdb = param(original_params, "imdbid");
         let tvdb_id = param(original_params, "tvdbid").and_then(|s| s.parse::<i32>().ok());
         let title = match client_query {
@@ -1437,12 +1452,16 @@ impl SearchService {
             return Vec::new();
         }
 
+        let plain = |params| Variant {
+            params,
+            season_only: false,
+        };
         if r#type == "movie" {
-            return vec![vec![
+            return vec![plain(vec![
                 ("t".into(), "movie".into()),
                 ("q".into(), title),
                 ("cat".into(), "2000".into()),
-            ]];
+            ])];
         }
         if r#type == "series" {
             let mut variants = Vec::new();
@@ -1459,14 +1478,33 @@ impl SearchService {
                 targeted.push(("ep".into(), e.to_owned()));
             }
             let has_se = targeted.iter().any(|(k, _)| k == "season" || k == "ep");
-            variants.push(targeted);
+            // The season alone, by id where the search has one: packs carry no episode.
+            let season_pack = (param(original_params, "season").is_some()
+                && param(original_params, "ep").is_some())
+            .then(|| {
+                let by_id = ["imdbid", "tvdbid", "tmdbid", "tvmazeid"]
+                    .iter()
+                    .any(|key| param(original_params, key).is_some());
+                let mut params = if by_id {
+                    original_params.to_vec()
+                } else {
+                    targeted.clone()
+                };
+                remove_param(&mut params, "ep");
+                Variant {
+                    params,
+                    season_only: true,
+                }
+            });
+            variants.push(plain(targeted));
+            variants.extend(season_pack);
             // Broad: title only — catches flat/special releases without episode metadata.
             if mode == FallbackMode::Broad && has_se {
-                variants.push(vec![
+                variants.push(plain(vec![
                     ("t".into(), "tvsearch".into()),
                     ("q".into(), title),
                     ("cat".into(), "5000".into()),
-                ]);
+                ]));
             }
             return variants;
         }
@@ -1772,6 +1810,25 @@ fn language_tier(preferred: &[String], language: Option<&str>, title: &str) -> u
         0
     } else {
         audio::rank(preferred, language, Some(title))
+    }
+}
+
+/// One extra search of the fallback.
+struct Variant {
+    params: Vec<(String, String)>,
+    /// Asked for the season alone, so only its packs and the wanted episode are taken.
+    season_only: bool,
+}
+
+/// Whether the season search's `title` is a season pack or names the wanted episode.
+fn pack_or_episode(title: &str, season: Option<i32>, episode: Option<i32>) -> bool {
+    let (Some(season), Some(episode)) = (season, episode) else {
+        return false;
+    };
+    match filename::judge(title, &filename::Wanted::new(season, episode)) {
+        filename::Verdict::Match => true,
+        filename::Verdict::Mismatch => false,
+        filename::Verdict::Unknown => Kind::of_name(title) == Kind::SeasonPack,
     }
 }
 

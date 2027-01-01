@@ -10,7 +10,8 @@ use infinidysk_core::episode;
 use unicode_normalization::UnicodeNormalization;
 
 static BOUNDARY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(\d{4}|S\d{1,2}(E\d{1,3})?|\d{3,4}p)\b").expect("valid regex")
+    Regex::new(r"(?i)\b(\d{4}|S\d{1,2}(E\d{1,3})?|seasons?[. _]?\d{1,2}|\d{3,4}p)\b")
+        .expect("valid regex")
 });
 static NON_ALNUM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[^a-z0-9]+").expect("valid regex"));
@@ -670,6 +671,12 @@ mod tests {
         assert_eq!(judge("[Grp] Show - 17 (1080p)", &later), Unknown);
         assert_eq!(judge("Show.2026.01.03.1080p", &later), Unknown);
         assert_eq!(judge("Show S2 - 05 [1080p]", &later), Match);
+    }
+
+    #[test]
+    fn a_spelled_out_season_ends_the_title_of_a_pack() {
+        assert!(matches(Some("Show"), Some("Show Season 2 1080p")));
+        assert!(matches(Some("Show"), Some("Show.Seasons.1-3")));
     }
 
     #[test]
