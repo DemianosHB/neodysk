@@ -115,68 +115,57 @@ impl IndexerHealth {
         failure: Failure,
         now: Timestamp,
     ) {
-        let alert = {
-            let mut states = self.lock();
-            let state = state_of(&mut states, indexer, fingerprint);
-            state.failures = state.failures.saturating_add(1);
-            let first = *state.first_failure.get_or_insert(now);
-            let reason = match failure {
-                Failure::Account(reason) => Some(reason),
-                Failure::Temporary(reason) => (state.failures >= TEMPORARY_FAILURES
-                    && now.duration_since(first) >= TEMPORARY_SPAN)
-                    .then_some(reason),
-            };
-            let alert = match reason {
-                Some(reason) if state.reported.is_none() => {
-                    state.reported = Some((first, reason.clone()));
-                    Some(Alert {
-                        indexer: indexer.to_owned(),
-                        failing: Some(reason),
-                    })
-                }
-                _ => None,
-            };
-            drop(states);
-            alert
+        // Sent under the lock, so alerts leave in the order the state changed.
+        let mut states = self.lock();
+        let state = state_of(&mut states, indexer, fingerprint);
+        state.failures = state.failures.saturating_add(1);
+        let first = *state.first_failure.get_or_insert(now);
+        let reason = match failure {
+            Failure::Account(reason) => Some(reason),
+            Failure::Temporary(reason) => (state.failures >= TEMPORARY_FAILURES
+                && now.duration_since(first) >= TEMPORARY_SPAN)
+                .then_some(reason),
         };
-        self.send(alert);
+        if let Some(reason) = reason
+            && state.reported.is_none()
+        {
+            state.reported = Some((first, reason.clone()));
+            self.send(indexer, Some(reason));
+        }
+        drop(states);
     }
 
     /// Records an answered search, which ends an outage.
     pub fn succeeded(&self, indexer: &str, fingerprint: u64) {
-        let alert = {
-            let mut states = self.lock();
-            let state = state_of(&mut states, indexer, Some(fingerprint));
-            let reported = state.reported.take();
-            state.failures = 0;
-            state.first_failure = None;
-            drop(states);
-            reported.map(|_| Alert {
-                indexer: indexer.to_owned(),
-                failing: None,
-            })
-        };
-        self.send(alert);
+        let mut states = self.lock();
+        self.recover(indexer, state_of(&mut states, indexer, Some(fingerprint)));
+        drop(states);
     }
 
-    /// Records a delivered NZB. It ends a run of failures that was not reported yet; an
-    /// outage only ends with an answered search, or a broken search beside working
-    /// downloads would be reported again and again.
+    /// Records a delivered NZB, which ends an outage too.
     pub fn downloaded(&self, indexer: &str) {
-        if let Some(state) = self.lock().get_mut(indexer)
-            && state.reported.is_none()
-        {
-            state.failures = 0;
-            state.first_failure = None;
+        let mut states = self.lock();
+        if let Some(state) = states.get_mut(indexer) {
+            self.recover(indexer, state);
+        }
+        drop(states);
+    }
+
+    fn recover(&self, indexer: &str, state: &mut State) {
+        state.failures = 0;
+        state.first_failure = None;
+        if state.reported.take().is_some() {
+            self.send(indexer, None);
         }
     }
 
     /// Forgets, without a message, the indexers that are gone, disabled or have another URL
-    /// or key. `live` holds the fingerprint of each enabled indexer.
+    /// or key. `live` holds the fingerprint of each enabled indexer; a state that only a
+    /// download made takes it on.
     pub fn retain(&self, live: &HashMap<String, u64>) {
         self.lock().retain(|name, state| {
             live.get(name)
-                .is_some_and(|now| state.fingerprint.is_none_or(|then| then == *now))
+                .is_some_and(|now| *state.fingerprint.get_or_insert(*now) == *now)
         });
     }
 
@@ -202,12 +191,14 @@ impl IndexerHealth {
         self.states.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn send(&self, alert: Option<Alert>) {
-        let (Some(alert), Ok(sink)) = (alert, self.sink.read()) else {
-            return;
-        };
-        if let Some(sink) = sink.as_ref() {
-            sink(alert);
+    fn send(&self, indexer: &str, failing: Option<String>) {
+        if let Ok(sink) = self.sink.read()
+            && let Some(sink) = sink.as_ref()
+        {
+            sink(Alert {
+                indexer: indexer.to_owned(),
+                failing,
+            });
         }
     }
 }
@@ -258,13 +249,49 @@ mod tests {
         }
         assert_eq!(seen.lock().unwrap().len(), 1);
         assert_eq!(health.failing()[0].since, at(0));
-        health.downloaded("a");
-        assert_eq!(health.failing().len(), 1, "a download ends no outage");
         health.succeeded("a", 1);
         health.succeeded("a", 1);
         assert_eq!(seen.lock().unwrap().len(), 2);
         assert_eq!(seen.lock().unwrap()[1].failing, None);
         assert_eq!(health.failing(), []);
+    }
+
+    #[test]
+    fn a_download_ends_an_outage_and_a_download_outage_follows_the_settings() {
+        let (health, seen) = watched();
+        health.failed("a", None, Failure::Account("no".to_owned()), at(0));
+        health.downloaded("a");
+        assert_eq!(seen.lock().unwrap().len(), 2, "failing, then recovered");
+        assert_eq!(health.failing(), []);
+        health.failed("a", None, Failure::Account("no".to_owned()), at(1));
+        health.retain(&HashMap::from([("a".to_owned(), 1)]));
+        assert_eq!(health.failing().len(), 1);
+        health.retain(&HashMap::from([("a".to_owned(), 2)]));
+        assert_eq!(health.failing(), [], "a changed key clears it");
+        assert_eq!(seen.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn searches_in_parallel_report_one_outage_once_and_in_order() {
+        let (health, seen) = watched();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        health.failed("a", Some(1), Failure::Account("no".to_owned()), at(0));
+                        health.succeeded("a", 1);
+                    }
+                });
+            }
+        });
+        let seen = seen.lock().unwrap();
+        for (i, alert) in seen.iter().enumerate() {
+            assert_eq!(
+                alert.failing.is_some(),
+                i % 2 == 0,
+                "alert {i} out of order"
+            );
+        }
     }
 
     #[test]
