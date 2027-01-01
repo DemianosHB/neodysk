@@ -40,7 +40,7 @@ pub fn normalized(name: &str) -> String {
 /// Indexer sizes of one post differ a little, so within 5% counts as the same.
 #[must_use]
 pub fn same_size(a: i64, b: i64) -> bool {
-    a > 0 && b > 0 && a.abs_diff(b) <= a.unsigned_abs() / 20
+    a > 0 && b > 0 && a.abs_diff(b) <= a.max(b).unsigned_abs() / 20
 }
 
 /// Dates further apart than this, together with another poster, are another post.
@@ -156,6 +156,12 @@ pub fn promote_copies(candidates: &mut [Candidate]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn size_matching_does_not_depend_on_the_order() {
+        assert!(same_size(20, 19) && same_size(19, 20));
+        assert!(!same_size(20, 18) && !same_size(18, 20));
+    }
 
     fn hit(title: &str, size: i64, url: &str) -> Candidate {
         Candidate {

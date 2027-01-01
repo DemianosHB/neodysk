@@ -465,16 +465,11 @@ impl SearchService {
         let merged = merge::group(hits, release_of)
             .into_iter()
             .map(|mut members| {
-                let names: HashSet<&str> =
-                    members.iter().map(|h| h.indexer_name.as_str()).collect();
+                let names: HashSet<&str> = members.iter().map(source_of).collect();
                 if names.len() > 1 {
                     indexers.insert(members[0].item.nzb_url.clone(), names.len());
                 }
-                // The first of an indexer with downloads left, else the first.
-                let best = members
-                    .iter()
-                    .position(|h| !out.contains(&h.indexer_name))
-                    .unwrap_or(0);
+                let best = leading_hit(&members, &out);
                 if best != 0
                     && let Some(count) = indexers.remove(&members[0].item.nzb_url)
                 {
@@ -1067,13 +1062,18 @@ impl SearchService {
         let already_textual = param(query_params, "q").is_some()
             && param(query_params, "imdbid").is_none()
             && param(query_params, "tvdbid").is_none();
+        let out = if merge_releases {
+            self.out_of_downloads(&indexers, now).await
+        } else {
+            HashSet::new()
+        };
         // How many of the hits the profile would list: rules and the cap per resolution.
         let kept = |hits: &mut dyn Iterator<Item = &IndexerHit>| {
             let mut releases: Vec<&IndexerHit> = hits.collect();
             if merge_releases {
                 releases = merge::group(releases, |h| release_of(h))
                     .into_iter()
-                    .map(|g| g[0])
+                    .map(|g| g[leading_hit(&g, &out)])
                     .collect();
             }
             profile.rules.count_kept(
@@ -1887,6 +1887,23 @@ fn listed(candidates: &[Candidate]) -> Vec<Candidate> {
         .filter(|c| c.copy_of.is_none())
         .cloned()
         .collect()
+}
+
+/// Which of a release's hits is listed: the first of an indexer with downloads left, else
+/// the first.
+fn leading_hit<H: std::borrow::Borrow<IndexerHit>>(members: &[H], out: &HashSet<String>) -> usize {
+    members
+        .iter()
+        .position(|h| !out.contains(&h.borrow().indexer_name))
+        .unwrap_or(0)
+}
+
+/// The indexer a hit comes from: behind an aggregator, the one the aggregator names.
+fn source_of(h: &IndexerHit) -> &str {
+    h.item
+        .source_indexer_name
+        .as_deref()
+        .unwrap_or(&h.indexer_name)
 }
 
 fn release_of(h: &IndexerHit) -> merge::Release<'_> {

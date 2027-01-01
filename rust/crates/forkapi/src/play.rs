@@ -915,11 +915,16 @@ fn encode_path(path: &str) -> String {
 
 /// How many indexers list the release `leader`, itself included.
 fn listed_on(candidates: &[Candidate], leader: &Candidate) -> usize {
+    let source = |c: &'_ Candidate| {
+        c.source_indexer_name
+            .clone()
+            .unwrap_or_else(|| c.indexer_name.clone())
+    };
     candidates
         .iter()
         .filter(|c| c.copy_of.as_ref() == Some(&leader.nzb_url))
-        .map(|c| c.indexer_name.as_str())
-        .chain([leader.indexer_name.as_str()])
+        .map(source)
+        .chain([source(leader)])
         .collect::<HashSet<_>>()
         .len()
 }
@@ -5423,6 +5428,7 @@ fn post_fingerprint(bytes: &[u8]) -> Option<u64> {
         return None;
     }
     ids.sort_unstable();
+    ids.dedup();
     let mut hasher = DefaultHasher::new();
     ids.hash(&mut hasher);
     Some(hasher.finish())
