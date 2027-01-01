@@ -2665,6 +2665,7 @@ name = "infinidysk-vfs"
 version = "0.0.0"
 dependencies = [
  "aes",
+ "bytes",
  "flate2",
  "infinidysk-archive",
  "infinidysk-core",

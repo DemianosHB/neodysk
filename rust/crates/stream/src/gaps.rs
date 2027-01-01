@@ -1,6 +1,7 @@
 //! Holes filled in one file, shared by every reader of it, and when to stop filling.
 
-use std::collections::{BTreeSet, HashMap};
+use bytes::Bytes;
+use std::collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -90,6 +91,8 @@ struct State {
     /// Damage is capped as health caps a `degraded` file.
     budget: bool,
     in_a_row: Vec<Instant>,
+    /// What each gap is served as, by the file offset it starts at (#1373).
+    voids: BTreeMap<u64, Bytes>,
     last_event: Option<Instant>,
     logged: Option<Instant>,
     suppressed: u64,
@@ -142,6 +145,28 @@ impl Gaps {
         state.known.remove(&index);
         state.found.remove(&index);
         state.filled.remove(&index);
+        // A gap that shrank is planned again.
+        state.voids.clear();
+    }
+
+    /// The bytes settled for the gap holding file offset `pos`, and where that gap starts.
+    #[must_use]
+    pub fn plan_at(&self, pos: u64) -> Option<(u64, Bytes)> {
+        let state = self.lock();
+        let settled = state.voids.range(..=pos).next_back();
+        let settled = settled.map(|(&start, bytes)| (start, bytes.clone()));
+        drop(state);
+        settled.filter(|(start, bytes)| pos - start < bytes.len() as u64)
+    }
+
+    /// Settles what the gap at `start` is served as. The first answer stays, so every
+    /// read of the gap gets the same bytes; `true` when this one was it.
+    pub fn settle(&self, start: u64, bytes: Bytes) -> (Bytes, bool) {
+        let mut state = self.lock();
+        match state.voids.entry(start) {
+            Entry::Occupied(settled) => (settled.get().clone(), false),
+            Entry::Vacant(free) => (free.insert(bytes).clone(), true),
+        }
     }
 
     /// Lets one read at a time check segment `index`'s untrusted layout against the

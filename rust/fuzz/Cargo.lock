@@ -1089,6 +1089,7 @@ version = "0.0.0"
 dependencies = [
  "arbitrary",
  "infinidysk-archive",
+ "infinidysk-core",
  "infinidysk-indexer",
  "infinidysk-nntp",
  "infinidysk-nntpd",
@@ -1220,6 +1221,7 @@ dependencies = [
  "fancy-regex",
  "jiff",
  "serde",
+ "serde_json",
  "unicode-normalization",
  "utoipa",
 ]
@@ -1244,6 +1246,7 @@ dependencies = [
 name = "infinidysk-vfs"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "flate2",
  "infinidysk-archive",
  "infinidysk-core",
@@ -1252,6 +1255,7 @@ dependencies = [
  "infinidysk-stream",
  "lzma-rust2",
  "quick_cache",
+ "sha2",
  "thiserror",
  "tokio",
  "tracing",
@@ -1704,9 +1708,9 @@ dependencies = [
 
 [[package]]
 name = "quick_cache"
-version = "0.7.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "403c1a912fec895cafb223201e368234842acb9220aaf08ab042ae89ba5f135c"
+checksum = "9bf42689db56e1988eb14837165702f166f594d42935d3a6e60b9038584a9506"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",

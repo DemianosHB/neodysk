@@ -82,6 +82,17 @@ Playback stuttered although the providers were fast enough: the server's own Tok
 
 A slow or stalled log folder (NFS, a full disk, a slow USB drive) no longer blocks playback. Log lines queue to a dedicated writer thread; when the queue is full, new lines are dropped from the file and counted. At most once per 10 seconds a warning appears with `dropped=<total>` and `reason=the log folder is too slow`. The console output has every line; the **Logs** section of the System page and the log file only the newest. Fix the log folder (free space, fix the mount) and the gaps stop.
 
+### A damaged MKV or WebM file
+
+An article no provider has is filled with zeros so that every later byte stays where it was. A strict demuxer stops at those zeros where it expects an element header, so for MKV and WebM neodysk writes the gap as Matroska `Void` elements that end on the next cluster or block. The picture may freeze or break up for the missing stretch, then playback goes on. The log says once per file and gap what was served: `serving a gap as Matroska void elements`, or `serving a gap as zeros` with a `reason`:
+
+- `no cluster before the gap`: the damage is in the file's headers, before the first cluster;
+- `no safe rewrite`: the missing article cut an element's own header, or no cluster or block could be found after it;
+- `the gap is too long`: more than 16 MiB in one piece;
+- a provider or read error, when the bytes around the gap could not be read.
+
+This covers plain files and stored (uncompressed, unencrypted) archive members whose sizes the import could trust. Compressed or encrypted members, MP4, TS and M2TS are served as before. A damaged file can still be replaced: health checks and **Repair via Arr** are unchanged.
+
 ### The log warns "no segment serves the read position"
 
 A read asked for a byte inside the file, but no segment serves that position, so the read answers end of data and a play click answers its retryable `503`. The known cause is the file's posted geometry moving while the reader holds bytes measured against the old one: NZB segment sizes are approximate, and once providers have measured where the file is actually posted, the reader works from those numbers (#916). The warning carries `segment`, `position`, `start`, `bytes` and `file_len`. Include them — and a support pack — when you report the line, because the state behind the numbers is what a fix needs.
