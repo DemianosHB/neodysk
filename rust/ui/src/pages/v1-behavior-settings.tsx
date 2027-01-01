@@ -355,6 +355,20 @@ export function PlaySettings({ title, description }: SectionProps) {
       <Toggle id="play-prefer-subtitles" label={<>{t("settings.play.subtitles.label")} <Locked locked={locked("play.preferSubtitles")} /></>} hint={t("settings.play.subtitles.hint")} checked={p.preferSubtitles} disabled={locked("play.preferSubtitles")} onChange={(on) => patch({ preferSubtitles: on })} />
       <Toggle id="play-watchdog" label={<>{t("settings.play.watchdog.label")} <Locked locked={locked("play.watchdogEnabled")} /></>} hint={t("settings.play.watchdog.hint")} checked={p.watchdogEnabled} disabled={locked("play.watchdogEnabled")} onChange={(on) => patch({ watchdogEnabled: on })} />
       <Toggle id="play-next-episode" label={<>{t("settings.play.next_episode.label")} <Locked locked={locked("play.prepareNextEpisode")} /></>} hint={t("settings.play.next_episode.hint")} checked={p.prepareNextEpisode} disabled={locked("play.prepareNextEpisode")} onChange={(on) => patch({ prepareNextEpisode: on })} />
+      <Field
+        id="play-binge-group"
+        label={<>{t("settings.play.binge_group.label")} <Locked locked={locked("play.bingeGroup")} /></>}
+        hint={t("settings.play.binge_group.hint")}
+      >
+        <Select value={p.bingeGroup} onValueChange={(v) => patch({ bingeGroup: v })} disabled={locked("play.bingeGroup")}>
+          <SelectTrigger id="play-binge-group"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="resolution">{t("settings.play.binge_group.resolution")}</SelectItem>
+            <SelectItem value="release_group">{t("settings.play.binge_group.release_group")}</SelectItem>
+            <SelectItem value="indexer">{t("settings.play.binge_group.indexer")}</SelectItem>
+          </SelectContent>
+        </Select>
+      </Field>
       <Toggle
         id="play-emit-nzb-url"
         label={<>{t("settings.play.native_nzb.label")} <Locked locked={locked("play.emitNzbUrl")} /></>}

@@ -186,7 +186,7 @@ The play body is written in 256 KiB frames after the 64 KiB head, the same size 
 Off by default (`play.prepare_next_episode`, **Settings → Play → Prepare the next episode**). When a direct play of an episode has read 70 % of the file, neodysk searches the next episode with the same profile and checks a release for it, so the next stream list and the click are answered at once.
 
 - It looks for the next number of the season. When that lists nothing, it tries the first episode of the next season. An episode that has not aired lists nothing, so nothing is prepared.
-- The release checked first is from the same indexer (the one the player's `bingeGroup` picks), then the same release group and resolution. At most `play.maxCandidates` are tried.
+- The release checked first is the one the player starts by itself: the first with the same [`bingeGroup`](Stremio-Addons#same-quality-for-the-next-episode) as the running one. Without one, the same resolution counts most, then the release group, then the indexer. At most `play.maxCandidates` are tried.
 - One episode ahead, one preparation at a time, behind every running stream. Its searches count against the indexer hit limits like any other.
 - The prepared stream list is kept for 45 minutes. With the search result cache turned off (`search.result_cache_seconds` = 0) the list is searched again, and only the release check is kept.
 

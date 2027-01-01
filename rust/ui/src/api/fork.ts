@@ -434,6 +434,7 @@ export type ForkDoc = {
     excludePatterns: string;
     emitNzbUrl: boolean;
     nzbUrlSource: string;
+    bingeGroup: string;
   };
   archives: {
     stream_compressed: boolean;
