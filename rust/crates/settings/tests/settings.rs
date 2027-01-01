@@ -1,7 +1,14 @@
 //! The `preflight.*`, `play.*` and `watchtower.*` accessors: which strings pass through
 //! unchanged, which fall back to a default, and where each clamp sits.
 
-use infinidysk_settings::{Play, Preflight, Watchtower};
+use infinidysk_settings::{EventKind, Play, Preflight, Watchtower};
+
+#[test]
+fn every_event_kind_has_a_notification_title() {
+    for kind in EventKind::ALL {
+        assert!(!kind.title().is_empty(), "{} has no title", kind.as_str());
+    }
+}
 
 #[test]
 fn preflight_mode_passes_the_three_documented_modes_and_falls_back_to_off() {
