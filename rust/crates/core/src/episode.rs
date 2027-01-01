@@ -172,6 +172,10 @@ fn number(digits: &[u8]) -> u32 {
         .fold(0_u32, |n, d| n * 10 + u32::from(d - b'0'))
 }
 
+static SEASONS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bseasons[. _]?[0-9]{1,2}\s?-\s?[0-9]{1,2}\b").expect("valid regex literal")
+});
+
 static ABSOLUTE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\s-\s([0-9]{1,4})(?:v[0-9])?(?:\s?[-~]\s?([0-9]{1,4})(?:v[0-9])?)?(?:\s*[\[(]([^\])]*)|\.(?:mkv|mp4|avi)$|$)",
@@ -191,6 +195,10 @@ static AIR_DATE: LazyLock<Regex> = LazyLock::new(|| {
 /// means a movie with a number in its name.
 #[must_use]
 pub fn absolute_numbers(name: &str) -> Option<(u32, u32)> {
+    // `Seasons 1 - 3` numbers seasons, not episodes.
+    if SEASONS.is_match(name) {
+        return None;
+    }
     let found = ABSOLUTE.captures(name)?;
     // `[1080]` is a resolution, not a year.
     let is_year = |text: &str| {
