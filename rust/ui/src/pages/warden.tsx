@@ -17,7 +17,7 @@ import {
 } from "../api/fork";
 import { ago, num } from "../format";
 import type { MessageKey } from "../i18n";
-import { ConfirmButton, Failure, Loading, SettingsSection } from "../ui";
+import { ConfirmButton, Loading, NotRefreshed, ReadFailure, SettingsSection } from "../ui";
 import { useSettingsForm } from "./settings/form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -66,14 +66,14 @@ export function WardenPanel({ title, description }: { title: string; description
     onError: (e) => toast.error((e as Error).message),
   });
 
-  if (warden.isPending) {
+  if (!warden.data) {
     return (
       <SettingsSection title={title} description={description}>
-        <Loading />
+        <ReadFailure query={warden} />
+        {!warden.error && <Loading />}
       </SettingsSection>
     );
   }
-  if (warden.isError) return <SettingsSection title={title} description={description}><Failure error={warden.error as Error} /></SettingsSection>;
 
   const w = draft.warden;
   const data: WardenData = warden.data;
@@ -116,6 +116,7 @@ export function WardenPanel({ title, description }: { title: string; description
 
   return (
     <SettingsSection title={title} description={description}>
+      <NotRefreshed query={warden} />
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {stats.map((stat) => (
           <div key={stat.label} className="bg-card rounded-lg border p-3">

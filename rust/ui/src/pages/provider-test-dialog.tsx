@@ -33,7 +33,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Field, InfoTip, Loading, Status, type Tone } from "../ui";
+import { Field, InfoTip, Loading, ReadFailure, Status, type Tone } from "../ui";
 
 export const PROVIDER_TESTS = ["provider-tests"];
 
@@ -254,7 +254,7 @@ function Session({ target, onClose }: { target: TestTarget; onClose: () => void 
             <AlertDescription>{t("providers.test.proxied")}</AlertDescription>
           </Alert>
         )}
-        {tests.isError && <ServerError error={tests.error} />}
+        <ReadFailure query={tests} modal />
         {drafting && !target.view ? (
           tune ? (
             <TuneDraft
@@ -265,10 +265,21 @@ function Session({ target, onClose }: { target: TestTarget; onClose: () => void 
               onCancel={close}
             />
           ) : !fresh ? (
-            tests.isError ? (
+            tests.error && !tests.data ? (
               <DialogFooter>
                 <Button onClick={close}>{t("common.close")}</Button>
               </DialogFooter>
+            ) : preview ? (
+              <SpeedDraft
+                key={preview.revision}
+                preview={preview}
+                enabled={target.enabled ?? true}
+                starting={track.kind === "starting"}
+                error={startError}
+                onStart={(request) => void start(request)}
+                onEdit={() => setStartError(null)}
+                onCancel={close}
+              />
             ) : (
               <Loading />
             )

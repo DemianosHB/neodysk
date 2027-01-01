@@ -17,7 +17,7 @@ import { useAuth } from "../auth";
 import { ago, bytes, num } from "../format";
 import type { MessageKey } from "../i18n";
 import { usePatchSettings, useSettings } from "../settings";
-import { ConfirmButton, Failure, InfoTip, Loading, PAGE, PageHeader, Pager, Panel, Status, type Tone } from "../ui";
+import { ConfirmButton, InfoTip, Loading, NotRefreshed, PAGE, PageHeader, Pager, Panel, ReadFailure, Status, type Tone } from "../ui";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -151,13 +151,20 @@ export function Watchtower() {
     onError: (e) => toast.error((e as Error).message),
   });
 
-  if (query.isPending) return <Loading />;
-  if (query.isError) return <Failure error={query.error as Error} />;
+  if (!query.data)
+    return (
+      <>
+        <PageHeader title={t("watchtower.title")} description={t("watchtower.intro")} />
+        <ReadFailure query={query} />
+        {!query.error && <Loading />}
+      </>
+    );
   const data = query.data;
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader title={t("watchtower.title")} description={t("watchtower.intro")} />
+      <NotRefreshed query={query} />
       {!data.enabled && <DisabledNotice />}
       <StatsRow stats={data.stats} total={data.total} />
       <SourcesPanel

@@ -401,7 +401,7 @@ test("Discard after a lost save shows what the server holds", async ({ page }) =
 
   // Still cut off: there is nothing to go back to yet, so the edit stays.
   await discard(page).click();
-  await expect(page.getByText("Bad Gateway")).toBeVisible();
+  await expect(page.locator("#main").getByText("Bad Gateway", { exact: true })).toBeVisible();
   await expect(user).toHaveValue("second");
 
   reconnect();

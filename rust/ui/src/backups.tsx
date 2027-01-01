@@ -27,8 +27,11 @@ import {
   Empty,
   Failure,
   Field,
+  Loading,
   Locked,
+  NotRefreshed,
   Panel,
+  ReadFailure,
   RowActions,
   SettingsPanel,
   SettingsSection,
@@ -110,7 +113,7 @@ export function BackupsPanel({
   /** The backup whose restore failed, for the hint when its repair size was unknown. */
   const [failedRestore, setFailedRestore] = useState<string | null>(null);
   const view = useBackups(!!running || !!wait);
-  const { pause, error: pauseError } = useCleanupPause("backup_settings");
+  const { pause, query: pauseQuery } = useCleanupPause("backup_settings");
   const v = view.data;
   const busy = !!running || !!wait;
 
@@ -184,7 +187,10 @@ export function BackupsPanel({
 
   return (
     <SettingsSection title={title} description={description} actions={!v?.unavailable_reason && upload.button}>
-      {v?.unavailable_reason ? (
+      <NotRefreshed query={view} />
+      {!v ? (
+        view.error ? <Failure error={view.error} /> : <Loading />
+      ) : v.unavailable_reason ? (
         <Empty title={t("backups.unavailable")}>
           <span lang="en" className="break-words">
             {v.unavailable_reason}
@@ -217,7 +223,7 @@ export function BackupsPanel({
             </Alert>
           )}
           {pause && <CleanupPaused pause={pause} here />}
-          {pauseError && <Failure error={pauseError} />}
+          <ReadFailure query={pauseQuery} />
           {failure && <Failure error={failure} />}
           {failure && unmeasured && v && (
             <div className="space-y-2">
@@ -342,7 +348,7 @@ export function BackupsPanel({
             onConfirm={() => dropLegacy.mutate()}
           />
 
-          {jobsView.isError && <Failure error={jobsView.error} />}
+          <ReadFailure query={jobsView} />
           {job && (
             <JobCard
               job={job}
@@ -365,11 +371,7 @@ export function BackupsPanel({
             </h3>
             <p className="text-muted-foreground text-xs">{t("backups.list.upload_hint")}</p>
             {upload.status}
-            {view.isError ? (
-              <Failure error={view.error} />
-            ) : !v ? (
-              <p className="text-muted-foreground text-xs">{t("common.loading")}</p>
-            ) : v.backups.length > 0 ? (
+            {v.backups.length > 0 ? (
               <BackupList backups={v.backups} quota={v.repair_quota_bytes} busy={busy} onRestore={restore} onChanged={done} />
             ) : (
               <Empty title={t("backups.list.empty_title")}>{t("backups.list.empty")}</Empty>

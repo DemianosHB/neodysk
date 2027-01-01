@@ -36,9 +36,10 @@ test("search narrows the list, selects by click and by Enter, clears with Escape
   await page.goto("/settings/providers");
   const search = page.getByRole("searchbox", { name: "Search settings" });
   const nav = page.getByRole("navigation", { name: "Settings" });
+  const status = page.locator('p[role="status"]');
   await search.fill("failover");
   await expect(nav.getByRole("link")).toHaveText(["Stall failover"]);
-  await expect(page.getByRole("status")).toContainText("1 category found");
+  await expect(status).toContainText("1 category found");
   await nav.getByRole("link", { name: "Stall failover" }).click();
   await page.waitForURL(/\/settings\/grab$/);
   // After the choice the full list is back and the category is the active one.
@@ -50,7 +51,7 @@ test("search narrows the list, selects by click and by Enter, clears with Escape
   await page.waitForURL(/\/settings\/preflight$/);
   // Nothing matches: a message, and Clear brings the list back.
   await search.fill("zzzzqq");
-  await expect(page.getByRole("status")).toContainText("No settings match “zzzzqq”.");
+  await expect(status).toContainText("No settings match “zzzzqq”.");
   await expect(nav.getByRole("link")).toHaveCount(0);
   await page.getByRole("button", { name: "Clear search" }).click();
   await expect(nav.getByRole("link")).toHaveCount(28);

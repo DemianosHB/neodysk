@@ -8,7 +8,7 @@ import type { MessageKey } from "../i18n";
 import { ago, bytes, millis } from "../format";
 import { type ClickGroup, entryDetails, entryKey, groupAttempts, onlyFailures, providerName, refreshOptions } from "../lib/watchdog";
 import { cn } from "@/lib/utils";
-import { ConfirmButton, Failure, IconButton, Loading, Panel, ReleaseName, Status, type Tone } from "../ui";
+import { ConfirmButton, Failure, IconButton, Loading, NotRefreshed, Panel, ReleaseName, Status, type Tone } from "../ui";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -66,8 +66,7 @@ export function Watchdog() {
     onError: (e) => toast.error((e as Error).message),
   });
 
-  if (query.isPending) return <Loading />;
-  if (query.isError) return <Failure error={query.error as Error} />;
+  if (!query.data) return query.error ? <Failure error={query.error} /> : <Loading />;
   const entries = query.data.entries;
   const all = groupAttempts(entries);
   const groups = failuresOnly ? onlyFailures(all) : all;
@@ -131,6 +130,7 @@ export function Watchdog() {
         </div>
       </div>
       <Legend />
+      <NotRefreshed query={query} />
       <Panel>
         {/* Below xl: one card list per click, every fact wraps; the table, from xl, shows every column. */}
         <ul className="divide-y xl:hidden">

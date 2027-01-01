@@ -239,7 +239,6 @@
       "hint": "Le code à 6 chiffres de votre application d'authentification, ou l'un de vos codes de récupération.",
       "submit": "Vérifier"
     },
-    "unreachable": "Impossible de joindre le serveur : <server>{{error}}</server>",
     "upgrade": {
       "counting": "Comptage…",
       "done": {
@@ -507,7 +506,11 @@
     "details": "Détails",
     "advanced_changed_one": "{{count, number}} personnalisé",
     "advanced_changed_other": "{{count, number}} personnalisés",
-    "advanced_changed_many": "{{count}} modifiés"
+    "advanced_changed_many": "{{count}} modifiés",
+    "not_refreshed": "<since>Non mis à jour depuis {{time}}.</since> <reason>{{error}}</reason>",
+    "not_refreshed_away": "<since>Non mis à jour depuis {{time}}.</since> <reason>neodysk ne répond pas.</reason>",
+    "not_refreshed_offline": "<since>Non mis à jour depuis {{time}}.</since> <reason>Ce navigateur est hors ligne.</reason>",
+    "try_again": "Réessayer"
   },
   "database": {
     "cancel": {
@@ -1119,6 +1122,27 @@
       "unchecked": "Non vérifié"
     }
   },
+  "connection": {
+    "last_known": "Dernière valeur connue <time>{{time}}</time>",
+    "last_update": "Dernière mise à jour {{time}}",
+    "lost": {
+      "description": "Cette page affiche les dernières valeurs, de {{time}}. Elle se reconnecte automatiquement. Si cela prend plus d’une minute, vérifiez que neodysk fonctionne toujours.",
+      "retry": "Réessayer maintenant",
+      "title": "neodysk ne répond pas"
+    },
+    "offline": {
+      "description": "Cette page affiche les dernières valeurs, de {{time}}. Elle se reconnecte automatiquement.",
+      "title": "Ce navigateur est hors ligne"
+    },
+    "polling": "Actualisation toutes les {{seconds}} s",
+    "polling_about": "À propos de l’actualisation plus lente",
+    "polling_tip": "Les mises à jour en direct n’atteignent pas ce navigateur. Un proxy inverse peut retenir le flux d’événements.",
+    "reconnecting": "Reconnexion…",
+    "unreachable": {
+      "description": "Cette page s’ouvrira automatiquement dès que le serveur répondra. Si cela prend plus d’une minute, vérifiez que neodysk fonctionne toujours.",
+      "tab": "Aucune réponse"
+    }
+  },
   "layout": {
     "account": {
       "auth_off": "Authentification désactivée",
@@ -1128,7 +1152,8 @@
       "local_no_sign_in": "Pas de connexion sur le réseau local",
       "menu_local_no_sign_in": "Pas de connexion sur le réseau local, thème et langue",
       "menu_no_sign_in": "Aucune connexion requise, thème et langue",
-      "no_sign_in": "Aucune connexion requise"
+      "no_sign_in": "Aucune connexion requise",
+      "sign_out_failed": "Impossible de se déconnecter. Vous êtes toujours connecté."
     },
     "count": {
       "action_needed_one": "{{count, number}} nécessite une action",
@@ -2006,7 +2031,13 @@
       "queue_paused": "La file d'attente est en pause",
       "queue_too_long": "La file d'attente de {{name}} est trop longue pour être lue en entier",
       "title": "Nécessite votre attention",
-      "provider_unreachable": "{{name}} est injoignable : <reason>{{reason}}</reason>"
+      "provider_unreachable": "{{name}} est injoignable : <reason>{{reason}}</reason>",
+      "unknown": {
+        "arrs": "Impossible de vérifier vos Arr",
+        "health": "Impossible de vérifier l’état des fichiers",
+        "mount": "Impossible de vérifier le montage",
+        "queue": "Impossible de vérifier si la file d’attente est en pause"
+      }
     },
     "bucket": {
       "week_of": "Semaine du {{date}}"
@@ -4469,6 +4500,7 @@
       }
     },
     "restart": {
+      "activity_unknown": "On ne sait pas encore ce qui est en cours de streaming ou d’import ; les streams ouverts seront interrompus.",
       "banner": "Certaines modifications s'appliquent après un redémarrage.",
       "confirm": "Redémarrer maintenant",
       "description": "Les modifications du montage, du cache des métadonnées, de la mémoire de lecture anticipée, des réglages FUSE, de l’autorisation de suppression, des notifications rclone, de la réparation PAR2, du HTTPS, du serveur NNTP et des expériences prennent effet après un redémarrage de quelques secondes.",

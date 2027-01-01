@@ -172,7 +172,6 @@
       "setup": "Willkommen bei <wordmark />",
       "sign_in": "Bei <wordmark /> anmelden"
     },
-    "unreachable": "Server nicht erreichbar: <server>{{error}}</server>",
     "upgrade": {
       "counting": "Wird gezählt…",
       "done": {
@@ -445,7 +444,11 @@
     "remove_named": "{{name}} entfernen",
     "details": "Details",
     "advanced_changed_one": "{{count, number}} angepasst",
-    "advanced_changed_other": "{{count, number}} angepasst"
+    "advanced_changed_other": "{{count, number}} angepasst",
+    "not_refreshed": "<since>Seit {{time}} nicht mehr aktualisiert.</since> <reason>{{error}}</reason>",
+    "not_refreshed_away": "<since>Seit {{time}} nicht mehr aktualisiert.</since> <reason>neodysk antwortet nicht.</reason>",
+    "not_refreshed_offline": "<since>Seit {{time}} nicht mehr aktualisiert.</since> <reason>Dieser Browser ist offline.</reason>",
+    "try_again": "Erneut versuchen"
   },
   "database": {
     "cancel": {
@@ -1057,6 +1060,27 @@
       "unchecked": "Ungeprüft"
     }
   },
+  "connection": {
+    "last_known": "Zuletzt bekannt <time>{{time}}</time>",
+    "last_update": "Letzte Aktualisierung {{time}}",
+    "lost": {
+      "description": "Diese Seite zeigt die letzten Werte von {{time}}. Sie stellt die Verbindung automatisch wieder her. Wenn das länger als eine Minute dauert, prüfe, ob neodysk noch läuft.",
+      "retry": "Jetzt versuchen",
+      "title": "neodysk antwortet nicht"
+    },
+    "offline": {
+      "description": "Diese Seite zeigt die letzten Werte von {{time}}. Sie stellt die Verbindung automatisch wieder her.",
+      "title": "Dieser Browser ist offline"
+    },
+    "polling": "Aktualisiert alle {{seconds}} s",
+    "polling_about": "Über die langsamere Aktualisierung",
+    "polling_tip": "Live-Aktualisierungen erreichen diesen Browser nicht. Ein dazwischenliegender Reverse-Proxy hält möglicherweise den Ereignisstream zurück.",
+    "reconnecting": "Verbindung wird wiederhergestellt…",
+    "unreachable": {
+      "description": "Diese Seite öffnet sich automatisch, sobald der Server wieder antwortet. Wenn das länger als eine Minute dauert, prüfe, ob neodysk noch läuft.",
+      "tab": "Keine Antwort"
+    }
+  },
   "layout": {
     "account": {
       "auth_off": "Anmeldung deaktiviert",
@@ -1066,7 +1090,8 @@
       "local_no_sign_in": "Keine Anmeldung im LAN",
       "menu_local_no_sign_in": "Keine Anmeldung im LAN, Design und Sprache",
       "menu_no_sign_in": "Keine Anmeldung nötig, Design und Sprache",
-      "no_sign_in": "Keine Anmeldung nötig"
+      "no_sign_in": "Keine Anmeldung nötig",
+      "sign_out_failed": "Abmeldung fehlgeschlagen. Du bist weiterhin angemeldet."
     },
     "count": {
       "action_needed_one": "Bei {{count, number}} Datei ist Eingreifen nötig",
@@ -1884,7 +1909,13 @@
       "queue_paused": "Die Warteschlange ist pausiert",
       "queue_too_long": "Die Warteschlange von {{name}} ist zu lang, um sie vollständig zu lesen",
       "title": "Erfordert Aufmerksamkeit",
-      "provider_unreachable": "{{name}} ist nicht erreichbar: <reason>{{reason}}</reason>"
+      "provider_unreachable": "{{name}} ist nicht erreichbar: <reason>{{reason}}</reason>",
+      "unknown": {
+        "arrs": "Deine Arrs konnten nicht geprüft werden",
+        "health": "Der Dateizustand konnte nicht geprüft werden",
+        "mount": "Die Einbindung konnte nicht geprüft werden",
+        "queue": "Es konnte nicht geprüft werden, ob die Warteschlange pausiert ist"
+      }
     },
     "bucket": {
       "week_of": "Woche ab {{date}}"
@@ -4369,6 +4400,7 @@
       }
     },
     "restart": {
+      "activity_unknown": "Was gerade gestreamt oder importiert wird, ist noch unbekannt; offene Streams werden beendet.",
       "banner": "Einige Änderungen werden erst nach einem Neustart wirksam.",
       "confirm": "Jetzt neu starten",
       "description": "Änderungen an Mount, Metadaten-Cache, Read-ahead-Speicher, FUSE-Mount-Feineinstellung, Löschen erlauben, rclone-Benachrichtigungen, PAR2-Reparatur, HTTPS, NNTP-Listener und Experimenten wirken nach einem Neustart, der ein paar Sekunden dauert.",

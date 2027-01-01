@@ -29,6 +29,7 @@ import { type Playback, playbacks } from "../lib/playbacks";
 import { useHashTarget } from "../lib/hash-target";
 import { playbackRows, playbackSummary } from "../lib/sessions";
 import { ProbeBadge, ProbeToggle } from "../components/probe";
+import { useLive } from "../live-sample";
 import { jobTitles } from "../maintenance";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -39,7 +40,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Empty, Failure, Field, InfoTip, Loading, PageHeader, Pager, pageWithin, Panel, ReleaseName, Status, Toggle } from "../ui";
+import { Empty, Failure, Field, InfoTip, Loading, NotRefreshed, PageHeader, Pager, pageWithin, Panel, ReadFailure, ReleaseName, Status, Toggle } from "../ui";
 import { Client, displayName, ImportReportDialog } from "./overview";
 import { Tracing } from "./traces";
 
@@ -69,12 +70,7 @@ export function System() {
     queryFn: () => body(api.GET("/api/v1/status")),
     refetchInterval: 10_000,
   });
-  // Kept fresh by the `live` server-sent event.
-  const live = useQuery({
-    queryKey: ["live"],
-    queryFn: () => body(api.GET("/api/v1/live")),
-    staleTime: Infinity,
-  });
+  const live = useLive();
 
   return (
     <>
@@ -89,12 +85,11 @@ export function System() {
         )}
         <SupportPack />
       </PageHeader>
+      <NotRefreshed query={status} className="mb-3" />
       {/* A lone last card spans the row instead of leaving a hole. */}
       <div className="mb-6 grid gap-4 lg:grid-cols-2 lg:[&>:last-child:nth-child(odd)]:col-span-2">
-        {status.isPending ? (
-          <Loading />
-        ) : status.isError ? (
-          <Failure error={status.error} />
+        {!status.data ? (
+          status.error ? <Failure error={status.error} /> : <Loading />
         ) : (
           <>
             <Version status={status.data} />
@@ -234,7 +229,7 @@ function SupportPack() {
           <Toggle
             id="support-traces"
             label={t("system.support.traces")}
-            hint={count > 0 ? t("system.support.traces_kept", { count }) : t("system.support.no_traces")}
+            hint={count > 0 ? t("system.support.traces_kept", { count }) : kept.data && t("system.support.no_traces")}
             checked={traces && count > 0}
             disabled={count === 0}
             onChange={setTraces}
@@ -243,6 +238,7 @@ function SupportPack() {
             <Info className="mt-px size-3.5 shrink-0" />
             {t("system.support.privacy")}
           </p>
+          <ReadFailure query={kept} modal />
           {pack.isError && <Failure error={pack.error} />}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>
@@ -622,12 +618,11 @@ function ReleaseNotesDialog({ installed, open, onOpenChange }: { installed: stri
           <DialogTitle>{t("system.release_notes.title")}</DialogTitle>
           <DialogDescription>{t("system.release_notes.description")}</DialogDescription>
         </DialogHeader>
-        {notes.isPending ? (
-          <Loading />
-        ) : notes.isError ? (
-          <Failure error={notes.error} />
+        {!notes.data ? (
+          notes.error ? <Failure error={notes.error} /> : <Loading />
         ) : (
           <div className="space-y-6">
+            <NotRefreshed query={notes} modal />
             {notes.data.map((release) => (
               <section key={release.version}>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -738,13 +733,20 @@ function ColdStarts() {
     queryFn: () => getJson<ColdStartDto[]>("/api/v1/cold-starts"),
     refetchInterval: 5_000,
   });
-  if (!starts.data || starts.data.length === 0) return null;
+  if (!starts.data || starts.data.length === 0)
+    return starts.error ? (
+      <section className="mb-6">
+        <h2 className="mb-3 font-medium">{t("system.cold_starts.title")}</h2>
+        <ReadFailure query={starts} />
+      </section>
+    ) : null;
   return (
     <section className="mb-6">
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <h2 className="mr-auto font-medium">{t("system.cold_starts.title")}</h2>
         <span className="text-muted-foreground text-xs">{t("system.cold_starts.hint")}</span>
       </div>
+      <NotRefreshed query={starts} className="mb-3" />
       <Panel>
         <Table>
           <TableBody>
@@ -784,12 +786,11 @@ type Session = SessionDto;
 function SessionFacts({ s, detail }: { s: Session; detail: UseQueryResult<SessionDto> }) {
   const { t } = useTranslation();
   const row = "flex justify-between gap-2";
-  return detail.isPending ? (
-    <Loading />
-  ) : detail.isError ? (
-    <Failure error={detail.error} />
+  return !detail.data ? (
+    detail.error ? <Failure error={detail.error} /> : <Loading />
   ) : (
     <>
+      <NotRefreshed query={detail} className="mb-2" />
       <dl className="grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2 lg:grid-cols-3">
         <div className="sm:col-span-full">
           <dt className="text-muted-foreground">{t("system.sessions.path")}</dt>
@@ -1014,10 +1015,9 @@ function Sessions() {
         </h2>
         <span className="text-muted-foreground text-xs">{t("system.sessions.hint")}</span>
       </div>
-      {sessions.isPending ? (
-        <Loading />
-      ) : sessions.isError ? (
-        <Failure error={sessions.error} />
+      <NotRefreshed query={sessions} className="mb-3" />
+      {!sessions.data ? (
+        sessions.error ? <Failure error={sessions.error} /> : <Loading />
       ) : sessions.data.length === 0 ? (
         <Empty title={t("system.sessions.empty_title")}>{t("system.sessions.empty_body")}</Empty>
       ) : (
@@ -1204,10 +1204,9 @@ function Logs() {
           ))}
         </ToggleGroup>
       </div>
-      {logs.isPending ? (
-        <Loading />
-      ) : logs.isError ? (
-        <Failure error={logs.error} />
+      <NotRefreshed query={logs} className="mb-3" />
+      {!logs.data ? (
+        logs.error ? <Failure error={logs.error} /> : <Loading />
       ) : shown.length === 0 ? (
         <Empty title={t("system.logs.empty_title")}>{search ? t("system.logs.no_match") : t("system.logs.empty")}</Empty>
       ) : (

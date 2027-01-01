@@ -10,7 +10,7 @@ import type { Category } from "./model";
 
 /** The server status, read only by the categories that show it. */
 export function useStatus(enabled: boolean) {
-  return useQuery({ queryKey: ["status"], queryFn: () => body(api.GET("/api/v1/status")), enabled }).data;
+  return useQuery({ queryKey: ["status"], queryFn: () => body(api.GET("/api/v1/status")), enabled });
 }
 
 /** What every category form reads and writes: the draft, the saved document and the helpers around them. */
@@ -39,7 +39,7 @@ export interface SettingsForm {
   /** Remounts category inputs whose unfinished text is not in the draft when Discard is used. */
   discards: number;
   setUnfinished: Dispatch<SetStateAction<boolean>>;
-  status: ReturnType<typeof useStatus>;
+  status: ReturnType<typeof useStatus>["data"];
   auth: ReturnType<typeof useAuth>;
   /** The hosts of the enabled indexers: always on the NZB-fetch allowlist, never typed by hand. */
   indexerHosts: string[];

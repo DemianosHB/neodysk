@@ -79,6 +79,14 @@ neodysk can be put on a phone's home screen like an app. Open the web UI in Chro
 
 This is a shortcut, not an offline app: neodysk has no service worker, so nothing is cached for offline use and the page always shows live data. Sign-in works as in the browser. If you changed the address neodysk is reached at, remove the icon and add it again.
 
+## When the server or network is away
+
+Keep the page open when neodysk restarts or the connection drops. After a few seconds the sidebar says **Reconnecting…** and when the values were last updated; on a phone the top bar says it. A notice then explains how old the page is. **Try now** checks the connection immediately. The page and any unsaved Settings changes stay as they are, and the page loads again by itself when the server answers. A page that had not loaded yet says that it cannot reach the server until then. A restart started from this page shows its own progress instead of a warning.
+
+Overview calls its live card **Last known** while the values are old, and live rates and countdowns stop instead of pretending to be current. A section whose refresh failed keeps its last answer, with a line saying since when it is old, why, and **Try again**. This also applies to an empty list or a section that would otherwise be hidden. Overview names a check that could not be made instead of treating it as healthy.
+
+If a reverse proxy holds back live updates but answers ordinary requests, the page refreshes them every 10 seconds and the sidebar explains why. Delayed updates cannot replace newer values. Changes made while the browser itself is offline fail immediately and say so; they are not saved for later without warning. See [Troubleshooting](Troubleshooting#the-web-page-cannot-reach-neodysk) if the warning does not clear.
+
 ## Get notified about problems
 
 Set up notifications (Discord, Slack, Telegram, Pushover, Gotify, ntfy, or any webhook) so health failures, repairs and grabs reach your phone — see [Notifications](Notifications).

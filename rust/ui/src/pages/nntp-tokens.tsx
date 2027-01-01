@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
 import { ago, stamp } from "../format";
 import { copyText, notAPassword } from "../settings";
-import { ConfirmDialog, Empty, Failure, Field, Loading, SettingsSection, Status } from "../ui";
+import { ConfirmDialog, Empty, Field, Loading, NotRefreshed, ReadFailure, SettingsSection, Status } from "../ui";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -74,17 +74,11 @@ export function NntpTokens() {
 
   const title = t("nntp.tokens.title");
   const description = t("nntp.tokens.description");
-  if (tokens.isPending) {
+  if (!tokens.data) {
     return (
       <SettingsSection title={title} description={description}>
-        <Loading />
-      </SettingsSection>
-    );
-  }
-  if (tokens.isError) {
-    return (
-      <SettingsSection title={title} description={description}>
-        <Failure error={tokens.error as Error} />
+        <ReadFailure query={tokens} />
+        {!tokens.error && <Loading />}
       </SettingsSection>
     );
   }
@@ -100,6 +94,7 @@ export function NntpTokens() {
         </Button>
       }
     >
+      <NotRefreshed query={tokens} />
       {rows.length === 0 ? (
         <Empty title={t("nntp.tokens.empty.title")}>{t("nntp.tokens.empty.body")}</Empty>
       ) : (

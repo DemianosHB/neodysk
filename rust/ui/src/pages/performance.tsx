@@ -5,7 +5,7 @@ import { RotateCcw } from "lucide-react";
 import { api, body, type Schemas } from "../api/client";
 import { bytes, fixed, mbps, num, pct, setting } from "../format";
 import type { MessageKey } from "../i18n";
-import { AdvancedSettings, Failure, Field, InfoTip, Loading, Locked, OptionCards, SettingsPanel, Toggle } from "../ui";
+import { AdvancedSettings, Failure, Field, InfoTip, Loading, Locked, OptionCards, ReadFailure, SettingsPanel, Toggle } from "../ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -113,7 +113,7 @@ export function PerformanceSettings({
 
   return (
     <>
-      {view.isError && <Failure error={view.error} />}
+      <ReadFailure query={view} />
       <SinceStart view={data} />
       <div id="performance-preset" ref={presets} className="space-y-2">
         <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-1">

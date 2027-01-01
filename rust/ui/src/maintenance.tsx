@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode, useState } from "react";
 import { NumberInput } from "@/components/number-input";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, CircleAlert, Loader2, ScrollText, Search, TriangleAlert } from "lucide-react";
+import { ArrowRight, Loader2, ScrollText, Search, TriangleAlert } from "lucide-react";
 import type { TFunction } from "i18next";
 import { Trans, useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -11,7 +11,6 @@ import { ago, bytes, duration, num, pct, seconds, stamp, wallClock } from "./for
 import { recoveryEstimate, recoverySummary } from "./recovery";
 import type { MessageKey } from "./i18n";
 import type { Settings as Doc } from "./settings";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -24,9 +23,11 @@ import {
   Field,
   InfoTip,
   Locked,
+  NotRefreshed,
   PAGE,
   Pager,
   Panel,
+  ReadFailure,
   RowActions,
   Status,
   TextConfirmDialog,
@@ -395,6 +396,7 @@ export function MaintenancePanel({
 
       <div className="space-y-3">
         <h3 className="font-medium">{t("maintenance.jobs_heading")}</h3>
+        <ReadFailure query={view} />
         {(view.data?.jobs ?? []).map((j, i) =>
           j.job === "backup-database" ? (
             <BackupStep
@@ -432,11 +434,6 @@ export function MaintenancePanel({
               {j.job === "remove-unread-downloads" && <UnreadScope value={value} locked={locked} invalid={invalid} onChange={onChange} />}
             </JobCard>
           ),
-        )}
-        {view.isError && (
-          <p lang="en" className="text-destructive">
-            {view.error.message}
-          </p>
         )}
       </div>
 
@@ -1042,13 +1039,11 @@ function ReportDialog({ job, busy, unsaved, onClose }: { job: Job; busy: boolean
           <DialogTitle>{t(jobTitles[job])}</DialogTitle>
           <DialogDescription>{r ? summary(t, r) : t("maintenance.report.loading")}</DialogDescription>
         </DialogHeader>
-        {page.isError ? (
-          <Alert variant="destructive">
-            <CircleAlert />
-            <AlertDescription lang="en">{page.error.message}</AlertDescription>
-          </Alert>
+        {!p && page.error ? (
+          <Failure error={page.error} />
         ) : p && r ? (
           <div className="min-w-0 space-y-3">
+            <NotRefreshed query={page} modal />
             <Panel className="max-h-[50vh] overflow-auto">
               <ul className="divide-y text-xs">
                 {p.files.map((f) => (

@@ -5,11 +5,13 @@ import { Trans, useTranslation } from "react-i18next";
 import { Link, useLocation } from "react-router";
 import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
+import { useOutdated } from "../connection";
 import { ago, bytes, duration, pct, stamp } from "../format";
 import { useHashTarget } from "../lib/hash-target";
 import { playbacks } from "../lib/playbacks";
 import { playbackRows } from "../lib/sessions";
 import { ProbeBadge, ProbeToggle } from "../components/probe";
+import { useLive } from "../live-sample";
 import { useSettings } from "../settings";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -20,7 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ConfirmDialog, Empty, Failure, IconButton, InfoTip, Loading, PAGE, PageCheckbox, PageHeader, Pager, pageWithin, Panel, ReleaseName, RowActions, Status } from "../ui";
+import { ConfirmDialog, Empty, Failure, IconButton, InfoTip, Loading, NotRefreshed, PAGE, PageCheckbox, PageHeader, Pager, pageWithin, Panel, ReadFailure, ReleaseName, RowActions, Status, useReadFailed } from "../ui";
 import { NzbPreviewDialog } from "../nzb-preview";
 import { NzbDrop } from "../components/nzb-drop";
 import { QueueBulk, type Row } from "../components/queue-bulk";
@@ -69,12 +71,9 @@ function writeSeenThrough(value: number | undefined) {
 
 function Importing({ id }: { id: string }) {
   const { t } = useTranslation();
+  const outdated = useOutdated();
   // Kept fresh by the `live` server-sent event every 2 s.
-  const live = useQuery({
-    queryKey: ["live"],
-    queryFn: () => body(api.GET("/api/v1/live")),
-    staleTime: Infinity,
-  });
+  const live = useLive();
   const progress = live.data?.imports.find((i) => i.id === id);
   if (!progress) {
     return (
@@ -84,7 +83,7 @@ function Importing({ id }: { id: string }) {
       </span>
     );
   }
-  const eta = progress.eta_ms == null ? null : duration(Math.max(1, Math.round(progress.eta_ms / 1000)));
+  const eta = outdated || progress.eta_ms == null ? null : duration(Math.max(1, Math.round(progress.eta_ms / 1000)));
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -193,14 +192,18 @@ function PendingForwardDeletes() {
     refetchInterval: 15_000,
   });
   const count = pending.data?.length ?? 0;
-  if (count === 0) return null;
+  const failed = useReadFailed(pending);
+  if (count === 0) return failed ? <ReadFailure query={pending} className="mb-4" /> : null;
   const oldest = pending.data?.find((d) => d.last_error);
   return (
-    <Alert className="mb-4">
-      <TriangleAlert />
-      <AlertTitle>{t("queue.forwarded.deletes_title", { count })}</AlertTitle>
-      <AlertDescription>{oldest?.last_error ?? t("queue.forwarded.deletes_body")}</AlertDescription>
-    </Alert>
+    <>
+      <NotRefreshed query={pending} className="mb-2" />
+      <Alert className="mb-4">
+        <TriangleAlert />
+        <AlertTitle>{t("queue.forwarded.deletes_title", { count })}</AlertTitle>
+        <AlertDescription>{oldest?.last_error ?? t("queue.forwarded.deletes_body")}</AlertDescription>
+      </Alert>
+    </>
   );
 }
 
@@ -459,19 +462,13 @@ function AddNzbs() {
 }
 
 /** Finished downloads an Arr will not import for a reason only the user can settle, counted per Arr, and Arr queues too long to read in full. */
-function ArrIssues() {
+function ArrIssues({ instances: all }: { instances: Schemas["ArrInstanceStatus"][] }) {
   const { t } = useTranslation();
   const client = useQueryClient();
   const [removing, setRemoving] = useState<{ id: string; name: string; count: number } | null>(null);
   // Overview links here with this hash: open the list, since the Arr's messages are the point of the visit.
   const { hash } = useLocation();
   useHashTarget("arr-issues");
-  const status = useQuery({
-    queryKey: ["arr-status"],
-    queryFn: () => body(api.GET("/api/v1/arr/status")),
-    refetchInterval: 10000,
-  });
-  const all = status.data?.instances ?? [];
   const instances = all
     .map((i) => ({
       id: i.id,
@@ -607,8 +604,9 @@ function Plays() {
   // A list that shrank leaves the last page; keep that page when the list grows again.
   const start = pageWithin(offset, all.length, PLAYS_PAGE);
   if (start !== offset) setOffset(start);
-  if (plays.error) return <Failure error={plays.error} className="mt-6" />;
-  if (all.length === 0) return null;
+  const failed = useReadFailed(plays);
+  if (!plays.data) return plays.error ? <Failure error={plays.error} className="mt-6" /> : null;
+  if (all.length === 0) return failed ? <ReadFailure query={plays} className="mt-6" /> : null;
   const rows = all.slice(start, start + PLAYS_PAGE).flatMap((p) => {
     const shown = expanded.has(p.key);
     const probes =
@@ -619,6 +617,7 @@ function Plays() {
     <section className="mt-8">
       <h2 className="mb-1 font-medium">{t("queue.plays.title")}</h2>
       <p className="text-muted-foreground mb-3 text-sm">{t("queue.plays.recent")}</p>
+      <NotRefreshed query={plays} className="mb-3" />
       <Panel>
         <Table>
           <TableHeader>
@@ -690,6 +689,8 @@ export function Queue() {
   const paused = useQuery({ queryKey: ["queue", "paused"], queryFn: () => body(api.GET("/api/v1/queue/paused")) });
   const setPaused = useMutation({
     mutationFn: (value: boolean) => body(api.PUT("/api/v1/queue/paused", { body: { paused: value } })),
+    // The button turns with the answer, not only with the read that follows it.
+    onSuccess: (state) => client.setQueryData(["queue", "paused"], state),
     onSettled: () => client.invalidateQueries({ queryKey: ["queue"] }),
   });
   const pauseJob = useMutation({
@@ -715,10 +716,12 @@ export function Queue() {
   const history = useQuery({
     queryKey: ["history", historyQuery],
     queryFn: () => body(api.GET("/api/v1/history", { params: { query: historyQuery } })),
-    enabled: queue.isSuccess,
+    // Not `isSuccess`: a failed refresh keeps the queue, and with it the filters and the pages of the history.
+    enabled: queue.data !== undefined,
     refetchInterval: filtered ? false : 60_000,
     placeholderData: keepPreviousData,
   });
+  const arrs = useQuery({ queryKey: ["arr-status"], queryFn: () => body(api.GET("/api/v1/arr/status")), refetchInterval: 10_000 });
   const removeJob = useMutation({
     mutationFn: (id: string) => body(api.DELETE("/api/v1/queue/{id}", { params: { path: { id } } })),
     onSettled: () => client.invalidateQueries({ queryKey: ["queue"] }),
@@ -741,12 +744,11 @@ export function Queue() {
   const anyHistory = useQuery({
     queryKey: ["history", { limit: 1 }],
     queryFn: () => body(api.GET("/api/v1/history", { params: { query: { limit: 1 } } })),
-    enabled: history.isSuccess && (blank || (canMarkSeen && historyOffset > 0)),
+    enabled: history.data !== undefined && (blank || (canMarkSeen && historyOffset > 0)),
   });
   // Use the server's timestamps so a fast browser clock can't hide future imports.
   const newest = (historyOffset === 0 ? history.data : anyHistory.data)?.[0]?.created_at;
   const markSeenUnavailable = historyOffset > 0 && (anyHistory.isFetching || anyHistory.isError);
-  const auxError = anyHistory.isEnabled ? anyHistory.error : null;
   const seenActive = !filtered && seenThrough !== undefined;
   const setSeen = (value: number | undefined) => {
     setSeenThrough(value);
@@ -774,7 +776,6 @@ export function Queue() {
       },
     });
   };
-  const error = queue.error ?? history.error;
   // A selection belongs to the rows of one page and filter. An entry that left them, or that
   // turned from a queued job into a history entry, is not selected any more.
   const rows: Row[] = [
@@ -845,12 +846,15 @@ export function Queue() {
         </Alert>
       )}
       {removeError && <Failure error={removeError} className="mb-6" />}
-      <ArrIssues />
-      {error ? (
-        <Failure error={error} />
-      ) : !queue.data || !history.data || (blank && !anyHistory.data && !anyHistory.isError) ? (
-        <Loading />
-      ) : blank && !anyHistory.isError && !anyHistory.isFetching && anyHistory.data?.length === 0 ? (
+      {/* The table shows the error of its own reads. Without the others nobody knows whether something is held up. */}
+      <ReadFailure query={[queue, history, arrs, paused].filter((read) => !read.data)} className="mb-6" />
+      <ArrIssues instances={arrs.data?.instances ?? []} />
+      <NotRefreshed query={[queue, history, arrs, paused, anyHistory]} className="mb-3" />
+      {!queue.data || !history.data ? (
+        !queue.error && !history.error && <Loading />
+      ) : blank && !anyHistory.data ? (
+        anyHistory.error ? null : <Loading />
+      ) : blank && !anyHistory.isFetching && anyHistory.data?.length === 0 ? (
         <Empty title={t("queue.empty.title")}>{t("queue.empty.description")}</Empty>
       ) : (
         <>
@@ -916,7 +920,6 @@ export function Queue() {
               </Button>
             </p>
           )}
-          {auxError && <Failure error={auxError} className="mb-3 break-all" />}
           <QueueBulk
             rows={picked}
             onClear={() => select(new Set())}

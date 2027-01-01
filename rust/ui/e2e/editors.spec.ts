@@ -249,7 +249,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 740 
       await field(page, "name").fill("Renamed");
       await page.route("**/api/v1/settings", (route) => route.fulfill({ status: 500, json: { error: "cannot read now" } }));
       await reconnect(page);
-      await expect(sheet(page).getByText("cannot read now")).toBeVisible();
+      await expect(sheet(page).getByRole("status").filter({ hasText: "cannot read now" })).toBeVisible();
       await expect(field(page, "name")).toHaveValue("Renamed");
       await expect(field(page, "name")).toBeEnabled();
     });
