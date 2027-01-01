@@ -8,9 +8,9 @@ name: Rust release notes (plain language)
 # prepends the friendly section to the published release and leaves it untouched when no PR
 # qualifies.
 #
-# The release is created with the repo's own GitHub App token (see rust-release-please.yml),
-# so this `release` event is not GITHUB_TOKEN-caused and the workflow runs; it edits the
-# release with the default GITHUB_TOKEN (contents: write).
+# rust-docker-build-push.yml publishes the draft release with the repo's own GitHub App token
+# (see rust-release-please.yml), so this `release` event is not GITHUB_TOKEN-caused and the
+# workflow runs; it edits the release with the default GITHUB_TOKEN (contents: write).
 on:
   release:
     types: [published]

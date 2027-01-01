@@ -3,8 +3,12 @@ name: Rust release (release-please)
 # Manifest mode of googleapis/release-please on the `rust` branch (the repo default).
 # On pushes to rust the action opens/updates a release PR that bumps rust/version.txt
 # and prepends rust/CHANGELOG.md from the merged Conventional-Commit PR titles
-# (chore/docs/ci land in hidden sections, see .release-please-config.json); when that
-# PR merges, the action creates the version tag and the GitHub release.
+# (chore/docs/ci/test land in hidden sections, and commits that only touch the
+# `exclude-paths` are left out, see .release-please-config.json); when that PR merges, the
+# action creates the version tag and a draft GitHub release. The tag starts
+# rust-docker-build-push.yml, which publishes the draft once the image is out, so nobody
+# is told about a release that cannot be pulled yet. A failed image build leaves the draft:
+# re-run the failed jobs, and the release is published at the end.
 # The crate versions stay 0.0.0 (rust/Cargo.toml), so the release type is "simple"
 # with version-file rust/version.txt, not "rust"/"cargo". release-please-action v5
 # dropped the "manifest" release-type: with no release-type set it loads

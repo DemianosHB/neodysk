@@ -43,35 +43,21 @@ git tag -l 'v[2-9]*' 'v[1-9][0-9]*' --sort=creatordate \
   --format='{"tag":"%(refname:short)","ts":%(creatordate:unix),"day":"%(creatordate:short)"}' \
   > "$tmp/tags.jsonl"
 
-notes="$(jq -s -r -j --arg repo "$repo" --arg tag "$tag" '
+scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+notes="$(jq -L "$scripts" -s -r -j --arg repo "$repo" --arg tag "$tag" '
+  include "release-notes";
   .[0] as $prs |
   .[1:] as $tags |
   ([range(0; ($tags | length)) | select($tags[.].tag == $tag)] | first) as $i |
   if $i == null then error("no such Rust-line tag in this clone: \($tag)") else null end |
   ($tags[$i]) as $t |
   (if $i == 0 then 0 else $tags[$i - 1].ts end) as $since |
-  def plain_note:
-    (.body // "") as $b |
-    ($b | split("\n")) as $l |
-    ([range(0; ($l | length)) | select($l[.] | test("^#{1,6}[ \t]+.*[Rr]elease[ -]?[Nn]ote"))] | first) as $h |
-    if $h == null then null
-    else
-      ([range($h + 1; ($l | length)) | select($l[.] | test("^#{1,6}[ \t]"))] | first // ($l | length)) as $e |
-      ($l[$h + 1 : $e] | join("\n") | gsub("^\\s+|\\s+$"; "") | gsub("\\s+"; " "))
-    end;
-  ([ $prs[]
-     | select((.mergedAt | fromdateiso8601) > $since and (.mergedAt | fromdateiso8601) <= $t.ts)
-     | . as $p
-     | (($p.labels // []) | map(.name)) as $names
-     | select(($names | index("release-notes: skip")) == null)
-     | plain_note as $note
-     | select($note != null and (($note | test("(?i)^[-–— ]*(n/?a|none|tbd|-)([ ]*([–—():.,].*)?)?[ ]*$")) | not))
-     | {note: $note, number: $p.number, url: $p.url, mergedAt: $p.mergedAt}
-   ] | sort_by(.mergedAt)) as $entries |
+  ([ $prs[] | select((.mergedAt | fromdateiso8601) > $since and (.mergedAt | fromdateiso8601) <= $t.ts) ]
+   | highlights) as $entries |
   if ($entries | length) == 0 then ""
   else
     "## Highlights in \($t.tag | sub("^v"; ""))\n\n"
-    + ($entries | map("* \(.note) ([#\(.number)](\(.url)))") | join("\n"))
+    + ($entries | join("\n"))
     + "\n\n_The [full changelog](https://github.com/\($repo)/blob/\($tag)/rust/CHANGELOG.md) lists every merged change with technical details._\n"
   end
 ' "$tmp/prs.json" "$tmp/tags.jsonl")"

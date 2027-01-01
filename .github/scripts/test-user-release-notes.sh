@@ -37,7 +37,8 @@ GIT_COMMITTER_DATE="2026-11-29T12:00:00+00:00" git tag -a -m t3 v3.0.0
 
 # Bodies mimic the PR template: a "Release note (plain language)" section per PR.
 # #12 and #54 qualify for v2.1.0; #55 is label-skipped, #56 says N/A, #58 says N/A with a
-# trailing explanation (the v2.2.0 case), #57 has no section, #61 qualifies for v3.0.0
+# trailing explanation (the v2.2.0 case), #62 to #65 are empty, N/A in other wordings
+# or only the template's comment, #57 has no section, #61 qualifies for v3.0.0
 # (its interval starts at v2.1.0, across the major boundary), #60 merged after the v3.0.0
 # tag. mergedAt is deliberately unsorted (Z-suffixed like gh).
 cat > "$TMP/prs.json" <<'EOF'
@@ -52,6 +53,14 @@ cat > "$TMP/prs.json" <<'EOF'
    "body": "### Release note (plain language)\n\nN/A"},
   {"number": 58, "title": "fix(deps): bump encoding_rs", "url": "https://github.com/DemianosHB/neodysk/pull/58", "mergedAt": "2026-11-26T11:00:00Z", "labels": [],
    "body": "### Release note (plain language)\n\nN/A \u2014 internal dependency bump, no user-visible change."},
+  {"number": 62, "title": "fix(api): internal", "url": "https://github.com/DemianosHB/neodysk/pull/62", "mergedAt": "2026-11-26T12:00:00Z", "labels": [],
+   "body": "### Release note (plain language)\n\n"},
+  {"number": 63, "title": "fix(api): internal", "url": "https://github.com/DemianosHB/neodysk/pull/63", "mergedAt": "2026-11-26T12:00:00Z", "labels": [],
+   "body": "### Release note (plain language)\n\nN/A - internal change."},
+  {"number": 64, "title": "fix(api): internal", "url": "https://github.com/DemianosHB/neodysk/pull/64", "mergedAt": "2026-11-26T12:00:00Z", "labels": [],
+   "body": "### Release note (plain language)\n\nN/A because this is internal."},
+  {"number": 65, "title": "fix(api): internal", "url": "https://github.com/DemianosHB/neodysk/pull/65", "mergedAt": "2026-11-26T12:00:00Z", "labels": [],
+   "body": "### Release note (plain language)\n\n<!-- 1–2 sentences\na reader understands. -->"},
   {"number": 57, "title": "chore(ci): pin action", "url": "https://github.com/DemianosHB/neodysk/pull/57", "mergedAt": "2026-11-26T09:00:00Z", "labels": [],
    "body": "## Summary\n\nNo release-note section at all."},
   {"number": 54, "title": "fix(api): double-click on a play link", "url": "https://github.com/DemianosHB/neodysk/pull/54", "mergedAt": "2026-11-25T13:00:00Z", "labels": [{"name": "bug"}],

@@ -19,7 +19,8 @@ const REGISTRY: &str = "https://ghcr.io";
 const IMAGE: &str = "demianoshb/neodysk-rust";
 /// Bounds a registry that keeps answering with a next page; 1000 tags each.
 const MAX_PAGES: usize = 100;
-/// The release workflow publishes this page before it pushes the image tag.
+/// The release workflow publishes this page right after it pushes the image tag, so the link of
+/// an update found in between leads nowhere for a minute or two.
 const RELEASE_URL: &str = "https://github.com/DemianosHB/neodysk/releases/tag/";
 
 #[derive(Clone, Serialize, ToSchema)]
