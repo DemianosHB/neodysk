@@ -1466,7 +1466,14 @@ fn lacks_described(
                 false
             }
         };
-        !spare && !held.iter().any(|input| is(input, f))
+        // Different files can start alike, so each needs an input of its own.
+        let alike = || {
+            let same = par2.iter().filter(|(_, _, o)| o.hash_16k == f.hash_16k);
+            same.map(|(_, _, o)| (o.hash, o.length))
+                .collect::<HashSet<_>>()
+                .len()
+        };
+        !spare && held.iter().filter(|input| is(input, f)).count() < alike()
     })
 }
 
@@ -2001,6 +2008,8 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<First>]) -> Result<Par
     let mut skipped = Vec::new();
     // The sets seen, and those of which one PAR2 file described every file.
     let (mut sets, mut full) = (HashSet::new(), HashSet::new());
+    // A file left unread whose set cannot be told may protect anything.
+    let mut blind = false;
     // A file whose first article is lost and whose name says nothing needs the whole list.
     let unknown_lost = nzb.files.iter().zip(firsts).any(|(file, first)| {
         let name = file.name();
@@ -2049,6 +2058,7 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<First>]) -> Result<Par
                 first.body.file_size.max(nzb.files[i].bytes()),
             );
             sets.extend(set);
+            blind |= set.is_none();
             if names::classify(nzb.files[i].name()) != Kind::Par2 {
                 parity[i] = set.is_some();
             }
@@ -2229,7 +2239,7 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<First>]) -> Result<Par
     }
     // A set ID cleared above marks a description that was contradicted or left unread.
     let complete =
-        !files.is_empty() && files.iter().all(|f| f.0.is_some()) && sets.is_subset(&full);
+        !blind && !files.is_empty() && files.iter().all(|f| f.0.is_some()) && sets.is_subset(&full);
     Ok(Par2Files {
         files,
         limited,

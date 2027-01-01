@@ -214,3 +214,20 @@ async fn a_split_named_by_a_cut_index_needs_a_recovery_volume() {
     files.push(("x.vol0+1.par2", volume));
     check("with volume", &files, &[], Some(&[("Clip.A.avi", video)])).await;
 }
+
+/// Two files can start with the same 16 KB. One of them in hand does not account for both.
+#[tokio::test]
+async fn a_lost_file_that_starts_like_a_held_one_fails_the_import() {
+    let first = noisy_mkv(1025, 40_000);
+    let mut second = first.clone();
+    second[20_000..].reverse();
+    let videos = [("Clip.A.mkv", first), ("Clip.B.mkv", second)];
+    let mut posted: Vec<File> = OPAQUE
+        .into_iter()
+        .zip(&videos)
+        .map(|(name, (_, data))| (name, data.clone()))
+        .collect();
+    let [index, _] = par2(&videos);
+    posted.push(("x.par2", index));
+    check("same start", &posted, &[1], None).await;
+}
