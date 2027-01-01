@@ -1,5 +1,5 @@
 import { Trans, useTranslation } from "react-i18next";
-import { NumberInput } from "@/components/number-input";
+import { DurationSelect } from "@/duration-select";
 import { num, pct } from "../../format";
 import { Slider } from "@/components/ui/slider";
 import { AdvancedSettings, Field, SettingsPanel, TextList, Toggle } from "../../ui";
@@ -135,14 +135,15 @@ export function ImportsSettings() {
             hint={t("settings.imports.retention_hint")}
             error={fieldError("queue.nzb_retention_days")}
           >
-            <NumberInput
+            <DurationSelect
               id="queue-retention"
-              className="w-28"
+              value={draft.queue.nzb_retention_days}
+              choices={[7, 30, 90]}
+              special={{ value: 0, label: t("settings.imports.retention_none") }}
               min={0}
               max={3650}
               disabled={locked("queue.nzb_retention_days")}
-              value={draft.queue.nzb_retention_days}
-              onChange={(next) => patch("queue", { nzb_retention_days: next })}
+              onChange={(nzb_retention_days) => patch("queue", { nzb_retention_days })}
             />
           </Field>
           <Field
@@ -155,34 +156,16 @@ export function ImportsSettings() {
             hint={t("settings.imports.history_retention_hint")}
             error={fieldError("queue.history_retention_days")}
           >
-            <NumberInput
+            <DurationSelect
               id="queue-history-retention"
-              className="w-28"
-              min={1}
+              value={draft.queue.history_retention_days}
+              choices={[30, 90, 365]}
+              special={{ value: null, label: t("settings.imports.history_never") }}
               max={3650}
-              disabled={
-                locked("queue.history_retention_days") ||
-                draft.queue.history_retention_days == null
-              }
-              value={draft.queue.history_retention_days ?? 30}
-              onChange={(next) =>
-                patch("queue", { history_retention_days: next })
-              }
+              disabled={locked("queue.history_retention_days")}
+              onChange={(history_retention_days) => patch("queue", { history_retention_days })}
             />
           </Field>
-          <Toggle
-            id="queue-history-forever"
-            label={label(t("settings.imports.history_forever"), "queue.history_retention_days", {
-              about: t("settings.imports.history_forever_about"),
-              text: t("settings.imports.history_forever_tip"),
-            })}
-            hint={t("settings.imports.history_forever_hint")}
-            checked={draft.queue.history_retention_days == null}
-            disabled={locked("queue.history_retention_days")}
-            onChange={(checked) =>
-              patch("queue", { history_retention_days: checked ? null : 30 })
-            }
-          />
         </SettingsPanel>
       </AdvancedSettings>
     </Section>

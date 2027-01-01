@@ -7,8 +7,11 @@
 //
 // A flaky test is fixed or put in quarantine, never retried until green (see `quarantine`).
 
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import type { Schemas } from "../src/api/client";
 import { api, confined } from "./guard";
+import { createAdmin } from "./helpers";
+import { msg } from "./messages";
 import { type Stack, startStack } from "./stack";
 
 const DAY_MS = 86_400_000;
@@ -19,6 +22,8 @@ interface Fixtures {
   /** This test's own server, on an empty folder inside the test's output folder. */
   stack: Stack;
   quarantine: void;
+  /** The page of a fresh server, with its admin account and the first-run wizard skipped. */
+  signedIn: Page;
 }
 
 export const test = confined.extend<Fixtures>({
@@ -72,6 +77,13 @@ export const test = confined.extend<Fixtures>({
     { timeout: 60_000 },
   ],
 
+  signedIn: async ({ page }, provide) => {
+    await createAdmin(page);
+    await page.getByRole("button", { name: "Skip setup" }).click();
+    await page.waitForURL(/overview/);
+    await provide(page);
+  },
+
   // The browser may reach this test's server and nothing else (guard.ts).
   origin: async ({ stack }, provide) => {
     await provide(stack.url);
@@ -87,3 +99,15 @@ export const test = confined.extend<Fixtures>({
 });
 
 export { api, expect };
+export type { Schemas };
+
+/**
+ * The page has its heading and no loading placeholder is left. The two attribute selectors
+ * are the UI's own loading markers (`Loading` in `ui/src/ui.tsx`, `Skeleton`), not styling.
+ * Some panels load their own data after the page and say so in text only.
+ */
+export async function settled(page: Page): Promise<void> {
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect(page.locator('[aria-busy="true"], [data-slot="skeleton"]')).toHaveCount(0);
+  await expect(page.getByText(msg("common.loading"), { exact: true })).toHaveCount(0);
+}

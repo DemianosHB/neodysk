@@ -16,6 +16,6 @@ void i18n.init({
 });
 
 export function msg(key: string, values: Record<string, unknown> = {}): string {
-  if (!i18n.exists(key)) throw new Error(`no message "${key}" in the English catalog`);
+  if (!i18n.exists(key, values)) throw new Error(`no message "${key}" in the English catalog`);
   return i18n.t(key, values);
 }

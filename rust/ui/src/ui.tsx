@@ -344,10 +344,12 @@ const AdvancedReset = createContext<AdvancedResets>({});
 function FieldLabel({ id, label, aside }: { id?: string; label: ReactNode; aside?: ReactNode }) {
   const { t } = useTranslation();
   const reset = useContext(AdvancedReset)[id ?? ""];
-  if (!aside && !reset) return <Label htmlFor={id}>{label}</Label>;
+  // The label names a reset button and a second control of the setting.
+  const labelId = id && `${id}-label`;
+  if (!aside && !reset) return <Label id={labelId} htmlFor={id}>{label}</Label>;
   return (
     <div className="flex items-center gap-2">
-      <Label id={reset && `${id}-label`} htmlFor={id} className="min-w-0 has-[>.w-full]:flex-1">
+      <Label id={labelId} htmlFor={id} className="min-w-0 has-[>.w-full]:flex-1">
         {label}
       </Label>
       {aside}
@@ -846,10 +848,15 @@ export function Status({
         className,
       )}
     >
-      <span className={cn("size-2 shrink-0 rounded-full", wrap && (compact ? "mt-1 sm:mt-1.5" : "mt-1.5"), dots[tone])} aria-hidden />
+      <span data-slot="status-dot" className={cn("size-2 shrink-0 rounded-full", wrap && (compact ? "mt-1 sm:mt-1.5" : "mt-1.5"), dots[tone])} aria-hidden />
       {dot ? <span className="sr-only sm:not-sr-only">{children}</span> : wrap ? <span className="min-w-0">{children}</span> : children}
     </span>
   );
+}
+
+/** The color of a series, beside its name in a legend. */
+export function Swatch({ color, className }: { color?: string; className?: string }) {
+  return <span data-slot="swatch" aria-hidden className={cn("size-2 shrink-0 rounded-full", className)} style={{ background: color }} />;
 }
 
 /** Episode tags win over years, so a year in an episode title stays muted; greedy, so the last tag wins. */

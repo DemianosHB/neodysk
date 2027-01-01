@@ -181,13 +181,19 @@ for (const back of [false, true]) {
 test("an advanced value can be reset, and a shorter history period is confirmed", async ({ page }) => {
   await page.goto("/settings/imports#queue-history-retention");
   const days = page.locator("#queue-history-retention");
+  const number = page.locator("#queue-history-retention-custom");
   const save = page.getByRole("button", { name: "Save changes" });
-  await days.fill("10");
+  const custom = async (value: string) => {
+    await days.click();
+    await page.getByRole("option", { name: "Custom…" }).click();
+    await number.fill(value);
+  };
+  await custom("10");
   await page.getByRole("button", { name: /^Reset to default/ }).click();
-  await expect(days).toHaveValue("30");
+  await expect(days).toContainText("30 days");
   await expect(days).toBeFocused();
 
-  await days.fill("10");
+  await custom("10");
   await save.click();
   const dialog = page.getByRole("alertdialog", { name: "Keep less history?" });
   await expect(dialog).toContainText("older than 10 days");
@@ -215,11 +221,16 @@ test("the storage experiment link reveals the bucket settings while PAR2 repair 
 
 test("a cleared number blocks the save, and a typed 0 is saved", async ({ page }) => {
   await page.goto("/settings/imports#queue-retention");
-  const days = page.locator("#queue-retention");
+  const list = page.locator("#queue-retention");
+  const days = page.locator("#queue-retention-custom");
   const save = page.getByRole("button", { name: "Save changes" });
   const before = (await serverSettings(page)).queue.nzb_retention_days;
   expect(before).toBeGreaterThan(0);
-  await expect(days).toHaveValue(String(before));
+  await list.click();
+  await page.getByRole("option", { name: "Custom…" }).click();
+  await days.fill(String(before + 1));
+  await save.click();
+  await expect(page.getByText("You have unsaved changes.")).toBeHidden();
 
   await days.fill("");
   await expect(days).toHaveValue("");
@@ -227,15 +238,15 @@ test("a cleared number blocks the save, and a typed 0 is saved", async ({ page }
   await save.click();
   await expect(days).toBeFocused();
   await expect(save).toBeEnabled();
-  expect((await serverSettings(page)).queue.nzb_retention_days).toBe(before);
+  expect((await serverSettings(page)).queue.nzb_retention_days).toBe(before + 1);
 
   await page.getByRole("button", { name: "Discard", exact: true }).click();
-  await expect(days).toHaveValue(String(before));
+  await expect(days).toHaveValue(String(before + 1));
 
   await days.fill("0");
   await save.click();
   await expect(page.getByText("You have unsaved changes.")).toBeHidden();
-  await expect(days).toHaveValue("0");
+  await expect(list).toContainText("Delete at once");
   expect((await serverSettings(page)).queue.nzb_retention_days).toBe(0);
 });
 
@@ -448,14 +459,17 @@ test("a save never undoes a change made elsewhere since the page read the settin
 test("a maintenance job waits while a save may have changed what it does", async ({ page }) => {
   const { release } = await loseSaves(page, true);
   await page.goto("/settings/maintenance");
-  const days = page.locator("#unread-days");
-  await expect(days).not.toHaveValue("");
-  const before = await days.inputValue();
+  const list = page.locator("#unread-days");
+  await expect(list).toContainText("30 days");
+  const pick = async (option: string) => {
+    await list.click();
+    await page.getByRole("option", { name: option }).click();
+  };
   const waits = page.getByText("Save these settings first to run it.");
   await expect(waits).toBeHidden();
-  await days.fill("77");
+  await pick("90 days");
   await saveChanges(page).click();
-  await days.fill(before);
+  await pick("30 days default");
   release();
   await expect(page.getByRole("alert").filter({ hasText: "the answer got lost" })).toBeVisible();
   await expect(waits).toBeVisible();
@@ -504,10 +518,13 @@ test("what is typed while Discard reads the settings stays", async ({ page }) =>
 test("leaving after a lost save keeps the jobs waiting until the settings are read", async ({ page }) => {
   const { release } = await loseSaves(page, true);
   await page.goto("/settings/maintenance");
-  const days = page.locator("#unread-days");
-  await expect(days).not.toHaveValue("");
-  const before = await days.inputValue();
-  await days.fill("77");
+  const list = page.locator("#unread-days");
+  await expect(list).toContainText("30 days");
+  const pick = async (option: string) => {
+    await list.click();
+    await page.getByRole("option", { name: option }).click();
+  };
+  await pick("90 days");
   await saveChanges(page).click();
   release();
   await expect(page.getByRole("alert").filter({ hasText: "the answer got lost" })).toBeVisible();
@@ -518,7 +535,7 @@ test("leaving after a lost save keeps the jobs waiting until the settings are re
   // Leaving again asks again: what the server holds is still unknown.
   await page.getByRole("link", { name: "Maintenance", exact: true }).click();
   await page.getByRole("button", { name: "Discard changes" }).click();
-  await expect(days).toHaveValue(before);
+  await expect(list).toContainText("30 days");
   await expect(page.getByText("Save these settings first to run it.")).toBeVisible();
 });
 

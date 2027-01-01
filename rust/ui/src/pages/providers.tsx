@@ -75,7 +75,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useOutdated } from "../connection";
 import { ago, bytes, duration, gigabytes, mbps, monthDay, num } from "../format";
 import { active, speedConnections, speedDepth } from "../speed-test";
-import { Empty, Failure, Field, IconButton, InfoTip, Loading, ReadFailure, SettingsSection, Status, type Tone } from "../ui";
+import { Meter } from "../progress";
+import { Empty, Failure, Field, IconButton, InfoTip, Loading, ReadFailure, SettingsSection, Status, type Tone, Swatch } from "../ui";
 import { blankProvider, ProviderSheet } from "./provider-sheet";
 import { ProviderTestDialog, type TestTarget, useProviderTests } from "./provider-test-dialog";
 
@@ -602,12 +603,10 @@ function UsageLine({ usage }: { usage: Usage }) {
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
       {usage.cap != null && (
-        <div className="bg-muted h-1.5 w-24 shrink-0 overflow-hidden rounded-full">
-          <div
-            className={cn("h-full rounded-full", usage.exhausted ? "bg-destructive" : share > 0.9 ? "bg-warning" : "bg-primary/70")}
-            style={{ width: `${share * 100}%` }}
-          />
-        </div>
+        <Meter
+          className="w-24 shrink-0"
+          parts={[{ id: "used", percent: share * 100, className: usage.exhausted ? "bg-destructive" : share > 0.9 ? "bg-warning" : "bg-primary/70" }]}
+        />
       )}
       <span className="text-muted-foreground min-w-0 tabular-nums">
         {usage.cap != null ? `${gigabytes(usage.used)} of ${gigabytes(usage.cap)}` : `${bytes(usage.used)} since ${monthDay(usage.since)}`}
@@ -864,7 +863,7 @@ function Row({
           {backbone && (
             <Badge variant="secondary">
               {/* A bar like its lane, so it never reads as a status dot. */}
-              {color && <span className="h-2.5 w-1 rounded-full" style={{ background: color }} />}
+              {color && <Swatch color={color} className="h-2.5 w-1" />}
               {backbone}
             </Badge>
           )}
