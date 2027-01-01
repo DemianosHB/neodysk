@@ -487,6 +487,8 @@ struct Volume {
     crypt: Option<Crypt>,
     /// Set instead of `crypt` when the parts hold several CBC chains.
     slices: Vec<Chain>,
+    /// Its NZB entry lists a part number twice, so it can mix the articles of two uploads.
+    disputed: bool,
 }
 
 /// One slice of a sliced file as the importer reads it.
@@ -1277,7 +1279,8 @@ async fn plan(
             layout => layout,
         };
         match layout {
-            Ok(volume) => {
+            Ok(mut volume) => {
+                volume.disputed = nzb.files[i].segments.iter().any(|s| s.disputed);
                 volumes.insert(i, volume);
             }
             // Media files and archive volumes fail the release. Others may be spare.
@@ -3423,6 +3426,7 @@ impl Volume {
             starts,
             crypt: None,
             slices: Vec::new(),
+            disputed: false,
         }
     }
 
@@ -3974,9 +3978,17 @@ async fn rar_set(
         scans.sort_by_cached_key(|(vol, ..)| part_place(&vol.name));
     }
 
+    let chains = match rar_members(job, &scans, named) {
+        // A volume that the NZB lists twice makes its members ambiguous. Keep that error if
+        // the join still fails: a repair cannot tell the volumes apart.
+        Err(error @ Error::Unrepairable(_)) if drop_copies(job, &mut scans) => {
+            rar_members(job, &scans, named).or(Err(error))?
+        }
+        chains => chains?,
+    };
     let volumes: Vec<&Volume> = scans.iter().map(|(vol, ..)| vol).collect();
     let mut members = Vec::new();
-    for chain in rar_members(job, &scans, named)? {
+    for chain in chains {
         let mut member: Option<Member> = None;
         for (vol_at, entry) in chain {
             let (vol, _, entries, _) = &scans[vol_at];
@@ -4116,6 +4128,47 @@ async fn rar_set(
     }
     job.note_set(set, ArchiveSet::checked);
     Ok(out)
+}
+
+/// Keeps one of the volumes with the same file name, size, headers and first 16 KB,
+/// and returns whether any went. Some indexers list each file several times, also as
+/// separate uploads.
+fn drop_copies(
+    job: &Job,
+    scans: &mut Vec<(Volume, rar::Volume, Vec<rar::Entry>, Option<Format>)>,
+) -> bool {
+    let (mut kept, mut copies) = (HashMap::new(), HashSet::new());
+    for (i, (vol, header, entries, _)) in scans.iter().enumerate() {
+        // Compare only volumes that start with their first article, by what the job holds.
+        let [part] = &vol.parts[..] else { continue };
+        let (0, Some(first)) = (part.data.start, part.segments.items.first()) else {
+            continue;
+        };
+        let want = usize::try_from(vol.size().min(HEAD as u64)).unwrap_or(HEAD);
+        let Some(head) = job
+            .bodies()
+            .get(&first.id)
+            .filter(|held| held.offset == 0 && held.data.len() as u64 == u64::from(first.size))
+            .and_then(|held| held.data.get(..want).map(<[u8]>::to_vec))
+        else {
+            continue;
+        };
+        let volume = (&vol.name, vol.size(), header.number, head);
+        let alike: &mut Vec<usize> = kept.entry(volume).or_default();
+        match alike.iter_mut().find(|other| scans[**other].2 == *entries) {
+            // The kept entry can mix the articles of two uploads.
+            Some(other) if scans[*other].0.disputed => {
+                copies.insert(std::mem::replace(other, i));
+            }
+            Some(_) => {
+                copies.insert(i);
+            }
+            None => alike.push(i),
+        }
+    }
+    let mut at = 0..scans.len();
+    scans.retain(|_| at.next().is_some_and(|i| !copies.contains(&i)));
+    !copies.is_empty()
 }
 
 /// The entries of each member to import as `(scan, entry)` pairs, in the order the
