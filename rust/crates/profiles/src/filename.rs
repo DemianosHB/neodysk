@@ -31,6 +31,11 @@ static SEASON_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bs(\d{1,2})(?![. _-]?e\d|[. _-]\d{1,2}\b|\d)\b").expect("valid regex")
 });
 
+static SEASON_RANGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:s|seasons?[. _]?)(\d{1,2})(?:-|\s?-\s?(?:s|season[. _]?))(\d{1,2})\b")
+        .expect("valid regex")
+});
+
 static LEADING_ARTICLES: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| HashSet::from(["the", "a", "an"]));
 static TRAILING_QUALIFIERS: LazyLock<HashSet<&'static str>> =
@@ -203,6 +208,16 @@ pub fn judge(title: &str, wanted: &Wanted) -> Verdict {
             Verdict::Mismatch
         }
     };
+    if let Ok(Some(range)) = SEASON_RANGE.captures(title)
+        && let (Some(first), Some(last)) = (group_i32(&range, 1), group_i32(&range, 2))
+        && first < last
+    {
+        return if (first..=last).contains(&wanted.season) {
+            Verdict::Unknown
+        } else {
+            Verdict::Mismatch
+        };
+    }
     let absolute = episode::absolute_numbers(title);
     if let Some(tag) = parse_episode(Some(title)) {
         if tag.season != wanted.season {
@@ -645,6 +660,11 @@ mod tests {
         ] {
             assert_eq!(judge(name, &wanted), verdict, "{name}");
         }
+        // A range of seasons holds each of them, and no other.
+        let second = Wanted::new(2, 1);
+        assert_eq!(judge("Show.S01-S03.1080p", &second), Unknown);
+        assert_eq!(judge("Show.S01-S03.1080p", &Wanted::new(4, 1)), Mismatch);
+        assert_eq!(judge("Show Season 1-3", &second), Unknown);
         // Without an absolute number or an air date, those forms do not say.
         let later = Wanted::new(2, 5);
         assert_eq!(judge("[Grp] Show - 17 (1080p)", &later), Unknown);
