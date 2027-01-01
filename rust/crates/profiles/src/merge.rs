@@ -2,6 +2,7 @@
 //! copies travel with the one that is listed.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 
 use jiff::Timestamp;
 
@@ -49,9 +50,9 @@ const SAME_POST_SECONDS: i64 = 3600;
 /// say so. One of them alone is often only how an indexer reports it.
 fn posted_apart(a: Release<'_>, b: Release<'_>) -> bool {
     match (a.poster, b.poster, a.usenet_date, b.usenet_date) {
-        (Some(p), Some(q), Some(s), Some(t)) => {
-            !p.eq_ignore_ascii_case(q)
-                && s.as_second().abs_diff(t.as_second()) > SAME_POST_SECONDS.unsigned_abs()
+        (Some(poster), Some(other), Some(date), Some(then)) => {
+            !poster.eq_ignore_ascii_case(other)
+                && date.as_second().abs_diff(then.as_second()) > SAME_POST_SECONDS.unsigned_abs()
         }
         _ => false,
     }
@@ -88,7 +89,7 @@ pub fn group<T>(items: Vec<T>, of: impl Fn(&T) -> Release<'_>) -> Vec<Vec<T>> {
 #[must_use]
 pub fn split_copies(
     candidates: Vec<Candidate>,
-    out_of_downloads: &HashSet<String>,
+    out_of_downloads: &HashSet<String, impl BuildHasher>,
 ) -> (Vec<Candidate>, HashMap<String, Vec<Candidate>>) {
     let mut leaders = Vec::new();
     let mut copies = HashMap::new();
@@ -120,7 +121,7 @@ pub fn split_copies(
 #[must_use]
 pub fn with_copies(
     leaders: Vec<Candidate>,
-    mut copies: HashMap<String, Vec<Candidate>>,
+    mut copies: HashMap<String, Vec<Candidate>, impl BuildHasher>,
 ) -> Vec<Candidate> {
     let mut out = Vec::with_capacity(leaders.len());
     for leader in leaders {
@@ -143,12 +144,11 @@ pub fn promote_copies(candidates: &mut [Candidate]) {
         let Some(leader) = c.copy_of.clone().filter(|l| !listed.contains(l)) else {
             continue;
         };
-        match instead.get(&leader) {
-            Some(new) => c.copy_of = Some(new.clone()),
-            None => {
-                instead.insert(leader, c.nzb_url.clone());
-                c.copy_of = None;
-            }
+        if let Some(new) = instead.get(&leader) {
+            c.copy_of = Some(new.clone());
+        } else {
+            instead.insert(leader, c.nzb_url.clone());
+            c.copy_of = None;
         }
     }
 }

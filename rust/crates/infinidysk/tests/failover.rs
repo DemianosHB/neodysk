@@ -217,7 +217,6 @@ fn candidate(title: &str, nzb_url: &str, size: i64) -> Candidate {
         verified_available: false,
         details_url: None,
         copy_of: None,
-        copy_of: None,
     }
 }
 

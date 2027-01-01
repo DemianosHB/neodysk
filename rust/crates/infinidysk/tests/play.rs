@@ -336,7 +336,6 @@ fn candidate(title: &str, nzb_url: &str, size: i64) -> Candidate {
         verified_available: false,
         details_url: None,
         copy_of: None,
-        copy_of: None,
     }
 }
 
@@ -6197,14 +6196,15 @@ async fn routed_nzbs(
 
 /// An indexer listing `items` of (release name, NZB path) with one size.
 async fn listing_indexer(nzb_addr: SocketAddr, items: &[(&str, &str)]) -> SocketAddr {
-    let items: String = items
-        .iter()
-        .map(|(title, path)| {
-            format!(
-                r#"<item><title>{title}</title><link>http://{nzb_addr}/{path}</link><enclosure url="http://{nzb_addr}/{path}" length="2800"/></item>"#
-            )
-        })
-        .collect();
+    use std::fmt::Write as _;
+    let items = items.iter().fold(String::new(), |mut out, (title, path)| {
+        let url = format!("http://{nzb_addr}/{path}");
+        let _ = write!(
+            out,
+            r#"<item><title>{title}</title><link>{url}</link><enclosure url="{url}" length="2800"/></item>"#
+        );
+        out
+    });
     let body =
         format!(r#"<?xml version="1.0"?><rss version="2.0"><channel>{items}</channel></rss>"#);
     http_server(200, Box::leak(body.into_boxed_str())).await.0

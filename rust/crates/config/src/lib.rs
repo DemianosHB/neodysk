@@ -227,6 +227,7 @@ impl fmt::Debug for Secret {
 /// plus the master switch for the external-ID resolvers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
+#[allow(clippy::struct_excessive_bools, reason = "independent user toggles")]
 pub struct Search {
     /// One exclude regex per line (bare .NET body or `/body/flags`); matching titles drop.
     pub exclude_patterns: String,

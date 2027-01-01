@@ -46,6 +46,7 @@ const MAX_SEARCH_PAGES: usize = 50;
 /// Snapshot of the config the search service reads, replaced atomically on config change
 /// (v1 reads `ConfigManager` per request).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "independent user toggles")]
 pub struct SearchSettings {
     pub profiles: ProfileConfig,
     pub indexers: IndexerConfig,
@@ -450,9 +451,17 @@ impl SearchService {
         hits: Vec<IndexerHit>,
     ) -> (Vec<IndexerHit>, HashMap<String, usize>) {
         let mut indexers = HashMap::new();
-        if !self.settings.read().await.merge_identical_releases {
+        let (merge_releases, configured) = {
+            let settings = self.settings.read().await;
+            (
+                settings.merge_identical_releases,
+                settings.indexers.indexers.clone(),
+            )
+        };
+        if !merge_releases {
             return (hits, indexers);
         }
+        let out = self.out_of_downloads(&configured, Timestamp::now()).await;
         let merged = merge::group(hits, release_of)
             .into_iter()
             .map(|mut members| {
@@ -461,7 +470,17 @@ impl SearchService {
                 if names.len() > 1 {
                     indexers.insert(members[0].item.nzb_url.clone(), names.len());
                 }
-                members.swap_remove(0)
+                // The first of an indexer with downloads left, else the first.
+                let best = members
+                    .iter()
+                    .position(|h| !out.contains(&h.indexer_name))
+                    .unwrap_or(0);
+                if best != 0
+                    && let Some(count) = indexers.remove(&members[0].item.nzb_url)
+                {
+                    indexers.insert(members[best].item.nzb_url.clone(), count);
+                }
+                members.swap_remove(best)
             })
             .collect();
         (merged, indexers)
@@ -1058,7 +1077,7 @@ impl SearchService {
                     .collect();
             }
             profile.rules.count_kept(
-                releases.into_iter(),
+                releases,
                 |h| h.item.title.as_str(),
                 |h| h.item.size,
                 |h| kind_for(r#type, &h.item.title),
