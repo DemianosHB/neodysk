@@ -3357,6 +3357,11 @@
         "user_profile": {
           "missing": "Eine Watchlist ordnet einen Overseerr- oder Jellyseerr-Nutzer einem Suchprofil zu, das es nicht mehr gibt, daher schlagen die Anfragen dieses Nutzers fehl. Wähle ein anderes Profil für den Nutzer."
         }
+      },
+      "search": {
+        "merge_identical_releases": {
+          "off": "Wird dasselbe Release je Indexer einmal aufgelistet, rutschen andere Releases nach unten. Fasse sie zusammen; die anderen NZBs werden weiterhin versucht, wenn eines scheitert."
+        }
       }
     },
     "safe": {
@@ -3435,7 +3440,9 @@
       "available": "Geprüft: verfügbar",
       "language": "Sprache: {{language}}",
       "subs": "Untertitel: {{subs}}",
-      "known": "Schon in Warteschlange oder Verlauf"
+      "known": "Schon in Warteschlange oder Verlauf",
+      "indexers_one": "{{count, number}} Indexer",
+      "indexers_other": "{{count, number}} Indexer"
     },
     "queued": "Eingereiht",
     "again": {
@@ -4556,6 +4563,10 @@
       "availability_url": {
         "label": "Adresse des Verfügbarkeitsdienstes",
         "hint": "Wird nur benutzt, wenn Lesen oder Melden an ist."
+      },
+      "merge": {
+        "hint": "Ein Release, das mehrere Indexer führen, nur einmal auflisten. Ihre anderen NZBs werden zuerst versucht, wenn das aufgelistete scheitert.",
+        "label": "Gleiche Releases zusammenfassen"
       }
     },
     "secret": {

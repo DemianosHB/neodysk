@@ -32,6 +32,7 @@ use crate::exclude::{self, ParsedPattern};
 use crate::filename;
 use crate::hits::{HitTracker, HitType};
 use crate::identity::{self, ExpectedIdentity};
+use crate::merge;
 use crate::ratelimit::RateLimiter;
 use crate::resolvers::Resolvers;
 use crate::selection::AddonSelections;
@@ -45,6 +46,7 @@ const MAX_SEARCH_PAGES: usize = 50;
 /// Snapshot of the config the search service reads, replaced atomically on config change
 /// (v1 reads `ConfigManager` per request).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "independent user toggles")]
 pub struct SearchSettings {
     pub profiles: ProfileConfig,
     pub indexers: IndexerConfig,
@@ -65,6 +67,8 @@ pub struct SearchSettings {
     /// `addon.require_access_tokens` (#794): a search profile's own token no longer opens
     /// the addon, Newznab and play routes; only per-person access tokens do.
     pub require_access_tokens: bool,
+    /// `search.merge_identical_releases` (#1375), see [`crate::merge`].
+    pub merge_identical_releases: bool,
 }
 
 impl Default for SearchSettings {
@@ -79,6 +83,7 @@ impl Default for SearchSettings {
             warden_hide_dead: false,
             result_cache_seconds: 0,
             require_access_tokens: false,
+            merge_identical_releases: true,
         }
     }
 }
@@ -395,14 +400,15 @@ impl SearchService {
         )
     }
 
-    /// `hits` as the profile `token` lists them: excluded names dropped, one entry per NZB,
-    /// in the profile's order, with what its rules leave out listed apart. `None` for an
-    /// unknown token.
+    /// `hits` as the profile `token` lists them: excluded names dropped, one entry per NZB
+    /// or per release (#1375), in the profile's order, with what its rules leave out listed
+    /// apart. The map counts the indexers of a merged release by the listed NZB URL.
+    /// `None` for an unknown token.
     pub async fn arrange_for_profile(
         &self,
         token: &str,
         hits: &[Vec<IndexerHit>],
-    ) -> Option<Arranged<IndexerHit>> {
+    ) -> Option<(Arranged<IndexerHit>, HashMap<String, usize>)> {
         let (profile, indexers) = {
             let s = self.settings.read().await;
             let profile = s.profiles.find_by_token(token)?.clone();
@@ -425,7 +431,8 @@ impl SearchService {
             &audio,
         )
         .await;
-        Some(profile.rules.apply(
+        let (sorted, indexers) = self.merge_hits(sorted).await;
+        let arranged = profile.rules.apply(
             sorted,
             |h| h.item.title.as_str(),
             |h| h.item.size,
@@ -433,7 +440,70 @@ impl SearchService {
             |h| language_tier(&audio, h.item.language.as_deref(), &h.item.title),
             |h| h.item.grabs.unwrap_or(0),
             |h| Kind::of_name(&h.item.title),
-        ))
+        );
+        Some((arranged, indexers))
+    }
+
+    /// One hit per release when `search.merge_identical_releases` is on, and by the NZB
+    /// URL of each merged one how many indexers list it (#1375).
+    pub async fn merge_hits(
+        &self,
+        hits: Vec<IndexerHit>,
+    ) -> (Vec<IndexerHit>, HashMap<String, usize>) {
+        let mut indexers = HashMap::new();
+        let (merge_releases, configured) = {
+            let settings = self.settings.read().await;
+            (
+                settings.merge_identical_releases,
+                settings.indexers.indexers.clone(),
+            )
+        };
+        if !merge_releases {
+            return (hits, indexers);
+        }
+        let out = self.out_of_downloads(&configured, Timestamp::now()).await;
+        let merged = merge::group(hits, release_of)
+            .into_iter()
+            .map(|mut members| {
+                let names: HashSet<&str> = members.iter().map(source_of).collect();
+                if names.len() > 1 {
+                    indexers.insert(members[0].item.nzb_url.clone(), names.len());
+                }
+                let best = leading_hit(&members, &out);
+                if best != 0
+                    && let Some(count) = indexers.remove(&members[0].item.nzb_url)
+                {
+                    indexers.insert(members[best].item.nzb_url.clone(), count);
+                }
+                members.swap_remove(best)
+            })
+            .collect();
+        (merged, indexers)
+    }
+
+    /// The indexers whose download limit is used up.
+    async fn out_of_downloads(
+        &self,
+        indexers: &[ConnectionDetails],
+        now: Timestamp,
+    ) -> HashSet<String> {
+        let mut out = HashSet::new();
+        for x in indexers {
+            let check = self
+                .hit_tracker
+                .check(
+                    &x.name,
+                    HitType::Download,
+                    opt_i64(x.download_limit),
+                    opt_i32(x.hit_limit_reset_time),
+                    now,
+                )
+                .await;
+            if check.is_some_and(|c| !c.allowed) {
+                out.insert(x.name.clone());
+            }
+        }
+        out
     }
 
     pub async fn get_profile(&self, token: &str) -> Option<Profile> {
@@ -846,7 +916,7 @@ impl SearchService {
                 && let Ok(g) = self.on_preflight.read()
                 && let Some(on_preflight) = g.as_ref()
             {
-                on_preflight(profile_token, r#type, id, &outcome.candidates);
+                on_preflight(profile_token, r#type, id, &listed(&outcome.candidates));
                 preflight_started.store(true, Ordering::Relaxed);
             }
             return Some(outcome.as_ref().clone());
@@ -901,13 +971,14 @@ impl SearchService {
         verify_identity: bool,
         start_preflight: bool,
     ) -> Option<SearchOutcome> {
-        let (profile, indexer_cfg, watchtower_enabled, warden_hide_dead) = {
+        let (profile, indexer_cfg, watchtower_enabled, warden_hide_dead, merge_releases) = {
             let s = self.settings.read().await;
             (
                 s.profiles.find_by_token(profile_token).cloned(),
                 s.indexers.clone(),
                 s.watchtower_enabled,
                 s.warden_hide_dead,
+                s.merge_identical_releases,
             )
         };
         let profile = self.serving_profile(profile?).await;
@@ -991,10 +1062,22 @@ impl SearchService {
         let already_textual = param(query_params, "q").is_some()
             && param(query_params, "imdbid").is_none()
             && param(query_params, "tvdbid").is_none();
+        let out = if merge_releases {
+            self.out_of_downloads(&indexers, now).await
+        } else {
+            HashSet::new()
+        };
         // How many of the hits the profile would list: rules and the cap per resolution.
-        let listed = |hits: &mut dyn Iterator<Item = &IndexerHit>| {
+        let kept = |hits: &mut dyn Iterator<Item = &IndexerHit>| {
+            let mut releases: Vec<&IndexerHit> = hits.collect();
+            if merge_releases {
+                releases = merge::group(releases, |h| release_of(h))
+                    .into_iter()
+                    .map(|g| g[leading_hit(&g, &out)])
+                    .collect();
+            }
             profile.rules.count_kept(
-                hits,
+                releases,
                 |h| h.item.title.as_str(),
                 |h| h.item.size,
                 |h| kind_for(r#type, &h.item.title),
@@ -1002,7 +1085,7 @@ impl SearchService {
         };
         if !already_textual
             && fallback_mode != FallbackMode::Off
-            && listed(&mut deduped.iter()) < fallback_threshold
+            && kept(&mut deduped.iter()) < fallback_threshold
         {
             let variants = self
                 .build_fallback_queries(r#type, query_params, client_query, fallback_mode, ct)
@@ -1041,7 +1124,7 @@ impl SearchService {
                         }
                         distinct.entry(h.item.nzb_url.as_str()).or_insert(h);
                     }
-                    if listed(&mut distinct.values().copied()) >= fallback_threshold {
+                    if kept(&mut distinct.values().copied()) >= fallback_threshold {
                         break;
                     }
                 }
@@ -1121,6 +1204,7 @@ impl SearchService {
                 info_hash: h.item.info_hash.clone(),
                 verified_available: false,
                 details_url: public_details_url(&h.item.guid),
+                copy_of: None,
             })
             .collect();
 
@@ -1135,11 +1219,20 @@ impl SearchService {
             add_warmed_season_bundle(&mut candidates, r#type, id, &warmer, ct).await;
         }
 
+        // One release on several indexers: the rules order and cap releases, and the copies
+        // of a kept one follow it (#1375).
+        let (releases, copies) = if merge_releases {
+            let out = self.out_of_downloads(&indexers, now).await;
+            merge::split_copies(candidates, &out)
+        } else {
+            (candidates, HashMap::new())
+        };
+
         // The warmed (verified) picks stay ahead of whatever the rules order.
         candidates = profile
             .rules
             .apply(
-                candidates,
+                releases,
                 |c| c.title.as_str(),
                 |c| c.size,
                 |c| c.posted,
@@ -1154,6 +1247,7 @@ impl SearchService {
                 |c| kind_for(r#type, &c.title),
             )
             .kept;
+        candidates = merge::with_copies(candidates, copies);
 
         if candidates.is_empty() {
             return Some(empty_outcome(profile_token, r#type, id));
@@ -1170,6 +1264,7 @@ impl SearchService {
                 .collect();
             if !alive.is_empty() {
                 candidates = alive;
+                merge::promote_copies(&mut candidates);
             }
         }
 
@@ -1184,7 +1279,7 @@ impl SearchService {
             && let Ok(g) = self.on_preflight.read()
             && let Some(on_preflight) = g.as_ref()
         {
-            on_preflight(profile_token, r#type, id, &candidates);
+            on_preflight(profile_token, r#type, id, &listed(&candidates));
         }
 
         Some(SearchOutcome {
@@ -1782,6 +1877,41 @@ fn kind_for(r#type: &str, title: &str) -> Kind {
         // Absolute numbering (`Title - 05`) is still one episode of a series.
         ("series", Kind::Movie) => Kind::Episode,
         (_, kind) => kind,
+    }
+}
+
+/// The candidates that are listed: not another indexer's copy of one (#1375).
+fn listed(candidates: &[Candidate]) -> Vec<Candidate> {
+    candidates
+        .iter()
+        .filter(|c| c.copy_of.is_none())
+        .cloned()
+        .collect()
+}
+
+/// Which of a release's hits is listed: the first of an indexer with downloads left, else
+/// the first.
+fn leading_hit<H: std::borrow::Borrow<IndexerHit>>(members: &[H], out: &HashSet<String>) -> usize {
+    members
+        .iter()
+        .position(|h| !out.contains(&h.borrow().indexer_name))
+        .unwrap_or(0)
+}
+
+/// The indexer a hit comes from: behind an aggregator, the one the aggregator names.
+fn source_of(h: &IndexerHit) -> &str {
+    h.item
+        .source_indexer_name
+        .as_deref()
+        .unwrap_or(&h.indexer_name)
+}
+
+fn release_of(h: &IndexerHit) -> merge::Release<'_> {
+    merge::Release {
+        title: &h.item.title,
+        size: h.item.size,
+        poster: h.item.poster.as_deref(),
+        usenet_date: h.item.usenet_date,
     }
 }
 
