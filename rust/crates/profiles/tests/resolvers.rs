@@ -872,6 +872,7 @@ async fn aliases_come_from_kitsu_titles_and_wikidata_labels_in_the_wanted_langua
             "/sparql",
             Reply::json(&json!({"results": {"bindings": [
                 {"label": {"value": "Der Film"}},
+                {"label": {"value": "Hi\u{1ec7}p"}},
                 {"label": {"value": "Фильм"}}
             ]}})),
         ),
@@ -884,5 +885,5 @@ async fn aliases_come_from_kitsu_titles_and_wikidata_labels_in_the_wanted_langua
         .aliases("movie", Some("1"), "kitsu:9", &["de".to_owned()], &ct)
         .await;
     // Names in another script than releases use are left out.
-    assert_eq!(found, ["Romaji", "English", "Der Film"]);
+    assert_eq!(found, ["Romaji", "English", "Der Film", "Hi\u{1ec7}p"]);
 }

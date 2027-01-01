@@ -1086,7 +1086,7 @@ impl SearchService {
             let mut identity = self.build_expected_identity(r#type, query_params, ct).await;
             if !identity.normalized_titles.is_empty() {
                 let aliases = self
-                    .aliases(r#type, query_params, id, &preferred_audio, ct)
+                    .aliases(r#type, query_params, id, &preferred_audio, client_query, ct)
                     .await;
                 identity
                     .normalized_titles
@@ -1158,7 +1158,7 @@ impl SearchService {
             let mut variants = variants;
             if !variants.is_empty() {
                 let aliases = self
-                    .aliases(r#type, query_params, id, &preferred_audio, ct)
+                    .aliases(r#type, query_params, id, &preferred_audio, client_query, ct)
                     .await;
                 add_alias_variants(&mut variants, &aliases);
             }
@@ -1687,12 +1687,17 @@ impl SearchService {
         query_params: &[(String, String)],
         content_id: &str,
         languages: &[String],
+        client_query: Option<&str>,
         ct: &CancellationToken,
     ) -> Vec<String> {
         let imdb = param(query_params, "imdbid").map(|s| s.strip_prefix("tt").unwrap_or(s));
         let tvdb = param(query_params, "tvdbid").and_then(|s| s.parse::<i32>().ok());
         let title = self.resolvers.title.get_title(r#type, imdb, tvdb, ct).await;
-        let mut seen = HashSet::from([filename::normalize_title(title.as_deref())]);
+        // The client's own title is the one the other queries ask under.
+        let mut seen = HashSet::from([
+            filename::normalize_title(title.as_deref()),
+            filename::normalize_title(client_query),
+        ]);
         let mut aliases = self
             .resolvers
             .aliases

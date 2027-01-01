@@ -472,7 +472,9 @@ impl EpisodeResolver {
 
 /// Whether a name is written in the Latin script, as release names are.
 fn latin(name: &str) -> bool {
-    name.chars().all(|c| !c.is_alphabetic() || c < '\u{250}')
+    // Latin with its extensions; the second block holds Vietnamese.
+    name.chars()
+        .all(|c| !c.is_alphabetic() || c < '\u{250}' || ('\u{1e00}'..='\u{1eff}').contains(&c))
 }
 
 /// The countries whose alternative titles count for a language.
@@ -550,7 +552,8 @@ impl AliasResolver {
             }
         }
         names.retain(|n| !n.trim().is_empty() && latin(n));
-        if !names.is_empty() || !ct.is_cancelled() {
+        // A cancelled lookup may lack a source's names; it must not stand for a day.
+        if !ct.is_cancelled() {
             let found = (!names.is_empty()).then(|| names.clone());
             self.cache.put(&key, found).await;
         }
