@@ -20,7 +20,7 @@ pub mod policy;
 pub use accounts::{Account, is_account_link, nzb_request, set_accounts};
 pub use body::{read_bounded, read_complete};
 pub use clients::{Options, client};
-pub use policed::{PolicedGet, get_policed};
+pub use policed::{OnRefusal, PolicedGet, get_policed};
 
 /// A failure that is safe to log and to show to a user.
 #[derive(Debug, thiserror::Error)]

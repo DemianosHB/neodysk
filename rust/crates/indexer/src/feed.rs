@@ -144,6 +144,7 @@ pub async fn fetch(
             trusted_host: None,
             max_bytes: MAX_FEED_BYTES,
             timeout: TIMEOUT,
+            on_refusal: None,
         },
         ct,
     )

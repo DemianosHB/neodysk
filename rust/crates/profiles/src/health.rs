@@ -30,19 +30,6 @@ pub enum Failure {
 /// indexer sent, which could repeat the key.
 #[must_use]
 pub fn classify(error: &Error) -> Option<Failure> {
-    // A Newznab code says more than the HTTP status around it: some indexers answer 403 for
-    // a used-up limit.
-    let by_code = |code: u16| match code {
-        100..=102 => Some(Failure::Account(format!(
-            "it refused the API key or the account (Newznab code {code})"
-        ))),
-        _ => None,
-    };
-    let by_status = |status: u16| match status {
-        401 | 403 => Some(Failure::Account(format!("it answered HTTP {status}"))),
-        500..=599 => Some(Failure::Temporary(format!("it answered HTTP {status}"))),
-        _ => None,
-    };
     match error {
         Error::Indexer { code, .. } => code.and_then(by_code),
         Error::Refused { code, .. } => by_code(*code),
@@ -52,6 +39,32 @@ pub fn classify(error: &Error) -> Option<Failure> {
         Error::Format { .. } => Some(Failure::Temporary("it sent an invalid answer".to_owned())),
         _ => None,
     }
+}
+
+// A Newznab code says more than the HTTP status around it: some indexers answer 403 for a
+// used-up limit.
+fn by_code(code: u16) -> Option<Failure> {
+    match code {
+        100..=102 => Some(Failure::Account(format!(
+            "it refused the API key or the account (Newznab code {code})"
+        ))),
+        _ => None,
+    }
+}
+
+fn by_status(status: u16) -> Option<Failure> {
+    match status {
+        401 | 403 => Some(Failure::Account(format!("it answered HTTP {status}"))),
+        500..=599 => Some(Failure::Temporary(format!("it answered HTTP {status}"))),
+        _ => None,
+    }
+}
+
+/// [`classify`] for an NZB download that answered with `status` and, in its body, perhaps a
+/// Newznab error `code`.
+#[must_use]
+pub fn classify_download(status: u16, code: Option<u16>) -> Option<Failure> {
+    code.map_or_else(|| by_status(status), by_code)
 }
 
 /// An indexer that started or stopped failing.
@@ -91,6 +104,8 @@ type Sink = Box<dyn Fn(Alert) + Send + Sync>;
 #[derive(Default)]
 pub struct IndexerHealth {
     states: Mutex<HashMap<String, State>>,
+    /// What [`IndexerHealth::retain`] last saw enabled; `None` until it ran.
+    live: Mutex<Option<HashMap<String, u64>>>,
     sink: RwLock<Option<Sink>>,
 }
 
@@ -117,6 +132,19 @@ impl IndexerHealth {
     ) {
         // Sent under the lock, so alerts leave in the order the state changed.
         let mut states = self.lock();
+        // A request that outlived its indexer's settings says nothing about the new ones.
+        let current = self
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_none_or(|live| {
+                live.get(indexer)
+                    .is_some_and(|now| fingerprint.is_none_or(|of_request| of_request == *now))
+            });
+        if !current {
+            return;
+        }
         let state = state_of(&mut states, indexer, fingerprint);
         state.failures = state.failures.saturating_add(1);
         let first = *state.first_failure.get_or_insert(now);
@@ -163,10 +191,13 @@ impl IndexerHealth {
     /// or key. `live` holds the fingerprint of each enabled indexer; a state that only a
     /// download made takes it on.
     pub fn retain(&self, live: &HashMap<String, u64>) {
-        self.lock().retain(|name, state| {
+        let mut states = self.lock();
+        *self.live.lock().unwrap_or_else(PoisonError::into_inner) = Some(live.clone());
+        states.retain(|name, state| {
             live.get(name)
                 .is_some_and(|now| *state.fingerprint.get_or_insert(*now) == *now)
         });
+        drop(states);
     }
 
     #[must_use]
@@ -235,6 +266,19 @@ mod tests {
         let sink = Arc::clone(&seen);
         health.set_sink(move |alert| sink.lock().unwrap().push(alert));
         (health, seen)
+    }
+
+    #[test]
+    fn a_request_that_outlived_its_indexers_settings_says_nothing() {
+        let (health, seen) = watched();
+        health.retain(&HashMap::from([("a".to_owned(), 2)]));
+        // Removed, then another key.
+        health.failed("b", Some(1), Failure::Account("no".to_owned()), at(0));
+        health.failed("a", Some(1), Failure::Account("no".to_owned()), at(0));
+        assert_eq!(*seen.lock().unwrap(), []);
+        assert_eq!(health.failing(), []);
+        health.failed("a", None, Failure::Account("no".to_owned()), at(0));
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     fn slow() -> Failure {

@@ -20,15 +20,25 @@ use crate::notifications::{EventKind, Notifier};
 /// How often the settings are read for a removed, disabled or changed indexer.
 const SETTINGS_EVERY: Duration = Duration::from_secs(5);
 
-pub(crate) async fn run(
+/// Takes the alerts from now on, so a search that fails before the task first runs is told
+/// too; the returned future keeps the settings in step.
+pub(crate) fn run(
     search: Arc<SearchService>,
     config: Arc<RwLock<ConfigStore>>,
     notifier: Arc<Notifier>,
     cancel: CancellationToken,
-) {
+) -> impl Future<Output = ()> + Send {
     search
         .indexer_health()
         .set_sink(move |alert| emit(&notifier, alert));
+    watch_settings(search, config, cancel)
+}
+
+async fn watch_settings(
+    search: Arc<SearchService>,
+    config: Arc<RwLock<ConfigStore>>,
+    cancel: CancellationToken,
+) {
     let mut tick = tokio::time::interval(SETTINGS_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {

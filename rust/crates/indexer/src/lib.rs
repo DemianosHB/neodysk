@@ -30,7 +30,7 @@ pub mod sync;
 /// drive it with untrusted bytes.
 pub mod xml;
 
-pub use client::NewznabClient;
+pub use client::{NewznabClient, error_code};
 pub use prowlarr::{ProwlarrClient, ProwlarrField, ProwlarrIndexer, ProwlarrSystemStatus};
 pub use reqwest::StatusCode;
 

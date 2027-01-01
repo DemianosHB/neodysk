@@ -555,8 +555,16 @@ async fn nzb_server(
                 } else {
                     rss.clone().into_bytes()
                 };
+                // `403 <xml>` as the NZB body answers the download with that status.
+                let (status, body) = match body.split_first_chunk::<4>() {
+                    Some((&[a, b, c, b' '], rest)) if a.is_ascii_digit() => (
+                        String::from_utf8_lossy(&[a, b, c]).into_owned(),
+                        rest.to_vec(),
+                    ),
+                    _ => ("200".to_owned(), body),
+                };
                 let out = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = sock.write_all(out.as_bytes()).await;
@@ -1313,4 +1321,32 @@ async fn a_refused_key_marks_the_indexer_as_failing_without_a_second_request() {
         targets.lock().unwrap().len() <= 2,
         "only the searches themselves"
     );
+}
+
+/// #1376: the download path says as much about the indexer as a search does.
+#[tokio::test]
+async fn a_refused_nzb_download_marks_the_indexer_as_failing() {
+    for (answer, failing) in [
+        ("401 no", true),
+        (
+            r#"<?xml version="1.0"?><error code="100" description="no"/>"#,
+            true,
+        ),
+        // A used-up limit is no fault, whatever status is around it.
+        (r#"403 <error code="501" description="limit"/>"#, false),
+        ("404 gone", false),
+    ] {
+        let (addr, _targets) = nzb_server(rss_pointing_at, answer).await;
+        let (app, state) = build_app_with_state(&format!("http://{addr}/api"), PROFILES).await;
+        let token = first_play_token(&app).await;
+        send(
+            &app,
+            "GET",
+            &format!("/api/search/tok/nzb/{token}.nzb"),
+            &[],
+        )
+        .await;
+        let marked = state.service.indexer_health().failing();
+        assert_eq!(!marked.is_empty(), failing, "{answer}: {marked:?}");
+    }
 }
