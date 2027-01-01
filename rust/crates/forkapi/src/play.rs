@@ -5365,7 +5365,7 @@ fn choose_video(videos: &[(&str, u64)], episode: Option<Episode>) -> Option<usiz
         }
         // Several videos numbered, none of them the one asked for: it is not in here.
         let numbered = |&i: &usize| infinidysk_profiles::filename::carries_number(videos[i].0);
-        if pool.len() > 1 && pool.iter().any(numbered) {
+        if videos.len() > 1 && pool.iter().any(numbered) {
             return None;
         }
     }
@@ -6376,7 +6376,7 @@ fn select_best_video<'a>(
             .iter()
             .filter(|v| !is_sample_candidate(v, videos) && !is_probably_decoy(&v.name))
             .collect();
-        if real.len() > 1
+        if videos.len() > 1
             && real
                 .iter()
                 .any(|v| infinidysk_profiles::filename::carries_number(&v.name))
@@ -7019,6 +7019,9 @@ mod tests {
         // The wrong episode being left out does not make the rest the wanted one.
         let mixed = [("x.S01E02.mkv", 9), ("plain.mkv", 5)];
         assert_eq!(pick(&mixed, Some((1, 1))), None);
+        // A sample next to the wrong episode does not make it the only video.
+        let sampled = [("x.S01E02.mkv", 900), ("x.S01E01-sample.mkv", 5)];
+        assert_eq!(pick(&sampled, Some((1, 1))), None);
         // One video, or files without numbers, are played as before.
         assert_eq!(
             pick(&[("x.S01E02.mkv", 5)], Some((1, 1))),
@@ -7751,6 +7754,10 @@ mod tests {
         let second = item("Show.S01E02.mkv", 3_900);
         let videos = vec![&first, &second];
         let best = select_best_video(&videos, Some(1), Some(3), Some("Show.S01.1080p"));
+        assert_eq!(best.map(|b| b.name.as_str()), None);
+        let sample = item("Show.S01E03-sample.mkv", 40);
+        let sampled = vec![&first, &sample];
+        let best = select_best_video(&sampled, Some(1), Some(3), Some("Show.S01.1080p"));
         assert_eq!(best.map(|b| b.name.as_str()), None);
     }
 
