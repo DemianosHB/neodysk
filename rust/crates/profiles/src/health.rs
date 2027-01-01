@@ -126,7 +126,7 @@ impl IndexerHealth {
                     && now.duration_since(first) >= TEMPORARY_SPAN)
                     .then_some(reason),
             };
-            match reason {
+            let alert = match reason {
                 Some(reason) if state.reported.is_none() => {
                     state.reported = Some((first, reason.clone()));
                     Some(Alert {
@@ -135,7 +135,9 @@ impl IndexerHealth {
                     })
                 }
                 _ => None,
-            }
+            };
+            drop(states);
+            alert
         };
         self.send(alert);
     }
@@ -148,6 +150,7 @@ impl IndexerHealth {
             let reported = state.reported.take();
             state.failures = 0;
             state.first_failure = None;
+            drop(states);
             reported.map(|_| Alert {
                 indexer: indexer.to_owned(),
                 failing: None,
@@ -261,7 +264,7 @@ mod tests {
         health.succeeded("a", 1);
         assert_eq!(seen.lock().unwrap().len(), 2);
         assert_eq!(seen.lock().unwrap()[1].failing, None);
-        assert!(health.failing().is_empty());
+        assert_eq!(health.failing(), []);
     }
 
     #[test]
@@ -270,12 +273,12 @@ mod tests {
         for _ in 0..9 {
             health.failed("a", Some(1), slow(), at(0));
         }
-        assert!(seen.lock().unwrap().is_empty(), "many, but within a minute");
+        assert_eq!(*seen.lock().unwrap(), [], "many, but within a minute");
         health.succeeded("a", 1);
         for minute in [0, 5, 10, 14] {
             health.failed("a", Some(1), slow(), at(minute));
         }
-        assert!(seen.lock().unwrap().is_empty(), "under five and 15 minutes");
+        assert_eq!(*seen.lock().unwrap(), [], "under five and 15 minutes");
         health.failed("a", Some(1), slow(), at(15));
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
@@ -289,7 +292,7 @@ mod tests {
         let left: Vec<String> = health.failing().into_iter().map(|f| f.indexer).collect();
         assert_eq!(left, ["b"]);
         health.retain(&HashMap::new());
-        assert!(health.failing().is_empty());
+        assert_eq!(health.failing(), []);
         assert_eq!(seen.lock().unwrap().len(), 2, "no recovery message");
     }
 
