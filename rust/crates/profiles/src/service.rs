@@ -1670,7 +1670,7 @@ impl SearchService {
         languages: &[String],
         ct: &CancellationToken,
     ) -> Vec<String> {
-        let imdb = param(query_params, "imdbid");
+        let imdb = param(query_params, "imdbid").map(|s| s.strip_prefix("tt").unwrap_or(s));
         let tvdb = param(query_params, "tvdbid").and_then(|s| s.parse::<i32>().ok());
         let title = self.resolvers.title.get_title(r#type, imdb, tvdb, ct).await;
         let mut seen = HashSet::from([filename::normalize_title(title.as_deref())]);
