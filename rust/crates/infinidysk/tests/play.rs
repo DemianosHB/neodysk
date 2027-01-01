@@ -335,6 +335,7 @@ fn candidate(title: &str, nzb_url: &str, size: i64) -> Candidate {
         info_hash: None,
         verified_available: false,
         details_url: None,
+        copy_of: None,
     }
 }
 
@@ -1684,6 +1685,8 @@ async fn hedge_group(
             // The backups must not wait for this: a hedge that is already used up (or never
             // needed) is the case under test.
             ("INFINIDYSK__PLAY__HEDGE_DELAY_SECONDS", "30"),
+            // One batch of two: the listed NZB and what is tried right after it.
+            ("INFINIDYSK__PLAY__MAX_CANDIDATES", "2"),
         ],
         loopback_client(&server),
     )
@@ -6250,5 +6253,139 @@ async fn a_next_episode_that_was_not_prepared_is_tried_again() {
     assert!(
         fetched.iter().any(|t| t.contains("/e2.nzb")),
         "{searched:?} {fetched:?}"
+    );
+}
+
+/// An NZB host that answers 404 for the paths named `gone` and `xml` for the rest.
+async fn routed_nzbs(
+    gone: &'static str,
+    xml: String,
+) -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let targets = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = targets.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let (seen, xml) = (seen.clone(), xml.clone());
+            tokio::spawn(async move {
+                let mut buf = vec![0; 4096];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    return;
+                };
+                let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let target = text.lines().next().unwrap_or("").to_owned();
+                let missing = target.contains(gone);
+                seen.lock().unwrap().push(target);
+                let (status, body) = if missing {
+                    ("404 Not Found", "")
+                } else {
+                    ("200 OK", xml.as_str())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (addr, targets)
+}
+
+/// An indexer listing `items` of (release name, NZB path) with one size.
+async fn listing_indexer(nzb_addr: SocketAddr, items: &[(&str, &str)]) -> SocketAddr {
+    use std::fmt::Write as _;
+    let items = items.iter().fold(String::new(), |mut out, (title, path)| {
+        let url = format!("http://{nzb_addr}/{path}");
+        let _ = write!(
+            out,
+            r#"<item><title>{title}</title><link>{url}</link><enclosure url="{url}" length="2800"/></item>"#
+        );
+        out
+    });
+    let body =
+        format!(r#"<?xml version="1.0"?><rss version="2.0"><channel>{items}</channel></rss>"#);
+    http_server(200, Box::leak(body.into_boxed_str())).await.0
+}
+
+const COPIES: [(&str, &str); 3] = [
+    ("Show.S01E01.1080p-grp", "gone.nzb"),
+    ("Show.S01E01.720p-grp", "other.nzb"),
+    ("show s01e01 1080p grp", "copy.nzb"),
+];
+
+/// One release listed twice is one stream entry, and its copy plays when the listed NZB
+/// cannot be fetched (#1375).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_of_a_release_is_tried_before_another_release() {
+    const ARTICLE: usize = 700;
+    let data = Corpus::generate(7, 4, ARTICLE).data.clone();
+    let articles = post("ep", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, fetched) = routed_nzbs("gone.nzb", xml).await;
+    let indexer = listing_indexer(nzb_addr, &COPIES).await;
+    let (app, _play, _db) = build_app_with_client(
+        &format!("http://{indexer}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__HEDGE_DELAY_SECONDS", "30"),
+            // One batch of two: the listed NZB and what is tried right after it.
+            ("INFINIDYSK__PLAY__MAX_CANDIDATES", "2"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+
+    let list = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/series/tt777:1:1.json",
+        &[],
+    )
+    .await;
+    let streams = list.json()["streams"].as_array().unwrap().clone();
+    assert_eq!(streams.len(), 2, "{}", list.text());
+    let url = streams[0]["url"].as_str().unwrap().to_owned();
+    let at = url.find("://").map_or(0, |i| i + 3);
+    let path = url[at + url[at..].find('/').unwrap()..].to_owned();
+    let played = send(&app, "GET", &path, &[]).await;
+    assert_eq!(played.code, StatusCode::OK, "{}", played.text());
+    assert!(played.body == data);
+    let fetched = fetched.lock().unwrap().clone();
+    assert!(
+        fetched.iter().any(|t| t.contains("/copy.nzb")),
+        "{fetched:?}"
+    );
+    assert!(
+        !fetched.iter().any(|t| t.contains("/other.nzb")),
+        "{fetched:?}"
+    );
+}
+
+#[tokio::test]
+async fn copies_are_listed_apart_when_merging_is_off() {
+    let (nzb_addr, _) = routed_nzbs("gone.nzb", String::new()).await;
+    let indexer = listing_indexer(nzb_addr, &COPIES).await;
+    let (app, _play, _db) = build_app(
+        &format!("http://{indexer}/api"),
+        PROFILES,
+        &[("INFINIDYSK__SEARCH__MERGE_IDENTICAL_RELEASES", "false")],
+    )
+    .await;
+    let list = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/series/tt777:1:1.json",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        list.json()["streams"].as_array().unwrap().len(),
+        3,
+        "{}",
+        list.text()
     );
 }

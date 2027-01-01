@@ -502,7 +502,7 @@ async fn newznab_error_element_is_protocol_error_not_format() {
         .await
         .unwrap_err();
 
-    let Error::Indexer(msg) = &err else {
+    let Error::Indexer { message: msg, .. } = &err else {
         panic!("expected Indexer, got {err:?}");
     };
     assert!(msg.contains("[100]"), "{msg}");
@@ -831,4 +831,19 @@ async fn loopback_indexer_stays_direct_despite_global_proxy() {
         seen.lock().expect("seen lock").is_empty(),
         "proxy must not be used"
     );
+}
+
+#[tokio::test]
+async fn an_error_status_keeps_the_newznab_code_of_its_body() {
+    let body = br#"<?xml version="1.0"?><error code="500" description="limit"/>"#.to_vec();
+    let reply = Reply {
+        status: "403 Forbidden",
+        ..Reply::ok(body)
+    };
+    let (addr, _requests) = serve(vec![reply]).await;
+    let err = client_for(addr, 4096)
+        .search("query", 100, &CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Refused { code: 500, .. }), "{err:?}");
 }

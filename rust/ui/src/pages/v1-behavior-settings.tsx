@@ -128,6 +128,7 @@ export function SearchSettings({ title, description }: SectionProps) {
           onChange={(e) => patch({ exclude_patterns: e.target.value })}
         />
       </Field>
+      <Toggle id="search-merge" label={<>{t("settings.search.merge.label")} <Locked locked={locked("search.merge_identical_releases")} /></>} hint={t("settings.search.merge.hint")} checked={s.merge_identical_releases} disabled={locked("search.merge_identical_releases")} onChange={(merge_identical_releases) => patch({ merge_identical_releases })} />
       <Field
         id="search-user-agent"
         label={<>{t("settings.search.retrieval_agent.label")} <Locked locked={locked("search.user_agent")} /></>}

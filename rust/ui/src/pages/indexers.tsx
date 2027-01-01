@@ -1,6 +1,6 @@
 // The indexer list (`indexers.*`) and its editor, saved through the settings document.
 
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { CircleAlert, Eye, EyeOff, Info, Loader2, Pencil, Plug, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
@@ -11,6 +11,7 @@ import type { MessageKey } from "../i18n";
 import { notAPassword, useSaveSettings, useSettings } from "../settings";
 import { AdvancedSettings, ConfirmButton, EditorSheet, Failure, Field, IconButton, Loading, SettingsSection, Toggle } from "../ui";
 import { fromUnit, toUnit } from "../units";
+import { EndsIn } from "../expiry";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -75,6 +76,11 @@ export function IndexersPanel({ title, description }: { title: string; descripti
   const { t } = useTranslation();
   const settings = useSettings();
   const save = useSaveSettings();
+  const failing = useQuery({
+    queryKey: ["indexers", "health"],
+    queryFn: () => body(api.GET("/api/v1/indexers/health")),
+    refetchInterval: 15_000,
+  });
   // The indexer being edited as it was opened; its row is found by name, because rows move when others change.
   // `"new"` for the add form, null when closed.
   const [editing, setEditing] = useState<Indexer | "new" | null>(null);
@@ -165,6 +171,7 @@ export function IndexersPanel({ title, description }: { title: string; descripti
               {indexers.map((ix, i) => {
                 const managed = ix.prowlarrIndexerId != null;
                 const key = ix.apiKey ? "••••" : "—";
+                const fault = failing.data?.find((f) => f.name === ix.name);
                 return (
                   <TableRow key={`${ix.name}-${i}`}>
                     <TableCell>
@@ -178,6 +185,7 @@ export function IndexersPanel({ title, description }: { title: string; descripti
                     <TableCell className="max-w-0 font-medium whitespace-normal md:max-w-40">
                       <span className="break-words">{ix.name}</span>
                       {managed && <Badge variant="outline" className="ml-1.5">{PROWLARR_BADGE}</Badge>}
+                      {fault && <Badge variant="destructive" className="ml-1.5">{t("settings.indexers.failing.badge")}</Badge>}
                       {ix.skipTlsVerification === true && ix.apiKey.trim() !== "" && (
                         <span title={t("settings.indexers.tls.flag")}>
                           <TriangleAlert className="ml-1.5 inline size-4 text-warning-text" />
@@ -188,6 +196,12 @@ export function IndexersPanel({ title, description }: { title: string; descripti
                         {t("settings.indexers.key_state", { key })}
                       </div>
                       {managed && <div className="text-muted-foreground text-xs font-normal">{t("settings.indexers.managed")}</div>}
+                      <EndsIn date={ix.expiresOn} />
+                      {fault && (
+                        <div className="text-destructive text-xs font-normal">
+                          {t("settings.indexers.failing.since", { time: new Date(fault.since_ms).toLocaleString(), reason: fault.reason })}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="hidden max-w-64 truncate md:table-cell" title={ix.url}>{ix.url}</TableCell>
                     <TableCell className="hidden md:table-cell">{key}</TableCell>
@@ -315,7 +329,16 @@ function IndexerSheet({
   const dirty =
     JSON.stringify(draft) !== JSON.stringify(initial) || JSON.stringify(numbers) !== JSON.stringify(initialNumbers());
 
+  const endDate = (
+    <Field id="ix-expires" label={t("subscription.field")}>
+      <Input id="ix-expires" type="date" value={draft.expiresOn ?? ""} onChange={(e) => set({ expiresOn: e.target.value || null })} />
+      <p className="text-muted-foreground text-xs">{t("subscription.hint")}</p>
+    </Field>
+  );
+
   const submit = () => {
+    // The end date is the one thing Prowlarr does not manage.
+    if (managed) return onSave({ ...initial, expiresOn: draft.expiresOn });
     if (!validate(false)) return;
     const changed = !indexer || connectionOf(next) !== connectionOf(indexer);
     const verified = current?.data?.outcome === "ok";
@@ -343,7 +366,6 @@ function IndexerSheet({
       }
       dirty={dirty}
       saving={saving || check.isPending}
-      readOnly={managed}
       error={error}
       notice={
         showBlocked && (
@@ -431,6 +453,7 @@ function IndexerSheet({
           <Toggle id="ix-ignore-categories" label={t("settings.indexers.editor.ignore_categories")} checked={draft.ignoreCategoryFilter ?? false} onChange={(ignoreCategoryFilter) => set({ ignoreCategoryFilter })} />
         </AdvancedSettings>
       </fieldset>
+      {endDate}
       {!managed && (
         <div className="space-y-2">
           <Button

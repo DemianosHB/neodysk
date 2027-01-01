@@ -555,8 +555,16 @@ async fn nzb_server(
                 } else {
                     rss.clone().into_bytes()
                 };
+                // `403 <xml>` as the NZB body answers the download with that status.
+                let (status, body) = match body.split_first_chunk::<4>() {
+                    Some((&[a, b, c, b' '], rest)) if a.is_ascii_digit() => (
+                        String::from_utf8_lossy(&[a, b, c]).into_owned(),
+                        rest.to_vec(),
+                    ),
+                    _ => ("200".to_owned(), body),
+                };
                 let out = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = sock.write_all(out.as_bytes()).await;
@@ -629,6 +637,7 @@ async fn nzb_proxy_answers_for_an_addon_only_profile() {
             info_hash: None,
             verified_available: false,
             details_url: None,
+            copy_of: None,
         }],
         "movie",
         "tok",
@@ -1284,4 +1293,63 @@ async fn search_indexers_can_be_narrowed_to_a_profile() {
     let parsed = get("&profile=only-b&quality=1").await.json();
     assert_eq!(parsed["results"][0]["resolution"], "2160p");
     assert_eq!(parsed["results"][1]["resolution"], "1080p");
+}
+
+#[tokio::test]
+async fn a_refused_key_marks_the_indexer_as_failing_without_a_second_request() {
+    const REFUSED: &str =
+        r#"<?xml version="1.0"?><error code="100" description="Incorrect key sekrit"/>"#;
+    let (addr, targets) = newznab_server(REFUSED).await;
+    let (app, state) = build_app_with_state(&format!("http://{addr}/api"), PROFILES).await;
+    for _ in 0..2 {
+        send(
+            &app,
+            "GET",
+            "/api/search/tok/lookup?type=movie&id=tt1375666",
+            &[],
+        )
+        .await;
+    }
+    let failing = state.service.indexer_health().failing();
+    assert_eq!(failing.len(), 1, "{failing:?}");
+    assert_eq!(failing[0].indexer, "a");
+    assert!(
+        !failing[0].reason.contains("sekrit"),
+        "{}",
+        failing[0].reason
+    );
+    assert!(
+        targets.lock().unwrap().len() <= 2,
+        "only the searches themselves"
+    );
+}
+
+/// #1376: the download path says as much about the indexer as a search does.
+#[tokio::test]
+async fn a_refused_nzb_download_marks_the_indexer_as_failing() {
+    for (answer, failing) in [
+        ("401 no", true),
+        (
+            r#"<?xml version="1.0"?><error code="100" description="no"/>"#,
+            true,
+        ),
+        // A used-up limit is no fault, whatever status is around it.
+        (r#"403 <error code="501" description="limit"/>"#, false),
+        ("404 gone", false),
+        // A login page says nothing at once, and it is no delivered NZB.
+        ("<html>sign in</html>", false),
+    ] {
+        let (addr, _targets) = nzb_server(rss_pointing_at, answer).await;
+        let (app, state) = build_app_with_state(&format!("http://{addr}/api"), PROFILES).await;
+        let token = first_play_token(&app).await;
+        send(
+            &app,
+            "GET",
+            &format!("/api/search/tok/nzb/{token}.nzb"),
+            &[],
+        )
+        .await;
+        let marked = state.service.indexer_health().failing();
+        assert_eq!(!marked.is_empty(), failing, "{answer}: {marked:?}");
+    }
 }

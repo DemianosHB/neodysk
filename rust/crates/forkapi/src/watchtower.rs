@@ -2026,6 +2026,8 @@ impl Watchtower {
         let min_grabs = wt.min_grabs;
         let mut filtered: Vec<Candidate> = candidates
             .into_iter()
+            // A copy of a release is only checked when it is needed (#1375).
+            .filter(|c| c.copy_of.is_none())
             .filter(|c| c.password.unwrap_or(0) == 0)
             .filter(|c| floor <= 0 || c.size <= 0 || c.size >= floor)
             .filter(|c| ceiling <= 0 || c.size <= 0 || c.size <= ceiling)
@@ -2787,6 +2789,7 @@ fn make_candidate(p: &WtPointer) -> Candidate {
         info_hash: None,
         verified_available: false,
         details_url: None,
+        copy_of: None,
     }
 }
 

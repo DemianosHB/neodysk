@@ -56,6 +56,16 @@ Release rules narrow and order what a profile lists. A new profile has none and 
 
 The rules also decide which releases a [fallback query](#search-profiles) counts, and in which order playback tries other releases when one fails. On the Search page, releases a profile leaves out are listed under the results with the reason. Because a search result is cached for a few minutes, a changed rule can take that long to show in the addon.
 
+## The same release on several indexers
+
+A release that several indexers list is shown once (`search.mergeIdenticalReleases`, **Settings → Search → Merge identical releases**, on by default). Two hits are the same release when their names match apart from case and separators and their sizes are within 5 %. When both the poster and the posting time differ, they are two posts and stay apart.
+
+- The other indexers' NZBs are **copies** of the listed one. Playback tries them first: when the listed NZB cannot be fetched, a copy plays instead of another release. A copy that names the same articles as an NZB no provider could serve is not checked again.
+- The listed one is a verified copy, else one of an indexer with downloads left, else the first in the profile's order.
+- **Most per resolution** and the fallback's minimum count releases, not NZBs.
+- The stream entry and the Search page say how many indexers list the release.
+- The Newznab adapter still returns every NZB, because an Arr chooses between indexers itself.
+
 ## Find releases by title
 
 On the Search page, switch to **Titles**, type the name of a movie or series and pick it from the list. For a series, choose the season and episode; leave the episode empty for season packs. neodysk then lists the releases the selected profile's Stremio addon would list for that title, in the same order, and you can preview or queue them.

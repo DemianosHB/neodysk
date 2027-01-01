@@ -79,9 +79,19 @@ async fn probe(client: &NewznabClient, ct: &tokio_util::sync::CancellationToken)
             Some(format!("HTTP {status}")),
         ),
         // Newznab codes 100 to 199 are about the account and its key.
-        Err(Error::Indexer(said)) if said.starts_with("[1") => {
-            verdict(KeyRefused, true, Some(false), Some(said))
-        }
+        Err(Error::Indexer {
+            code: Some(100..200),
+            message,
+        }) => verdict(KeyRefused, true, Some(false), Some(message)),
+        Err(Error::Refused {
+            status,
+            code: 100..200,
+        }) => verdict(
+            KeyRefused,
+            true,
+            Some(false),
+            Some(format!("HTTP {status}")),
+        ),
         Err(Error::Timeout(_)) => verdict(TimedOut, true, None, None),
         Err(error) => verdict(Failed, true, None, Some(error.to_string())),
     }

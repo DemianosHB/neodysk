@@ -30,8 +30,9 @@ pub mod sync;
 /// drive it with untrusted bytes.
 pub mod xml;
 
-pub use client::NewznabClient;
+pub use client::{NewznabClient, error_code};
 pub use prowlarr::{ProwlarrClient, ProwlarrField, ProwlarrIndexer, ProwlarrSystemStatus};
+pub use reqwest::StatusCode;
 
 /// Errors of indexer requests. Messages are controlled and never embed the request URL,
 /// the API key, or response body excerpts (the URL query carries the API key). Safe
@@ -71,8 +72,14 @@ pub enum Error {
         offset: u64,
     },
     /// Newznab `<error code="…" description="…"/>` root element: `"[code] description"`.
-    #[error("{0}")]
-    Indexer(String),
+    #[error("{message}")]
+    Indexer { code: Option<u16>, message: String },
+    /// An error status whose body is a Newznab error; the code says more than the status.
+    #[error("Indexer returned HTTP {status}.")]
+    Refused {
+        status: reqwest::StatusCode,
+        code: u16,
+    },
     // --- Prowlarr client ---
     #[error(
         "Prowlarr URL must be an absolute http(s) URL without credentials, query, or fragment."

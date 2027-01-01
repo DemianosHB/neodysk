@@ -1831,7 +1831,10 @@
       "takedown": "Takedown erkannt",
       "watchtower_found": "Watchtower hat ein Release gefunden",
       "watchtower_grab_failed": "Watchtower konnte kein Release holen",
-      "write_rejected": "Schreiben abgelehnt (schreibgeschützt)"
+      "write_rejected": "Schreiben abgelehnt (schreibgeschützt)",
+      "indexer_failing": "Indexer gestört",
+      "indexer_recovered": "Indexer funktioniert wieder",
+      "subscription_expiring": "Abo läuft aus"
     },
     "failed": "fehlgeschlagen",
     "field": {
@@ -3357,6 +3360,11 @@
         "user_profile": {
           "missing": "Eine Watchlist ordnet einen Overseerr- oder Jellyseerr-Nutzer einem Suchprofil zu, das es nicht mehr gibt, daher schlagen die Anfragen dieses Nutzers fehl. Wähle ein anderes Profil für den Nutzer."
         }
+      },
+      "search": {
+        "merge_identical_releases": {
+          "off": "Wird dasselbe Release je Indexer einmal aufgelistet, rutschen andere Releases nach unten. Fasse sie zusammen; die anderen NZBs werden weiterhin versucht, wenn eines scheitert."
+        }
       }
     },
     "safe": {
@@ -3435,7 +3443,9 @@
       "available": "Geprüft: verfügbar",
       "language": "Sprache: {{language}}",
       "subs": "Untertitel: {{subs}}",
-      "known": "Schon in Warteschlange oder Verlauf"
+      "known": "Schon in Warteschlange oder Verlauf",
+      "indexers_one": "{{count, number}} Indexer",
+      "indexers_other": "{{count, number}} Indexer"
     },
     "queued": "Eingereiht",
     "again": {
@@ -3971,6 +3981,10 @@
         "key_refused": "Der Indexer hat den API-Schlüssel abgelehnt.",
         "not_newznab": "Die Adresse antwortet, aber nicht wie eine Newznab-API. Prüfen Sie den Pfad.",
         "failed": "Der Indexer hat mit einem Fehler geantwortet."
+      },
+      "failing": {
+        "badge": "Gestört",
+        "since": "Seit {{time}}: {{reason}}"
       }
     },
     "library": {
@@ -4556,6 +4570,10 @@
       "availability_url": {
         "label": "Adresse des Verfügbarkeitsdienstes",
         "hint": "Wird nur benutzt, wenn Lesen oder Melden an ist."
+      },
+      "merge": {
+        "hint": "Ein Release, das mehrere Indexer führen, nur einmal auflisten. Ihre anderen NZBs werden zuerst versucht, wenn das aufgelistete scheitert.",
+        "label": "Gleiche Releases zusammenfassen"
       }
     },
     "secret": {
@@ -6194,5 +6212,13 @@
     "edit_dialog": {
       "title": "{{name}} bearbeiten"
     }
+  },
+  "subscription": {
+    "ended": "Abo am {{date}} abgelaufen",
+    "ends_in_one": "Abo endet morgen",
+    "ends_in_other": "Abo endet in {{count}} Tagen",
+    "field": "Abo läuft bis",
+    "hint": "Optional. Du wirst 14 Tage und 3 Tage vorher und am Tag selbst erinnert.",
+    "today": "Abo endet heute"
   }
 }

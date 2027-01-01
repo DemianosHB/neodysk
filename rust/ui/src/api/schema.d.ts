@@ -1511,6 +1511,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/indexers/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_indexer_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/indexers/test": {
         parameters: {
             query?: never;
@@ -4215,6 +4231,12 @@ export interface components {
             enableStrictMatching: boolean;
             /** @default true */
             enabled: boolean;
+            /**
+             * Format: date
+             * @description When the subscription ends (`YYYY-MM-DD`), for a reminder before it does.
+             * @default null
+             */
+            expiresOn: string | null;
             /** @default null */
             extraMovieCategories: string | null;
             /** @default null */
@@ -4527,7 +4549,7 @@ export interface components {
          * @description What happened. Serialized as the dotted name webhooks are subscribed to.
          * @enum {string}
          */
-        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "provider.recovered" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed" | "ip.blocked" | "ip.unblocked" | "login.new_device";
+        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "provider.recovered" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed" | "ip.blocked" | "ip.unblocked" | "login.new_device" | "indexer.failing" | "indexer.recovered" | "subscription.expiring";
         /** @description An unfinished change users may switch on while it is measured. */
         Experiment: {
             description: string;
@@ -4987,6 +5009,14 @@ export interface components {
              * @default null
              */
             timeoutSeconds: number | null;
+        };
+        /** @description An indexer that is failing now. */
+        IndexerFailingView: {
+            name: string;
+            /** @description Why, in words that never hold the URL, the key or what the indexer sent. */
+            reason: string;
+            /** Format: int64 */
+            since_ms: number;
         };
         /**
          * @description What the test found.
@@ -7466,6 +7496,12 @@ export interface components {
             backbone: string | null;
             /** @default true */
             enabled: boolean;
+            /**
+             * Format: date
+             * @description When the subscription ends (`YYYY-MM-DD`), for a reminder before it does.
+             * @default null
+             */
+            expires_on: string | null;
             /** @default  */
             hostname: string;
             /**
@@ -8877,6 +8913,12 @@ export interface components {
              */
             exclude_patterns: string;
             /**
+             * @description List a release that several indexers have only once; the other NZBs stay behind it
+             *     as its copies, which playback tries first (#1375). On by default.
+             * @default true
+             */
+            merge_identical_releases: boolean;
+            /**
              * @description Master switch for the external-ID resolvers (TVmaze/Wikidata/Kitsu/anime-lists).
              * @default true
              */
@@ -9377,6 +9419,7 @@ export interface components {
              *       "availability_report": false,
              *       "availability_url": "https://snzb.stream",
              *       "exclude_patterns": "",
+             *       "merge_identical_releases": true,
              *       "resolvers_enabled": true,
              *       "result_cache_seconds": 30,
              *       "search_user_agent": "nzbdav/0.0.0",
@@ -13713,6 +13756,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_indexer_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IndexerFailingView"][];
                 };
             };
         };

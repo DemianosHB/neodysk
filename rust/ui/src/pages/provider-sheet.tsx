@@ -39,6 +39,7 @@ export function blankProvider(priority: number): Provider {
     backbone: null,
     enabled: true,
     quota: null,
+    expires_on: null,
   };
 }
 
@@ -352,6 +353,9 @@ export function ProviderSheet({
               />
             </Field>
             <Toggle id="enabled" label={t("common.enabled")} checked={draft.enabled} onChange={(enabled) => set({ enabled })} />
+            <Field id="expires" label={t("subscription.field")} layout="horizontal" hint={t("subscription.hint")}>
+              <Input id="expires" type="date" className="w-40" value={draft.expires_on ?? ""} onChange={(e) => set({ expires_on: e.target.value || null })} />
+            </Field>
           </FieldGroup>
 
           <FieldGroup title={t("providers.sheet.group.quota")}>

@@ -900,6 +900,15 @@ pub async fn serve_with_primary(
         "provider-alerts",
         crate::provider_alerts::run(Arc::clone(&client), Arc::clone(&notifier), cancel.clone()),
     );
+    spawn_named(
+        "expiry-reminders",
+        crate::expiry_reminders::run(
+            db.clone(),
+            Arc::clone(&config),
+            Arc::clone(&notifier),
+            cancel.clone(),
+        ),
+    );
     queue.set_events({
         use crate::notifications::labels;
         let notifier = Arc::clone(&notifier);
@@ -1032,6 +1041,15 @@ pub async fn serve_with_primary(
     info!(
         hits,
         groups, selections, "hydrated persisted search state after start"
+    );
+    spawn_named(
+        "indexer-alerts",
+        crate::indexer_alerts::run(
+            Arc::clone(&search_service),
+            Arc::clone(&config),
+            Arc::clone(&notifier),
+            cancel.clone(),
+        ),
     );
     // Fork-API seam: one context backs the forkapi services (SAB API, warden, watchdog,
     // prowlarr sync).
