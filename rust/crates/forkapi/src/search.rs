@@ -38,6 +38,7 @@ use infinidysk_indexer::NewznabClient;
 use infinidysk_indexer::models::IndexerConfig;
 use infinidysk_profiles::cache::Candidate;
 use infinidysk_profiles::filename;
+use infinidysk_profiles::health;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred::{self, PreferredOrderStore};
 use infinidysk_profiles::{IndexerHit, Resolved, SearchService};
@@ -355,20 +356,29 @@ async fn search_indexers(
                     );
                 }
             };
+            let health = state.service.indexer_health();
+            let fingerprint = health::fingerprint(&x.url, &x.api_key);
             let items = match client.search(&q, limit, &ct).await {
-                Ok(items) => items,
+                Ok(items) => {
+                    health.succeeded(&x.name, fingerprint);
+                    items
+                }
                 Err(e) => {
+                    if let Some(failure) = health::classify(&e) {
+                        health.failed(&x.name, Some(fingerprint), failure, Timestamp::now());
+                    }
                     let msg = match &e {
-                        infinidysk_indexer::Error::Indexer(m) => {
+                        infinidysk_indexer::Error::Indexer { message, .. } => {
                             // Newznab <error> protocol element (e.g. "[100] ..."): a
                             // known failure, logged like the response errors below.
                             tracing::warn!(reason = %e, indexer = %x.name, "Indexer search failed.");
-                            m.clone()
+                            message.clone()
                         }
                         other => {
                             if matches!(
                                 other,
                                 infinidysk_indexer::Error::Status(_)
+                                    | infinidysk_indexer::Error::Refused { .. }
                                     | infinidysk_indexer::Error::TooLarge { .. }
                                     | infinidysk_indexer::Error::Format { .. }
                             ) {

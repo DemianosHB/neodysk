@@ -63,6 +63,12 @@ pub enum EventKind {
     /// An account signed in from an address or browser it had not used before (#830).
     #[serde(rename = "login.new_device")]
     LoginNewDevice,
+    /// An indexer refuses its key, or has not answered for a while (#1376).
+    #[serde(rename = "indexer.failing")]
+    IndexerFailing,
+    /// A failing indexer answers again.
+    #[serde(rename = "indexer.recovered")]
+    IndexerRecovered,
 }
 
 impl EventKind {
@@ -74,7 +80,7 @@ impl EventKind {
         !matches!(self, Self::QueueImportCompleted)
     }
 
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::HealthFailed,
         Self::HealthRepaired,
         Self::Par2RepairSucceeded,
@@ -94,6 +100,8 @@ impl EventKind {
         Self::IpBlocked,
         Self::IpUnblocked,
         Self::LoginNewDevice,
+        Self::IndexerFailing,
+        Self::IndexerRecovered,
     ];
 
     #[must_use]
@@ -118,6 +126,8 @@ impl EventKind {
             Self::IpBlocked => "ip.blocked",
             Self::IpUnblocked => "ip.unblocked",
             Self::LoginNewDevice => "login.new_device",
+            Self::IndexerFailing => "indexer.failing",
+            Self::IndexerRecovered => "indexer.recovered",
         }
     }
 
@@ -132,7 +142,8 @@ impl EventKind {
             | Self::QueueImportFailed
             | Self::ProviderUnreachable
             | Self::BackupRemoteFailed
-            | Self::Takedown => "ERROR",
+            | Self::Takedown
+            | Self::IndexerFailing => "ERROR",
             Self::HealthRepaired
             | Self::Par2RepairSucceeded
             | Self::WatchtowerFound
@@ -144,7 +155,8 @@ impl EventKind {
             | Self::IpBlocked
             | Self::IpUnblocked
             | Self::LoginNewDevice
-            | Self::RecommendationWarning => "WARNING",
+            | Self::RecommendationWarning
+            | Self::IndexerRecovered => "WARNING",
         }
     }
 
@@ -171,6 +183,8 @@ impl EventKind {
             Self::IpBlocked => "Address blocked after failed sign-ins",
             Self::IpUnblocked => "Address unblocked",
             Self::LoginNewDevice => "Sign-in from a new device",
+            Self::IndexerFailing => "Indexer failing",
+            Self::IndexerRecovered => "Indexer works again",
         }
     }
 }

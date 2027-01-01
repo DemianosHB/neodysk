@@ -21,7 +21,9 @@ export type NotificationEventKind =
   | "backup.remote.failed"
   | "ip.blocked"
   | "ip.unblocked"
-  | "login.new_device";
+  | "login.new_device"
+  | "indexer.failing"
+  | "indexer.recovered";
 
 export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "health.failed",
@@ -43,6 +45,8 @@ export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "ip.blocked",
   "ip.unblocked",
   "login.new_device",
+  "indexer.failing",
+  "indexer.recovered",
 ];
 
 export type WebhookFormat =
