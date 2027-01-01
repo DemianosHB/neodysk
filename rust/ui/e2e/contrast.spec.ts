@@ -24,7 +24,8 @@ test("a contrast theme still tells on from off, chosen from not chosen, and wher
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
   await expect(toggle).toBeFocused();
-  expect([await style(toggle, "outlineStyle"), await style(toggle, "outlineWidth")]).toEqual(["solid", "2px"]);
+  // The outline may still be on its way to its width.
+  await expect.poll(async () => [await style(toggle, "outlineStyle"), await style(toggle, "outlineWidth")]).toEqual(["solid", "2px"]);
 
   await page.goto("/overview");
   await settled(page);
