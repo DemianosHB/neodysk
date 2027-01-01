@@ -1454,9 +1454,11 @@ fn lacks_described(
 ) -> bool {
     // By content first: two sets can give one file two names, or two files one name.
     let is = |input: &Input, f: &infinidysk_par2::File| {
-        input
-            .hash_16k
-            .map_or(input.name == f.name, |hash| hash == f.hash_16k)
+        input.hash_16k.map_or(input.name == f.name, |hash| {
+            // A header that states no length cannot rule the file out.
+            let length = input.first.as_ref().map_or(0, |first| first.body.file_size);
+            hash == f.hash_16k && (length == 0 || length == f.length)
+        })
     };
     par2.iter().any(|(_, _, f)| {
         let spare = match names::classify(&f.name) {

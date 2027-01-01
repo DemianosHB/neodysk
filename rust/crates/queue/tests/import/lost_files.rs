@@ -234,3 +234,18 @@ async fn a_lost_file_that_starts_like_a_held_one_fails_the_import() {
     posted.insert(2, (OPAQUE[2], videos[0].1.clone()));
     check("same start, listed twice", &posted, &[1], None).await;
 }
+
+/// A file PAR2 does not list can start like the lost one; its length tells them apart.
+#[tokio::test]
+async fn an_unlisted_file_that_starts_like_a_lost_one_does_not_stand_in_for_it() {
+    let listed = noisy_mkv(1025, 40_000);
+    let mut unlisted = listed.clone();
+    unlisted.truncate(30_000);
+    let [index, _] = par2(&[("Clip.A.mkv", listed.clone())]);
+    let posted = [
+        ("Clip.B.mkv", unlisted),
+        (OPAQUE[0], listed),
+        ("x.par2", index),
+    ];
+    check("unlisted", &posted, &[1], None).await;
+}
