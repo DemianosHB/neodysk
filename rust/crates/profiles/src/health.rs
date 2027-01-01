@@ -132,19 +132,9 @@ impl IndexerHealth {
     ) {
         // Sent under the lock, so alerts leave in the order the state changed.
         let mut states = self.lock();
-        // A request that outlived its indexer's settings says nothing about the new ones.
-        let current = self
-            .live
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_none_or(|live| {
-                live.get(indexer)
-                    .is_some_and(|now| fingerprint.is_none_or(|of_request| of_request == *now))
-            });
-        if !current {
+        let Some(fingerprint) = self.current(indexer, fingerprint) else {
             return;
-        }
+        };
         let state = state_of(&mut states, indexer, fingerprint);
         state.failures = state.failures.saturating_add(1);
         let first = *state.first_failure.get_or_insert(now);
@@ -166,7 +156,10 @@ impl IndexerHealth {
     /// Records an answered search, which ends an outage.
     pub fn succeeded(&self, indexer: &str, fingerprint: u64) {
         let mut states = self.lock();
-        self.recover(indexer, state_of(&mut states, indexer, Some(fingerprint)));
+        let Some(fingerprint) = self.current(indexer, Some(fingerprint)) else {
+            return;
+        };
+        self.recover(indexer, state_of(&mut states, indexer, fingerprint));
         drop(states);
     }
 
@@ -177,6 +170,23 @@ impl IndexerHealth {
             self.recover(indexer, state);
         }
         drop(states);
+    }
+
+    /// The fingerprint a request's state belongs to: its own, or for a path that only
+    /// knows the name, the one the settings last showed. `None` when the request outlived
+    /// its indexer's settings and so says nothing about the new ones.
+    #[expect(clippy::option_option, reason = "stale and unknown are not the same")]
+    fn current(&self, indexer: &str, of_request: Option<u64>) -> Option<Option<u64>> {
+        let now = {
+            let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+            match live.as_ref() {
+                Some(live) => live.get(indexer).copied(),
+                None => return Some(of_request),
+            }
+        }?;
+        of_request
+            .is_none_or(|of_request| of_request == now)
+            .then_some(Some(now))
     }
 
     fn recover(&self, indexer: &str, state: &mut State) {
@@ -279,6 +289,20 @@ mod tests {
         assert_eq!(health.failing(), []);
         health.failed("a", None, Failure::Account("no".to_owned()), at(0));
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_late_answer_of_old_settings_changes_nothing() {
+        let (health, seen) = watched();
+        health.retain(&HashMap::from([("a".to_owned(), 1)]));
+        // Only the name is known here, so the state takes the fingerprint shown now.
+        health.failed("a", None, Failure::Account("no".to_owned()), at(0));
+        health.retain(&HashMap::from([("a".to_owned(), 2)]));
+        assert_eq!(health.failing(), []);
+        health.failed("a", Some(2), Failure::Account("no".to_owned()), at(1));
+        health.succeeded("a", 1);
+        assert_eq!(health.failing().len(), 1);
+        assert_eq!(seen.lock().unwrap().len(), 2);
     }
 
     fn slow() -> Failure {

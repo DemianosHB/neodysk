@@ -45,6 +45,14 @@ pub fn service_from_settings(s: &Settings) -> SearchService {
     SearchService::new(search_settings(s), Resolvers::new(resolver_config(s)))
 }
 
+/// Whether `body` looks like an NZB, plain or compressed, by its start alone.
+fn is_nzb(body: &[u8]) -> bool {
+    let head = &body[..body.len().min(4096)];
+    head.starts_with(&[0x1F, 0x8B])
+        || head.starts_with(b"BZh")
+        || head.windows(4).any(|w| w.eq_ignore_ascii_case(b"<nzb"))
+}
+
 /// Downloads one NZB from `indexer` and counts the download hit when it arrived.
 ///
 /// This runs inside the coalesced fetch, so a hit is one transfer the indexer served: a
@@ -71,13 +79,16 @@ pub(crate) async fn transfer_nzb(
     let temporary = |reason: &str| Some(health::Failure::Temporary(reason.to_owned()));
     let failure = match &fetched {
         // Some indexers answer a download they refuse with an error document.
-        Ok(Some(body)) => {
-            let code = infinidysk_indexer::error_code(body);
-            if code.is_none() {
-                search.indexer_health().downloaded(indexer);
-            }
-            code.and_then(|code| health::classify_download(200, Some(code)))
+        // Only an NZB ends an outage: some indexers answer 200 with an error document or a
+        // login page. The parse is kept for those, which are small.
+        Ok(Some(body)) if is_nzb(body) => {
+            search.indexer_health().downloaded(indexer);
+            None
         }
+        Ok(Some(body)) => match infinidysk_indexer::error_code(body) {
+            Some(code) => health::classify_download(200, Some(code)),
+            None => temporary("it sent something other than an NZB"),
+        },
         Ok(None) => refusal.into_inner().unwrap_or_else(PoisonError::into_inner),
         Err(FetchError::Failed(NzbMiss::TimedOut)) => temporary("it did not send an NZB in time"),
         Err(FetchError::Failed(NzbMiss::Transport)) => temporary("an NZB download from it failed"),

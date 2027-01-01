@@ -18,8 +18,8 @@ use crate::xml::{self, Element};
 const DEFAULT_USER_AGENT: &str = "NzbDav";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long the body of a refusal is waited for, at most half the request's time.
-const REFUSAL_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+/// How long the body of a refusal is waited for, at most half of the time left.
+const REFUSAL_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The code of a Newznab `<error>` answer.
 #[must_use]
@@ -189,6 +189,7 @@ impl NewznabClient {
         let mut extra: Vec<(&str, &str)> =
             vec![("apikey", self.api_key.as_str()), ("extended", "1")];
         extra.extend_from_slice(params);
+        let started = tokio::time::Instant::now();
         http::with_timeout(self.timeout, ct, async {
             let url = self.build_url(&extra);
             let client = self.http_client()?;
@@ -197,7 +198,7 @@ impl NewznabClient {
             if refused.is_client_error() || refused.is_server_error() {
                 // Its own bound: a body that stalls must not turn the refusal into a timeout.
                 let body = tokio::time::timeout(
-                    self.timeout.min(REFUSAL_BODY_WAIT) / 2,
+                    (self.timeout.saturating_sub(started.elapsed()) / 2).min(REFUSAL_BODY_WAIT),
                     http::read_bounded(resp, self.max_response_bytes),
                 )
                 .await;
