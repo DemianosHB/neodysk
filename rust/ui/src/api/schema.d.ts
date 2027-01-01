@@ -4231,6 +4231,12 @@ export interface components {
             enableStrictMatching: boolean;
             /** @default true */
             enabled: boolean;
+            /**
+             * Format: date
+             * @description When the subscription ends (`YYYY-MM-DD`), for a reminder before it does.
+             * @default null
+             */
+            expiresOn: string | null;
             /** @default null */
             extraMovieCategories: string | null;
             /** @default null */
@@ -4543,7 +4549,7 @@ export interface components {
          * @description What happened. Serialized as the dotted name webhooks are subscribed to.
          * @enum {string}
          */
-        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "provider.recovered" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed" | "ip.blocked" | "ip.unblocked" | "login.new_device" | "indexer.failing" | "indexer.recovered";
+        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "provider.recovered" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed" | "ip.blocked" | "ip.unblocked" | "login.new_device" | "indexer.failing" | "indexer.recovered" | "subscription.expiring";
         /** @description An unfinished change users may switch on while it is measured. */
         Experiment: {
             description: string;
@@ -7484,6 +7490,12 @@ export interface components {
             backbone: string | null;
             /** @default true */
             enabled: boolean;
+            /**
+             * Format: date
+             * @description When the subscription ends (`YYYY-MM-DD`), for a reminder before it does.
+             * @default null
+             */
+            expires_on: string | null;
             /** @default  */
             hostname: string;
             /**

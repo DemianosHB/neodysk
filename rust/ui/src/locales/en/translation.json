@@ -1923,6 +1923,7 @@
       "provider_unreachable": "Provider unreachable",
       "queue_forwarded": "Forwarded to SABnzbd",
       "recommendation_warning": "New recommendation warning",
+      "subscription_expiring": "Subscription ending",
       "takedown": "Takedown detected",
       "watchtower_found": "Watchtower found a release",
       "watchtower_grab_failed": "Watchtower grab failed",
@@ -5207,6 +5208,14 @@
       "title": "By workload",
       "workload": "Workload"
     }
+  },
+  "subscription": {
+    "ended": "Subscription ended on {{date}}",
+    "ends_in_one": "Subscription ends tomorrow",
+    "ends_in_other": "Subscription ends in {{count}} days",
+    "field": "Subscription ends",
+    "hint": "Optional. You get a reminder 14 days and 3 days before, and on the day.",
+    "today": "Subscription ends today"
   },
   "system": {
     "api_docs": "Open the API browser",

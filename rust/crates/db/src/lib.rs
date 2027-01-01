@@ -1330,6 +1330,14 @@ impl Db {
         self.config_write(set, remove, true).await
     }
 
+    /// The value of `key` in `config`.
+    pub async fn config_value(&self, key: &str) -> Result<Option<String>, Error> {
+        let sql = "SELECT value FROM config WHERE key = $1";
+        Ok(on!(self, pool => {
+            sqlx::query_scalar(sql).bind(key).fetch_optional(pool).await?
+        }))
+    }
+
     /// Reads and updates `key` in `config` inside one write transaction, so two writers
     /// never overwrite each other's change. Returns `false`, without inserting, when `key`
     /// is absent or `update` declines to change it.

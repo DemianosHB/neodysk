@@ -73,6 +73,7 @@ const eventLabels: Record<NotificationEventKind, MessageKey> = {
   "login.new_device": "notifications.event.login_new_device",
   "indexer.failing": "notifications.event.indexer_failing",
   "indexer.recovered": "notifications.event.indexer_recovered",
+  "subscription.expiring": "notifications.event.subscription_expiring",
 };
 
 function emptyWebhook(): NotificationWebhook {

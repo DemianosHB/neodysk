@@ -2275,6 +2275,7 @@ dependencies = [
  "infinidysk-search",
  "infinidysk-settings",
  "infinidysk-stream",
+ "jiff 1.1.1",
  "nix",
  "reqwest",
  "serde",

@@ -1955,7 +1955,8 @@
       "watchtower_grab_failed": "Échec de la récupération watchtower",
       "write_rejected": "Écriture refusée (lecture seule)",
       "indexer_failing": "Indexeur en panne",
-      "indexer_recovered": "Indexeur de nouveau opérationnel"
+      "indexer_recovered": "Indexeur de nouveau opérationnel",
+      "subscription_expiring": "Abonnement bientôt terminé"
     },
     "failed": "échec",
     "field": {
@@ -6090,5 +6091,14 @@
       "enable": "Activer Watchtower",
       "settings": "Réglages de Watchtower"
     }
+  },
+  "subscription": {
+    "ended": "Abonnement terminé le {{date}}",
+    "ends_in_many": "L'abonnement se termine dans {{count}} jours",
+    "ends_in_one": "L'abonnement se termine demain",
+    "ends_in_other": "L'abonnement se termine dans {{count}} jours",
+    "field": "Fin de l'abonnement",
+    "hint": "Facultatif. Un rappel est envoyé 14 jours et 3 jours avant, puis le jour même.",
+    "today": "L'abonnement se termine aujourd'hui"
   }
 }
