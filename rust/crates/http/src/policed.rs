@@ -74,6 +74,7 @@ pub async fn get_policed(
 }
 
 async fn follow(request: &PolicedGet<'_>, mut url: Url) -> Result<Option<Vec<u8>>, Error> {
+    let started = tokio::time::Instant::now();
     for _ in 0..=MAX_REDIRECTS {
         let host = url.host_str().unwrap_or_default().to_owned();
         let policy = hop_policy(request.policy, request.trusted_host, &host);
@@ -109,8 +110,9 @@ async fn follow(request: &PolicedGet<'_>, mut url: Url) -> Result<Option<Vec<u8>
         if !status.is_success() {
             if let Some(told) = request.on_refusal {
                 // A body that stalls must not turn the refusal into a timeout.
+                let left = request.timeout.saturating_sub(started.elapsed());
                 let body = tokio::time::timeout(
-                    REFUSAL_BODY_WAIT,
+                    (left / 2).min(REFUSAL_BODY_WAIT),
                     read_bounded(response, REFUSAL_BODY_BYTES),
                 )
                 .await;

@@ -1335,6 +1335,8 @@ async fn a_refused_nzb_download_marks_the_indexer_as_failing() {
         // A used-up limit is no fault, whatever status is around it.
         (r#"403 <error code="501" description="limit"/>"#, false),
         ("404 gone", false),
+        // A login page says nothing at once, and it is no delivered NZB.
+        ("<html>sign in</html>", false),
     ] {
         let (addr, _targets) = nzb_server(rss_pointing_at, answer).await;
         let (app, state) = build_app_with_state(&format!("http://{addr}/api"), PROFILES).await;
