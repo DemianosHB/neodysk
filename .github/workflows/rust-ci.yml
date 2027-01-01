@@ -323,23 +323,20 @@ jobs:
         with:
           manifest-path: rust/Cargo.toml
 
-  e2e:
-    # Browser tests of the setup wizard, Settings, sign-in and accessibility against the real
-    # binary (rust/ui/e2e). Same gate as `ui`: UI or Rust changes. The debug build restores the
-    # `test` cache that rust-ci-cache.yml writes on pushes to `rust`.
+  e2e-build:
+    # The server binary of the browser tests, built once for all `e2e` shards. Same gate as
+    # `ui`: UI or Rust changes. It builds in the test profile because the `test` cache holds that
+    # profile; rust-ci-cache.yml runs this same command, since `-p infinidysk` resolves other
+    # Tokio features than the workspace test build. In another profile every dependency
+    # compiles again, and without that step about a third. Keep the two commands in step.
     needs: paths
     if: needs.paths.outputs.ui_changed == 'true' || needs.paths.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: rust/ui/package-lock.json
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup
@@ -355,23 +352,58 @@ jobs:
           shared-key: test
           add-job-id-key: false
           save-if: false
+      - name: Build the server
+        working-directory: rust
+        run: cargo build -p infinidysk --locked --profile test
+      # Packed here: an artifact drops the executable bit, and zstd beats its zip on both ends.
+      - name: Pack the server
+        run: tar -C rust/target/debug -I 'zstd -T0 -3' -cf infinidysk.tar.zst infinidysk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-server
+          path: infinidysk.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  e2e:
+    # Browser tests of the setup wizard, Settings, sign-in and accessibility against the real
+    # binary (rust/ui/e2e), split into 2 shards. Skipped together with `e2e-build`.
+    needs: e2e-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: rust/ui/package-lock.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-server
+      - name: Unpack the server
+        run: mkdir -p rust/target/debug && tar -C rust/target/debug -I zstd -xf infinidysk.tar.zst
       - name: Build the UI
         working-directory: rust/ui
         run: npm ci && npm run build
-      - name: Build the server
-        working-directory: rust
-        run: cargo build -p infinidysk --locked
       - name: Install the browser
         working-directory: rust/ui
         run: npx playwright install --with-deps chromium
-      - name: Run the browser tests
+      - name: Run the browser tests (shard ${{ matrix.shard }}/2)
         working-directory: rust/ui
-        run: npm run test:e2e
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/2
       - name: Upload the report, traces and screenshots
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.shard }}
           path: |
             rust/ui/playwright-report
             rust/ui/test-results

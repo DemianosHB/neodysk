@@ -185,6 +185,14 @@ opt-level = 3
 [profile.dev.package.crc32fast]
 opt-level = 3
 
+# Password hashing: unoptimized argon2 takes about 350 ms per hash instead of 25 ms, and
+# nearly every browser test creates an account or signs in.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 # ponytail: a patched sqlx-sqlite lets Db::close wait for every SQLite handle. Upgrading
 # sqlx means reapplying the patch; drop it when upstream can wait for its handles. (#353)
 # See vendor/README.md.

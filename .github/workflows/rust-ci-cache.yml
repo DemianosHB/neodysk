@@ -73,7 +73,7 @@ jobs:
 
   test:
     # Mirrors rust-ci.yml `test` (and serves `test-postgres`, same profile), building
-    # the test binaries without running them.
+    # the test binaries without running them, and then `e2e-build`.
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -100,6 +100,11 @@ jobs:
       - name: Build the test binaries
         working-directory: rust
         run: cargo nextest run --workspace --locked --no-run
+      # Without the tests' dev-dependencies Tokio has other features, so it and everything on
+      # top of it is a second build that `e2e-build` needs in the cache.
+      - name: Build the server of the browser tests
+        working-directory: rust
+        run: cargo build -p infinidysk --locked --profile test
 
   test-sim:
     # Mirrors rust-ci.yml `test-sim`: the simulation cfg rebuilds the dependency
