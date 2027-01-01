@@ -230,4 +230,7 @@ async fn a_lost_file_that_starts_like_a_held_one_fails_the_import() {
     let [index, _] = par2(&videos);
     posted.push(("x.par2", index));
     check("same start", &posted, &[1], None).await;
+    // Nor does a second copy of it.
+    posted.insert(2, (OPAQUE[2], videos[0].1.clone()));
+    check("same start, listed twice", &posted, &[1], None).await;
 }

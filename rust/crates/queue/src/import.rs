@@ -1466,14 +1466,13 @@ fn lacks_described(
                 false
             }
         };
-        // Different files can start alike, so each needs an input of its own.
+        // Where different files start alike, nothing here tells which of them is in hand.
         let alike = || {
-            let same = par2.iter().filter(|(_, _, o)| o.hash_16k == f.hash_16k);
-            same.map(|(_, _, o)| (o.hash, o.length))
-                .collect::<HashSet<_>>()
-                .len()
+            par2.iter().any(|(_, _, o)| {
+                o.hash_16k == f.hash_16k && (o.hash, o.length) != (f.hash, f.length)
+            })
         };
-        !spare && held.iter().filter(|input| is(input, f)).count() < alike()
+        !spare && (alike() || !held.iter().any(|input| is(input, f)))
     })
 }
 
