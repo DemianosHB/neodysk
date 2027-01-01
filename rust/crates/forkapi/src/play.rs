@@ -6286,7 +6286,8 @@ fn parse_season_episode(r#type: &str, id: &str) -> (Option<i32>, Option<i32>) {
         return (None, None);
     }
     let parts: Vec<&str> = id.split(':').collect();
-    if parts.len() < 3 {
+    // An anime id without a season part leaves the season unknown.
+    if parts.len() < 3 || matches!(parts.as_slice(), ["kitsu" | "mal" | "anilist", _, _]) {
         return (None, None);
     }
     match (
@@ -7796,6 +7797,12 @@ mod tests {
         );
         assert_eq!(parse_season_episode("movie", "tt123:2:5"), (None, None));
         assert_eq!(parse_season_episode("series", "tt123"), (None, None));
+        // `{provider}:{id}:{episode}`: the second number is the show, not a season.
+        assert_eq!(parse_season_episode("series", "kitsu:123:5"), (None, None));
+        assert_eq!(
+            parse_season_episode("series", "mal:123:2:5"),
+            (Some(2), Some(5))
+        );
     }
 
     #[test]
