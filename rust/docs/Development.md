@@ -27,12 +27,14 @@ PR CI runs these jobs in parallel:
 | `test-postgres` | only the tests that reach PostgreSQL (selected by `.github/scripts/postgres-test-filter.sh`), against a PostgreSQL 17 service |
 | `deny` | `cargo deny` |
 | `ui` | `npm audit`, oxlint, the UI build and tests, the i18n check |
-| `e2e` | the Playwright browser tests in `rust/ui/e2e` against the real debug binary |
+| `e2e-build` | the server binary for the browser tests, built once |
+| `e2e` | the Playwright browser tests in `rust/ui/e2e` against that binary, split into 2 shards (`--shard=N/2`) that run in parallel |
 | `tokio-console` | `cargo check` of the diagnostics build with Tokio's task instrumentation, which no release compiles |
 | `workflow-scripts` | the fixture tests in `.github/scripts` (release notes, upstream check, ponytail check, PostgreSQL test filter) and the agent-trigger unit tests in `.github/agent` |
 | `ponytail` | every `ponytail:` marker links its tracking issue |
+| `ci-passed` | nothing of its own: it fails when any job above failed or was cancelled, and is the one check the branch ruleset should require (see [Releases](#releases)) |
 
-PRs that only change `rust/ui/` or `rust/docs/` skip the Rust jobs. PRs do not run a release build: clippy type-checks the workspace and the test job builds it, and the Docker workflow builds the release binary on tags. A PostgreSQL test is found by the `INFINIDYSK_TEST_POSTGRES_URL` it reads, so keep such a test in the file (or a module below the file) that reads the variable.
+The workflow starts on every PR, because a required check that never starts would block its PR. PRs that change nothing under `rust/`, or only `rust/ui/` or `rust/docs/`, skip the Rust jobs. PRs do not run a release build: clippy type-checks the workspace and the test job builds it, and the Docker workflow builds the release binary on tags. A PostgreSQL test is found by the `INFINIDYSK_TEST_POSTGRES_URL` it reads, so keep such a test in the file (or a module below the file) that reads the variable.
 
 `rust/.config/nextest.toml` configures the `test` job (and a local `cargo nextest run`): the slowest tests carry a higher `priority`, so they start first and the run does not end on one that began late; and `slow-timeout` (30 s period, terminated after four) kills a hung test instead of holding the job. A test that waits on the Arr tasks starts the app with a shortened `arr::Timing` (`Boot::arr_timing`) instead of waiting in real time; production always runs `Timing::default()`. The backup crash tests (`crash_every_step`) run the children of several crash points side by side, each on its own fixture, and check them in step order; no crash point is skipped. When you add a test that takes more than about 20 seconds, shorten it first and add it to the priority list only if it cannot get shorter.
 
@@ -120,17 +122,37 @@ Besides the compile and test checks, these run on their own workflows, so a scan
 
 `cargo audit` covers the crates. Trivy covers what the image adds on top — the `ubuntu:26.04` base, `ffmpeg`, `fuse3` and `postgresql-client` — which no cargo check can see. The scan after a release reports only, because a newly published advisory must not block a release that is already promoted; the weekly rescan of the newest Rust-line image is where a finding turns the run red. Both use `--ignore-unfixed`, so only advisories that have a fix are reported.
 
-The runtime stage upgrades the base image's packages at build time (`apt-get upgrade` in `rust/Dockerfile`) and removes the base image's unused `pebble` binary, so a published image carries the Ubuntu security updates published since the base image was built. A build reuses that layer from the cache: the packages are as old as the last build that ran the step. `ARG PACKAGES_REFRESHED` in the Dockerfile is the dated cache key — move the date to make every later build run the upgrade again, which the weekly `rust-image-scan.yml` findings call for. Before a release, dispatch `rust-docker-build-push.yml` with an empty tag once so the `rust-dev` image carries a refreshed package layer and the release build reuses it.
+The runtime stage upgrades the base image's packages at build time (`apt-get upgrade` in `rust/Dockerfile`) and removes the base image's unused `pebble` binary, so a published image carries the Ubuntu security updates published since the base image was built. A build reuses that layer from the cache: the packages are as old as the last build that ran the step. `ARG PACKAGES_REFRESHED` in the Dockerfile is the dated cache key — move the date to make every later build run the upgrade again, which the weekly `rust-image-scan.yml` findings call for. Only builds of a release tag write that cache, so a `rust-dev` build does not refresh the layer for the next release.
+
+## Releases
+
+Merging the release PR is the only manual step. What follows runs on its own:
+
+1. `rust-release-please.yml` creates the tag and a **draft** release with the changelog.
+2. The tag starts `rust-docker-build-push.yml`. Each platform builds its image and pushes it without a tag, then starts the container and waits until its health check passes.
+3. Only when both platforms are healthy, the image gets its `vX.Y.Z` tag (and `latest`, for the newest stable release) and a signed build provenance attestation.
+4. The same workflow adds the image digest and the SBOMs to the draft and publishes it. That starts `rust-release-notes.yml`, which puts the Highlights on top.
+
+If a platform does not build or does not become healthy, no tag moves and the release stays a draft. If a later step fails, the image is out already and only the release is still a draft. In both cases re-run the failed jobs of `rust-docker-build-push.yml`; for a fix in the code, merge it and release the next version.
+
+Commits that only touch `.github/`, `agents/`, `site/` or `rust/docs/` never reach the changelog and never cause a version bump (`exclude-paths` in `.release-please-config.json`).
+
+Two repository settings belong to this process and are not in the code (Settings → Rules → Rulesets):
+
+- The ruleset for the `rust` branch requires the status check `ci-passed`. Without it, a release PR can be merged while its tests still run.
+- A tag ruleset for `v*` restricts creations, updates and deletions, with the release-please GitHub App and the repository admins on the bypass list.
 
 ## AI code review
 
-PR-Agent ([`the-pr-agent/pr-agent`](https://github.com/the-pr-agent/pr-agent)) reviews every non-draft PR against `rust` that comes from a branch of this repository. It runs from `.github/workflows/pr-agent.yml` and uses Mistral 5 Flash with high reasoning effort (Mistral Small as fallback) and the maintainer's API key (`MISTRAL_API_KEY` secret). A model call may take up to 5 minutes; after that the fallback model takes over. It posts a review and code suggestions on open, reopen, ready-for-review and every new push; it does not rewrite the PR description. The review rules (which paths to skip, the `rust/AGENTS.md` rules to check) live in `.pr_agent.toml` at the repository root.
+PR-Agent ([`the-pr-agent/pr-agent`](https://github.com/the-pr-agent/pr-agent)) reviews every non-draft PR against `rust` that comes from a branch of this repository. It runs from `.github/workflows/pr-agent.yml` and uses Mistral 5 Flash with high reasoning effort (GLM 5.3 Flash on Mistral's API as fallback) and the maintainer's API key (`MISTRAL_API_KEY` secret). A model call may take up to 5 minutes; after that the fallback model takes over. It posts a review and code suggestions on open, reopen, ready-for-review and every new push; it does not rewrite the PR description. The review rules (which paths to skip, the `rust/AGENTS.md` rules to check) live in `.pr_agent.toml` at the repository root.
 
 Maintainers and collaborators can ask for more in a PR comment: `/review`, `/improve`, `/describe` or `/ask <question>`. Comments from anyone else are ignored, so outside contributors cannot spend the API budget. The workflow runs on `pull_request`, because GitHub blocks `pull_request_target` in public repositories by default. PRs from forks get no secrets there, so they are not reviewed automatically: a maintainer comments `/review` (and `/improve`) on them instead. The workflow never checks out or runs PR code.
 
 PR-Agent uses a dedicated GitHub App installation token instead of the automatic `GITHUB_TOKEN`, so its comments carry their own `[bot]` login. When its run on an `agent/*` branch finishes, `.github/workflows/pr-agent-followup.yml` looks for its open review threads (see below).
 
 ## Issue Agent
+
+The agent works on an issue only after someone with triage access sets the `auto` label on it. Opening an issue never starts it, not even for the repository owner. An issue created with the label already set starts it too. For a fresh session, remove the label and set it again.
 
 `.github/workflows/issue-agent.yml` and `.github/workflows/pr-agent-followup.yml` call `.github/agent/trigger.py`. The wrapper starts a dedicated Mistral session and logs the session ID, turn ID and every returned turn state. It keeps waiting after `Running` records. Only `Completed` without a `stop_reason` is success. Issue tasks get 12 turns in each budget and one new budget per workflow attempt; a follow-up session gets 6 turns. A `Completed` turn with `stop_reason="iteration_limit"` and a retryable `Failed` state in a keyed issue session continue in the same session and sandbox while turns remain. The prompts require bounded command output, narrow file reads and small consistent slices without declaring the whole issue done after only one slice.
 
@@ -182,7 +204,7 @@ The linter is [oxlint](https://oxc.rs/docs/guide/usage/linter) rather than ESLin
 
 ### Browser tests (Playwright)
 
-`rust/ui/e2e` drives the real UI against the real server: every test starts its own `infinidysk` binary on an empty folder inside the test's output folder (SQLite, no FUSE mount) and a small static server that serves `ui/dist` and proxies `/api`, so a flow can set up an instance without leaking into the next test. The server's environment is a fixed list — nothing is inherited but `PATH` — with the config, mount, STRM, temp and home folders inside the test folder, FUSE and media analysis off, and its port read from the server's own `listening` log line, so a test cannot get another process's port. A missing binary, or a `ui/dist` older than the UI source, fails with one line. The browser of a test reaches that server and nothing else: a context route stops a request to another origin, and a proxy that leads nowhere catches what a route does not see, a redirect hop (`e2e/guard.ts`, proven by `e2e/guard.spec.ts` with two loopback listeners and no binary). Specs ask the server through `api()`, never `page.request`, which goes through the context's proxy and ends in the sink. The suites cover the first-run wizard, Settings (providers, persisted and masked settings), sign-in and lockout, navigation and layout walks over the page table (`e2e/routes.ts`), and an axe accessibility check of the main pages. The provider connection check is stubbed in the browser, so no test talks to Usenet. PR CI runs them in the `e2e` job and uploads the report, traces and screenshots when a test fails.
+`rust/ui/e2e` drives the real UI against the real server: every test starts its own `infinidysk` binary on an empty folder inside the test's output folder (SQLite, no FUSE mount) and a small static server that serves `ui/dist` and proxies `/api`, so a flow can set up an instance without leaking into the next test. The server's environment is a fixed list — nothing is inherited but `PATH` — with the config, mount, STRM, temp and home folders inside the test folder, FUSE and media analysis off, and its port read from the server's own `listening` log line, so a test cannot get another process's port. A missing binary, or a `ui/dist` older than the UI source, fails with one line. The browser of a test reaches that server and nothing else: a context route stops a request to another origin, and a proxy that leads nowhere catches what a route does not see, a redirect hop (`e2e/guard.ts`, proven by `e2e/guard.spec.ts` with two loopback listeners and no binary). Specs ask the server through `api()`, never `page.request`, which goes through the context's proxy and ends in the sink. The suites cover the first-run wizard, Settings (providers, persisted and masked settings), sign-in and lockout, navigation and layout walks over the page table (`e2e/routes.ts`), and an axe accessibility check of the main pages. The provider connection check is stubbed in the browser, so no test talks to Usenet. PR CI builds the server once (`e2e-build`), runs the tests in two `e2e` shards with one worker per core, and uploads each shard's report, traces and screenshots when a test fails. Traces carry DOM snapshots and no screencast, which every test would pay for.
 
 ```sh
 cd rust && cargo build -p infinidysk      # the tests start rust/target/debug/infinidysk (INFINIDYSK_BIN overrides)
@@ -203,7 +225,7 @@ UI changes follow [`rust/DESIGN.md`](https://github.com/DemianosHB/neodysk/blob/
 
 ## Commits
 
-[Conventional Commits](https://www.conventionalcommits.org/): `<type>(<scope>): <short imperative description>`. PR titles describe the change for end users. Non-behavior work (CI, tests, docs, tooling) is `chore(<scope>)`, never bare `docs`/`ci`/`test`. Breaking changes use `!`. Never edit `CHANGELOG.md` by hand (release-please owns it). Push once after the last commit — every push starts a CI run.
+[Conventional Commits](https://www.conventionalcommits.org/): `<type>(<scope>): <short imperative description>`. PR titles describe the change for end users. When a PR has a single commit, its subject is the PR title, or the changelog lists the change twice. Non-behavior work (CI, tests, docs, tooling) is `chore(<scope>)`, never bare `docs`/`ci`/`test`. Breaking changes use `!`. Never edit `CHANGELOG.md` by hand (release-please owns it). Push once after the last commit — every push starts a CI run.
 
 Never write media/release titles in commits, PRs, issues, code, tests or docs — redact as `<release-name>` and describe generically.
 

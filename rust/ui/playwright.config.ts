@@ -18,11 +18,15 @@ export default defineConfig({
   // One retry in CI tells a flaky test from a broken one. A flaky test still fails the run.
   retries: ci ? 1 : 0,
   failOnFlakyTests: ci,
+  // Every core: a test mostly waits for its page or its server. Playwright's default is half.
+  workers: ci ? "100%" : undefined,
   // Only a failed test keeps its folder: trace, server.log and database.
   preserveOutput: "failures-only",
   reporter: ci ? [["list"], ["html", { open: "never" }]] : "list",
   use: {
-    trace: "retain-on-failure",
+    // Every test records a trace, so a failure's first run has one. The screencast is left out:
+    // it cost about a sixth of the run. The DOM snapshots show every step without it.
+    trace: { mode: "retain-on-failure", screenshots: false, snapshots: true, sources: true },
     screenshot: "only-on-failure",
     launchOptions: {
       // A browser that is already installed, when the Playwright download is not wanted.

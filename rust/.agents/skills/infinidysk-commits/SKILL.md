@@ -36,6 +36,8 @@ chore(ci): cache the rapidyenc build
 
 Same `<type>(<scope>): <description>` format; never omit the type. Describe the change for **end users**: what is fixed or introduced from their point of view, not how. Commit messages carry the technical detail.
 
+**A PR with a single commit uses the PR title as the commit subject** and puts the technical detail in the commit body. GitHub's squash merge keeps the PR title and that commit's whole message, so a different subject gives release-please two entries for one change. With two or more commits GitHub writes their subjects as a bulleted list, which release-please ignores, so there they stay technical:
+
 | Commit message (technical) | PR title (user-facing) |
 |----------------------------|------------------------|
 | `fix(nntp): count a dropped provider connection as one failure` | `fix(nntp): one dropped connection no longer shows up as several provider errors` |
