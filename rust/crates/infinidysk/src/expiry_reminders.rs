@@ -39,6 +39,8 @@ struct Subscription {
     /// As the message names it.
     name: String,
     date: Date,
+    /// A disabled entry sends nothing and keeps what was sent.
+    enabled: bool,
 }
 
 pub(crate) async fn run(
@@ -61,7 +63,7 @@ pub(crate) async fn run(
         let today = TimeZone::UTC.to_datetime(Timestamp::now()).date();
         let subscriptions = subscriptions(&config).await;
         if let Err(error) = remind(&db, &notifier, subscriptions, today).await {
-            tracing::warn!(%error, "subscription reminders could not be stored");
+            tracing::warn!(reason = %error, "subscription reminders could not be stored");
         }
     }
 }
@@ -71,9 +73,14 @@ async fn subscriptions(config: &RwLock<ConfigStore>) -> Vec<Subscription> {
     let settings = store.settings();
     let indexers = settings.indexers.indexers.iter().filter_map(|x| {
         Some(Subscription {
-            key: format!("indexer:{}", x.name),
+            // A Prowlarr sync may rename its indexers; its id stays.
+            key: x.prowlarr_indexer_id.map_or_else(
+                || format!("indexer:{}", x.name),
+                |id| format!("prowlarr:{id}"),
+            ),
             name: format!("indexer {}", x.name),
-            date: x.expires_on.filter(|_| x.enabled)?,
+            date: x.expires_on?,
+            enabled: x.enabled,
         })
     });
     let providers = settings.providers.iter().filter_map(|p| {
@@ -87,7 +94,8 @@ async fn subscriptions(config: &RwLock<ConfigStore>) -> Vec<Subscription> {
                     &p.name
                 })
             ),
-            date: p.expires_on.filter(|_| p.enabled)?,
+            date: p.expires_on?,
+            enabled: p.enabled,
         })
     });
     let all = indexers.chain(providers).collect();
@@ -129,7 +137,7 @@ fn due(
     let live: BTreeSet<&str> = subscriptions.iter().map(|s| s.key.as_str()).collect();
     sent.retain(|key, _| live.contains(key.as_str()));
     let mut out = Vec::new();
-    for s in subscriptions {
+    for s in subscriptions.iter().filter(|s| s.enabled) {
         let days = today
             .until((Unit::Day, s.date))
             .map_or(i32::MAX, |span| span.get_days());
@@ -173,6 +181,7 @@ mod tests {
             key: "indexer:a".into(),
             name: "indexer a".into(),
             date,
+            enabled: true,
         }]
     }
 
@@ -192,6 +201,18 @@ mod tests {
         assert_eq!(count(&mut sent, 18), 0);
         assert_eq!(count(&mut sent, 20), 1, "the day");
         assert_eq!(count(&mut sent, 25), 0, "past");
+    }
+
+    #[test]
+    fn disabling_and_enabling_again_sends_nothing_twice() {
+        let mut sent = BTreeMap::new();
+        let today = date(2030, 3, 1);
+        let mut entry = sub(date(2030, 3, 10));
+        assert_eq!(due(&mut sent, &entry, today).len(), 1);
+        entry[0].enabled = false;
+        assert_eq!(due(&mut sent, &entry, today), Vec::<String>::new());
+        entry[0].enabled = true;
+        assert_eq!(due(&mut sent, &entry, today), Vec::<String>::new());
     }
 
     #[test]
