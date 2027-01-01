@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { HttpError } from "./api/client";
 import { PROBE_MS, useConnection, useExpectedRestart, useOnline } from "./connection";
 import { fixed, lastTime } from "./format";
+import { useLive } from "./live-sample";
 import { InfoTip, keepFocus, useTitle } from "./ui";
 
 /**
@@ -18,7 +19,9 @@ export function ConnectionNotice({ onRetry }: { onRetry: () => Promise<void> }) 
   const online = useOnline();
   const restarting = useExpectedRestart();
   const [trying, setTrying] = useState(false);
-  const values = { time: lastTime(at) };
+  // The sample's server time, not the browser's receipt time, is what "last update" means.
+  const live = useLive();
+  const values = { time: lastTime(live.data?.at ?? at) };
   return (
     <div role="status">
       {state === "lost" && !restarting && (

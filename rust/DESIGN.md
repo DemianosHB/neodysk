@@ -866,7 +866,7 @@ Modals interrupt, so use them sparingly: to confirm, to collect input an action 
 
 A number on screen is a promise. It is current, or the page says how old it is.
 
-The server sends a `live` sample every 2 s. `ui/src/connection.ts` is the one place that judges their age. Never show a rate, a live dot, a countdown or a time left without asking it: while `useOutdated` is true they give way to "–", a neutral dot, or nothing. This is about what the server measured. A time that the page counts from a fixed moment ("opened 8 minutes ago", "removable in 3 days") stays true without it. Every reader takes the sample from `useLive`, where an older one never replaces a newer one, whichever way it came.
+The server sends a `live` sample every 2 s. `ui/src/connection.ts` is the one place that judges their age. Never show a rate, a live dot, a countdown or a time left without asking it: while `useOutdated` is true they give way to "–", a neutral dot, or nothing. This is about what the server measured. A time that the page counts from a fixed moment ("opened 8 minutes ago", "removable in 3 days") stays true without it. Every reader takes the sample from `useLive`, where an older one never replaces a newer one, whichever way it came. The browser clock measures only how long since a sample or answer arrived; the "last update" and "last known" labels show the server time in the sample (`LiveView.at`). A proxy can deliver an old sample late: its arrival makes the values current again, but the label keeps the older server time.
 
 | State | When | What shows |
 |---|---|---|

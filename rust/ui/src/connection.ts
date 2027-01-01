@@ -19,15 +19,16 @@ export type ConnectionState = "live" | "stale" | "lost" | "polling";
 
 export type Connection = {
   state: ConnectionState;
-  /** When the values on screen were true, as Unix milliseconds. */
+  /** When the server produced the values on screen, as Unix milliseconds. */
   at: number;
 };
 
 /**
- * Asks the server for a sample without the stream. Rejects when no answer comes. The function it resolves with puts the
- * answer on screen. It does not run when a sample of the stream was quicker, because that one is newer.
+ * Asks the server for a sample without the stream. Rejects when no answer comes. It resolves with the sample's server
+ * time and the function that puts it on screen. The function does not run when a stream sample was quicker, because
+ * that one is newer.
  */
-export type Probe = () => Promise<() => void>;
+export type Probe = () => Promise<{ at: number; show: () => void }>;
 
 /** How old a value may get. Without the stream it is renewed by requests, which may also be slow. */
 const oldAfter = (state: ConnectionState) => (state === "polling" ? PROBE_MS + PROBE_REQUEST_MS + TICK_MS : STALE_MS);
@@ -36,7 +37,10 @@ const oldAfter = (state: ConnectionState) => (state === "polling" ? PROBE_MS + P
 export function createConnection(now: () => number = Date.now) {
   let current: Connection = { state: "live", at: now() };
   const listeners = new Set<() => void>();
-  let sample = now();
+  // Receipt and sample time are separate: a proxy can deliver an old sample late. Only receipt decides staleness;
+  // the server time is what the page shows. A wrong browser clock therefore cannot age a fresh server value.
+  let received = now();
+  let sampled = received;
   let lastTick = now();
   // Silence while the page ran. A tab that slept, or a phone that was locked, could not hear anything.
   let quiet = 0;
@@ -45,23 +49,24 @@ export function createConnection(now: () => number = Date.now) {
 
   const set = (state: ConnectionState) => {
     // Live values change every 2 s, so only a change of state, or of the time that is shown, redraws the readers.
-    if (state === current.state && (state === "live" || sample === current.at)) return;
-    current = { state, at: sample };
+    if (state === current.state && (state === "live" || sampled === current.at)) return;
+    current = { state, at: sampled };
     listeners.forEach((run) => run());
   };
   const ask = (probe: Probe) => {
     probing ??= (async () => {
       const since = quiet;
-      const show = await probe().catch(() => undefined);
+      const answer = await probe().catch(() => undefined);
       probing = undefined;
       nextProbe = quiet + PROBE_MS;
       // The stream was quicker.
       if (quiet < since || current.state === "live") return;
-      if (show) {
-        show();
-        sample = now();
+      if (answer) {
+        answer.show();
+        received = now();
+        sampled = answer.at;
       }
-      set(show ? "polling" : "lost");
+      set(answer ? "polling" : "lost");
     })();
     return probing;
   };
@@ -71,9 +76,10 @@ export function createConnection(now: () => number = Date.now) {
       listeners.add(run);
       return () => void listeners.delete(run);
     },
-    /** A sample arrived. */
-    heard() {
-      sample = now();
+    /** A sample arrived. `at` is the server time it carries; receipt defaults to now for the initial clock start. */
+    heard(at: number = now()) {
+      received = now();
+      sampled = at;
       quiet = 0;
       nextProbe = PROBE_MS;
       set("live");
@@ -84,7 +90,7 @@ export function createConnection(now: () => number = Date.now) {
       quiet += Math.min(at - lastTick, 2 * TICK_MS);
       lastTick = at;
       // Also after a sleep, in which nothing renewed the values, whoever did so before.
-      if (current.state !== "lost" && at - sample >= oldAfter(current.state)) set("stale");
+      if (current.state !== "lost" && at - received >= oldAfter(current.state)) set("stale");
       if (quiet >= nextProbe) void ask(probe);
     },
     /** Asks right away, for a person who does not want to wait. */

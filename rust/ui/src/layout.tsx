@@ -107,7 +107,8 @@ function useLiveUpdates() {
         source.addEventListener(name, () => refresh.change(name));
       }
       source.addEventListener("live", (e) => {
-        if (showStreamed(client, JSON.parse((e as MessageEvent<string>).data) as Live)) connection.heard();
+        const sample = JSON.parse((e as MessageEvent<string>).data) as Live;
+        if (showStreamed(client, sample)) connection.heard(sample.at);
       });
       source.onopen = () => {
         // Reconnecting usually means the server restarted, perhaps on a new version.
@@ -129,10 +130,13 @@ function useLiveUpdates() {
     const probe = async () => {
       try {
         const sample = await body(api.GET("/api/v1/live", { signal: AbortSignal.timeout(PROBE_REQUEST_MS) }));
-        return () => {
-          showAnswer(client, sample);
-          refresh.change("reconnect");
-          reloadFailed(client);
+        return {
+          at: sample.at,
+          show: () => {
+            showAnswer(client, sample);
+            refresh.change("reconnect");
+            reloadFailed(client);
+          },
         };
       } catch (error) {
         if (error instanceof HttpError && error.status === 401) void client.invalidateQueries({ queryKey: authKey });
@@ -272,7 +276,7 @@ function Now() {
   const query = useLive();
   const live = query.data;
   const { state, at } = useConnection();
-  if (state === "stale" || state === "lost") return <Reconnecting at={at} />;
+  if (state === "stale" || state === "lost") return <Reconnecting at={live?.at ?? at} />;
   if (query.isPending) return <div className="h-11.5" />;
   if (!live) return null;
   const busy = live.providers.reduce((n, p) => n + p.active, 0);

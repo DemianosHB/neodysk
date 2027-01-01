@@ -98,7 +98,12 @@ export function Failure({ error, className }: { error: Error; className?: string
   );
 }
 
-/** The `ref` of a button that can go away while it has the focus. The focus then moves to the page instead of getting lost. */
+/**
+ * The `ref` cleanup of a retry button that can go away while it has the focus. React calls it on unmount; one animation
+ * frame later the browser has moved focus to `body`, and then it moves to the page. If another element has focus, or
+ * the page has no `#main`, it does nothing. Both retry buttons guard their handlers against a second click while their
+ * own request runs; separate buttons still join a query's request that is already running (`cancelRefetch: false`).
+ */
 export const keepFocus = (button: HTMLElement | null) => () => {
   if (button !== document.activeElement) return;
   requestAnimationFrame(() => {

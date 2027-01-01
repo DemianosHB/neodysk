@@ -23,8 +23,8 @@ function setup() {
   };
   const probe = () => {
     probes += 1;
-    const request = new Promise<() => void>((done, refuse) => {
-      requests.push({ due: now + delay, settle: () => (answers ? done(show) : refuse(new Error("refused"))) });
+    const request = new Promise<{ at: number; show: () => void }>((done, refuse) => {
+      requests.push({ due: now + delay, settle: () => (answers ? done({ at: now, show }) : refuse(new Error("refused"))) });
     });
     answer();
     return request;
@@ -136,7 +136,12 @@ test("asking by hand answers at once, and a sample that arrives meanwhile wins",
   // Whether the older answer is a failure or a sample, the newer one from the stream stays.
   for (const late of [(refuse: (e: Error) => void) => refuse(new Error("refused")), undefined]) {
     let settle = () => {};
-    const slow = s.c.ask(() => new Promise((done, refuse) => (settle = () => (late ? late(refuse) : done(s.show)))));
+    const slow = s.c.ask(
+      () =>
+        new Promise<{ at: number; show: () => void }>((done, refuse) => {
+          settle = () => (late ? late(refuse) : done({ at: s.now(), show: s.show }));
+        }),
+    );
     s.c.heard();
     settle();
     await slow;
@@ -147,6 +152,29 @@ test("asking by hand answers at once, and a sample that arrives meanwhile wins",
   s.server(true);
   await s.c.ask(s.probe);
   assert.equal(s.shown(), 1);
+});
+
+test("a delayed sample shows its server time but is fresh when it arrives", async () => {
+  const s = setup();
+  await s.run(10_000, true);
+  s.server(false);
+  await s.run(PROBE_MS);
+  assert.equal(s.c.get().state, "lost");
+  // The proxy held this sample back. Its server time is old, but its arrival renews the values now.
+  s.c.heard(s.now() - 60_000);
+  assert.deepEqual(s.c.get(), { state: "live", at: s.now() - 60_000 });
+  await s.run(STALE_MS - TICK_MS);
+  assert.equal(s.c.get().state, "live");
+  await s.run(TICK_MS);
+  assert.equal(s.c.get().state, "stale");
+});
+
+test("a probe answer keeps the server time it carries", async () => {
+  const s = setup();
+  await s.run(PROBE_MS);
+  assert.equal(s.c.get().state, "polling");
+  await s.c.ask(() => Promise.resolve({ at: s.now() - 30_000, show: s.show }));
+  assert.deepEqual(s.c.get(), { state: "polling", at: s.now() - 30_000 });
 });
 
 test("the end of an outage is told once, whether a sample or an answer ends it", async () => {

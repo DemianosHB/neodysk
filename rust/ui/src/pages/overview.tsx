@@ -667,7 +667,6 @@ export function Tiles({ tiles, flush, old }: { tiles: [ReactNode, ReactNode, Rea
 
 function Now({ live }: { live: Live }) {
   const { t } = useTranslation();
-  const { at } = useConnection();
   const old = useOutdated();
   const nearCap = live.article_cap > 0 && live.article_bytes >= live.article_cap * 0.9;
   // The same count as the sidebar's "Connections": busy ones, with the warm ones after them.
@@ -684,7 +683,7 @@ function Now({ live }: { live: Live }) {
             <span>
               <Trans
                 i18nKey="connection.last_known"
-                values={{ time: lastTime(at) }}
+                values={{ time: lastTime(live.at) }}
                 components={{ time: <span className="text-muted-foreground font-normal tabular-nums" /> }}
               />
             </span>
