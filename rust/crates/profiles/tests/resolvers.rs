@@ -857,3 +857,32 @@ async fn failed_malformed_and_cancelled_lookups_fail_open() {
     let resolver = TvdbIdResolver::new(config(&throttled));
     assert_eq!(resolver.get_tvdb_id("7654321", &cancelled).await, None);
 }
+
+#[tokio::test]
+async fn aliases_come_from_kitsu_titles_and_wikidata_labels_in_the_wanted_languages() {
+    let stub = stub(vec![
+        (
+            "/kitsu/anime/9",
+            Reply::json(&json!({"data": {"attributes": {
+                "canonicalTitle": "Romaji",
+                "titles": {"en": "English", "en_jp": "Romaji", "ja_jp": "日本"}
+            }}})),
+        ),
+        (
+            "/sparql",
+            Reply::json(&json!({"results": {"bindings": [
+                {"label": {"value": "Der Film"}},
+                {"label": {"value": "Фильм"}}
+            ]}})),
+        ),
+    ])
+    .await;
+    let resolvers = Resolvers::new(config(&stub));
+    let ct = CancellationToken::new();
+    let found = resolvers
+        .aliases
+        .aliases("movie", Some("1"), "kitsu:9", &["de".to_owned()], &ct)
+        .await;
+    // Names in another script than releases use are left out.
+    assert_eq!(found, ["Romaji", "English", "Der Film"]);
+}

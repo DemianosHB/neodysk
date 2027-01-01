@@ -459,6 +459,185 @@ impl EpisodeResolver {
     }
 }
 
+/// Whether a name is written in the Latin script, as release names are.
+fn latin(name: &str) -> bool {
+    name.chars().all(|c| !c.is_alphabetic() || c < '\u{250}')
+}
+
+/// The countries whose alternative titles count for a language.
+fn countries(language: &str) -> &'static [&'static str] {
+    match language {
+        "en" => &["US", "GB"],
+        "de" => &["DE", "AT", "CH"],
+        "fr" => &["FR"],
+        "es" => &["ES", "MX"],
+        "it" => &["IT"],
+        "pt" => &["PT", "BR"],
+        "nl" => &["NL"],
+        "pl" => &["PL"],
+        "sv" => &["SE"],
+        "da" => &["DK"],
+        "no" => &["NO"],
+        "fi" => &["FI"],
+        "ja" => &["JP"],
+        "ko" => &["KR"],
+        _ => &[],
+    }
+}
+
+/// Other titles releases of a movie or series may use.
+pub struct AliasResolver {
+    cfg: ResolverConfig,
+    cache: Cache<Vec<String>>,
+}
+
+impl AliasResolver {
+    #[must_use]
+    pub fn new(cfg: ResolverConfig) -> Self {
+        Self {
+            cfg,
+            cache: Cache::new(),
+        }
+    }
+
+    /// Latin-script titles, the likeliest first: Kitsu's for a `kitsu:` id, Wikidata's labels
+    /// in `languages`, then `TVmaze`'s alternative titles of those languages' countries and
+    /// its worldwide ones. Fail-open: a failed source adds nothing.
+    pub async fn aliases(
+        &self,
+        r#type: &str,
+        imdb_digits: Option<&str>,
+        content_id: &str,
+        languages: &[String],
+        ct: &CancellationToken,
+    ) -> Vec<String> {
+        if !self.cfg.enabled {
+            return Vec::new();
+        }
+        let imdb = imdb_digits.filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+        let languages: Vec<&str> = languages
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.len() == 2 && l.bytes().all(|b| b.is_ascii_lowercase()))
+            .collect();
+        let kitsu = content_id
+            .strip_prefix("kitsu:")
+            .and_then(|rest| rest.split(':').next())
+            .and_then(|id| id.parse::<i64>().ok());
+        let key = format!("{type}:{imdb:?}:{kitsu:?}:{}", languages.join(","));
+        if let Some(cached) = self.cache.get(&key).await {
+            return cached.unwrap_or_default();
+        }
+        let mut names = Vec::new();
+        if let Some(id) = kitsu {
+            self.kitsu(id, &mut names, ct).await;
+        }
+        if let Some(imdb) = imdb {
+            self.wikidata(imdb, &languages, &mut names, ct).await;
+            if r#type == "series" {
+                self.tvmaze(imdb, &languages, &mut names, ct).await;
+            }
+        }
+        names.retain(|n| !n.trim().is_empty() && latin(n));
+        if !names.is_empty() || !ct.is_cancelled() {
+            let found = (!names.is_empty()).then(|| names.clone());
+            self.cache.put(&key, found).await;
+        }
+        names
+    }
+
+    async fn kitsu(&self, id: i64, names: &mut Vec<String>, ct: &CancellationToken) {
+        let url = format!(
+            "{}/anime/{id}?fields%5Banime%5D=canonicalTitle,titles",
+            self.cfg.kitsu_base
+        );
+        let Some(doc) = fetch_json(&url, None, LOOKUP_TIMEOUT, 1 << 20, ct).await else {
+            return;
+        };
+        let attributes = &doc["data"]["attributes"];
+        for name in [
+            &attributes["canonicalTitle"],
+            &attributes["titles"]["en"],
+            &attributes["titles"]["en_jp"],
+        ] {
+            if let Some(name) = name.as_str()
+                && !names.iter().any(|n| n == name)
+            {
+                names.push(name.to_owned());
+            }
+        }
+    }
+
+    async fn wikidata(
+        &self,
+        imdb_digits: &str,
+        languages: &[&str],
+        names: &mut Vec<String>,
+        ct: &CancellationToken,
+    ) {
+        if languages.is_empty() {
+            return;
+        }
+        let list = languages
+            .iter()
+            .map(|l| format!("\"{l}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let query = format!(
+            "SELECT ?label WHERE {{ ?item wdt:P345 \"tt{imdb_digits}\" . ?item rdfs:label ?label . FILTER(LANG(?label) IN ({list})) }}"
+        );
+        let url = format!("{}?query={}", self.cfg.wikidata_base, escape(&query));
+        let accept = Some("application/sparql-results+json");
+        let Some(root) = fetch_json(&url, accept, LOOKUP_TIMEOUT, 1 << 20, ct).await else {
+            return;
+        };
+        for binding in sparql_bindings(&root).into_iter().flatten() {
+            if let Some(name) = sparql_string(&binding["label"]) {
+                names.push(name.to_owned());
+            }
+        }
+    }
+
+    async fn tvmaze(
+        &self,
+        imdb_digits: &str,
+        languages: &[&str],
+        names: &mut Vec<String>,
+        ct: &CancellationToken,
+    ) {
+        let base = &self.cfg.tvmaze_base;
+        let url = format!("{base}/lookup/shows?imdb=tt{imdb_digits}");
+        let Some(id) = fetch_json(&url, None, LOOKUP_TIMEOUT, 1 << 20, ct)
+            .await
+            .and_then(|show| show.get("id").and_then(Value::as_i64))
+        else {
+            return;
+        };
+        let url = format!("{base}/shows/{id}/akas");
+        let Some(akas) = fetch_json(&url, None, LOOKUP_TIMEOUT, 1 << 20, ct).await else {
+            return;
+        };
+        let akas = akas.as_array().map_or(&[][..], Vec::as_slice);
+        let wanted: Vec<&str> = languages
+            .iter()
+            .flat_map(|l| countries(l))
+            .copied()
+            .collect();
+        for local in [true, false] {
+            for aka in akas {
+                let country = aka["country"]["code"].as_str();
+                let takes = match country {
+                    Some(code) => local && wanted.contains(&code),
+                    None => !local,
+                };
+                if takes && let Some(name) = aka["name"].as_str() {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+    }
+}
+
 // --- TVmaze / Wikidata parsing helpers (also unit-tested directly) ---
 
 fn tvmaze_thetvdb(root: &Value) -> Option<i32> {
@@ -1360,6 +1539,7 @@ pub struct Resolvers {
     pub title: ImdbTitleResolver,
     pub external: ExternalIdResolver,
     pub episodes: EpisodeResolver,
+    pub aliases: AliasResolver,
 }
 
 impl Resolvers {
@@ -1371,6 +1551,7 @@ impl Resolvers {
             tmdb: TmdbIdResolver::new(cfg.clone()),
             title: ImdbTitleResolver::new(cfg.clone()),
             episodes: EpisodeResolver::new(cfg.clone()),
+            aliases: AliasResolver::new(cfg.clone()),
             external: ExternalIdResolver::new(cfg, anime_lists),
         }
     }
