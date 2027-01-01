@@ -10,7 +10,7 @@ import { cancelled, createPasskey, passkeysSupported } from "../../passkey";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { ConfirmButton, Failure, Field } from "../../ui";
+import { ConfirmButton, Failure, Field, ReadFailure } from "../../ui";
 
 /** Settings → Access → Passkeys, for the signed-in local account. */
 export function Passkeys() {
@@ -53,7 +53,7 @@ export function Passkeys() {
           {t("settings.access.passkeys.add")}
         </Button>
       </div>
-      {list.isError && <Failure error={list.error} />}
+      <ReadFailure query={list} />
       {list.data && list.data.passkeys.length > 0 && (
         <ul className="divide-border divide-y rounded-md border" aria-label={t("settings.access.passkeys.label")}>
           {list.data.passkeys.map((p) => (

@@ -21,7 +21,7 @@ import { WardenPanel } from "../warden";
 import { NotificationsPanel } from "../notifications";
 import { Button } from "@/components/ui/button";
 import { focusSectionTitle } from "@/components/ui/return-focus";
-import { ConfirmDialog, DiscardDialog, Failure, InfoTip, Loading, Locked, PageHeader } from "../../ui";
+import { ConfirmDialog, DiscardDialog, Failure, InfoTip, Loading, Locked, NotRefreshed, PageHeader, ReadFailure } from "../../ui";
 import { ArrInstances } from "../arr";
 import { Providers } from "../providers";
 import { AccessSettings } from "./access";
@@ -82,7 +82,8 @@ export function Settings() {
   const [bucketOff, setBucketOff] = useState(false);
   const bucketEstimate = useBucketEstimate(slug === "health" && !!settings.data && bucketVisibility(settings.data) === "settings");
   const auth = useAuth();
-  const status = useStatus(slug === "mount" || slug === "access");
+  const statusRead = useStatus(slug === "mount" || slug === "access");
+  const status = statusRead.data;
   const [draft, setDraft] = useState<Doc | null>(null);
   const [preview, setPreview] = useState<PreviewRequest | null>(null);
   const [refused, setRefused] = useState<PreviewRequest | null>(null);
@@ -353,6 +354,8 @@ export function Settings() {
       >
         <RecommendationsLink />
       </PageHeader>
+      <NotRefreshed query={settings} className="mb-6" />
+      {(slug === "mount" || slug === "access") && <ReadFailure query={statusRead} className="mb-6" />}
       <RestartBanner required={view.restart_required} />
       <div className="grid gap-6 md:grid-cols-[12rem_1fr] md:gap-10">
         <CategoryNav current={category} />

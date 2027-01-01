@@ -7,7 +7,7 @@ import { api, body, type Schemas } from "../api/client";
 import { appOrigin } from "../base";
 import { ago, stamp } from "../format";
 import { copyText, notAPassword, usePatchSettings, useSettings } from "../settings";
-import { ConfirmDialog, Empty, Failure, Field, Loading, SettingsSection, Status } from "../ui";
+import { ConfirmDialog, Empty, Field, Loading, NotRefreshed, ReadFailure, SettingsSection, Status } from "../ui";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -68,17 +68,11 @@ export function AddonAccess() {
 
   const title = t("addon_access.title");
   const description = t("addon_access.description");
-  if (tokens.isPending || settings.isPending) {
+  if (!tokens.data || !settings.data) {
     return (
       <SettingsSection title={title} description={description}>
-        <Loading />
-      </SettingsSection>
-    );
-  }
-  if (tokens.isError || settings.isError) {
-    return (
-      <SettingsSection title={title} description={description}>
-        <Failure error={(tokens.error ?? settings.error) as Error} />
+        <ReadFailure query={[tokens, settings]} />
+        {!tokens.error && !settings.error && <Loading />}
       </SettingsSection>
     );
   }
@@ -97,6 +91,7 @@ export function AddonAccess() {
         </Button>
       }
     >
+      <NotRefreshed query={[tokens, settings]} />
       <div className="flex flex-col gap-4">
         <Field
           id="addon-require-access"

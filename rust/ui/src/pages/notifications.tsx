@@ -16,7 +16,7 @@ import { ago, stamp } from "../format";
 import { MASK, notAPassword, useSaveSettings, useSettings, uuid } from "../settings";
 import { HttpError } from "../api/client";
 import { MediaServers } from "./media-servers";
-import { Empty, Failure, Loading, SettingsSection, Status } from "../ui";
+import { Empty, Loading, NotRefreshed, ReadFailure, SettingsSection, Status } from "../ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -111,15 +111,14 @@ export function NotificationsPanel({ title, description }: { title: string; desc
     onError: (e) => toast.error((e as Error).message),
   });
 
-  if (settings.isPending || status.isPending) {
+  if (!settings.data || !status.data) {
     return (
       <SettingsSection title={title} description={description}>
-        <Loading />
+        <ReadFailure query={[settings, status]} />
+        {!settings.error && !status.error && <Loading />}
       </SettingsSection>
     );
   }
-  if (!settings.data) return <SettingsSection title={title} description={description}><Failure error={settings.error as Error} /></SettingsSection>;
-  if (status.isError) return <SettingsSection title={title} description={description}><Failure error={status.error as Error} /></SettingsSection>;
 
   const view = settings.data;
   const webhooks = view.settings.notifications.webhooks;
@@ -160,6 +159,7 @@ export function NotificationsPanel({ title, description }: { title: string; desc
 
   return (
     <SettingsSection title={title} description={description}>
+      <NotRefreshed query={[settings, status]} />
       <div className="flex items-center justify-between gap-2">
         <p className="text-muted-foreground text-sm">
           <Trans

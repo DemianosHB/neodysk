@@ -9,7 +9,7 @@ import { CopyField, SecretField } from "../components/secret-field";
 import { ago, stamp } from "../format";
 import type { MessageKey } from "../i18n";
 import { notAPassword, usePatchSettings, useSettings } from "../settings";
-import { ConfirmDialog, Empty, Failure, Field, IconButton, Loading, PageHeader, Panel, Status, type Tone, useDiscardGuard } from "../ui";
+import { ConfirmDialog, Empty, Failure, Field, IconButton, Loading, NotRefreshed, PageHeader, Panel, ReadFailure, Status, type Tone, useDiscardGuard } from "../ui";
 import { NumberInput } from "@/components/number-input";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -73,9 +73,14 @@ export function Watchlists() {
     onError: (e) => toast.error((e as Error).message),
   });
 
-  const failed = settings.error ?? lists.error;
-  if (failed) return <Failure error={failed} />;
-  if (!settings.data || !lists.data) return <Loading />;
+  if (!settings.data || !lists.data)
+    return (
+      <>
+        <PageHeader title={t("watchlists.title")} description={t("watchlists.intro")} />
+        <ReadFailure query={[settings, lists]} />
+        {!settings.error && !lists.error && <Loading />}
+      </>
+    );
 
   const current = settings.data.settings;
   const configured = current.watchlists ?? [];
@@ -120,6 +125,7 @@ export function Watchlists() {
           <Plus className="size-4" /> {t("watchlists.add")}
         </Button>
       </PageHeader>
+      <NotRefreshed query={[settings, lists]} />
       {current.profiles.profiles.length === 0 && <Empty title={t("watchlists.no_profile.title")}>{t("watchlists.no_profile.body")}</Empty>}
       {current.profiles.profiles.length > 0 && lists.data.watchlists.length === 0 && (
         <Empty title={t("watchlists.empty.title")}>{t("watchlists.empty.hint")}</Empty>

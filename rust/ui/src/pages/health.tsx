@@ -20,25 +20,28 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
-  CheckStatus,
   checkResults,
+  CheckStatus,
   ConfirmDialog,
   Failure,
   healthStates,
   healthTones,
   InfoTip,
   Loading,
+  NotRefreshed,
   PAGE,
   PageCheckbox,
   PageHeader,
   Pager,
   pageWithin,
   Panel,
+  ReadFailure,
   ReleaseName,
   RowActions,
   SelectionBar,
   Status,
   TextConfirmDialog,
+  useReadFailed,
 } from "../ui";
 
 /** `/content/<category>/…/<name>` → name and category. */
@@ -126,17 +129,23 @@ function Summary() {
     queryKey: ["health", "summary"],
     queryFn: () => body(api.GET("/api/v1/health/summary")),
   });
-  if (!summary.isFetched) return <Loading />;
-  if (!summary.data?.states.length) return null;
+  // `Disabled`, right above, has nothing to say without them.
+  const settings = useSettings();
+  if (!summary.data && !summary.error) return <Loading />;
   return (
-    <div className="mb-6 flex flex-wrap gap-x-6 gap-y-2">
-      {summary.data.states.map(({ state, files }) => (
-        <Status key={state} tone={healthTones[state]}>
-          {t(healthStates[state])} <span className="text-muted-foreground tabular-nums">{num(files)}</span>
-          <InfoTip label={t(stateAbout[state])}>{t(stateHints[state])}</InfoTip>
-        </Status>
-      ))}
-    </div>
+    <>
+      <ReadFailure query={[settings, summary]} className="mb-6" />
+      {!!summary.data?.states.length && (
+        <div className="mb-6 flex flex-wrap gap-x-6 gap-y-2">
+          {summary.data.states.map(({ state, files }) => (
+            <Status key={state} tone={healthTones[state]}>
+              {t(healthStates[state])} <span className="text-muted-foreground tabular-nums">{num(files)}</span>
+              <InfoTip label={t(stateAbout[state])}>{t(stateHints[state])}</InfoTip>
+            </Status>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -192,12 +201,22 @@ function Reconcile() {
     },
   });
   const [deleting, setDeleting] = useState<Schemas["HeldReconcile"]>();
-  if (!held.isFetched) return <Loading />;
-  if (!held.data?.length) return null;
+  const failed = useReadFailed(held);
+  if (!held.data && !held.error) return <Loading />;
+  if (!held.data?.length)
+    return (
+      failed && (
+        <section className="mb-6">
+          <h2 className="mb-3 font-medium">{t("health.reconcile.title")}</h2>
+          <ReadFailure query={held} />
+        </section>
+      )
+    );
   return (
     <section className="mb-6">
       <h2 className="mb-1 font-medium">{t("health.reconcile.title")}</h2>
       <p className="text-muted-foreground mb-3">{t("health.reconcile.description")}</p>
+      <NotRefreshed query={held} className="mb-3" />
       {act.isError && <Failure error={act.error} className="mb-3" />}
       <div className="space-y-3">
         {held.data.map((run) => (
@@ -482,6 +501,7 @@ function Attention() {
     placeholderData: keepPreviousData,
   });
   const data = list.data;
+  const failed = useReadFailed(list);
   const total = data?.total ?? 0;
   const inProgress = data?.in_progress ?? 0;
   // Handled files leave the list; once a page empties, show the one before it. Only a settled response
@@ -539,13 +559,11 @@ function Attention() {
     }
   };
   // Not on a later page, which is a new query with the rows of the last one.
-  if (list.isPending && !list.isFetched) return <Loading />;
-  // A failed list loads again.
-  if (!data && !list.isError) return null;
+  if (!data && !list.error) return <Loading />;
   // A failure shows with the last result and the selection, which stay until the next action even when no page could be
   // read.
   // A failed refresh can keep an earlier empty answer; its error still shows.
-  if (data && total === 0 && inProgress === 0 && !outcome && selected.size === 0 && !list.isError) return null;
+  if (data && total === 0 && inProgress === 0 && !outcome && selected.size === 0 && !failed) return null;
   const page = data?.files ?? [];
   const ids = page.map((file) => file.item_id);
   const chosen = [...selected];
@@ -578,7 +596,7 @@ function Attention() {
         <span>{t("health.attention.remove")}</span>
         {deletesUnowned && ` ${t("health.attention.unowned_deleted")}`}
       </p>
-      {list.isError && <Failure error={list.error} className="mb-3" />}
+      <ReadFailure query={list} className="mb-3" />
       {inProgress > 0 && (
         <p className="text-muted-foreground mb-3 tabular-nums">
           {t("health.attention.in_progress", { count: inProgress })}
@@ -811,6 +829,7 @@ function ScanLibrary() {
     <section className="mb-6">
       <h2 className="mb-1 font-medium">{t("health.scan.title")}</h2>
       <p className="text-muted-foreground mb-3">{t("health.scan.description")}</p>
+      <ReadFailure query={scan} className="mb-3" />
       {view != null && (
         <div className="mb-3">
           {running && (
@@ -874,12 +893,22 @@ function Rejected() {
     queryKey: ["health", "rejected"],
     queryFn: () => body(api.GET("/api/v1/health/rejected")),
   });
-  if (!rejected.isFetched) return <Loading />;
-  if (!rejected.data?.length) return null;
+  const failed = useReadFailed(rejected);
+  if (!rejected.data && !rejected.error) return <Loading />;
+  if (!rejected.data?.length)
+    return (
+      failed && (
+        <section className="mb-6">
+          <h2 className="mb-3 font-medium">{t("health.rejected.title")}</h2>
+          <ReadFailure query={rejected} />
+        </section>
+      )
+    );
   return (
     <section className="mb-6">
       <h2 className="mb-1 font-medium">{t("health.rejected.title")}</h2>
       <p className="text-muted-foreground mb-3 text-pretty">{t("health.rejected.summary")}</p>
+      <NotRefreshed query={rejected} className="mb-3" />
       <Panel>
         <Table>
           <TableHeader>
@@ -966,10 +995,9 @@ function Schedule() {
   return (
     <section className="mb-6">
       <h2 className="mb-3 font-medium">{t("health.schedule.title")}</h2>
-      {!schedule.isFetched || schedule.isPending ? (
-        <Loading />
-      ) : schedule.isError ? (
-        <Failure error={schedule.error} />
+      <NotRefreshed query={schedule} className="mb-3" />
+      {!schedule.data ? (
+        schedule.error ? <Failure error={schedule.error} /> : <Loading />
       ) : (
         <Panel>
           <Table>
@@ -1076,10 +1104,9 @@ export function Health() {
           </SelectContent>
         </Select>
       </div>
-      {health.isPending ? (
-        <Loading />
-      ) : health.isError ? (
-        <Failure error={health.error} />
+      <NotRefreshed query={health} className="mb-3" />
+      {!health.data ? (
+        health.error ? <Failure error={health.error} /> : <Loading />
       ) : (
         <>
           <Panel>

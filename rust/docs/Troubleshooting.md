@@ -18,6 +18,14 @@ Open an issue at [DemianosHB/neodysk/issues](https://github.com/DemianosHB/neody
 - Forgot the admin password: reset it from the host, see [Accounts and access](Accounts-and-Access#forgot-the-admin-password).
 - Login rate-limited or cookies rejected: the server sets `Secure` cookies from its config — check the reverse-proxy/HTTPS setup if logins fail behind a proxy.
 
+## The web page cannot reach neodysk
+
+**Reconnecting…** means the page has not received a live update for several seconds. **Try now** asks the server immediately; the page also retries by itself. Already loaded values and unsaved Settings changes stay on screen while the server is away, and failed reads load again when it answers. Do not reload the page to recover: that would discard unsaved changes.
+
+If the warning stays, check that the neodysk process is running and that the browser can reach its address. Behind a reverse proxy, check that it forwards both ordinary API requests and `/api/v1/events`, and that it does not buffer the event stream. A proxy that answers requests but holds back events makes the page poll every 10 seconds instead and says so in the sidebar. A `502 Bad Gateway` means the proxy could not reach neodysk; fix the upstream address or the stopped process rather than reloading repeatedly. If the browser itself is offline, restore its network connection. A change attempted while offline fails immediately instead of running later without warning.
+
+A section that says its data was not refreshed keeps the last answer on purpose. Use its **Try again** after restoring the connection. On Overview, a named check under the attention list is unknown, not healthy; open that check's page or try it again. Signing out still leaves the page during an outage. If sign-out itself fails, the page says so and stays signed in.
+
 ## Mount / playback
 
 ### The FUSE mount is missing

@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { api, body } from "../../api/client";
 import { stamp } from "../../format";
 import { Badge } from "@/components/ui/badge";
-import { ConfirmButton, Failure, Loading } from "../../ui";
+import { ConfirmButton, Loading, ReadFailure } from "../../ui";
 
 /** Addresses blocked after repeated failed sign-ins, with a way to lift each one. Admin-only. */
 export function IpBlocks() {
@@ -25,8 +25,8 @@ export function IpBlocks() {
   });
   return (
     <div className="space-y-2">
-      {blocks.isPending && <Loading />}
-      {blocks.isError && <Failure error={blocks.error} />}
+      {!blocks.data && !blocks.error && <Loading />}
+      <ReadFailure query={blocks} />
       {blocks.data?.length === 0 && (
         <p className="text-muted-foreground text-sm">{t("settings.access.ip_block.empty")}</p>
       )}

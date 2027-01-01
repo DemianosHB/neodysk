@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
 import { ago, bytes, stamp } from "../format";
 import { notAPassword, useSettings, usePatchSettings } from "../settings";
-import { ConfirmDialog, Empty, Failure, Field, IconButton, Loading, PageHeader, Panel, Status, useDiscardGuard } from "../ui";
+import { ConfirmDialog, Empty, Failure, Field, IconButton, Loading, NotRefreshed, PageHeader, Panel, ReadFailure, Status, useDiscardGuard } from "../ui";
 import { NumberInput } from "@/components/number-input";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -55,9 +55,14 @@ export function Feeds() {
     onError: (e) => toast.error((e as Error).message),
   });
 
-  const failed = settings.error ?? feeds.error ?? matches.error;
-  if (failed) return <Failure error={failed} />;
-  if (!settings.data || !feeds.data || !matches.data) return <Loading />;
+  if (!settings.data || !feeds.data || !matches.data)
+    return (
+      <>
+        <PageHeader title={t("feeds.title")} description={t("feeds.description")} />
+        <ReadFailure query={[settings, feeds, matches]} />
+        {!settings.error && !feeds.error && !matches.error && <Loading />}
+      </>
+    );
 
   const current = settings.data.settings;
   const configured = current.feeds ?? [];
@@ -106,6 +111,7 @@ export function Feeds() {
           <Plus className="size-4" /> {t("feeds.add")}
         </Button>
       </PageHeader>
+      <NotRefreshed query={[settings, feeds, matches]} />
 
       <section className="flex flex-col gap-2" aria-label={t("feeds.sources.title")}>
         <h2 className="text-muted-foreground text-xs font-medium tracking-wide uppercase">{t("feeds.sources.title")}</h2>

@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ConfirmButton, Failure, Field, Loading } from "../../ui";
+import { ConfirmButton, Failure, Field, Loading, ReadFailure } from "../../ui";
 
 const roleLabels = {
   admin: "settings.access.users.role_admin",
@@ -56,8 +56,8 @@ export function UsersPanel() {
   });
   return (
     <div className="space-y-4">
-      {users.isPending && <Loading />}
-      {users.isError && <Failure error={users.error} />}
+      {!users.data && !users.error && <Loading />}
+      <ReadFailure query={users} />
       {users.data && (
         <ul className="divide-border divide-y">
           {users.data.map((u) => (

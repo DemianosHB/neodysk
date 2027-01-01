@@ -9,7 +9,7 @@ import { getProwlarrSync, syncProwlarrNow, type ForkDoc } from "../api/fork";
 import { ago } from "../format";
 import { copyWithToast } from "../copy";
 import { useSaveSettings, useSettings } from "../settings";
-import { ConfirmButton, EditorSheet, Failure, Field, FieldGroup, IconButton, Loading, SettingsSection } from "../ui";
+import { ConfirmButton, EditorSheet, Failure, Field, FieldGroup, IconButton, Loading, ReadFailure, SettingsSection } from "../ui";
 import { useSettingsForm } from "./settings/form";
 import { ProfileRulesFields } from "./profile-rules";
 import { NO_RULES } from "../setup";
@@ -436,6 +436,7 @@ export function ProwlarrPanel({ title, description }: { title: string; descripti
 
   return (
     <SettingsSection title={title} description={description}>
+      <ReadFailure query={status} />
       <div className="flex flex-col gap-4">
         {s && (
           <div className="flex flex-wrap items-center gap-2 text-sm">

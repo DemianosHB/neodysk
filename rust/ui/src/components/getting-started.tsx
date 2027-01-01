@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { api, body, type Schemas } from "../api/client";
 import { Button } from "@/components/ui/button";
+import { NotRefreshed, ReadFailure, useReadFailed } from "../ui";
 
 const HIDDEN_KEY = "infinidysk.dismissed-getting-started";
 
@@ -23,8 +24,12 @@ export function useChecklist() {
 export function GettingStarted() {
   const { t } = useTranslation();
   const [hidden, setHidden] = useState(() => localStorage.getItem(HIDDEN_KEY) === "true");
-  const list = useChecklist().data;
-  if (hidden || !list || list.used) return null;
+  const checklist = useChecklist();
+  const list = checklist.data;
+  const failed = useReadFailed(checklist);
+  if (hidden) return null;
+  if (!list) return failed ? <ReadFailure query={checklist} className="mb-6" /> : null;
+  if (list.used) return null;
 
   const labels: Record<string, string> = {
     "setup.provider_configured": t("overview.start.provider"),
@@ -86,6 +91,7 @@ export function GettingStarted() {
           {t("overview.start.hide")}
         </Button>
       </div>
+      <NotRefreshed query={checklist} className="px-4 py-2" />
       <ul className="border-t pt-1">{common.map(row)}</ul>
       {arr.some((s) => !s.done) && streaming.some((s) => !s.done) && <p className="border-t px-4 py-2 text-pretty">{t("overview.start.choose")}</p>}
       {group(t("overview.start.with_arr"), arr)}

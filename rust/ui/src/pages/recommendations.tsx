@@ -9,7 +9,7 @@ import type { MessageKey } from "../i18n";
 import { combineFindings, mergeChanges } from "../recommendations";
 import { openFindings, type SettingsView, useIgnoreFinding, usePatchSettings, useRecommendations, useSettings, useUnignoreFinding } from "../settings";
 import { Button } from "@/components/ui/button";
-import { Empty, Failure, Loading, PageHeader, SettingsPanel, Status } from "../ui";
+import { Empty, Loading, NotRefreshed, PageHeader, ReadFailure, SettingsPanel, Status } from "../ui";
 
 type Finding = Schemas["Recommendation"];
 
@@ -95,8 +95,14 @@ export function Recommendations() {
   const unignore = useUnignoreFinding();
   const [applying, setApplying] = useState<string>();
 
-  if (recs.isPending) return <Loading />;
-  if (recs.isError) return <Failure error={recs.error as Error} />;
+  if (!recs.data)
+    return (
+      <>
+        <PageHeader title={t("recommendations.title")} description={t("recommendations.description")} />
+        <ReadFailure query={recs} />
+        {!recs.error && <Loading />}
+      </>
+    );
 
   const refresh = () => client.invalidateQueries({ queryKey: ["settings", "recommendations"] });
 
@@ -172,6 +178,7 @@ export function Recommendations() {
       <PageHeader title={t("recommendations.title")} description={t("recommendations.description")}>
         {checkAgain}
       </PageHeader>
+      <NotRefreshed query={recs} className="mb-4" />
       {safe.length > 1 && (
         <div className="mb-4 flex max-w-3xl flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3">
           <p className="text-sm">{t("recommendations.safe.hint", { count: safe.length })}</p>

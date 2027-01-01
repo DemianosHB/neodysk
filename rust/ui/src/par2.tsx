@@ -11,7 +11,7 @@ import { ago, bytes, duration, num, stamp } from "./format";
 import type { MessageKey } from "./i18n";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { ConfirmButton, Failure, InfoTip, Loading, Status, type Tone } from "./ui";
+import { ConfirmButton, Failure, InfoTip, Loading, NotRefreshed, ReadFailure, Status, type Tone, useReadFailed } from "./ui";
 import {
   type Access,
   type BucketStatus,
@@ -533,7 +533,7 @@ function BucketAccess({ status }: { status: UseQueryResult<BucketStatus> }) {
   const failed = uploads.isError && uploads.variables === action;
   return (
     <>
-      {status.isError && <Failure error={status.error} />}
+      <ReadFailure query={status} />
       {(a === "experiment_off" || detail || reason || detaching || (data?.connection.state === "off" && data.connection.bound)) && (
         <div className="text-muted-foreground space-y-1 text-xs">
           {reason && (
@@ -679,7 +679,7 @@ export function Par2Actions({ id, hasNzb }: { id: string; hasNzb: boolean }) {
     },
     onError: (error) => toast.error(error.message),
   });
-  if (status.isError) return <Failure error={status.error} />;
+  if (status.isError && !status.data) return <Failure error={status.error} />;
   const enabled = status.data?.enabled ?? false;
   return (
     <section className="space-y-2" aria-label={t("par2.actions.label")}>
@@ -704,6 +704,7 @@ export function Par2Actions({ id, hasNzb }: { id: string; hasNzb: boolean }) {
         />
       </div>
       {act.isError && <Failure error={act.error} />}
+      <NotRefreshed query={status} />
       {!enabled && <EnableHint className="text-muted-foreground text-xs" />}
       {!hasNzb && <p className="text-muted-foreground text-xs">{t("par2.actions.needs_nzb")}</p>}
       <div role="status" className="text-muted-foreground space-y-1 text-xs">
@@ -794,14 +795,14 @@ function useJobAnnouncement(jobs?: Schemas["Par2Job"][]) {
 export const par2Jobs = () => body(api.GET("/api/v1/health/par2"));
 
 /**
- * The repair cleanup pause when `resolution` resolves it, and the read's error. A failed read must not look like
- * "not paused", and a pause kept from an earlier read may be stale, so callers show the error beside it. Shares
- * the `par2-jobs` query with Health.
+ * The repair cleanup pause when `resolution` resolves it, and the read. A failed read must not look like "not paused",
+ * and a pause kept from an earlier read may be stale, so callers show its `ReadFailure` beside it. Shares the
+ * `par2-jobs` query with Health.
  */
 export function useCleanupPause(resolution: Schemas["CleanupResolution"]) {
   const query = useQuery({ queryKey: ["par2-jobs"], queryFn: par2Jobs });
   const pause = query.data?.cleanup_pause;
-  return { pause: pause?.resolution === resolution ? pause : undefined, error: query.isError ? query.error : null };
+  return { pause: pause?.resolution === resolution ? pause : undefined, query };
 }
 
 export function Par2Jobs() {
@@ -822,6 +823,7 @@ export function Par2Jobs() {
   });
   // Only a bound bucket or references to one have an access state worth showing.
   const bucketStatus = useBucketStatus({ enabled: query.data?.bucket != null });
+  const failed = useReadFailed(query);
   const announcement = useJobAnnouncement(query.data?.jobs);
   const cancelJob = useMutation({
     mutationFn: (id: string) =>
@@ -837,20 +839,20 @@ export function Par2Jobs() {
     },
     onError: (error) => toast.error(error.message),
   });
-  if (query.isPending) return <Loading />;
   // Under its own heading, so the error says which part of the page failed.
-  if (query.isError)
+  if (!query.data)
     return (
       <section className="mb-6 space-y-3" aria-label={t("par2.jobs.label")}>
         <h2 className="font-medium">{t("par2.jobs.title")}</h2>
-        <Failure error={query.error} />
+        {query.error ? <Failure error={query.error} /> : <Loading />}
       </section>
     );
   const { bucket, cleanup_pause, enabled, jobs, pending_jobs, storage_used_bytes } = query.data;
-  if (!enabled && jobs.length === 0 && !cleanup_pause && !bucket) return null;
+  if (!enabled && jobs.length === 0 && !cleanup_pause && !bucket && !failed) return null;
   return (
     <section className="mb-6 space-y-3" aria-label={t("par2.jobs.label")}>
       <h2 className="font-medium">{t("par2.jobs.title")}</h2>
+      <NotRefreshed query={query} />
       <p className="text-muted-foreground text-sm">{t("par2.jobs.description")}</p>
       {!enabled && <EnableHint className="text-muted-foreground text-sm" />}
       <p role="status" className="text-muted-foreground text-sm">
