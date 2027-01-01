@@ -308,7 +308,7 @@ static EPISODE: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 static SEASON: LazyLock<Regex> =
-    LazyLock::new(|| tag(r"s[0-9]{1,2}|season[. _-]?[0-9]{1,2}", WORD));
+    LazyLock::new(|| tag(r"s[0-9]{1,2}|seasons?[. _-]?[0-9]{1,2}", WORD));
 
 impl Kind {
     /// Read from the name, for lists that do not say what was asked for.
@@ -671,6 +671,7 @@ mod tests {
         assert_eq!(Kind::of_name("Show.1x02"), Kind::Episode);
         assert_eq!(Kind::of_name("Show.S01.1080p"), Kind::SeasonPack);
         assert_eq!(Kind::of_name("Show Season 2"), Kind::SeasonPack);
+        assert_eq!(Kind::of_name("Show.Seasons.1-3"), Kind::SeasonPack);
         assert_eq!(Kind::of_name(WEB), Kind::Movie);
     }
 
