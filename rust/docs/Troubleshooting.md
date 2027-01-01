@@ -62,6 +62,10 @@ A password-protected release opens when the NZB name carries the `{{password}}` 
 
 A release that is a full disc image or has no importable file is a different case: it cannot be streamed at all. With [SABnzbd fallback](Everyday-Usage#forward-unstreamable-nzbs-to-another-sabnzbd) set up for its category it goes to the external SABnzbd; otherwise it fails with that reason.
 
+### An import fails although the release looks nearly complete
+
+A lost file fails the import unless neodysk can tell that nothing needed it: the PAR2 file list names everything the release should hold, or the file's name marks it as a subtitle, text file or picture. Without a readable list, a lost file with a meaningless name or an unknown extension fails the import. The parts of a split video (`.001`, `.002`, …) must all be there, each once. With PAR2 repair on, the job waits for the repair first; otherwise the Arr grabs another release.
+
 ### A forwarded job does not finish
 
 The job's status on the Queue page carries the reason of the last attempt. Typical causes: the external SABnzbd is unreachable or refused the API key (the log has one `warn` with `reason`, never the key); the path the external SABnzbd reports for the finished job does not start with **Completed folder at SABnzbd**, or the mapped folder is not mounted on this host. Fix the setting or the mount and the job continues at the next retry, up to 30 minutes later. A job the external SABnzbd no longer knows fails with "removed from the external SABnzbd".

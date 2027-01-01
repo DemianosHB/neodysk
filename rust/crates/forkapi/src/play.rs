@@ -47,6 +47,7 @@
 //! at all providers swaps the open stream mid-stream (#61) through the in-memory `DirectLink`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::SeekFrom;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -77,7 +78,7 @@ use infinidysk_profiles::preferred::{self, PreferredOrderStore};
 use infinidysk_queue::import as qimport;
 use infinidysk_queue::nzb;
 use infinidysk_queue::{Queue, Submission};
-use infinidysk_search::rules::{Kind, Rule, Rules};
+use infinidysk_search::rules::{Attributes, Kind, Rule, Rules};
 use infinidysk_search::sorter::QualitySortMode;
 use infinidysk_search::{audio, language, quality};
 use infinidysk_settings::Play as PlaySettings;
@@ -278,6 +279,9 @@ pub struct Play {
     /// The NZBs clicks fetched and verified, kept for the followers, the sidecar
     /// subtitles and the seeks of the same playback (#657).
     nzbs: NzbStore,
+    /// The articles of NZBs no provider could serve, so another indexer's copy of the same
+    /// post is not checked again (#1375).
+    dead_posts: Mutex<VecDeque<(u64, Instant)>>,
     inspections: Inspections,
     /// The cold starts running now, for the admin API (#915).
     cold_starts: Arc<ColdStarts>,
@@ -344,6 +348,7 @@ pub fn build(
         read_whole: Mutex::default(),
         coalescer: Arc::default(),
         nzbs: NzbStore::default(),
+        dead_posts: Mutex::default(),
         inspections: Inspections::default(),
         cold_starts: Arc::new(ColdStarts::default()),
         flights: Arc::default(),
@@ -527,9 +532,12 @@ async fn stream(
         .candidates
         .iter()
         .zip(result.play_tokens.iter())
+        // Another indexer's copy of a release is not listed, only tried (#1375).
+        .filter(|(c, _)| c.copy_of.is_none())
         .flat_map(|(c, play_token)| {
             create_streams(
                 c,
+                listed_on(&result.candidates, c),
                 &result.r#type,
                 &url_token,
                 play_token,
@@ -905,6 +913,22 @@ fn encode_path(path: &str) -> String {
     encoded
 }
 
+/// How many indexers list the release `leader`, itself included.
+fn listed_on(candidates: &[Candidate], leader: &Candidate) -> usize {
+    let source = |c: &'_ Candidate| {
+        c.source_indexer_name
+            .clone()
+            .unwrap_or_else(|| c.indexer_name.clone())
+    };
+    candidates
+        .iter()
+        .filter(|c| c.copy_of.as_ref() == Some(&leader.nzb_url))
+        .map(source)
+        .chain([source(leader)])
+        .collect::<HashSet<_>>()
+        .len()
+}
+
 /// v1 `ProfileAddonFactory.CreateStream`, plus the fork's `nzbUrl` variant (#315).
 ///
 /// Returns the play-URL stream this app serves, and — with `play.emit-nzb-url` — a second
@@ -918,6 +942,7 @@ fn encode_path(path: &str) -> String {
 )]
 fn create_streams(
     c: &Candidate,
+    listed_on: usize,
     r#type: &str,
     token: &str,
     play_token: &str,
@@ -928,15 +953,8 @@ fn create_streams(
     episode: Option<Episode>,
 ) -> Vec<StreamItem> {
     let ty = r#type;
-    let indexer = if c
-        .source_indexer_name
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        c.source_indexer_name.clone().unwrap_or_default()
-    } else {
-        c.indexer_name.clone()
-    };
+    let indexer = listed_indexer(c).to_owned();
+    let binge = binge_group(c, ty, play.binge_group());
     let sorted = |value: Option<&str>| {
         let mut v: Vec<String> = language::parse_languages(value).into_iter().collect();
         v.sort();
@@ -984,6 +1002,7 @@ fn create_streams(
     let description = build_description(
         c,
         &indexer,
+        listed_on,
         in_library,
         verified_available,
         &audio_languages,
@@ -1006,7 +1025,7 @@ fn create_streams(
         nzb_url: None,
         file_idx,
         file_must_include: None,
-        behavior_hints: hints(format!("nzbdav|{indexer}|{ty}"), Some("nzbdav")),
+        behavior_hints: hints(binge.clone(), Some("nzbdav")),
         meta: meta(),
         failover_id: play_token.to_owned(),
         extra: StreamExtra {
@@ -1029,7 +1048,7 @@ fn create_streams(
                 nzb_url: Some(nzb_url),
                 file_idx,
                 file_must_include,
-                behavior_hints: hints(format!("nzbdav|{indexer}|{ty}|native"), None),
+                behavior_hints: hints(format!("{binge}|native"), None),
                 meta: meta(),
                 failover_id: format!("{play_token}-native"),
                 extra: StreamExtra {
@@ -1086,6 +1105,7 @@ pub(crate) fn release_date(c: &Candidate) -> Option<Timestamp> {
 fn build_description(
     c: &Candidate,
     indexer: &str,
+    listed_on: usize,
     in_library: bool,
     verified_available: bool,
     audio_languages: &[String],
@@ -1101,7 +1121,11 @@ fn build_description(
     let mut lines = vec![
         c.title.clone(),
         details.join(" | "),
-        format!("🌐 {indexer}"),
+        if listed_on > 1 {
+            format!("🌐 {indexer} · {listed_on} indexers")
+        } else {
+            format!("🌐 {indexer}")
+        },
     ];
     let mut markers = Vec::new();
     if in_library {
@@ -2502,14 +2526,25 @@ pub(crate) fn build_fallback_queue(
     rules: &Rules,
 ) -> Vec<Candidate> {
     let primary = entry.primary().clone();
+    // The other indexers' copies of the clicked release come right after it (#1375).
+    // Every other release is ordered by its listed entry and brings its copies along.
+    let release_of = |c: &Candidate| c.copy_of.clone().unwrap_or_else(|| c.nzb_url.clone());
+    let clicked = release_of(&primary);
     let mut queue = vec![primary.clone()];
-    let others: Vec<Candidate> = entry
-        .candidates
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| *i != entry.start_index)
-        .map(|(_, c)| c.clone())
-        .collect();
+    let mut others: Vec<Candidate> = Vec::new();
+    let mut copies: HashMap<String, Vec<Candidate>> = HashMap::new();
+    for (i, c) in entry.candidates.iter().enumerate() {
+        if i == entry.start_index {
+            continue;
+        }
+        if release_of(c) == clicked {
+            queue.push(c.clone());
+        } else if let Some(leader) = &c.copy_of {
+            copies.entry(leader.clone()).or_default().push(c.clone());
+        } else {
+            others.push(c.clone());
+        }
+    }
 
     // Base order: client-reported order, else size proximity to the clicked release.
     let mut ordered = if let Some(order) = preferred_order.filter(|o| !o.is_empty()) {
@@ -2608,7 +2643,7 @@ pub(crate) fn build_fallback_queue(
             .kept;
     }
 
-    queue.extend(ordered);
+    queue.extend(infinidysk_profiles::merge::with_copies(ordered, copies));
     queue
 }
 
@@ -2857,6 +2892,9 @@ async fn run_batch(
                         // a read that failed once marks nothing (#658).
                         let reason = commit_reason_of_unservable(&unservable);
                         let zero_filled = reason == CommitReason::QueueFailed;
+                        if zero_filled && let Some(bytes) = &best.nzb_bytes {
+                            state.remember_dead_post(bytes);
+                        }
                         info!(
                             url = %redact::credentials(&best.candidate.nzb_url),
                             reason = if zero_filled {
@@ -3343,6 +3381,10 @@ async fn pre_verify(
     if ct.is_cancelled() {
         return fail(Verdict::Timeout, None);
     }
+    // Another indexer's NZB of articles that were just found missing.
+    if state.is_dead_post(&bytes, negative_ttl(settings)) {
+        return fail(Verdict::Dead, Some(bytes));
+    }
     let outcome = state
         .ctx
         .preflight_verify(&bytes, verify_mode, sample_count, SEGMENT_TIMEOUT, ct)
@@ -3351,7 +3393,9 @@ async fn pre_verify(
         // A cancellation has no bytes to commit and must not be enqueued (v1 PreVerifyAsync).
         return fail(Verdict::Timeout, None);
     }
-    if outcome.verdict != Verdict::Dead {
+    if outcome.verdict == Verdict::Dead {
+        state.remember_dead_post(&bytes);
+    } else {
         remember_nzb(
             state,
             settings,
@@ -5362,6 +5406,55 @@ fn packed_release(doc: &nzb::Nzb) -> bool {
 }
 
 /// An NZB as an indexer delivered it, plain or compressed.
+/// How many dead posts are remembered.
+const DEAD_POSTS: usize = 256;
+
+/// One value for the set of articles an NZB names, whatever indexer wrote it.
+fn post_fingerprint(bytes: &[u8]) -> Option<u64> {
+    let doc = parse_nzb(bytes)?;
+    let mut ids: Vec<&str> = doc
+        .files
+        .iter()
+        .flat_map(|f| f.segments.iter().map(|s| s.id.as_str()))
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let mut hasher = DefaultHasher::new();
+    ids.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+impl Play {
+    /// Records that no provider could serve the articles `bytes` names.
+    fn remember_dead_post(&self, bytes: &[u8]) {
+        let Some(post) = post_fingerprint(bytes) else {
+            return;
+        };
+        let mut posts = self
+            .dead_posts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        posts.retain(|(p, _)| *p != post);
+        posts.push_back((post, Instant::now()));
+        if posts.len() > DEAD_POSTS {
+            posts.pop_front();
+        }
+    }
+
+    fn is_dead_post(&self, bytes: &[u8], ttl: Duration) -> bool {
+        let posts = self
+            .dead_posts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        !posts.is_empty()
+            && post_fingerprint(bytes)
+                .is_some_and(|post| posts.iter().any(|(p, at)| *p == post && at.elapsed() < ttl))
+    }
+}
+
 fn parse_nzb(bytes: &[u8]) -> Option<nzb::Nzb> {
     let xml = nzb::decompress(bytes).ok()?;
     nzb::parse(&xml).ok()
@@ -5967,24 +6060,46 @@ fn next_episode_ids(id: &str) -> Vec<String> {
     ]
 }
 
-/// How unlike `current` a release is: the player's `bingeGroup` picks by indexer, so that
-/// counts first, then the release group and the resolution.
+/// The indexer a stream entry names: the source behind an aggregator, else the indexer.
+fn listed_indexer(c: &Candidate) -> &str {
+    c.source_indexer_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&c.indexer_name)
+}
+
+/// A name as one part of a `bingeGroup`, whose parts `|` separates.
+fn part(name: &str) -> String {
+    name.replace('|', "-")
+}
+
+/// The `bingeGroup` of a release's stream entry (`play.binge_group`, #1377). The player
+/// starts the next episode with the first stream of the same group.
+fn binge_group(c: &Candidate, ty: &str, mode: &str) -> String {
+    let resolution = || resolution_tier(&c.title).unwrap_or("unknown");
+    match mode {
+        "indexer" => format!("nzbdav|{}|{ty}", part(listed_indexer(c))),
+        "release_group" => format!(
+            "nzbdav|{ty}|{}|{}",
+            resolution(),
+            part(
+                &Attributes::parse(&c.title)
+                    .group
+                    .unwrap_or_else(|| "unknown".to_owned())
+            )
+        ),
+        _ => format!("nzbdav|{ty}|{}", resolution()),
+    }
+}
+
+/// How unlike `current` a release is, for the releases outside its `bingeGroup`: resolution
+/// first, then the release group, then the indexer.
 fn unlike(current: &Candidate, other: &Candidate) -> (bool, bool, bool) {
-    let group = |c: &Candidate| {
-        c.title
-            .rsplit_once('-')
-            .map(|(_, group)| group.to_ascii_lowercase())
-    };
-    let resolution = |c: &Candidate| {
-        let title = c.title.to_ascii_lowercase();
-        ["2160p", "1080p", "720p", "480p"]
-            .into_iter()
-            .find(|r| title.contains(r))
-    };
+    let group = |c: &Candidate| Attributes::parse(&c.title).group;
     (
-        current.indexer_name != other.indexer_name,
+        resolution_tier(&current.title) != resolution_tier(&other.title),
         group(current) != group(other),
-        resolution(current) != resolution(other),
+        current.indexer_name != other.indexer_name,
     )
 }
 
@@ -6092,7 +6207,20 @@ async fn search_and_check_next(
             .zip(&outcome.play_tokens)
             .collect();
         if let Some(current) = &current {
-            order.sort_by_key(|(c, _)| unlike(current, c));
+            // What the player starts by itself comes first, in list order.
+            let mode = settings.play.binge_group();
+            let running = binge_group(current, "series", mode);
+            order.sort_by_key(|(c, _)| {
+                let other = binge_group(c, "series", mode) != running;
+                (
+                    other,
+                    if other {
+                        unlike(current, c)
+                    } else {
+                        <_>::default()
+                    },
+                )
+            });
         }
         let attempts = usize::try_from(settings.play.max_candidates()).unwrap_or(1);
         for (candidate, token) in order.into_iter().take(attempts) {
@@ -6670,6 +6798,65 @@ fn is_video_file(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn release(title: &str, indexer: &str) -> super::Candidate {
+        super::Candidate {
+            title: title.to_owned(),
+            indexer_name: indexer.to_owned(),
+            ..super::Candidate::default()
+        }
+    }
+
+    #[test]
+    fn the_binge_group_follows_what_the_viewer_notices() {
+        use super::binge_group;
+        let c = release("Show.S01E01.2160p.WEB-DL.x265-GRP", "idx|one");
+        assert_eq!(
+            binge_group(&c, "series", "resolution"),
+            "nzbdav|series|2160p"
+        );
+        assert_eq!(
+            binge_group(&c, "series", "release_group"),
+            "nzbdav|series|2160p|grp"
+        );
+        assert_eq!(
+            binge_group(&c, "series", "indexer"),
+            "nzbdav|idx-one|series"
+        );
+    }
+
+    #[test]
+    fn a_missing_tier_or_group_is_unknown_and_a_source_suffix_is_no_group() {
+        use super::binge_group;
+        for title in ["Show.S01E01", "Show.S01E01.WEB-DL", "Show.S01E01.DTS-HD"] {
+            assert_eq!(
+                binge_group(&release(title, "a"), "series", "release_group"),
+                "nzbdav|series|unknown|unknown",
+                "{title}"
+            );
+        }
+        assert_eq!(
+            binge_group(&release("[a|b] Show - 01", "a"), "series", "release_group"),
+            "nzbdav|series|unknown|a-b"
+        );
+    }
+
+    #[test]
+    fn two_nzbs_of_the_same_articles_are_one_post() {
+        use super::post_fingerprint;
+        let nzb = |subject: &str, ids: [&str; 2]| {
+            format!(
+                r#"<?xml version="1.0"?><nzb><file poster="p" date="0" subject="{subject}"><groups><group>a.b</group></groups><segments><segment bytes="100" number="1">{}</segment><segment bytes="100" number="2">{}</segment></segments></file></nzb>"#,
+                ids[0], ids[1]
+            )
+            .into_bytes()
+        };
+        let post = post_fingerprint(&nzb("a", ["1@x", "2@x"]));
+        assert!(post.is_some());
+        assert_eq!(post, post_fingerprint(&nzb("b", ["1@x", "2@x"])));
+        assert_ne!(post, post_fingerprint(&nzb("a", ["1@x", "3@x"])));
+        assert_eq!(post_fingerprint(b"not an NZB"), None);
+    }
+
     #[test]
     fn a_queued_job_of_another_release_is_waited_for_only_briefly() {
         use super::{OTHER_RELEASE_WAIT, queued_job_wait};
@@ -7176,11 +7363,11 @@ mod tests {
     fn the_age_falls_back_to_the_usenet_date() {
         let mut c = candidate("t", 1, "u");
         let two_days_ago = Timestamp::now() - jiff::SignedDuration::from_secs(2 * 86_400 + 60);
-        assert!(!build_description(&c, "idx", false, false, &[], &[]).contains('📅'));
+        assert!(!build_description(&c, "idx", 1, false, false, &[], &[]).contains('📅'));
         c.usenet_date = Some(two_days_ago);
-        assert!(build_description(&c, "idx", false, false, &[], &[]).contains("📅 2d"));
+        assert!(build_description(&c, "idx", 1, false, false, &[], &[]).contains("📅 2d"));
         c.posted = Some(Timestamp::now() - jiff::SignedDuration::from_secs(3 * 86_400 + 60));
-        assert!(build_description(&c, "idx", false, false, &[], &[]).contains("📅 3d"));
+        assert!(build_description(&c, "idx", 1, false, false, &[], &[]).contains("📅 3d"));
     }
 
     fn candidate(title: &str, size: i64, nzb_url: &str) -> Candidate {
@@ -7202,6 +7389,7 @@ mod tests {
             info_hash: None,
             verified_available: false,
             details_url: None,
+            copy_of: None,
         }
     }
 

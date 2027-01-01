@@ -19,6 +19,7 @@
 //! The `stream/{type}/{id}.json` and `play/{nzbToken}.mkv` routes need the Phase-3
 //! stream-state/preflight services and land with Phase 3.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -190,6 +191,9 @@ struct LeftOut {
 #[serde(rename_all = "camelCase")]
 struct ResultItem {
     indexer: String,
+    /// How many indexers list this release, when more than one does (#1375).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    indexers: Option<usize>,
     title: String,
     nzb_url: String,
     size: i64,
@@ -437,13 +441,15 @@ async fn search_indexers(
     let (statuses, hits): (Vec<IndexerStatus>, Vec<Vec<IndexerHit>>) =
         per_indexer.into_iter().unzip();
     let mut left_out = Vec::new();
+    let mut merged = HashMap::new();
     let hits = if let Some(token) = &profile {
         // The token was known above; settings that changed since leave nothing to show.
         state
             .service
             .arrange_for_profile(token, &hits)
             .await
-            .map_or_else(Vec::new, |arranged| {
+            .map_or_else(Vec::new, |(arranged, indexers)| {
+                merged = indexers;
                 left_out = arranged.left_out;
                 arranged.kept
             })
@@ -456,6 +462,8 @@ async fn search_indexers(
             .filter(|h| seen.insert(h.item.nzb_url.clone()))
             .collect();
         all.sort_by_key(|h| std::cmp::Reverse(h.item.posted.unwrap_or(Timestamp::MIN)));
+        let (all, indexers) = state.service.merge_hits(all).await;
+        merged = indexers;
         all
     };
     let item = |h: IndexerHit| {
@@ -467,6 +475,7 @@ async fn search_indexers(
                 .preflight_cache_get(&i.nzb_url)
                 .filter(|h| h.verdict == Verdict::Available)
                 .map(|_| "available".to_owned()),
+            indexers: merged.get(&i.nzb_url).copied(),
             indexer: h.indexer_name,
             title: i.title,
             nzb_url: i.nzb_url,
@@ -1288,6 +1297,7 @@ fn distinct_titles(candidates: Vec<Candidate>) -> Vec<Candidate> {
     let mut seen = std::collections::HashSet::new();
     candidates
         .into_iter()
+        .filter(|candidate| candidate.copy_of.is_none())
         .filter(|candidate| seen.insert(candidate.title.to_lowercase()))
         .collect()
 }
@@ -1531,6 +1541,7 @@ async fn lookup(
         .candidates
         .iter()
         .zip(result.play_tokens.iter())
+        .filter(|(c, _)| c.copy_of.is_none())
         .map(|(c, play_token)| LookupItem {
             title: c.title.clone(),
             indexer: c.indexer_name.clone(),

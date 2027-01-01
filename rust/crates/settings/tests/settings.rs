@@ -109,6 +109,16 @@ fn play_mode_accessors_only_pass_their_documented_values() {
         play.nzb_url_source = source.to_owned();
         assert_eq!(play.nzb_url_source(), "server", "{source:?}");
     }
+
+    assert_eq!(play.binge_group(), "resolution");
+    for mode in ["release_group", "indexer", "resolution"] {
+        play.binge_group = mode.to_owned();
+        assert_eq!(play.binge_group(), mode);
+    }
+    for mode in ["", "Indexer", "group"] {
+        play.binge_group = mode.to_owned();
+        assert_eq!(play.binge_group(), "resolution", "{mode:?}");
+    }
 }
 
 #[test]

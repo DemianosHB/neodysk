@@ -90,28 +90,43 @@ The stream list leaves out releases that are known to be dead, so Nuvio, AIOStre
 
 Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV-style entries, so clients can show meaningful labels and sort/filter like they do for debrid streams:
 
-- `name` (`[NZB] <indexer> · <resolution>`, e.g. `[NZB] nzbgeek · 1080p`; the resolution tier is `2160p`, `1080p`, `720p`, `576p` or `480p`, parsed from the release title, and left out when the title names none), so a client can sort and filter on quality from `name` alone like it does for debrid addons. `title`/`description`: release name, size, parsed quality (e.g. `1080p WEB-DL`), age, indexer, and `Ready`/`Verified` markers plus language flags
+- `name` (`[NZB] <indexer> · <resolution>`, e.g. `[NZB] nzbgeek · 1080p`; the resolution tier is `2160p`, `1080p`, `720p`, `576p` or `480p`, parsed from the release title, and left out when the title names none), so a client can sort and filter on quality from `name` alone like it does for debrid addons. `title`/`description`: release name, size, parsed quality (e.g. `1080p WEB-DL`), age, indexer (and [how many list it](Search-and-Profiles#the-same-release-on-several-indexers)), and `Ready`/`Verified` markers plus language flags
 - `url`: the absolute play URL, ending in the release's own container (`…/adapters/addon/<token>/play/<nzbToken>.mkv`, `.mp4`, `.ts`, …) so a player that sniffs by extension picks the right demuxer; a release whose video only shows up inside an archive keeps `.mkv`
 - `nzbUrl` instead of `url`: the native variant ([native NZB streams](#native-nzb-streams-nzburl)) that a player with its own Usenet engine plays, only listed when `play.emit_nzb_url` is on
 - `fileIdx`: index of the streamed video file inside the NZB (present when the NZB is in the preflight cache, i.e. the release was preflight-verified)
 - `videoSize` is the size of the file the play URL streams, because clients treat it as that file's size (subtitle lookups by size, size filters), not the size of the release with its PAR2 files and samples. It is the length a provider quorum measured for the file when the geometry cache has it; else the video file's size as its NZB lists it (a few percent above the real file, the encoding overhead of its articles), when the NZB is in the preflight cache; else the release size. No provider is asked to build a stream list. A release that is packed in an archive keeps the release size until a click has inspected its archive: while that inspection is still held, `videoSize` is the stored member's exact length from the archive headers (it carries no `videoHash`).
   `videoHash` is the `OpenSubtitles` hash of that file (its size plus the sums of its first and last 64 KB), which Stremio looks subtitles up by. It is sent only when it was computed over the measured size that goes out as `videoSize`, never over the NZB's claim, and only for releases that Watchtower warmed (it reads the first and last segment once the geometry is measured). Every other entry carries none, and the client reads the file's ends itself; building a stream list never reads a segment for this. The hash is kept in memory for as long as the measured geometry is (`play.geometry_cache_ttl_seconds`). The size in the description line stays the release's size.
-- `behaviorHints`: `filename`, `videoSize`, `bingeGroup` (`nzbdav|<indexer>|<type>`), `notWebReady` (always `true`: the play URL serves the release's own container, mostly MKV, which is what the Stremio spec marks as not web-ready), plus the hints AIOStreams reads directly instead of guessing from the text:
+- `behaviorHints`: `filename`, `videoSize`, `bingeGroup` ([below](#same-quality-for-the-next-episode)), `notWebReady` (always `true`: the play URL serves the release's own container, mostly MKV, which is what the Stremio spec marks as not web-ready), plus the hints AIOStreams reads directly instead of guessing from the text:
   - `indexer`: the indexer that listed the release
   - `publishDate`: when it was posted (RFC 3339), so AIOStreams can filter and sort by age
   - `service: "nzbdav"` and `cached`: AIOStreams treats the entry as an NzbDAV stream; `cached` is `true` when the release is in the library or preflight-verified, so a click streams at once. Without `service`, AIOStreams reads `[NZB]` in `name` as its own Usenet engine with nothing cached, and an "exclude uncached" setting hid every neodysk stream. The native `nzbUrl` entry carries no `service`.
 - `meta`: `indexer`, `inLibrary`, `availability` (`available` when preflight-verified), `par2` (whether the NZB carries PAR2 recovery blocks), `languages`, `subtitleLanguages`
 - `failoverId` / `extra.failoverId`: the play token, so AIOStreams can group failover entries
 
-The play token is 64 random bits (the first 8 bytes of a UUIDv4). That is deliberate: it is not a
-credential of its own — the URL also carries the profile token, which is the secret — and it
-expires with `play.resolution_cache_ttl_hours` (default 168 h, env
-`INFINIDYSK__PLAY__RESOLUTION_CACHE_TTL_HOURS`), so a leaked link stops working with the group it
-belongs to. Keep the profile token private; that is the part that cannot be guessed.
+The play token is 32 hexadecimal characters from all 16 bytes of a random UUIDv4. That is 122
+random bits, because a UUIDv4 has 6 fixed bits. The play URL is the only authentication on its
+route: the profile or access token must resolve to the profile that owns the cached entry named by
+the play token. The complete URL is therefore a bearer credential. The token expires with
+`play.resolution_cache_ttl_hours` (default 168 h, env
+`INFINIDYSK__PLAY__RESOLUTION_CACHE_TTL_HOURS`), so a leaked link stops working when its entry
+leaves the cache. Keep the profile or access token private, and treat the play token as secret too.
+The shorter 16-character tokens from before the change still resolve until they expire.
 
 The same `availability` marker appears on search results (`/api/search-indexers`). Availability is derived from the preflight verifier's cache plus the NZB itself — no per-request provider probing at stream-list time.
 
 The installation stays a **custom addon**: nothing about how AIOStreams, Nuvio or Stremio install the manifest URL changes; the entries above are what AIOStreams sees and labels.
+
+### Same quality for the next episode
+
+A player starts the next episode with the first stream that has the same `bingeGroup` as the running one. `play.bingeGroup` (**Settings → Play → Advanced settings → Next episode follows**) says what that group is made of:
+
+| Value | `bingeGroup` | Effect |
+|---|---|---|
+| `resolution` (default) | `nzbdav\|<type>\|<resolution>` | Same resolution, from any indexer and release group |
+| `release_group` | `nzbdav\|<type>\|<resolution>\|<group>` | Also the same release group, so look and audio stay alike; auto-play stops when the group has no next episode |
+| `indexer` | `nzbdav\|<indexer>\|<type>` | The former behavior |
+
+A resolution or release group that the release name does not state is `unknown`. Players cache stream lists, so a change shows after the next list is loaded.
 
 ## Native NZB streams (`nzbUrl`)
 

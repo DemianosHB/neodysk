@@ -3338,6 +3338,11 @@
         "same_backbone": "All enabled providers share one backbone, so they carry the same articles and back each other up for nothing. Add a provider on another backbone.",
         "same_priority": "All enabled providers have the same priority, so they form one pool and none acts as a backup. Give the backup a higher priority number."
       },
+      "search": {
+        "merge_identical_releases": {
+          "off": "Listing the same release once per indexer pushes other releases down. Merge them; the other NZBs are still tried when one fails."
+        }
+      },
       "security": {
         "addon_profile_tokens": {
           "shared": "Profile links open the add-on for anyone who has them and cannot be revoked one by one. Now that personal access links exist, turn on “Require access links” so only those work."
@@ -3433,6 +3438,8 @@
     "aria": "Search your indexers",
     "badge": {
       "available": "Checked: available",
+      "indexers_one": "{{count, number}} indexer",
+      "indexers_other": "{{count, number}} indexers",
       "known": "Already in queue or history",
       "language": "Language: {{language}}",
       "subs": "Subtitles: {{subs}}"
@@ -4329,6 +4336,13 @@
         "label": "Mark releases the player abandons"
       },
       "advanced": "Candidate limits, timeouts and failover",
+      "binge_group": {
+        "hint": "Which releases count as the same kind when the player starts the next episode by itself.",
+        "indexer": "Same indexer",
+        "label": "Next episode follows",
+        "release_group": "Same resolution and release group",
+        "resolution": "Same resolution (default)"
+      },
       "budget": {
         "hint_v2": "Longer tries more releases before a click gives up; shorter fails sooner: 3–180, default 30.",
         "label": "Total time budget (seconds)"
@@ -4722,6 +4736,10 @@
       "exclude": {
         "hint": "One regex per line (bare body or /body/flags). Matching titles drop out of results. play.excludePatterns falls back to this list.",
         "label": "Exclude patterns"
+      },
+      "merge": {
+        "hint": "List a release that several indexers have only once. Their other NZBs are tried first when the listed one fails.",
+        "label": "Merge identical releases"
       },
       "resolvers": {
         "hint": "TVmaze/Wikidata/Kitsu/anime-lists lookups for search and profiles.",

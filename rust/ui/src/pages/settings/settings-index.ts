@@ -99,6 +99,7 @@ export const settingsIndex: readonly SettingEntry[] = [
   { slug: "play", anchor: "play-prefer-subtitles", label: "settings.play.subtitles.label", hint: "settings.play.subtitles.hint", path: "play.preferSubtitles" },
   { slug: "play", anchor: "play-watchdog", label: "settings.play.watchdog.label", hint: "settings.play.watchdog.hint", path: "play.watchdogEnabled", keywords: words.fallback },
   { slug: "play", anchor: "play-next-episode", label: "settings.play.next_episode.label", hint: "settings.play.next_episode.hint", path: "play.prepareNextEpisode" },
+  { slug: "play", anchor: "play-binge-group", label: "settings.play.binge_group.label", hint: "settings.play.binge_group.hint", path: "play.bingeGroup" },
   { slug: "play", anchor: "play-emit-nzb-url", label: "settings.play.native_nzb.label", hint: "settings.play.native_nzb.hint", path: "play.emitNzbUrl" },
   { slug: "play", anchor: "play-exclude", label: "settings.play.exclude.label", hint: "settings.play.exclude.hint", path: "play.excludePatterns", keywords: words.regex },
   { slug: "play", anchor: "play-verify-samples", label: "settings.play.samples.label", hint: "settings.play.samples.hint_v2", path: "play.verifySampleCount" },
@@ -136,6 +137,7 @@ export const settingsIndex: readonly SettingEntry[] = [
   { slug: "search", anchor: "search-availability-report", label: "settings.search.availability_report.label", hint: "settings.search.availability_report.hint", path: "search.availability_report" },
   { slug: "search", anchor: "search-availability-key", label: "settings.search.availability_key.label", hint: "settings.search.availability_key.hint", path: "search.availability_api_key", keywords: words.api_key },
   { slug: "search", anchor: "search-availability-url", label: "settings.search.availability_url.label", hint: "settings.search.availability_url.hint", path: "search.availability_url" },
+  { slug: "search", anchor: "search-merge", label: "settings.search.merge.label", hint: "settings.search.merge.hint", path: "search.merge_identical_releases" },
   { slug: "search", anchor: "search-result-cache", label: "settings.search.result_cache.label", hint: "settings.search.result_cache.hint", path: "search.result_cache_seconds", keywords: words.cache },
   { slug: "watchtower", anchor: "wt-enabled", label: "settings.watchtower.enabled", hint: "settings.watchtower.enabled_hint", path: "watchtower.enabled" },
   { slug: "watchtower", anchor: "wt-profile", label: "settings.watchtower.search_profile.label", hint: "settings.watchtower.search_profile.hint", path: "watchtower.profileToken" },
@@ -176,6 +178,7 @@ export const settingsIndex: readonly SettingEntry[] = [
 
 /** The defaults of the settings behind "Advanced settings", to say how many differ. Checked against the reference. */
 export const advancedDefaults = {
+  "play.bingeGroup": "resolution",
   "play.verifySampleCount": 3,
   "play.totalBudgetSeconds": 30,
   "play.archiveInspectTimeoutSeconds": 20,

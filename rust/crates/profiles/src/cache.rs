@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 const PRUNE_EVERY: u64 = 20;
 
 /// v1 `NzbResolutionCache.Candidate`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
     pub indexer_name: String,
@@ -43,6 +43,10 @@ pub struct Candidate {
     /// The indexer's details page, when it is safe to show to a third party
     /// ([`public_details_url`](crate::service::public_details_url)).
     pub details_url: Option<String>,
+    /// The NZB URL of the listed release this one is another indexer's copy of (#1375,
+    /// [`crate::merge`]). `None` for a listed release, and in groups persisted before it.
+    #[serde(default)]
+    pub copy_of: Option<String>,
 }
 
 /// v1 `NzbResolutionCache.Entry`.
@@ -288,9 +292,11 @@ fn group_key(entry: &Entry) -> String {
     format!("{}:{}", entry.r#type, entry.id)
 }
 
-/// A play token: all 16 bytes of a random `UUIDv4` as lowercase hex (32 chars, 128 bits). The play URL
-/// is the only authentication on its route, so the token is long enough to be unguessable. v1 used
-/// the first 8 bytes (16 chars); those entries still resolve until the cache drops them.
+/// A play token: all 16 bytes of a random `UUIDv4` as lowercase hex (32 chars, 128 bits of which
+/// 122 are random; a `UUIDv4` has 6 fixed bits). The play URL is the only authentication on its
+/// route: the profile or access token must resolve to the profile that owns the entry named by the
+/// play token, so the complete URL is a bearer credential. Keep both tokens private. v1 used the
+/// first 8 bytes (16 chars); those entries still resolve until the cache drops them.
 fn generate_token() -> String {
     use std::fmt::Write as _;
     let bytes = uuid::Uuid::new_v4();
@@ -325,6 +331,7 @@ mod tests {
             info_hash: None,
             verified_available: false,
             details_url: None,
+            copy_of: None,
         }
     }
 

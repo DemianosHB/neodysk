@@ -47,6 +47,7 @@ const rules: Record<string, MessageKey> = {
   "security.sab_api_key.empty": "recommendations.rules.security.sab_api_key.empty",
   "security.webdav_password.empty": "recommendations.rules.security.webdav_password.empty",
   "setup.addon_url_set": "recommendations.rules.setup.addon_url_set",
+  "search.merge_identical_releases.off": "recommendations.rules.search.merge_identical_releases.off",
   "setup.cache_writable": "recommendations.rules.setup.cache_writable",
   "setup.indexer_configured": "recommendations.rules.setup.indexer_configured",
   "setup.profile_chosen": "recommendations.rules.setup.profile_chosen",

@@ -163,10 +163,21 @@ impl IndexerHealth {
         drop(states);
     }
 
-    /// Records a delivered NZB, which ends an outage too.
-    pub fn downloaded(&self, indexer: &str) {
+    /// The fingerprint the settings show for `indexer` now, for a request that knows only
+    /// its name to take before it starts.
+    #[must_use]
+    pub fn shown(&self, indexer: &str) -> Option<u64> {
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        live.as_ref()?.get(indexer).copied()
+    }
+
+    /// Records a delivered NZB, which ends an outage too. `of_request` is what
+    /// [`Self::shown`] said when the download started.
+    pub fn downloaded(&self, indexer: &str, of_request: Option<u64>) {
         let mut states = self.lock();
-        if let Some(state) = states.get_mut(indexer) {
+        if self.current(indexer, of_request).is_some()
+            && let Some(state) = states.get_mut(indexer)
+        {
             self.recover(indexer, state);
         }
         drop(states);
@@ -305,6 +316,27 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 2);
     }
 
+    #[test]
+    fn a_download_counts_for_the_settings_it_started_under() {
+        let (health, seen) = watched();
+        health.retain(&HashMap::from([("a".to_owned(), 1)]));
+        let started = health.shown("a");
+        health.retain(&HashMap::from([("a".to_owned(), 2)]));
+        health.failed("a", started, Failure::Account("no".to_owned()), at(0));
+        assert_eq!(health.failing(), []);
+        health.failed(
+            "a",
+            health.shown("a"),
+            Failure::Account("no".to_owned()),
+            at(1),
+        );
+        health.downloaded("a", started);
+        assert_eq!(health.failing().len(), 1);
+        health.downloaded("a", health.shown("a"));
+        assert_eq!(health.failing(), []);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
     fn slow() -> Failure {
         Failure::Temporary("slow".to_owned())
     }
@@ -328,7 +360,7 @@ mod tests {
     fn a_download_ends_an_outage_and_a_download_outage_follows_the_settings() {
         let (health, seen) = watched();
         health.failed("a", None, Failure::Account("no".to_owned()), at(0));
-        health.downloaded("a");
+        health.downloaded("a", None);
         assert_eq!(seen.lock().unwrap().len(), 2, "failing, then recovered");
         assert_eq!(health.failing(), []);
         health.failed("a", None, Failure::Account("no".to_owned()), at(1));

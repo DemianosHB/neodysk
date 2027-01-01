@@ -214,6 +214,8 @@ export type SearchResult = {
   size: number;
   posted: string | null;
   sourceIndexer: string | null;
+  /** How many indexers list this release, when more than one does. */
+  indexers?: number;
   language: string | null;
   subs: string | null;
   infoHash: string | null;
@@ -401,6 +403,7 @@ export type ForkDoc = {
     search_user_agent: string;
     resolvers_enabled: boolean;
     result_cache_seconds: number;
+    merge_identical_releases: boolean;
   };
   preflight: {
     mode: string;
@@ -434,6 +437,7 @@ export type ForkDoc = {
     excludePatterns: string;
     emitNzbUrl: boolean;
     nzbUrlSource: string;
+    bingeGroup: string;
   };
   archives: {
     stream_compressed: boolean;

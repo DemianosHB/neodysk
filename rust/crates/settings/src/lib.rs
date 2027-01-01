@@ -350,6 +350,9 @@ pub struct Play {
     /// Fork (#1259): late in a direct play of an episode, search the next one and check its
     /// release, so its stream list and click are answered at once. Off by default.
     pub prepare_next_episode: bool,
+    /// Fork (#1377): what the `bingeGroup` of a stream is made of, so the player starts the
+    /// next episode alike: `resolution` (default), `release_group` or `indexer`.
+    pub binge_group: String,
 }
 
 impl Default for Play {
@@ -380,6 +383,7 @@ impl Default for Play {
             nzb_url_source: "server".to_owned(),
             max_connections_per_stream: 0,
             prepare_next_episode: false,
+            binge_group: "resolution".to_owned(),
         }
     }
 }
@@ -459,6 +463,15 @@ impl Play {
         match self.nzb_url_source.as_str() {
             "indexer" => "indexer",
             _ => "server",
+        }
+    }
+    /// `resolution` | `release_group` | `indexer`; anything else falls back to `resolution`.
+    #[must_use]
+    pub fn binge_group(&self) -> &str {
+        match self.binge_group.as_str() {
+            "release_group" => "release_group",
+            "indexer" => "indexer",
+            _ => "resolution",
         }
     }
 }
