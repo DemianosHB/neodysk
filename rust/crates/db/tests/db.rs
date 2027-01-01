@@ -291,9 +291,7 @@ async fn exercise(db: &Db) {
         .expect("schedule deferred repair");
     assert_eq!(due(false).await, [] as [ItemId; 0]);
     assert_eq!(
-        db.due_health_work(101, false, 10)
-            .await
-            .expect("due repair")[0]
+        db.due_health_work(101, false, 1).await.expect("due repair")[0]
             .0
             .id,
         file.id
@@ -4388,7 +4386,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
          DROP TABLE replacement_reports; DROP TABLE replacement_deleted; \
          DROP TABLE replacement_imports; \
          DROP TABLE replacement_results; DROP TABLE replacement_media; \
-         DROP TABLE replacement_attempts; ALTER TABLE search_reservations DROP COLUMN reservation_id; DROP TABLE unlinked_files; \
+         DROP TABLE replacement_attempts; ALTER TABLE search_reservations DROP COLUMN reservation_id; DROP TABLE unlinked_files; DROP INDEX items_health_work; \
          DROP INDEX items_parent_name_folded; DROP INDEX items_unfolded; \
          DROP INDEX history_unfolded; DROP INDEX health_checks_unfolded; \
          ALTER TABLE items DROP COLUMN name_folded; ALTER TABLE items DROP COLUMN path_folded; \
@@ -5148,7 +5146,13 @@ async fn due_repairs_run_before_new_checks_and_later_work_waits_in_the_schedule(
         files.push(file);
         blobs.push((blob, b"metadata".as_slice()));
     }
+    files[1].release_date = Some(i64::MAX);
     db.insert(&files, &blobs).await.expect("insert");
+
+    // All files are unchecked with no due date. The newest posting wins.
+    let first = db.due_health_work(10, true, 1).await.expect("unchecked");
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].0.id, files[1].id);
     for (index, state, next_check, reason) in [
         (1, HealthState::Repairing, 1, Recheck::None),
         (2, HealthState::Hidden, 2, Recheck::None),
@@ -5179,8 +5183,10 @@ async fn due_repairs_run_before_new_checks_and_later_work_waits_in_the_schedule(
 
     let due = ids(db.due_health_work(10, true, 10).await.expect("due"));
     let schedule = ids(db.health_schedule(10, true, 10).await.expect("schedule"));
+    let next = ids(db.due_health_work(10, true, 1).await.expect("next"));
 
     assert_eq!(due, [4, 1, 2, 7, 0, 3].map(|index| files[index].id));
+    assert_eq!(next, &due[..1]);
     assert_eq!(
         schedule,
         [4, 1, 2, 7, 0, 3, 8, 5, 6].map(|index| files[index].id)
