@@ -2,12 +2,15 @@
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
   "changelog-path": "rust/CHANGELOG.md",
   "include-commit-authors": true,
+  "draft": true,
+  "force-tag-creation": true,
+  "exclude-paths": [
+    ".github",
+    "agents",
+    "site",
+    "rust/docs"
+  ],
   "changelog-sections": [
-    {
-      "type": "breaking",
-      "section": "Breaking Changes",
-      "hidden": false
-    },
     {
       "type": "feat",
       "section": "Features",
@@ -31,7 +34,7 @@
     {
       "type": "docs",
       "section": "Documentation",
-      "hidden": false
+      "hidden": true
     },
     {
       "type": "ci",
@@ -39,9 +42,9 @@
       "hidden": true
     },
     {
-      "type": "tests",
+      "type": "test",
       "section": "Testing",
-      "hidden": false
+      "hidden": true
     },
     {
       "type": "refactor",

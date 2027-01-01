@@ -45,7 +45,13 @@ An ordinary update: back up, pull, recreate. There is no import and nothing to c
 - `vX.Y.Z` — recommended when you want to decide about every update: pin the version and move it yourself after reading the release notes.
 - Any older `vX.Y.Z` also works to roll back (see below).
 - `vX.Y.Z-beta.N` — pre-releases with newer features; expect rough edges. No moving tag follows them, so set the exact tag.
-- `rust-dev` — development builds straight from the `rust` branch; for testing only.
+- `rust-dev` — development builds straight from the `rust` branch; for testing only. The tag exists only after a maintainer started such a build.
+
+**Checking where an image comes from (optional):** releases after v3.1.0 carry a signed build provenance. With the [GitHub CLI](https://cli.github.com/), this confirms that the image was built by this repository's workflow:
+
+```sh
+gh attestation verify oci://ghcr.io/demianoshb/neodysk-rust:latest --repo DemianosHB/neodysk
+```
 
 **Going back to an older version:** versions before this change read a stored WebDAV password hash as the password text, so WebDAV logins fail until you enter the passwords again in Settings → Platform → WebDAV. Nothing else is affected.
 

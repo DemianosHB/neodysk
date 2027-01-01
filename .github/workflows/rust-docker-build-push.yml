@@ -6,8 +6,9 @@ name: Rust Docker build and push
 #   ghcr.io/demianoshb/neodysk-rust
 # Each architecture builds natively on its own runner (amd64 on x86, arm64 on an ARM
 # runner) — no QEMU emulation, which made the combined multi-arch build take over an
-# hour. Each leg pushes its image by digest; a final job assembles the multi-arch
-# manifest for the tag, and moves "latest" when the tag is the newest stable release
+# hour. Each leg pushes its image by digest, without a tag, then starts it and waits until
+# it is healthy. Only when both did, a final job assembles the multi-arch manifest for the
+# tag, and moves "latest" when the tag is the newest stable release
 # (.github/scripts/image-tags.sh): pre-releases and rebuilds of older releases leave it.
 # Triggers (tag-only: branch pushes to rust do not build, to save runner time):
 #   - push of a Rust-line release tag (major version >= 2: "v[2-9]*" or "v[1-9][0-9]*";
@@ -19,7 +20,10 @@ name: Rust Docker build and push
 # does not exist yet. The section is delimited by an `<!-- docker-image -->` marker and
 # replaced on re-runs, so notes written above the marker are preserved (ported from the
 # v1-line PR DemianosHB/neodysk#269). A CycloneDX SBOM per architecture is generated with
-# Syft and uploaded as a release asset alongside the image digest.
+# Syft and uploaded as a release asset alongside the image digest. The image gets a signed
+# build provenance attestation (`gh attestation verify`). Last, the draft release that
+# rust-release-please.yml created is published, with the App token, so that the
+# `release: published` event starts rust-release-notes.yml.
 # A final scan job runs Trivy over each pushed manifest and publishes the report to the
 # Security tab, without --exit-code: a fresh advisory must not fail a release.
 # rust-image-scan.yml re-runs that scan weekly and is where a finding fails a run.
@@ -65,6 +69,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      # Both legs build the same commit, so it does not matter which one sets it.
+      commit: ${{ steps.commit.outputs.sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,10 +100,16 @@ jobs:
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "version=$(echo "$tag" | sed 's|^v||')" >> "$GITHUB_OUTPUT"
 
+      # Not github.sha: with the `ref` input that is the commit of the dispatching branch.
+      - name: Resolve the commit being built
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       # Writes the release notes of every Rust-line tag (each tag's PRs merged into rust
       # since the previous Rust-line tag, newest tag first) into the build context, so
-      # each build serves the full fork release history; build.rs embeds them ahead of
-      # the upstream changelog.
+      # each build serves the full fork release history; the server joins them with
+      # CHANGELOG.md (crates/infinidysk/src/release_notes.rs). The limit has to cover every
+      # merged PR: an older one beyond it drops out of the notes of its release.
       - name: Stamp the release notes into the build
         if: steps.vars.outputs.tag != 'rust-dev'
         env:
@@ -104,8 +117,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh pr list --repo "$REPO" --state merged --base rust --limit 1000 \
-            --json number,title,url,mergedAt \
+          gh pr list --repo "$REPO" --state merged --base rust --limit 5000 \
+            --json number,title,url,body,mergedAt,labels \
             | bash .github/scripts/stamp-release-notes.sh --repo "$REPO" --out rust/release-notes.build.md
           cat rust/release-notes.build.md
 
@@ -125,13 +138,12 @@ jobs:
         with:
           context: rust
           file: rust/Dockerfile
-          push: true
-          push-by-digest: true
-          name-canonical: true
+          # No `tags`: a tag here would publish a single-platform image under the release tag
+          # before the other leg is done and before this one was started once.
+          outputs: type=image,name=${{ steps.vars.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           platforms: ${{ matrix.platform }}
-          tags: ${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.tag }}
           build-args: |
-            COMMIT=${{ github.sha }}
+            COMMIT=${{ steps.commit.outputs.sha }}
             VERSION=${{ steps.vars.outputs.version }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -148,12 +160,41 @@ jobs:
           cache-from: type=registry,ref=${{ steps.vars.outputs.image }}-cache:${{ matrix.arch }}
           cache-to: ${{ github.event_name == 'push' && format('type=registry,ref={0}-cache:{1},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', steps.vars.outputs.image, matrix.arch) || '' }}
 
+      # The image's own HEALTHCHECK decides. The runner passes no /dev/fuse, so the FUSE mount
+      # is off; the database and the import worker have to answer. Inline, not a script: a
+      # rebuild of an older release checks out a tree without it.
+      - name: Start the image and wait until it is healthy
+        env:
+          SMOKE_IMAGE: ${{ steps.vars.outputs.image }}@${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker run --detach --name smoke "$SMOKE_IMAGE"
+          for _ in $(seq 60); do
+            state="$(docker inspect --format '{{.State.Status}} {{.State.Health.Status}}' smoke)"
+            case "$state" in
+              "running healthy")
+                docker exec smoke /usr/local/bin/infinidysk healthcheck
+                exit 0
+                ;;
+              running*) sleep 2 ;;
+              *) break ;;
+            esac
+          done
+          echo "::error::the image did not become healthy (last state: $state)"
+          docker logs smoke
+          exit 1
+
       - name: Record digest
-        run: echo "${{ steps.build.outputs.digest }}" > "digest-${{ strategy.job-index }}"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          JOB_INDEX: ${{ strategy.job-index }}
+        run: echo "$DIGEST" > "digest-$JOB_INDEX"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digest-${{ strategy.job-index }}
           path: digest-${{ strategy.job-index }}
+          # Without the file the image would be published for one platform only.
+          if-no-files-found: error
           retention-days: 1
 
   manifest:
@@ -164,6 +205,9 @@ jobs:
       # contents:write is needed only by the release-linking step on tag pushes.
       contents: write
       packages: write
+      # Both for the signed build provenance.
+      id-token: write
+      attestations: write
     steps:
       # First, so it does not clear the digests: image-tags.sh and the release tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -203,6 +247,7 @@ jobs:
           IMAGE: ${{ steps.vars.outputs.image }}
           TAG: ${{ steps.vars.outputs.tag }}
           VERSION: ${{ steps.vars.outputs.version }}
+          COMMIT: ${{ needs.build.outputs.commit }}
         run: |
           set -euo pipefail
           mapfile -t refs < <(sed "s|^|$IMAGE@|" digest-*)
@@ -216,9 +261,47 @@ jobs:
           while IFS= read -r name; do tags+=(-t "$IMAGE:$name"); done <<< "$published"
           docker buildx imagetools create \
             --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --annotation "index:org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --annotation "index:org.opencontainers.image.revision=${COMMIT}" \
             --annotation "index:org.opencontainers.image.version=${VERSION}" \
             "${tags[@]}" "${refs[@]}"
+
+      - name: Resolve the digest of the multi-arch image
+        id: digest
+        env:
+          IMAGE: ${{ steps.vars.outputs.image }}
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image="${IMAGE}:${TAG}"
+          digest=""
+          for attempt in 1 2 3; do
+            if out="$(docker buildx imagetools inspect "$image" --format '{{json .Manifest.Digest}}' 2>/tmp/inspect.err)"; then
+              digest="$(printf '%s' "$out" | tr -d '"')"
+              break
+            fi
+            echo "imagetools inspect attempt ${attempt}/3 failed, stderr:" >&2
+            cat /tmp/inspect.err >&2
+            if [ "$attempt" -lt 3 ]; then
+              sleep $((attempt * 5))
+            fi
+          done
+          if [ -z "$digest" ]; then
+            echo "::error::docker buildx imagetools inspect ${image} failed after 3 attempts"
+            exit 1
+          fi
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      # Signed by GitHub for this workflow run and kept with the repository, not in the
+      # registry: `gh attestation verify` finds it by the digest, and the package stays free of
+      # attestation tags. An outage of the signing service must not hold a release back whose
+      # image is already tagged.
+      - name: Attest the build provenance
+        id: attest
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.vars.outputs.image }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
 
       - name: Generate SBOM (CycloneDX) per architecture
         env:
@@ -254,25 +337,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE: ${{ steps.vars.outputs.image }}
           TAG: ${{ steps.vars.outputs.tag }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+          ATTESTED: ${{ steps.attest.outcome }}
         run: |
           set -euo pipefail
           image="${IMAGE}:${TAG}"
-          digest=""
-          for attempt in 1 2 3; do
-            if out="$(docker buildx imagetools inspect "$image" --format '{{json .Manifest.Digest}}' 2>/tmp/inspect.err)"; then
-              digest="$(printf '%s' "$out" | tr -d '"')"
-              break
-            fi
-            echo "imagetools inspect attempt ${attempt}/3 failed, stderr:" >&2
-            cat /tmp/inspect.err >&2
-            if [ "$attempt" -lt 3 ]; then
-              sleep $((attempt * 5))
-            fi
-          done
-          if [ -z "$digest" ]; then
-            echo "::error::docker buildx imagetools inspect ${image} failed after 3 attempts"
-            exit 1
-          fi
           marker='<!-- docker-image -->'
 
           {
@@ -283,8 +352,16 @@ jobs:
             echo "docker pull ${image}"
             echo '```'
             echo
-            echo "Image digest: \`${image}@${digest}\`"
+            echo "Image digest: \`${image}@${DIGEST}\`"
             echo
+            if [ "$ATTESTED" = success ]; then
+              echo "Check that this repository built it:"
+              echo
+              echo '```sh'
+              echo "gh attestation verify oci://${IMAGE}@${DIGEST} --repo ${GITHUB_REPOSITORY}"
+              echo '```'
+              echo
+            fi
             if compgen -G "sbom-assets/sbom-*.cdx.json" > /dev/null; then
               echo "### SBOM (CycloneDX)"
               echo
@@ -313,6 +390,30 @@ jobs:
             for f in sbom-assets/sbom-*.cdx.json; do
               gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$f" --clobber
             done
+          fi
+
+      # See rust-release-please.yml for the App and its credentials.
+      - name: Mint the App token that publishes the release
+        id: app-token
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_PLEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Publish the draft release
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Only a draft: a rebuild of a published release must not touch its state.
+          if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
           fi
 
   scan:

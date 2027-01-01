@@ -38,16 +38,19 @@ GIT_COMMITTER_DATE="2026-11-29T12:00:00+00:00" git tag -a -m t4 v3.0.0
 
 # Deliberately unsorted mergedAt (Z-suffixed like gh pr list); #12 predates the first tag,
 # #60 postdates the newest (v3.0.0), #61 lands in the v3.0.0 interval across the major
-# boundary.
+# boundary. #55 has a plain-language note, #54 says N/A, and the chores (#12, #59) are left
+# out, so the first tag has a heading and no list.
 cat > "$TMP/prs.json" <<'EOF'
 [
   {"number": 59, "title": "chore(docs): redesign rust-branch README", "url": "https://github.com/DemianosHB/infinidysk/pull/59", "mergedAt": "2026-11-27T09:00:00Z"},
   {"number": 47, "title": "fix(ui): let fetch set the form content-type", "url": "https://github.com/DemianosHB/infinidysk/pull/47", "mergedAt": "2026-11-24T08:00:00Z"},
-  {"number": 55, "title": "feat(api): second change of beta.04", "url": "https://github.com/DemianosHB/infinidysk/pull/55", "mergedAt": "2026-11-26T20:00:00Z"},
+  {"number": 55, "title": "feat(api): second change of beta.04", "url": "https://github.com/DemianosHB/infinidysk/pull/55", "mergedAt": "2026-11-26T20:00:00Z", "labels": [],
+   "body": "## Summary\n\nx\n\n### Release note (plain language)\n\nThe second change,\nin plain words.\n\n## Checklist\n\n- [ ] done"},
   {"number": 12, "title": "chore: before the first tag", "url": "https://github.com/DemianosHB/infinidysk/pull/12", "mergedAt": "2026-11-01T00:00:00Z"},
   {"number": 60, "title": "feat(api): merged after the newest tag", "url": "https://github.com/DemianosHB/infinidysk/pull/60", "mergedAt": "2026-11-30T00:00:00Z"},
   {"number": 61, "title": "feat(api): first change of v3", "url": "https://github.com/DemianosHB/infinidysk/pull/61", "mergedAt": "2026-11-28T10:00:00Z"},
-  {"number": 54, "title": "feat(api): first change of beta.04", "url": "https://github.com/DemianosHB/infinidysk/pull/54", "mergedAt": "2026-11-25T13:00:00Z"}
+  {"number": 54, "title": "feat(api): first change of beta.04", "url": "https://github.com/DemianosHB/infinidysk/pull/54", "mergedAt": "2026-11-25T13:00:00Z", "labels": [],
+   "body": "### Release note (plain language)\n\nN/A"}
 ]
 EOF
 
@@ -61,11 +64,14 @@ cat > "$TMP/expected.md" <<EOF
 
 ## [2-beta.04](https://github.com/$REPO/releases/tag/v2-beta.04) (2026-11-27)
 
+### Highlights
+
+* The second change, in plain words. ([#55](https://github.com/$REPO/pull/55))
+
 ### Changes
 
 * feat(api): first change of beta.04 ([#54](https://github.com/$REPO/pull/54))
 * feat(api): second change of beta.04 ([#55](https://github.com/$REPO/pull/55))
-* chore(docs): redesign rust-branch README ([#59](https://github.com/$REPO/pull/59))
 
 ## [2-beta.03](https://github.com/$REPO/releases/tag/v2-beta.03) (2026-11-25)
 
@@ -74,10 +80,6 @@ cat > "$TMP/expected.md" <<EOF
 * fix(ui): let fetch set the form content-type ([#47](https://github.com/$REPO/pull/47))
 
 ## [2.0.0-beta.11-Demianos1](https://github.com/$REPO/releases/tag/v2.0.0-beta.11-Demianos1) (2026-11-20)
-
-### Changes
-
-* chore: before the first tag ([#12](https://github.com/$REPO/pull/12))
 EOF
 
 bash "$STAMP" --repo "$REPO" < "$TMP/prs.json" > "$TMP/actual.md"

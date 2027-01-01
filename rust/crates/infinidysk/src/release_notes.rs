@@ -6,9 +6,11 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
-/// Release notes of the tag this binary was built from, stamped by the release workflow into
-/// `release-notes.build.md`; a build without a stamp has none.
+/// Notes of every release tag up to the one this binary was built from, stamped by the release
+/// workflow into `release-notes.build.md`; a build without a stamp has none.
 const BUILD_NOTES: &str = include_str!(concat!(env!("OUT_DIR"), "/release-notes.build.md"));
+/// The stamped section with the plain-language notes (`.github/scripts/stamp-release-notes.sh`).
+const HIGHLIGHTS: &str = "Highlights";
 
 #[derive(Debug, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Release {
@@ -48,9 +50,21 @@ pub struct ReleaseLink {
 #[utoipa::path(get, path = "/api/v1/release-notes", tag = "status",
     responses((status = 200, body = Vec<Release>)))]
 pub async fn get_release_notes() -> Json<Vec<Release>> {
-    let mut releases = parse(BUILD_NOTES);
-    releases.extend(parse(CHANGELOG));
-    Json(releases)
+    Json(merge(parse(BUILD_NOTES), parse(CHANGELOG)))
+}
+
+/// Every version once, the stamped ones first. A version both sources have shows its stamped
+/// highlights and then the changelog's sections, which say the same as the stamped PR titles.
+fn merge(stamped: Vec<Release>, mut changelog: Vec<Release>) -> Vec<Release> {
+    let mut releases = stamped;
+    for release in &mut releases {
+        if let Some(at) = changelog.iter().position(|c| c.version == release.version) {
+            release.sections.retain(|s| s.title == HIGHLIGHTS);
+            release.sections.append(&mut changelog.remove(at).sections);
+        }
+    }
+    releases.extend(changelog);
+    releases
 }
 
 fn parse(changelog: &str) -> Vec<Release> {
@@ -446,6 +460,38 @@ directory first.
             "fix(ui): let fetch set the form content-type"
         );
         assert_eq!(releases[0].sections[0].changes[0].links[0].label, "#47");
+    }
+
+    #[test]
+    fn a_version_in_both_sources_is_listed_once() {
+        let stamped = parse(
+            "## [3.1.0](https://example.com/tag/v3.1.0) (2026-12-25)\n\n### Highlights\n\n* Plain words ([#2](https://example.com/pull/2))\n\n### Changes\n\n* fix(ui): a title ([#2](https://example.com/pull/2))\n\n\
+             ## [2-beta.04](https://example.com/tag/v2-beta.04) (2026-11-27)\n\n### Changes\n\n* fix(ui): only stamped\n",
+        );
+        let changelog = parse(
+            "## [3.1.0](https://example.com/compare) (2026-12-25)\n\n### Bug Fixes\n\n* **ui:** a title\n\n\
+             ## 2.0.0-alpha.1 (2026-10-01)\n\n### Features\n\n* only in the changelog\n",
+        );
+        let releases = merge(stamped, changelog);
+        let listed: Vec<(&str, Vec<&str>)> = releases
+            .iter()
+            .map(|r| {
+                let titles = r.sections.iter().map(|s| s.title.as_str()).collect();
+                (r.version.as_str(), titles)
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("3.1.0", vec!["Highlights", "Bug Fixes"]),
+                ("2-beta.04", vec!["Changes"]),
+                ("2.0.0-alpha.1", vec!["Features"]),
+            ]
+        );
+        assert_eq!(
+            releases[0].url.as_deref(),
+            Some("https://example.com/tag/v3.1.0")
+        );
     }
 
     #[test]
