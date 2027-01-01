@@ -330,6 +330,16 @@ pub struct EpisodeInfo {
 
 type AirDate = (u16, u8, u8);
 
+/// Whether `date` has come. A day of slack, as a show airs in its own time zone.
+fn aired(date: AirDate) -> bool {
+    // A timestamp prints as UTC and starts with its date.
+    let tomorrow = (Timestamp::now() + SignedDuration::from_hours(24)).to_string();
+    tomorrow
+        .get(..10)
+        .and_then(parse_date)
+        .is_none_or(|tomorrow| date <= tomorrow)
+}
+
 /// A show's type and its regular episodes, in order.
 #[derive(Debug, Clone)]
 struct EpisodeList {
@@ -343,8 +353,8 @@ impl EpisodeList {
         let Some(at) = self
             .episodes
             .iter()
-            // An episode without an air date has not aired: nothing releases it yet.
-            .position(|&(s, n, date)| (s, n) == (season, episode) && date.is_some())
+            // Without an air date, or with one still to come, nothing releases it yet.
+            .position(|&(s, n, date)| (s, n) == (season, episode) && date.is_some_and(aired))
         else {
             return EpisodeInfo::default();
         };
@@ -1426,6 +1436,12 @@ mod tests {
         };
         assert_eq!(list.info(1, 1).absolute, Some(1));
         assert_eq!(list.info(1, 2), super::EpisodeInfo::default());
+        // Neither has one scheduled for later.
+        let later = super::EpisodeList {
+            episodes: vec![(1, 1, Some((2999, 1, 1)))],
+            ..list
+        };
+        assert_eq!(later.info(1, 1), super::EpisodeInfo::default());
     }
 
     use super::*;

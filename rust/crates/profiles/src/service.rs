@@ -382,7 +382,16 @@ impl SearchService {
             n => (number(n - 2)?, number(n - 1)?),
         };
         let mut wanted = Wanted::new(season, episode);
-        if let Some(imdb) = strip_imdb_prefix(parts[0]) {
+        // The search resolves a `tmdb:` id to its IMDb id; playback takes the same one.
+        let imdb = match parts.as_slice() {
+            [provider @ "tmdb", show, _, _] => self
+                .resolvers
+                .imdb_for_external_id("series", &format!("{provider}:{show}"), ct)
+                .await
+                .and_then(|id| strip_imdb_prefix(&id)),
+            _ => strip_imdb_prefix(parts[0]),
+        };
+        if let Some(imdb) = imdb {
             let info = self
                 .resolvers
                 .episodes
@@ -1147,6 +1156,16 @@ impl SearchService {
                     variants.len()
                 );
                 let mut combined: Vec<IndexerHit> = per_indexer.iter().flatten().cloned().collect();
+                // Once the episode's other forms are known, a name saying another one is out.
+                let wanted = variants.iter().find_map(|v| match v.keep {
+                    Keep::Named(wanted) => Some(wanted),
+                    _ => None,
+                });
+                let episode_ok = |h: &IndexerHit| {
+                    episode_ok(h)
+                        && wanted
+                            .is_none_or(|w| filename::judge(&h.item.title, &w) != Verdict::Mismatch)
+                };
                 // Escalate through variants (targeted -> broad), stopping as soon as we clear
                 // the threshold so a broad title-only query only runs when needed.
                 for variant in &variants {
