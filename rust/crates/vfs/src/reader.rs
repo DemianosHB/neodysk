@@ -753,9 +753,10 @@ impl Reader {
             Self::Memory(_)
             | Self::Local(_)
             | Self::Live(_)
-            | Self::Voids(_)
             | Self::Subtitles(_)
             | Self::Shared(_) => self,
+            // A rewritten gap is not what was posted.
+            Self::Voids(r) => r.into_inner().into_strict(),
             Self::Segments(r) => Self::Segments(r.with_strict()),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_strict();

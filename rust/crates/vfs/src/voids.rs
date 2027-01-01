@@ -209,11 +209,15 @@ async fn plan_gap(
     };
     let (mut reader, gap) = match found.await {
         Ok(found) => found,
-        // Not settled: the gap's extent is unknown, and a later read may learn it.
+        // Settled for the part known to be missing, so every read of it gets the same
+        // bytes; a gap found to be longer is planned again.
         Err(reason) => {
             let start = hole.start;
-            tracing::warn!(%item, start, reason, "serving a gap as zeros");
-            return (start, Arc::new(GapPlan::zeros(hole.end - start)));
+            let (plan, first) = gaps.settle(start, GapPlan::zeros(hole.end - start));
+            if first {
+                tracing::warn!(%item, start, reason, "serving a gap as zeros");
+            }
+            return (start, plan);
         }
     };
     let size = gap.end - gap.start;
@@ -236,6 +240,13 @@ async fn plan_gap(
         }
     }
     (gap.start, plan)
+}
+
+impl VoidReader {
+    /// The reader without the rewrite.
+    pub(crate) fn into_inner(self) -> Reader {
+        self.inner
+    }
 }
 
 impl AsyncRead for VoidReader {
@@ -549,5 +560,18 @@ mod tests {
         let mut expected = file.clone();
         expected[3 * ARTICLE..4 * ARTICLE].fill(0);
         assert_eq!(all(&mut reader).await, expected);
+        // A later reader that could plan gets the same bytes.
+        let mut again = open(&meta, &client, &gaps);
+        assert_eq!(all(&mut again).await, expected);
+    }
+
+    #[tokio::test]
+    async fn a_strict_reader_fails_on_a_gap_instead_of_rewriting_it() {
+        let file = matroska();
+        let articles = post("mkv", "x.mkv", &file, ARTICLE);
+        let (_server, client) = serve(articles.clone()).await;
+        let meta = plain_meta(&articles, file.len(), &[3]);
+        let mut reader = open(&meta, &client, &Arc::default()).into_strict();
+        assert!(reader.read_to_end(&mut Vec::new()).await.is_err());
     }
 }
