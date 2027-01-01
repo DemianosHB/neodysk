@@ -2231,12 +2231,12 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<First>]) -> Result<Par
     let complete =
         !files.is_empty() && files.iter().all(|f| f.0.is_some()) && sets.is_subset(&full);
     Ok(Par2Files {
-        complete,
         files,
         limited,
         parity,
         split_hashes,
         nonuniform,
+        complete,
     })
 }
 
