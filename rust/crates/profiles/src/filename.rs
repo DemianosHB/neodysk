@@ -26,8 +26,9 @@ static ALT_EPISODE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?<![a-z0-9])(\d{1,2})x(\d{1,3})(?:[-x](\d{1,3}))?(?![a-z0-9])")
         .expect("valid regex")
 });
-static SEASON_WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(?:season|series)[. _-]*(\d{1,2})\b").expect("valid regex"));
+static SEASON_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:season|series)[. _-]*(\d{1,2})\b").expect("valid regex")
+});
 static SEASON_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bs(\d{1,2})(?![. _-]?e\d|[. _-]\d{1,2}\b|\d)\b").expect("valid regex")
 });

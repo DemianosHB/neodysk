@@ -343,7 +343,8 @@ impl EpisodeList {
         let Some(at) = self
             .episodes
             .iter()
-            .position(|&(s, n, _)| (s, n) == (season, episode))
+            // An episode without an air date has not aired: nothing releases it yet.
+            .position(|&(s, n, date)| (s, n) == (season, episode) && date.is_some())
         else {
             return EpisodeInfo::default();
         };
@@ -1416,6 +1417,17 @@ impl Resolvers {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_episode_without_an_air_date_has_no_other_form() {
+        let list = super::EpisodeList {
+            anime: true,
+            dated: false,
+            episodes: vec![(1, 1, Some((2026, 1, 1))), (1, 2, None)],
+        };
+        assert_eq!(list.info(1, 1).absolute, Some(1));
+        assert_eq!(list.info(1, 2), super::EpisodeInfo::default());
+    }
+
     use super::*;
     use serde_json::json;
 
