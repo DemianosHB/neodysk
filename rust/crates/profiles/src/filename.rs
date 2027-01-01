@@ -212,6 +212,7 @@ pub fn judge(title: &str, wanted: &Wanted) -> Verdict {
     if let Ok(Some(range)) = SEASON_RANGE.captures(title)
         && let (Some(first), Some(last)) = (group_i32(&range, 1), group_i32(&range, 2))
         && first < last
+        && parse_episode(Some(title)).is_none_or(|tag| tag.episode.is_none())
     {
         return if (first..=last).contains(&wanted.season) {
             Verdict::Unknown
@@ -669,6 +670,8 @@ mod tests {
         assert_eq!(judge("Show.S01-S03.1080p", &second), Unknown);
         assert_eq!(judge("Show.S01-S03.1080p", &Wanted::new(4, 1)), Mismatch);
         assert_eq!(judge("Show Season 1-3", &second), Unknown);
+        // A file's own tag counts more than the range its release is named by.
+        assert_eq!(judge("Show.S01-S03.S02E05", &Wanted::new(2, 5)), Match);
         // Without an absolute number or an air date, those forms do not say.
         let later = Wanted::new(2, 5);
         assert_eq!(judge("[Grp] Show - 17 (1080p)", &later), Unknown);
