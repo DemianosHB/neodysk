@@ -70,9 +70,16 @@ jobs:
           # built for agentic and coding workloads; the cap keeps a single review of a huge
           # diff from getting expensive.
           config.custom_model_max_tokens: "256000"
-          # Mistral 5 Flash accepts only low, high and max (not PR-Agent's default "medium");
-          # "low" keeps reasoning on and the output tokens cheap.
-          config.reasoning_effort: "low"
+          # Mistral 5 Flash accepts only low, high and max (not PR-Agent's default "medium").
+          config.reasoning_effort: "high"
+          # The LiteLLM version in PR-Agent does not know this model yet, and PR-Agent then
+          # drops reasoning_effort without a warning. Keep the entry in step with config.model.
+          config.additional_reasoning_effort_models: '["mistral/mistral-5-flash"]'
+          # A review of a larger diff takes longer than PR-Agent's default of 120 s per model
+          # call. Without the same-model retry, both models together need at most 10 minutes,
+          # which fits into the job's timeout-minutes.
+          config.ai_timeout: "300"
+          config.retry_same_model_on_timeout: "false"
           # Mistral 5 reasoning models reject any temperature other than 1.0 while
           # reasoning_effort is set (API error 3051); PR-Agent's default is 0.2.
           config.temperature: "1.0"
