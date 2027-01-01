@@ -1168,6 +1168,7 @@ async fn exercise(db: &Db) {
     );
     assert!(db.item(content.id).await.expect("query").is_some());
     unlinked(db).await;
+    outside_history(db).await;
     unread_jobs(db).await;
     first_checks(db).await;
     playback_reports_leave_files_that_take_none_alone(db).await;
@@ -3899,6 +3900,62 @@ async fn unread_jobs(db: &Db) {
     assert!(db.item(cat.id).await.expect("query").is_some());
     assert!(db.blob(nzb).await.expect("query").is_some());
     db.set_nzb_retention_days(0);
+    db.delete_item(cat.id).await.expect("delete");
+}
+
+/// What counts as outside the download history: history rows without a folder, folders
+/// listed inside a listed folder, and a listed folder inside one that is not.
+async fn outside_history(db: &Db) {
+    let content = db
+        .item_by_path("/content")
+        .await
+        .expect("query")
+        .expect("seeded");
+    let child = |parent: &Item, name: &str, kind: ItemKind| {
+        let mut item = Item::child(parent, name, kind).expect("valid");
+        item.created_at = 1;
+        item
+    };
+    let dir = |parent: &Item, name: &str| child(parent, name, ItemKind::Directory);
+    let file = |parent: &Item, name: &str| child(parent, name, ItemKind::NzbFile);
+    let cat = dir(&content, "outside");
+    let (never, listed, partly) = (dir(&cat, "never"), dir(&cat, "listed"), dir(&cat, "partly"));
+    let (sub, inner) = (dir(&listed, "sub"), dir(&partly, "inner"));
+    let (swept, stays) = (dir(&never, "empty"), dir(&sub, "empty"));
+    let outside = [
+        file(&cat, "loose.mkv"),
+        file(&never, "a.mkv"),
+        file(&partly, "a.mkv"),
+    ];
+    let mut new = file(&cat, "new.mkv");
+    new.created_at = 2;
+    let in_history = [
+        file(&listed, "a.mkv"),
+        file(&sub, "a.mkv"),
+        file(&inner, "a.mkv"),
+    ];
+    let history: Vec<HistoryEntry> = [Some(listed.id), Some(sub.id), Some(inner.id), None]
+        .into_iter()
+        .map(|download_dir| HistoryEntry {
+            download_dir,
+            ..unread_entry(JobId::new(), cat.id, JobStatus::Completed, 1)
+        })
+        .collect();
+    let mut items = vec![cat.clone(), never, listed, partly, sub, inner];
+    items.extend([swept.clone(), stays.clone(), new]);
+    items.extend(outside.iter().chain(&in_history).cloned());
+    db.insert(&items, &[]).await.expect("insert");
+    db.import_history(&history).await.expect("history");
+
+    let mut found = db.files_outside_history(2).await.expect("query");
+    found.retain(|i| i.path.starts_with("/content/outside/"));
+    assert_eq!(found, outside);
+    assert_eq!(db.delete_empty_dirs(2).await.expect("sweep"), 1);
+    assert_eq!(db.item(swept.id).await.expect("query"), None);
+    assert!(db.item(stays.id).await.expect("query").is_some());
+
+    let jobs: Vec<JobId> = history.iter().map(|h| h.id).collect();
+    db.delete_history(&jobs).await.expect("delete");
     db.delete_item(cat.id).await.expect("delete");
 }
 
