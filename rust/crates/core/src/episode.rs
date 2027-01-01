@@ -174,7 +174,7 @@ fn number(digits: &[u8]) -> u32 {
 
 static ABSOLUTE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\s-\s([0-9]{1,3})(?:v[0-9])?(?:\s?[-~]\s?([0-9]{1,3})(?:v[0-9])?)?(?:\s*[\[(]([^\])]*)|\.(?:mkv|mp4|avi)$|$)",
+        r"(?i)\s-\s([0-9]{1,4})(?:v[0-9])?(?:\s?[-~]\s?([0-9]{1,4})(?:v[0-9])?)?(?:\s*[\[(]([^\])]*)|\.(?:mkv|mp4|avi)$|$)",
     )
     .expect("valid regex literal")
 });
@@ -187,20 +187,20 @@ static AIR_DATE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The absolute episode numbers a name carries, first and last: ` - 05`, ` - 05v2` or
-/// ` - 01-12` before a bracket or the end. A year in brackets after it means a movie with a
-/// number in its name.
+/// ` - 01-12` before a bracket or the end. A year, as the number or in brackets after it,
+/// means a movie with a number in its name.
 #[must_use]
 pub fn absolute_numbers(name: &str) -> Option<(u32, u32)> {
     let found = ABSOLUTE.captures(name)?;
     // `[1080]` is a resolution, not a year.
-    let year = found.get(3).is_some_and(|inside| {
-        let inside = inside.as_str();
-        inside.len() == 4
-            && inside
+    let is_year = |text: &str| {
+        text.len() == 4
+            && text
                 .parse::<u16>()
                 .is_ok_and(|year| (1900..=2099).contains(&year))
-    });
-    if year {
+    };
+    // A year in the number's place is a movie's too.
+    if is_year(&found[1]) || found.get(3).is_some_and(|inside| is_year(inside.as_str())) {
         return None;
     }
     let number = |i| found.get(i).and_then(|n| n.as_str().parse::<u32>().ok());
