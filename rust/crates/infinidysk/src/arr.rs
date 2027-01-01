@@ -34,6 +34,8 @@ use crate::rclone_rc::{Batch, RcClient};
 const EVERY: Duration = Duration::from_hours(1);
 const RETRY_MIN: Duration = Duration::from_mins(1);
 const RETRY_MAX: Duration = Duration::from_mins(15);
+/// Webhook-triggered link scans wait this long, so one burst of events is one scan.
+const COALESCE: Duration = Duration::from_secs(5);
 /// First retry of a failed discovery; Arrs starting alongside us are often up by then.
 const DISCOVER_RETRY_MIN: Duration = Duration::from_secs(15);
 /// URL-base suffix that marks an Arr's test calls as our probe.
@@ -284,6 +286,7 @@ impl Discovery {
         Ok(Self {
             timing,
             http: reqwest::Client::builder()
+                .redirect(infinidysk_arr::redirects())
                 // The S3 client turns on reqwest's HTTP/2; this one stays on HTTP/1.1.
                 .http1_only()
                 .timeout(Duration::from_secs(30))
@@ -474,6 +477,11 @@ impl Discovery {
         if let Some(k) = self.lock().get_mut(&arr.id) {
             k.checked_at_ms = Some(now_ms());
             k.checking = false;
+            if matches!(error.as_deref(), Some(arr::Error::Emulated)) {
+                k.webhook_url = None;
+                k.webhook_error = None;
+                k.queue_issues.clear();
+            }
             k.error = error;
             if let Some((version, clients)) = update {
                 k.version = version;
@@ -728,7 +736,9 @@ impl Discovery {
                 id: k.arr.id,
                 name: k.arr.name.clone(),
                 checked_at_ms: k.checked_at_ms,
-                version: k.version.clone(),
+                version: (k.arr.profile != Profile::HolyArrs)
+                    .then(|| k.version.clone())
+                    .flatten(),
                 error: k.error.as_ref().map(ToString::to_string),
                 clients: k
                     .clients

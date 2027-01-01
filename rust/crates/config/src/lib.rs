@@ -2954,6 +2954,7 @@ pub enum ArrProfile {
     Chaptarr,
     Whisparr,
     Sportarr,
+    HolyArrs,
 }
 
 impl Settings {
@@ -3368,6 +3369,30 @@ impl Settings {
 
     /// [`Self::validate`], with the disk cache in `default_cache_dir` when none is saved.
     pub fn validate_in(&mut self, default_cache_dir: &str) -> Result<(), Error> {
+        for holy in self
+            .arr_instances
+            .iter()
+            .filter(|a| a.enabled && a.profile == ArrProfile::HolyArrs)
+        {
+            if self.imports.strategy.library_form() != ImportStrategy::Symlinks
+                || self.imports.library_dirs.is_empty()
+            {
+                return Err(invalid(
+                    "arr_instances",
+                    "HolyArrs requires symlink imports and a mapped library folder".into(),
+                ));
+            }
+            if self
+                .arr_instances
+                .iter()
+                .any(|a| a.enabled && a.id != holy.id && a.same_endpoint(holy))
+            {
+                return Err(invalid(
+                    "arr_instances",
+                    "Only one enabled entry can use each HolyArrs endpoint".into(),
+                ));
+            }
+        }
         if !self.mount.dir.starts_with('/') {
             return Err(invalid(
                 "mount.dir",
@@ -4006,10 +4031,51 @@ impl ArrInstance {
                 format!("Arr instance {label}: URL must start with http:// or https://"),
             ));
         }
+        if self.profile == ArrProfile::HolyArrs && infinidysk_arr::holy_side(&self.url).is_err() {
+            return Err(invalid(
+                A,
+                format!("Arr instance {label}: use a HolyArrs URL ending in /sonarr or /radarr"),
+            ));
+        }
         if self.api_key.0.is_empty() {
             return Err(invalid(
                 A,
                 format!("Arr instance {label}: API key is required"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether both entries call the same URL.
+    #[must_use]
+    pub fn same_endpoint(&self, other: &Self) -> bool {
+        let url = |a: &Self| reqwest::Url::parse(a.url.trim_end_matches('/')).ok();
+        self.url == other.url || url(self).is_some_and(|u| Some(u) == url(other))
+    }
+
+    /// Refuses an edit of the saved entry `old` that would keep state or a key that no
+    /// longer fits.
+    pub fn check_edit(&self, old: &Self) -> Result<(), Error> {
+        let switched_side = old.profile == ArrProfile::HolyArrs
+            && matches!(
+                (
+                    infinidysk_arr::holy_side(&self.url),
+                    infinidysk_arr::holy_side(&old.url),
+                ),
+                (Ok(next), Ok(prev)) if next != prev
+            );
+        if (self.profile == ArrProfile::HolyArrs) != (old.profile == ArrProfile::HolyArrs)
+            || switched_side
+        {
+            return Err(invalid(
+                "arr_instances",
+                "Add a new entry to switch to or from HolyArrs, or to change its library".into(),
+            ));
+        }
+        if self.api_key.0 == MASK && (!self.same_endpoint(old) || self.profile != old.profile) {
+            return Err(invalid(
+                "arr_instances",
+                "Enter an API key for the new endpoint or profile".into(),
             ));
         }
         Ok(())
@@ -4496,6 +4562,11 @@ impl ConfigStore {
         )?;
         let bucket_entered = [&bucket.access_key_id, &bucket.secret_access_key]
             .map(|key| key.0 != MASK && !key.0.is_empty());
+        for a in &new.arr_instances {
+            if let Some(c) = self.settings.arr_instances.iter().find(|c| c.id == a.id) {
+                a.check_edit(c)?;
+            }
+        }
         new.restore_secrets(&self.settings);
         new.hash_webdav_passwords(self.webdav_env());
         new.validate_in(&self.default_cache_dir)?;

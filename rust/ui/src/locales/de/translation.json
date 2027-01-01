@@ -74,7 +74,14 @@
       "description": "Wird um Ersatz gebeten, wenn eine seiner Dateien defekt ist.",
       "description_locked": "Über Umgebungsvariablen festgelegt.",
       "discovered": "Gefunden",
+      "fixed_hint": "Lege einen neuen Eintrag an, um Typ oder Bibliothek zu ändern.",
+      "holyarrs": "Verwende Symlink-Importe und ordne deine Bibliotheksordner zu. Füge jede Bibliothek einzeln hinzu. HolyArrs kümmert sich selbst um seine Warteschlange und um Ersatz.",
+      "library": "HolyArrs-Bibliothek",
+      "movies": "Filme",
+      "movies_key": "Verwende den Filme-Schlüssel aus den HolyArrs-API-Schlüsseln. Die URL endet auf /radarr. Lege für Musik eine eigene Kategorie an und schalte Kategorie-Überschreibungen aus.",
       "name": "Name",
+      "shows": "Serien",
+      "shows_key": "Verwende den Serien-Schlüssel aus den HolyArrs-API-Schlüsseln. Die URL endet auf /sonarr. Lege für Musik eine eigene Kategorie an und schalte Kategorie-Überschreibungen aus.",
       "submit_add": "Arr-Instanz hinzufügen",
       "title_add": "Arr-Instanz hinzufügen",
       "title_edit": "{{name}} bearbeiten",
@@ -5888,7 +5895,8 @@
     "client": {
       "intro": "neodysk legt den Download-Client im Arr an; das Arr testet vorher die Verbindung.",
       "no_arr": "Noch kein Arr gespeichert. Du kannst es später in den Einstellungen hinzufügen.",
-      "manual_only": "Sportarr muss von Hand eingerichtet werden, wie in der Dokumentation beschrieben."
+      "manual_only": "Sportarr muss von Hand eingerichtet werden, wie in der Dokumentation beschrieben.",
+      "manual_only_holyarrs": "Trage neodysk in HolyArrs von Hand als SABnzbd-Download-Client ein."
     },
     "library": {
       "intro": "Fertige Downloads erscheinen in der eingebundenen Bibliothek, aus der dein Arr sie importiert.",

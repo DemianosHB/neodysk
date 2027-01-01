@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+infinidysk-arr.workspace = true
 infinidysk-core.workspace = true
 infinidysk-db.workspace = true
 infinidysk-indexer.workspace = true

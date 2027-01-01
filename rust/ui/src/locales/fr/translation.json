@@ -104,15 +104,22 @@
     "retry": "Réessayer",
     "sheet": {
       "api_key": "Clé API",
+      "description": "Sollicitée pour un remplacement quand l’un de ses fichiers est défectueux.",
+      "description_locked": "Défini par des variables d’environnement.",
       "discovered": "Découvert",
+      "fixed_hint": "Ajoutez une nouvelle entrée pour changer le type ou la bibliothèque.",
+      "holyarrs": "Utilisez les imports par liens symboliques et associez vos dossiers de bibliothèque. Ajoutez chaque bibliothèque séparément. HolyArrs gère lui-même sa file d’attente et les remplacements.",
+      "library": "Bibliothèque HolyArrs",
+      "movies": "Films",
+      "movies_key": "Utilisez la clé Films des clés API de HolyArrs. L’URL se termine par /radarr. Gardez une catégorie distincte pour la musique et désactivez les remplacements de catégorie.",
       "name": "Nom",
-      "type": "Type",
-      "url": "URL",
+      "shows": "Séries",
+      "shows_key": "Utilisez la clé Séries des clés API de HolyArrs. L’URL se termine par /sonarr. Gardez une catégorie distincte pour la musique et désactivez les remplacements de catégorie.",
+      "submit_add": "Ajouter une instance Arr",
       "title_add": "Ajouter une instance Arr",
       "title_edit": "Modifier {{name}}",
-      "submit_add": "Ajouter une instance Arr",
-      "description": "Sollicitée pour un remplacement quand l’un de ses fichiers est défectueux.",
-      "description_locked": "Défini par des variables d’environnement."
+      "type": "Type",
+      "url": "URL"
     },
     "webhook": {
       "delivery_failed": "Dernière livraison échouée : <server>{{error}}</server>",
@@ -5048,7 +5055,8 @@
     "client": {
       "intro": "neodysk crée le client de téléchargement dans l’Arr, qui teste d’abord la connexion.",
       "no_arr": "Aucun Arr n’est enregistré. Ajoutez-le plus tard dans les paramètres.",
-      "manual_only": "Sportarr doit être configuré à la main, comme l’explique la documentation."
+      "manual_only": "Sportarr doit être configuré à la main, comme l’explique la documentation.",
+      "manual_only_holyarrs": "Ajoutez neodysk à la main comme client de téléchargement SABnzbd dans HolyArrs."
     },
     "library": {
       "intro": "Les téléchargements terminés apparaissent dans la bibliothèque montée, d’où votre Arr les importe.",

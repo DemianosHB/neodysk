@@ -2265,6 +2265,7 @@ dependencies = [
 name = "infinidysk-config"
 version = "0.0.0"
 dependencies = [
+ "infinidysk-arr",
  "infinidysk-core",
  "infinidysk-db",
  "infinidysk-http",
