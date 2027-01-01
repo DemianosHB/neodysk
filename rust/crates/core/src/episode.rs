@@ -2,6 +2,9 @@
 //! handed off in: `<series>/Season NN/<series> SxxEyy.ext` (#326).
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::media;
 
@@ -167,6 +170,52 @@ fn number(digits: &[u8]) -> u32 {
     digits
         .iter()
         .fold(0_u32, |n, d| n * 10 + u32::from(d - b'0'))
+}
+
+static ABSOLUTE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\s-\s([0-9]{1,3})(?:v[0-9])?(?:\s?[-~]\s?([0-9]{1,3})(?:v[0-9])?)?(?:\s*[\[(]([^\])]*)|\.(?:mkv|mp4|avi)$|$)",
+    )
+    .expect("valid regex literal")
+});
+
+static AIR_DATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:^|[^0-9])((?:19|20)[0-9]{2})[. _-](0[1-9]|1[0-2])[. _-](0[1-9]|[12][0-9]|3[01])(?:[^0-9]|$)",
+    )
+    .expect("valid regex literal")
+});
+
+/// The absolute episode numbers a name carries, first and last: ` - 05`, ` - 05v2` or
+/// ` - 01-12` before a bracket or the end. A year in brackets after it means a movie with a
+/// number in its name.
+#[must_use]
+pub fn absolute_numbers(name: &str) -> Option<(u32, u32)> {
+    let found = ABSOLUTE.captures(name)?;
+    let year = found.get(3).is_some_and(|inside| {
+        let inside = inside.as_str().as_bytes();
+        inside.len() == 4
+            && matches!(inside[0], b'1' | b'2')
+            && inside.iter().all(u8::is_ascii_digit)
+    });
+    if year {
+        return None;
+    }
+    let number = |i| found.get(i).and_then(|n| n.as_str().parse::<u32>().ok());
+    let first = number(1)?;
+    let last = number(2).filter(|last| *last >= first).unwrap_or(first);
+    Some((first, last))
+}
+
+/// The air date a name carries, as year, month and day.
+#[must_use]
+pub fn air_date(name: &str) -> Option<(u16, u8, u8)> {
+    let found = AIR_DATE.captures(name)?;
+    Some((
+        found[1].parse().ok()?,
+        found[2].parse().ok()?,
+        found[3].parse().ok()?,
+    ))
 }
 
 /// `name` without its extension.

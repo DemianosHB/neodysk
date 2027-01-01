@@ -20,7 +20,9 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
   release, the archive's member plays when it is the bigger one.
 - **A season pack streams the episode you clicked**, whether its episodes are plain files or
   members of an archive. The episode is read from the file names (`S01E02`, `1x02`, ranges
-  included); when no file names it, the largest video plays. A pack keeps the episode tags of its
+  included, and absolute numbers such as `- 05` or `- 01-12`). When the videos are numbered and
+  none is the clicked episode, no other episode plays: the click moves on to the next release.
+  A release with one video, or with files that carry no number, plays its largest video. A pack keeps the episode tags of its
   files on import (also `S01 - E02` and `1x02`), even when their names would otherwise count as
   obfuscated. The inspection of a packed pack is kept for all its episodes, so the next episode
   does not read the archive again.
