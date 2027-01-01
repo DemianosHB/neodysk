@@ -231,6 +231,9 @@ test("a cleared number blocks the save, and a typed 0 is saved", async ({ page }
   await days.fill(String(before + 1));
   await save.click();
   await expect(page.getByText("You have unsaved changes.")).toBeHidden();
+  // Its toast lies over the save button, and stays while the pointer is on it.
+  await page.mouse.move(0, 0);
+  await expect(page.getByText("Settings saved")).toHaveCount(0, { timeout: 15_000 });
 
   await days.fill("");
   await expect(days).toHaveValue("");
