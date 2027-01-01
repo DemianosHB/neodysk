@@ -18,6 +18,7 @@ const categories: Record<Profile, string> = {
   chaptarr: "books",
   whisparr: "movies",
   sportarr: "tv",
+  holyarrs: "movies",
 };
 
 /** Where this page reaches the server: the best first guess for where the Arr does. */

@@ -146,7 +146,14 @@
       "description": "Asked for a replacement when one of its files breaks.",
       "description_locked": "Set by environment variables.",
       "discovered": "Discovered",
+      "fixed_hint": "Add a new entry to change the type or library.",
+      "holyarrs": "Use symlink imports and map your library folders. Add each library separately. HolyArrs handles its queue and replacements.",
+      "library": "HolyArrs library",
+      "movies": "Movies",
+      "movies_key": "Use the Movies key from HolyArrs API Keys. The URL ends in /radarr. Keep a separate category for music and turn off category overrides.",
       "name": "Name",
+      "shows": "Shows",
+      "shows_key": "Use the Shows key from HolyArrs API Keys. The URL ends in /sonarr. Keep a separate category for music and turn off category overrides.",
       "submit_add": "Add Arr instance",
       "title_add": "Add Arr instance",
       "title_edit": "Edit {{name}}",
@@ -582,6 +589,15 @@
       "reveal": "Show URL",
       "test": "Test connection"
     }
+  },
+  "duration": {
+    "custom": "Custom…",
+    "custom_days": "Number of days",
+    "days_one": "{{count, number}} day",
+    "days_other": "{{count, number}} days",
+    "default": "default",
+    "unit": "days",
+    "year": "1 year"
   },
   "editor": {
     "changed": "This entry was changed elsewhere. Close the editor and open it again.",
@@ -1731,8 +1747,8 @@
       "categories": "Target category folders",
       "categories_hint": "Folder names under /content, as they appear there, one per entry; case does not matter. In a folder an enabled Arr downloads into, only downloads added with the unread cleanup key qualify, even when listed.",
       "category": "Category folder {{n, number}}",
-      "days": "Unread for (days)",
-      "days_hint": "A download goes once none of its files was played for this long. At least 7.",
+      "days": "Unread for",
+      "days_hint": "A download goes once none of its files was played for this long. At least 7 days.",
       "remove_category": "Remove category folder {{n, number}}"
     },
     "window": {
@@ -2734,6 +2750,12 @@
       "password_not_validated": "The password was not confirmed"
     }
   },
+  "progress": {
+    "elapsed": "{{time}} elapsed",
+    "idle": "No progress for {{time}}",
+    "time_left": "{{time}} left",
+    "waiting": "Waiting for a free connection"
+  },
   "providers": {
     "add": "Add provider",
     "auto_tune": "Auto-tune pipeline",
@@ -3150,9 +3172,7 @@
       "via": "via SABnzbd"
     },
     "importing": {
-      "estimating": "<step>{{step}}</step>. Estimating time left",
-      "progress": "Import progress",
-      "time_left": "{{time}} left"
+      "bar": "Import of {{name}}"
     },
     "issues": {
       "downloads": "Downloads",
@@ -3906,12 +3926,9 @@
       "concurrency_about": "About imports at once",
       "concurrency_hint": "Raise it to finish a long queue sooner. Imports then use more of your provider connections.",
       "concurrency_tip": "Playback always goes first. Lowering it lets running imports finish.",
-      "history_forever": "Keep history forever",
-      "history_forever_about": "About keeping history forever",
-      "history_forever_hint": "The timed cleanup never forgets an entry, so the history list keeps growing; the Remove unread downloads job still deletes the entries it covers.",
-      "history_forever_tip": "Turn it off to prune again from the retention window above.",
-      "history_retention": "Keep history (days)",
-      "history_retention_about": "About keeping history (days)",
+      "history_never": "Never expire",
+      "history_retention": "Keep history",
+      "history_retention_about": "About keeping history",
       "history_retention_hint": "How long a finished history entry stays after its download is done. Downloads themselves are never deleted by this, and the Remove unread downloads job deletes history on its own schedule.",
       "history_retention_tip": "Raise it to keep a longer backlog of finished jobs.",
       "panel": "Imports",
@@ -3919,9 +3936,10 @@
       "remove_unimportable_about": "About remove unimportable",
       "remove_unimportable_hint": "Also clears downloads the Arr can never import by itself, while Clear stuck imports is on.",
       "remove_unimportable_tip": "Such as a release the Arr cannot match to a series or movie, or a download path it cannot reach. These are removed without a blocklist, because the release is usually fine. The Queue page has the same action for one Arr at a time, whether this is on or not.",
-      "retention": "Keep unused NZBs (days)",
-      "retention_about": "About keep unused NZBs (days)",
-      "retention_hint": "How long an NZB stays stored after its job and files are gone. 0 deletes it at once.",
+      "retention": "Keep unused NZBs",
+      "retention_about": "About keep unused NZBs",
+      "retention_hint": "How long an NZB stays stored after its job and files are gone.",
+      "retention_none": "Delete at once",
       "retention_tip": "So the same NZB sent again reuses it. History keeps its own retention below; downloads stay either way.",
       "sample": "Import sample size",
       "shorten_confirm": "Save shorter period",
@@ -4905,6 +4923,7 @@
     "client": {
       "intro": "neodysk creates the download client in the Arr, which tests the connection first.",
       "manual_only": "Sportarr has to be set up by hand, as the documentation describes.",
+      "manual_only_holyarrs": "Add neodysk as a SABnzbd download client in HolyArrs by hand.",
       "no_arr": "No Arr is saved yet. Add it later under Settings."
     },
     "docs": "Open the documentation for this step",
@@ -5249,6 +5268,9 @@
       "fewer": "Show fewer",
       "filter": "Filter",
       "filter_label": "Filter logs",
+      "follow": "Follow new entries",
+      "held": "Held still",
+      "latest": "Show latest",
       "level": {
         "debug": "Debug",
         "error": "Errors",
@@ -5257,7 +5279,10 @@
       },
       "level_label": "Level",
       "more": "Show more",
+      "new_one": "{{count, number}} new entry",
+      "new_other": "{{count, number}} new entries",
       "no_match": "No entries match the filter.",
+      "pause": "Pause",
       "restarted": "Restarted",
       "shown": "{{shown, number}} of {{total, number}}",
       "task": "Task",

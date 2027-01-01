@@ -1,6 +1,6 @@
 # Connect Arr apps (Sonarr, Radarr & Co.)
 
-neodysk speaks the SABnzbd API on port `3000` (`/api?mode=…`, and `/sabnzbd/api?mode=…` under SABnzbd's default URL base), so every Arr app adds it as a plain **SABnzbd download client** — no plugin needed. Supported Arrs: Sonarr, Radarr, Lidarr, Whisparr, Sportarr and Chaptarr. Readarr is no longer supported.
+neodysk speaks the SABnzbd API on port `3000` (`/api?mode=…`, and `/sabnzbd/api?mode=…` under SABnzbd's default URL base), so every Arr app adds it as a plain **SABnzbd download client** — no plugin needed. Supported Arrs: Sonarr, Radarr, Lidarr, Whisparr, Sportarr, Chaptarr and HolyArrs (movies and shows). Readarr is no longer supported.
 
 ## Let neodysk add itself
 
@@ -32,7 +32,7 @@ Set the Arr's **root folder** to a normal folder, e.g. `/data/media/tv` — neve
 
 ## 2. Add the Arr in neodysk
 
-Add each Arr under **Settings → Automation → Arr instances** with its URL and API key. Pick the type (Sonarr, Radarr, Lidarr, Chaptarr, Whisparr or Sportarr); there is one list for all of them.
+Add each Arr under **Settings → Automation → Arr instances** with its URL and API key. Pick the type (Sonarr, Radarr, Lidarr, Chaptarr, Whisparr, Sportarr or HolyArrs); there is one list for all of them.
 
 neodysk then reads which categories each Arr owns from its download clients — you do not map categories by hand. The instance shows what was found.
 
@@ -63,10 +63,13 @@ If your Arrs reach neodysk through a reverse proxy, set neodysk's public URL (Se
 
 - **Lidarr and Chaptarr** always hand off as symlinks, so they and your media server must see the mount. In Lidarr, set **Write Metadata to Audio Files** to **Never** (Settings → Metadata) — files on the mount are read-only. neodysk only reads this setting, it never changes it, and shows a warning on the Arr instance while it is on.
 - After moving from altmount, remove or disable its webhook (`/api/arrs/webhook`) in each Arr's Settings → Connect. neodysk shows a warning on the Arr instance while an enabled one is still there; it only reads the setting (with each hourly check of the Arr) and never changes it. If you run altmount next to neodysk on purpose, you can ignore the warning.
+- **HolyArrs** is added once per library: pick **HolyArrs**, then **Movies** or **Shows**. The URL ends in `/radarr` or `/sonarr` (default port `6262`) and takes that side's key from HolyArrs API Keys. It needs the **Symlinks** import strategy and a mapped library folder. Add neodysk as a SABnzbd download client in HolyArrs by hand. neodysk records the permanent `/.ids` symlinks it finds in your library folders, and HolyArrs handles its own queue and replacements. To change an entry to another type or library, add a new one.
 - **Chaptarr** has two category fields (audiobooks and ebooks). Give each its own category (e.g. `audiobooks` and `books`) and add both under Download client → Categories first, so neodysk knows which kind of book each download holds.
 - **Season packs**: a release holding several episodes is handed off episode by episode, as `<series>/Season NN/<series> SxxEyy` in the STRM folder or in the `/completed-symlinks` mirror, so Sonarr imports every episode even when the release's own file names would not parse. The release tree under `/content` stays one download; **Settings → Automation → Library → Season packs** turns the naming off (`imports.season_pack_split`, default on), and a release of one episode is handed off exactly as before either way.
 - **Library conversion never overwrites a file it did not make**: when neodysk turns library links into another form (symlinks to STRM or back, or the altmount rewrite), each new link is created only if nothing is there yet. A file or link that appeared in the meantime is left alone and the item is reported as a conflict instead of being replaced, and a conversion that is stopped halfway can be undone or resumed without touching anything it did not write. A file the Arr moves to a new id while a conversion runs keeps its ownership.
 - **Very long Arr queues**: queue clearing reads the first 10,000 entries of each Arr's queue. When a queue is longer, the Queue page shows a notice and stuck entries past the limit are not cleared until the backlog is shorter.
+
+**If you restore or recreate an Arr's database,** it can number its files anew. neodysk keeps a file as long as a library link still leads to it, and removes one on an Arr event only when both the file id and the path fit. Keep your library folders mounted and configured so the daily check can read those links.
 
 ## Unread downloads in shared SAB categories
 

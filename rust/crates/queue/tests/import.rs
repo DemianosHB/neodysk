@@ -722,6 +722,72 @@ async fn an_incomplete_non_media_rar_member_is_left_out() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_compressed_subtitle_is_left_out_and_other_compressed_members_fail() {
+    const STORED: u8 = 0x30;
+    const PACKED: u8 = 0x33;
+    let rar = |members: &[(&str, &[u8], u8)]| {
+        let chunks: Vec<_> = members
+            .iter()
+            .map(|&(name, data, method)| Rar4Chunk {
+                name,
+                total: data.len(),
+                data,
+                split_before: false,
+                split_after: false,
+                method,
+                encrypted: false,
+            })
+            .collect();
+        rar4_volume(0, true, &chunks)
+    };
+    let clip = mkv(40_000, 5);
+    let video = ("Clip.A.mkv", &clip[..], STORED);
+    let subs = rar(&[
+        ("Subs/Clip.A.idx", &[7; 900], PACKED),
+        ("Subs/Clip.A.SUB", &[8; 900], PACKED),
+    ]);
+    let beside = |name| vec![("a.rar", rar(&[(name, &[9; 900], PACKED), video]))];
+    let cases = [
+        (
+            vec![("a.rar", rar(&[video])), ("a.subs.rar", subs.clone())],
+            None,
+        ),
+        (beside("Clip.A.srt"), None),
+        (
+            vec![("a.rar", rar(&[video, ("subs.rar", &subs, STORED)]))],
+            None,
+        ),
+        (beside("Clip.B.mkv"), Some("Clip.B.mkv: compressed RAR")),
+        // Nothing says what this is.
+        (beside("k3j9x0q2"), Some("k3j9x0q2: compressed RAR")),
+        (
+            vec![("a.subs.rar", subs)],
+            Some("No importable files found."),
+        ),
+    ];
+    for (files, failure) in cases {
+        // Without compressed streaming, as for the members that never stream.
+        let (xml, articles) = release_of(&files);
+        let (_server, queue) = setup(articles).await;
+        queue.update_rules(|rules| rules.stream_compressed = false);
+        let db = queue.db().clone();
+        let report = inspect(&queue, &xml, None).await;
+        let history = run(&queue, &db, &xml).await;
+        let message = history.fail_message;
+        assert_eq!(report.failure.map(|f| f.message), message);
+        if let Some(failure) = failure {
+            assert!(
+                message.as_ref().unwrap().starts_with(failure),
+                "{message:?}"
+            );
+        } else {
+            assert_eq!(history.status, JobStatus::Completed, "{message:?}");
+            assert_eq!(published(&db).await, [("Clip.A.mkv".to_owned(), 40_000)]);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rar_volumes_whose_posts_claim_wrong_sizes_import() {
     let vols = rar5_set("Clip.mkv", &mkv(100_000, 5), 3);
     let posted: Vec<_> = vols
@@ -3637,7 +3703,7 @@ async fn a_job_whose_hung_requests_hold_every_slot_is_requeued() {
     server.stall_article(&c[0].message_id, 1, Duration::from_secs(3));
     // One download slot: the job's first hung request holds all of them.
     let path = std::env::temp_dir().join(format!("infinidysk-queue-{}.sqlite", ItemId::new()));
-    let (queue, _) = queue_budgeted(&[&server], &path, 4, 1).await;
+    let (queue, client) = queue_budgeted(&[&server], &path, 4, 1).await;
     let queue = queue.with_stall_timeout(Duration::from_millis(300));
     let job = Submission {
         file_name: "job.nzb",
@@ -3652,7 +3718,20 @@ async fn a_job_whose_hung_requests_hold_every_slot_is_requeued() {
         .unwrap();
 
     let started = std::time::Instant::now();
-    assert!(queue.process_next().await);
+    let looked = async {
+        // Its first request holds the only slot and gets no answer.
+        while client.free_permits() != Some(0) {
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "no request started"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        queue.waiting_for_slot()
+    };
+    let (worked, waiting) = tokio::join!(queue.process_next(), looked);
+    assert!(worked);
+    assert_eq!(waiting, [], "a job that hangs does not wait for its turn");
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "caught before the hung reply came: {:?}",
@@ -3688,7 +3767,24 @@ async fn a_retry_behind_its_previous_attempts_hung_request_is_requeued() {
 
     let started = std::time::Instant::now();
     assert!(queue.process_next().await);
-    assert!(queue.process_next().await);
+    let retry = queue.process_next();
+    tokio::pin!(retry);
+    let mut looks = 0;
+    let worked = loop {
+        tokio::select! {
+            worked = &mut retry => break worked,
+            () = tokio::time::sleep(Duration::from_millis(5)) => {
+                looks += usize::from(!queue.progress().is_empty());
+                assert_eq!(
+                    queue.waiting_for_slot(),
+                    [],
+                    "a job behind its own hung request does not wait for its turn"
+                );
+            }
+        }
+    };
+    assert!(worked);
+    assert!(looks > 5, "looked at the retry while it had no slot");
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "the retry was caught while the hung request still held the slot: {:?}",
@@ -3841,11 +3937,22 @@ async fn a_job_waiting_behind_playback_for_every_slot_is_not_stuck() {
     }
 
     let started = std::time::Instant::now();
-    assert!(queue.process_next().await);
+    let says_it_waits = async {
+        while queue.waiting_for_slot() != [id] {
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "a job behind playback says that it waits"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let (worked, ()) = tokio::join!(queue.process_next(), says_it_waits);
+    assert!(worked);
     assert!(
         started.elapsed() >= Duration::from_secs(1),
         "the job waited for the slot"
     );
+    assert_eq!(queue.waiting_for_slot(), [], "the job ended");
     let done = queue.db().history_entry(id).await.unwrap();
     let done = done.expect("finished, not requeued");
     assert_eq!(done.status, JobStatus::Completed, "{:?}", done.fail_message);

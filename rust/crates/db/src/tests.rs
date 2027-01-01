@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::health::NEXT_HEALTH_WORK;
 
 /// Reads in a transaction while another connection writes, then writes.
 async fn read_then_write(pool: &sqlx::SqlitePool, begin: &'static str) -> Result<(), sqlx::Error> {
@@ -56,6 +57,31 @@ async fn plan(sql: &str, binds: &[i64]) -> Vec<String> {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
     plan.into_iter().map(|row| row.3).collect()
+}
+
+#[tokio::test]
+async fn next_health_work_reads_one_index_entry_per_state_and_reason() {
+    let steps = plan(
+        NEXT_HEALTH_WORK,
+        &[ItemKind::Directory as i64, 10, 1, 1, 10],
+    )
+    .await;
+    let keys = "INDEX items_health_work (health_state=? AND recheck_requested=?)";
+    assert!(
+        steps
+            .iter()
+            .any(|step| step.starts_with("SEARCH w ") && step.ends_with(keys)),
+        "{steps:?}"
+    );
+    assert!(
+        steps
+            .iter()
+            .any(|step| step.starts_with("SEARCH items ") && step.ends_with("(id=?)")),
+        "{steps:?}"
+    );
+    // Only the final sort across the 32 candidates may need a temporary tree.
+    let sorts = steps.iter().filter(|step| step.contains("TEMP B-TREE"));
+    assert!(sorts.count() <= 1, "{steps:?}");
 }
 
 #[tokio::test]

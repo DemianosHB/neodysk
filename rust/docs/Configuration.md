@@ -197,9 +197,11 @@ In detail: **Keep PAR2 repairs in S3-compatible storage** (`par2-bucket`; set up
 
 ## Download history
 
-Finished downloads keep a history entry (the history on the **Queue** page, the Arr download-client answers and the SAB history). **Keep history (days)** in *Settings → Automation → Imports → Advanced settings* (`queue.history_retention_days`, 1 to 3650) sets how long an entry stays after its download finished; the default of 30 days matches earlier releases. Turning on **Keep history forever** stores `null` and keeps every entry, which is what a backlog you want to look at weeks later needs — the table then keeps growing.
+Finished downloads keep a history entry (the history on the **Queue** page, the Arr download-client answers and the SAB history). **Keep history** in *Settings → Automation → Imports → Advanced settings* (`queue.history_retention_days`, 1 to 3650) sets how long an entry stays after its download finished; the default of 30 days matches earlier releases. The list offers 30 and 90 days, 1 year, **Never expire** and **Custom…**. **Never expire** stores `null` and keeps every entry, which is what a backlog you want to look at weeks later needs — the table then keeps growing.
 
 Only the entry goes: the download files, the files the unlinked-file cleanup records and the handed-off pointers stay, so the "Files reported missing or damaged" and library sweeps keep working with pruned history. Saving a shorter period asks you to confirm it. A shorter window applies at the next daily cleanup run, which prunes in batches of 500 rows; the retry and suspension runs leave the history alone, because the unlinked-file sweep reads it to decide which files sit outside it. NZB retention (`queue.nzb_retention_days`) is a separate setting: it decides how long the NZB of a job nothing references anymore is kept.
+
+**Remove unlinked files** looks at the library folders only and does not follow linked folders inside them. Before it removes anything, it checks where each Arr root folder leads. A root folder that is a link out of the library folders, leads nowhere, or whose library folder is missing stops the run with the reason (a dry run warns). Add the folder the link leads to as a library folder, or put the files inside one.
 
 ## Database
 

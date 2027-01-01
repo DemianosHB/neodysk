@@ -873,6 +873,8 @@ export function Setup() {
             <p className="text-muted-foreground text-sm">{t("setup.client.no_arr")}</p>
           ) : savedArr.profile === "sportarr" ? (
             <p className="text-muted-foreground text-sm">{t("setup.client.manual_only")}</p>
+          ) : savedArr.profile === "holyarrs" ? (
+            <p className="text-muted-foreground text-sm">{t("setup.client.manual_only_holyarrs")}</p>
           ) : (
             <>
               <p className="text-muted-foreground text-sm">{t("setup.client.intro")}</p>

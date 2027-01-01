@@ -743,13 +743,19 @@ const LOCK_SUBTREE: &str = "WITH RECURSIVE sub (id) AS ( \
 const EMPTY_DIR: &str = "SELECT parent_id, nzb_blob FROM items d WHERE id = $1 AND kind = 1 \
     AND NOT EXISTS (SELECT 1 FROM items c WHERE c.parent_id = d.id AND c.id <> $2)";
 
-/// Ids of every item in a download that history still lists.
-macro_rules! in_history {
-    () => {
-        "(WITH RECURSIVE kept (id) AS ( \
-            SELECT download_dir FROM history WHERE download_dir IS NOT NULL \
-            UNION ALL SELECT i.id FROM items i JOIN kept ON i.parent_id = kept.id) \
-         SELECT id FROM kept)"
+/// Whether item `$id` is in no download that history still lists. Not `NOT IN`: PostgreSQL 17
+/// cannot turn that into a join, and can read the whole list again for every item once it
+/// expects the list to outgrow its memory limit.
+macro_rules! outside_history {
+    ($id:literal) => {
+        concat!(
+            "NOT EXISTS (SELECT 1 FROM (WITH RECURSIVE kept (id) AS ( \
+                SELECT download_dir FROM history WHERE download_dir IS NOT NULL \
+                UNION ALL SELECT i.id FROM items i JOIN kept ON i.parent_id = kept.id) \
+             SELECT id FROM kept) listed WHERE listed.id = ",
+            $id,
+            ")"
+        )
     };
 }
 

@@ -6,6 +6,7 @@ use infinidysk_db::{
     ProbeAttempt, ProbeOutcome, QueueEntry, Recheck, Rejection, Repair, SubtreeStats,
     UnownedDelete, UserAction,
 };
+use uuid::Uuid;
 
 /// Exercises the tree, blob and config paths that must behave the same on both backends.
 async fn exercise(db: &Db) {
@@ -291,9 +292,7 @@ async fn exercise(db: &Db) {
         .expect("schedule deferred repair");
     assert_eq!(due(false).await, [] as [ItemId; 0]);
     assert_eq!(
-        db.due_health_work(101, false, 10)
-            .await
-            .expect("due repair")[0]
+        db.due_health_work(101, false, 1).await.expect("due repair")[0]
             .0
             .id,
         file.id
@@ -825,8 +824,8 @@ async fn exercise(db: &Db) {
         .await,
         []
     );
-    // An in-place override clears the file id while keeping ownership; a rename or delete
-    // under the new id still matches by path.
+    // An in-place override clears the file id while keeping ownership; a rename under the
+    // new id still matches by path.
     assert!(db.clear_owner_file(a, 7).await.expect("clear"));
     assert!(
         !db.clear_owner_file(a, 7).await.expect("clear"),
@@ -854,12 +853,11 @@ async fn exercise(db: &Db) {
         .await
         .expect("rename mismatch");
     assert_eq!(db.owners(a).await.expect("query")[0].path, "/tv/S/g.mkv");
-    assert!(db.clear_owner_file(a, 12).await.expect("clear"));
     assert_eq!(
         forget(
             a,
             OwnedFile::File {
-                id: 14,
+                id: 12,
                 path: "/tv/S/g.mkv".into()
             }
         )
@@ -1170,6 +1168,7 @@ async fn exercise(db: &Db) {
     );
     assert!(db.item(content.id).await.expect("query").is_some());
     unlinked(db).await;
+    outside_history(db).await;
     unread_jobs(db).await;
     first_checks(db).await;
     playback_reports_leave_files_that_take_none_alone(db).await;
@@ -3904,6 +3903,62 @@ async fn unread_jobs(db: &Db) {
     db.delete_item(cat.id).await.expect("delete");
 }
 
+/// What counts as outside the download history: history rows without a folder, folders
+/// listed inside a listed folder, and a listed folder inside one that is not.
+async fn outside_history(db: &Db) {
+    let content = db
+        .item_by_path("/content")
+        .await
+        .expect("query")
+        .expect("seeded");
+    let child = |parent: &Item, name: &str, kind: ItemKind| {
+        let mut item = Item::child(parent, name, kind).expect("valid");
+        item.created_at = 1;
+        item
+    };
+    let dir = |parent: &Item, name: &str| child(parent, name, ItemKind::Directory);
+    let file = |parent: &Item, name: &str| child(parent, name, ItemKind::NzbFile);
+    let cat = dir(&content, "outside");
+    let (never, listed, partly) = (dir(&cat, "never"), dir(&cat, "listed"), dir(&cat, "partly"));
+    let (sub, inner) = (dir(&listed, "sub"), dir(&partly, "inner"));
+    let (swept, stays) = (dir(&never, "empty"), dir(&sub, "empty"));
+    let outside = [
+        file(&cat, "loose.mkv"),
+        file(&never, "a.mkv"),
+        file(&partly, "a.mkv"),
+    ];
+    let mut new = file(&cat, "new.mkv");
+    new.created_at = 2;
+    let in_history = [
+        file(&listed, "a.mkv"),
+        file(&sub, "a.mkv"),
+        file(&inner, "a.mkv"),
+    ];
+    let history: Vec<HistoryEntry> = [Some(listed.id), Some(sub.id), Some(inner.id), None]
+        .into_iter()
+        .map(|download_dir| HistoryEntry {
+            download_dir,
+            ..unread_entry(JobId::new(), cat.id, JobStatus::Completed, 1)
+        })
+        .collect();
+    let mut items = vec![cat.clone(), never, listed, partly, sub, inner];
+    items.extend([swept.clone(), stays.clone(), new]);
+    items.extend(outside.iter().chain(&in_history).cloned());
+    db.insert(&items, &[]).await.expect("insert");
+    db.import_history(&history).await.expect("history");
+
+    let mut found = db.files_outside_history(2).await.expect("query");
+    found.retain(|i| i.path.starts_with("/content/outside/"));
+    assert_eq!(found, outside);
+    assert_eq!(db.delete_empty_dirs(2).await.expect("sweep"), 1);
+    assert_eq!(db.item(swept.id).await.expect("query"), None);
+    assert!(db.item(stays.id).await.expect("query").is_some());
+
+    let jobs: Vec<JobId> = history.iter().map(|h| h.id).collect();
+    db.delete_history(&jobs).await.expect("delete");
+    db.delete_item(cat.id).await.expect("delete");
+}
+
 async fn unlinked(db: &Db) {
     let content = db
         .item_by_path("/content")
@@ -4388,7 +4443,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
          DROP TABLE replacement_reports; DROP TABLE replacement_deleted; \
          DROP TABLE replacement_imports; \
          DROP TABLE replacement_results; DROP TABLE replacement_media; \
-         DROP TABLE replacement_attempts; ALTER TABLE search_reservations DROP COLUMN reservation_id; DROP TABLE unlinked_files; \
+         DROP TABLE replacement_attempts; ALTER TABLE search_reservations DROP COLUMN reservation_id; DROP TABLE unlinked_files; DROP INDEX items_health_work; \
          DROP INDEX items_parent_name_folded; DROP INDEX items_unfolded; \
          DROP INDEX history_unfolded; DROP INDEX health_checks_unfolded; \
          ALTER TABLE items DROP COLUMN name_folded; ALTER TABLE items DROP COLUMN path_folded; \
@@ -4419,6 +4474,82 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
     unicode_names_match(&db, &names).await;
     db.close().await;
     remove_set(&path);
+}
+
+/// An Arr with a new database numbers its files anew: what we know as file 8 is its file 5 now,
+/// which we know another file by.
+async fn reused_file_ids(db: &Db) {
+    let root = db
+        .item(ItemId::CONTENT)
+        .await
+        .expect("query")
+        .expect("root");
+    let dir = Item::child(&root, "reused", ItemKind::Directory).expect("directory");
+    let [first, second, pending] = ["a.mkv", "b.mkv", "p.mkv"]
+        .map(|name| Item::child(&dir, name, ItemKind::NzbFile).expect("file"));
+    let items = [dir.clone(), first.clone(), second.clone(), pending.clone()];
+    db.insert(&items, &[]).await.expect("insert");
+    let arr = Uuid::now_v7();
+    for (item, id, path) in [
+        (&first, 5, "/tv/a.mkv"),
+        (&second, 8, "/tv/b.mkv"),
+        (&pending, 9, "/tv/p.mkv"),
+    ] {
+        db.record_owner(arr, item.id, Some(id), path, None)
+            .await
+            .expect("record");
+    }
+    // A conversion still waits for this one.
+    db.move_owner(arr, pending.id, Some(9), "/tv/p.mkv", "/tv/p.mkv", true)
+        .await
+        .expect("pending");
+    let read = async |item: &Item| {
+        let (_, owner) = db.item_owners(item.id).await.expect("owners").remove(0);
+        owner
+    };
+    let at = async |item: &Item| {
+        let owner = read(item).await;
+        (owner.file_id, owner.path)
+    };
+    let forget = async |id, path: &str| {
+        let path = path.to_owned();
+        db.forget_owners(arr, &OwnedFile::File { id, path })
+            .await
+            .expect("forget")
+    };
+
+    // The id is one file's, the path another's.
+    db.rename_owner(arr, Some(5), "/tv/b.mkv", "/tv/c.mkv")
+        .await
+        .expect("rename");
+    assert_eq!(forget(5, "/tv/b.mkv").await, []);
+    assert_eq!(at(&first).await, (Some(5), "/tv/a.mkv".to_owned()));
+    assert_eq!(at(&second).await, (Some(8), "/tv/b.mkv".to_owned()));
+
+    // A link proves which file it is. The owner recorded for that one loses the id.
+    let refit = async |owner: &ArrOwner, id, path| {
+        db.refit_owner(arr, owner, id, path).await.expect("refit")
+    };
+    let before = read(&second).await;
+    assert!(refit(&before, 5, "/tv/a.mkv").await);
+    assert_eq!(at(&second).await, (Some(5), "/tv/a.mkv".to_owned()));
+    assert_eq!(at(&first).await, (None, "/tv/a.mkv".to_owned()));
+    assert!(refit(&read(&first).await, 7, "/tv/c.mkv").await);
+    // It changed since it was read, or a conversion waits: nobody loses anything.
+    assert!(!refit(&before, 7, "/tv/c.mkv").await);
+    assert!(!refit(&read(&pending).await, 7, "/tv/c.mkv").await);
+    assert!(!refit(&read(&first).await, 9, "/tv/p.mkv").await);
+    assert_eq!(at(&first).await, (Some(7), "/tv/c.mkv".to_owned()));
+    assert_eq!(at(&pending).await, (Some(9), "/tv/p.mkv".to_owned()));
+
+    // Its folder moved, which no event tells, and then it got another name.
+    db.rename_owner(arr, Some(7), "/new/c.mkv", "/new/d.mkv")
+        .await
+        .expect("rename");
+    assert_eq!(at(&first).await, (Some(7), "/new/d.mkv".to_owned()));
+
+    assert_eq!(forget(5, "/tv/a.mkv").await, [second.id]);
+    db.delete_item(dir.id).await.expect("clean up");
 }
 
 /// A verified link another instance's download claim blocks protects the file from
@@ -4525,6 +4656,7 @@ async fn sqlite_storage_round_trips() {
     play_cache(&db).await;
     sab_forwards(&db).await;
     shared_link(&db).await;
+    reused_file_ids(&db).await;
     adoption_during_cleanup_keeps_the_item(&db, &url).await;
     let names = unicode_names(&db).await;
     unicode_names_match(&db, &names).await;
@@ -4614,6 +4746,7 @@ async fn postgres_storage_round_trips() {
     sab_forwards(&db).await;
     indexer_direct_plays(&db).await;
     shared_link(&db).await;
+    reused_file_ids(&db).await;
     adoption_during_cleanup_keeps_the_item(&db, &url).await;
     let names = unicode_names(&db).await;
     unicode_names_match(&db, &names).await;
@@ -5148,7 +5281,13 @@ async fn due_repairs_run_before_new_checks_and_later_work_waits_in_the_schedule(
         files.push(file);
         blobs.push((blob, b"metadata".as_slice()));
     }
+    files[1].release_date = Some(i64::MAX);
     db.insert(&files, &blobs).await.expect("insert");
+
+    // All files are unchecked with no due date. The newest posting wins.
+    let first = db.due_health_work(10, true, 1).await.expect("unchecked");
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].0.id, files[1].id);
     for (index, state, next_check, reason) in [
         (1, HealthState::Repairing, 1, Recheck::None),
         (2, HealthState::Hidden, 2, Recheck::None),
@@ -5179,8 +5318,10 @@ async fn due_repairs_run_before_new_checks_and_later_work_waits_in_the_schedule(
 
     let due = ids(db.due_health_work(10, true, 10).await.expect("due"));
     let schedule = ids(db.health_schedule(10, true, 10).await.expect("schedule"));
+    let next = ids(db.due_health_work(10, true, 1).await.expect("next"));
 
     assert_eq!(due, [4, 1, 2, 7, 0, 3].map(|index| files[index].id));
+    assert_eq!(next, &due[..1]);
     assert_eq!(
         schedule,
         [4, 1, 2, 7, 0, 3, 8, 5, 6].map(|index| files[index].id)
@@ -6315,4 +6456,56 @@ async fn play_cache(db: &Db) {
         Some(&b"new"[..])
     );
     assert_eq!(get(Kind::Geometry, "a").await.as_deref(), Some(&b"geo"[..]));
+}
+
+#[tokio::test]
+async fn unread_members_counts_arr_link_holds_as_owned() {
+    let db = Db::connect("sqlite::memory:").await.expect("connect");
+    let content = db
+        .item_by_path("/content")
+        .await
+        .expect("query")
+        .expect("seeded");
+    let cat = Item::child(&content, "tv", ItemKind::Directory).expect("valid");
+    db.insert(std::slice::from_ref(&cat), &[])
+        .await
+        .expect("insert");
+    let items = unread_tree(&cat, "job", 10, false);
+    let job = JobId::new();
+    db.add_history(
+        &unread_entry(job, items[0].id, JobStatus::Completed, 20),
+        &items,
+        &[],
+    )
+    .await
+    .expect("history");
+
+    let primary = uuid::Uuid::now_v7();
+    let secondary = uuid::Uuid::now_v7();
+    db.record_owner(primary, items[1].id, Some(1), "/tv/a.mkv", Some(job))
+        .await
+        .expect("record primary owner");
+    assert!(
+        !db.record_link_owner(secondary, &items[1], Some(2), "/data/a.mkv", None)
+            .await
+            .expect("record hold"),
+        "a link from a second instance creates a hold while the primary owns the download"
+    );
+    db.forget_owners(primary, &infinidysk_db::OwnedFile::Path("/tv/a.mkv".into()))
+        .await
+        .expect("forget primary owner");
+
+    let root = db
+        .unread_roots(1_000)
+        .await
+        .expect("query")
+        .into_iter()
+        .find(|r| r.dir == items[0].id)
+        .expect("listed");
+    let members = db.unread_members(&root).await.expect("query");
+    let file = members
+        .iter()
+        .find(|m| m.id == items[1].id)
+        .expect("file member");
+    assert!(file.owned, "arr_link_holds must protect unread downloads");
 }

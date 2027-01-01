@@ -66,7 +66,7 @@ async fn sportarr(truncate: Arc<AtomicBool>) -> Arr {
     }
 }
 
-async fn download(db: &Db, parent: &Item, name: &str) -> (Item, JobId) {
+pub(super) async fn download(db: &Db, parent: &Item, name: &str) -> (Item, JobId) {
     let dir = Item::child(parent, name, ItemKind::Directory).unwrap();
     let file = Item::child(&dir, "a.mkv", ItemKind::NzbFile).unwrap();
     db.import_items(

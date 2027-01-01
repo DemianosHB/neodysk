@@ -79,14 +79,14 @@ test("a refused save opens Advanced settings and moves to the field", async ({ p
   await page.getByRole("switch", { name: /^Clear stuck imports/ }).click();
   await save(page).click();
   await expect(advanced).toHaveAttribute("aria-expanded", "true");
-  await expect(page.getByRole("spinbutton", { name: /^Keep history \(days\)/ })).toBeFocused();
+  await expect(page.getByRole("combobox", { name: /^Keep history/ })).toBeFocused();
 });
 
 test("the save bar never covers the focused control", async ({ page }) => {
   await page.goto("/settings/imports");
   await advancedSection(page).click();
   const first = page.getByRole("switch", { name: /^Clear stuck imports/ });
-  const last = page.getByRole("spinbutton", { name: /^Keep unused NZBs/ });
+  const last = page.getByRole("combobox", { name: /^Keep unused NZBs/ });
   const discard = page.getByRole("button", { name: "Discard" });
   /** How far the focused control reaches into the bar, which is the parent of its buttons. */
   const covered = () =>

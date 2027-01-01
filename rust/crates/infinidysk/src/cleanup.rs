@@ -18,6 +18,7 @@ use crate::handoff::Writer;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const RETRY: Duration = Duration::from_hours(1);
+const REPEAT_RETRY: Duration = Duration::from_hours(4);
 /// When the last full run finished, so a restart does not run it again early.
 const LAST_KEY: &str = "cleanup.last_run";
 
@@ -40,7 +41,7 @@ pub async fn run(
             0
         }
     };
-    // Arrs whose reconciliation failed, retried hourly instead of at the next daily run.
+    // Retry failed reconciliations after one hour, then every four hours.
     let mut retry = Vec::new();
     // Requested runs outside the daily retry list cannot complete the backfill.
     let mut retry_asked: Vec<Uuid> = Vec::new();
@@ -52,11 +53,10 @@ pub async fn run(
             daily(&db).await;
             drop(writing);
             let enabled = arrs.borrow().clone();
-            let writing = db.write_permit().await;
+            // Takes a permit around each of its writes: an Arr can take long to answer.
             retry = discovery.reconcile(enabled).await;
             retry_asked.clear();
             retry_at.restart();
-            drop(writing);
             let writing = db.write_permit().await;
             handoff.sweep(&db).await;
             drop(writing);
@@ -70,16 +70,16 @@ pub async fn run(
         tokio::select! {
             () = tokio::time::sleep_until(until) => {
                 if retry_at.due(Instant::now()) && last + DAY_MS > now_ms() {
-                    retry_at.restart();
                     let pick = |ids: &[Uuid]| -> Vec<Arr> {
                         arrs.borrow().iter().filter(|a| ids.contains(&a.id)).cloned().collect()
                     };
                     let due = pick(&retry);
                     let asked = pick(&retry_asked);
-                    let _writing = db.write_permit().await;
                     retry = discovery.reconcile(due).await;
                     retry_asked = discovery.reconcile_each(asked, &mut retry).await;
-                    // Aligned with the hourly discovery, so retention expiry follows it.
+                    retry_at.retried(Instant::now());
+                    // Retention expiry follows discovery.
+                    let _writing = db.write_permit().await;
                     expire(&db).await;
                 }
             }
@@ -94,11 +94,11 @@ pub async fn run(
                     .filter(|a| asked.contains(&a.id))
                     .cloned()
                     .collect();
-                let _writing = db.write_permit().await;
                 let failed = discovery.reconcile_each(due, &mut retry).await;
                 retry_asked.retain(|id| !asked.contains(id));
                 retry_asked.extend(failed.into_iter().filter(|id| !retry.contains(id)));
                 // Aligned with discovery, so retention expiry follows it.
+                let _writing = db.write_permit().await;
                 expire(&db).await;
             }
         }
@@ -150,18 +150,23 @@ async fn expire(db: &Db) {
     }
 }
 
-/// When the hourly retry is due; other wakes of the cleanup loop must not push it back.
+/// Both retry lists share a deadline. Other wakes must not push it back.
 #[derive(Default)]
 struct RetryClock(Option<Instant>);
 
 impl RetryClock {
-    /// Starts the hour when retries appear, keeps a running hour, and stops when none are left.
+    /// Start the first hour when retries appear. Keep the deadline until both lists clear.
     fn track(&mut self, pending: bool, now: Instant) {
         if !pending {
             self.0 = None;
         } else if self.0.is_none() {
             self.0 = Some(now + RETRY);
         }
+    }
+
+    /// The next loop clears this deadline if both retry lists are empty.
+    fn retried(&mut self, now: Instant) {
+        self.0 = Some(now + REPEAT_RETRY);
     }
 
     fn restart(&mut self) {
@@ -193,20 +198,28 @@ mod tests {
     #[test]
     fn wakes_for_other_work_do_not_postpone_a_retry() {
         let start = Instant::now();
+        let hour = Duration::from_hours(1);
         let mut clock = RetryClock::default();
         clock.track(true, start);
-        // A webhook request every 30 minutes re-enters the loop.
-        for half_hours in 1..6 {
-            clock.track(true, start + half_hours * RETRY / 2);
-        }
-        assert!(!clock.due(start + RETRY - Duration::from_secs(1)));
-        assert!(clock.due(start + RETRY));
+        clock.track(true, start + hour / 2);
+        assert!(!clock.due(start + hour - Duration::from_secs(1)));
+        assert!(clock.due(start + hour));
 
+        let finished = start + hour + Duration::from_mins(10);
+        clock.retried(finished);
+        clock.track(true, finished + hour);
+        assert!(!clock.due(finished + 4 * hour - Duration::from_secs(1)));
+        assert!(clock.due(finished + 4 * hour));
+
+        clock.track(false, finished + 4 * hour);
+        assert!(!clock.due(finished + 5 * hour));
+        clock.track(true, finished + 5 * hour);
+        assert!(clock.due(finished + 6 * hour));
+
+        clock.retried(finished + 6 * hour);
         clock.restart();
-        clock.track(true, start + RETRY);
-        assert!(clock.due(start + 2 * RETRY));
-        clock.track(false, start + 2 * RETRY);
-        assert!(!clock.due(start + 3 * RETRY));
+        clock.track(true, finished + 7 * hour);
+        assert!(clock.due(finished + 8 * hour));
     }
 
     #[test]

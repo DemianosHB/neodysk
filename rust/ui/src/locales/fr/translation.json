@@ -104,15 +104,22 @@
     "retry": "Réessayer",
     "sheet": {
       "api_key": "Clé API",
+      "description": "Sollicitée pour un remplacement quand l’un de ses fichiers est défectueux.",
+      "description_locked": "Défini par des variables d’environnement.",
       "discovered": "Découvert",
+      "fixed_hint": "Ajoutez une nouvelle entrée pour changer le type ou la bibliothèque.",
+      "holyarrs": "Utilisez les imports par liens symboliques et associez vos dossiers de bibliothèque. Ajoutez chaque bibliothèque séparément. HolyArrs gère lui-même sa file d’attente et les remplacements.",
+      "library": "Bibliothèque HolyArrs",
+      "movies": "Films",
+      "movies_key": "Utilisez la clé Films des clés API de HolyArrs. L’URL se termine par /radarr. Gardez une catégorie distincte pour la musique et désactivez les remplacements de catégorie.",
       "name": "Nom",
-      "type": "Type",
-      "url": "URL",
+      "shows": "Séries",
+      "shows_key": "Utilisez la clé Séries des clés API de HolyArrs. L’URL se termine par /sonarr. Gardez une catégorie distincte pour la musique et désactivez les remplacements de catégorie.",
+      "submit_add": "Ajouter une instance Arr",
       "title_add": "Ajouter une instance Arr",
       "title_edit": "Modifier {{name}}",
-      "submit_add": "Ajouter une instance Arr",
-      "description": "Sollicitée pour un remplacement quand l’un de ses fichiers est défectueux.",
-      "description_locked": "Défini par des variables d’environnement."
+      "type": "Type",
+      "url": "URL"
     },
     "webhook": {
       "delivery_failed": "Dernière livraison échouée : <server>{{error}}</server>",
@@ -568,6 +575,15 @@
       "hide": "Masquer l’URL",
       "reveal": "Afficher l’URL"
     }
+  },
+  "duration": {
+    "custom": "Personnalisé…",
+    "custom_days": "Nombre de jours",
+    "days_one": "{{count, number}} jour",
+    "days_other": "{{count, number}} jours",
+    "default": "par défaut",
+    "unit": "jours",
+    "year": "1 an"
   },
   "editor": {
     "changed": "Cette entrée a été modifiée ailleurs. Fermez l’éditeur et rouvrez-le.",
@@ -2789,6 +2805,12 @@
       "password_not_validated": "Le mot de passe n'a pas été confirmé"
     }
   },
+  "progress": {
+    "elapsed": "{{time}} écoulées",
+    "idle": "Aucune progression depuis {{time}}",
+    "time_left": "{{time}} restantes",
+    "waiting": "En attente d’une connexion libre"
+  },
   "providers": {
     "add": "Ajouter un fournisseur",
     "auto_tune": "Régler automatiquement le pipeline",
@@ -3165,9 +3187,7 @@
       "via": "via SABnzbd"
     },
     "importing": {
-      "estimating": "<step>{{step}}</step>. Estimation du temps restant",
-      "progress": "Progression de l'import",
-      "time_left": "{{time}} restantes"
+      "bar": "Import de {{name}}"
     },
     "issues": {
       "downloads": "Téléchargements",
@@ -3936,12 +3956,9 @@
       "concurrency_about": "À propos des imports simultanés",
       "concurrency_hint": "Augmentez pour vider plus vite une longue file. Les imports utilisent alors davantage de connexions fournisseur.",
       "concurrency_tip": "La lecture passe toujours en premier. Baisser ceci laisse les imports en cours se terminer.",
-      "history_forever": "Conserver l'historique indéfiniment",
-      "history_forever_about": "À propos de conserver l'historique indéfiniment",
-      "history_forever_hint": "Le nettoyage temporel n'oublie jamais d'entrée, la liste de l'historique continue donc de grandir ; la tâche « Supprimer les téléchargements non lus » supprime quand même les entrées qu'elle couvre.",
-      "history_forever_tip": "Désactivez-la pour reprendre le nettoyage depuis la fenêtre de rétention ci-dessus.",
-      "history_retention": "Conserver l'historique (jours)",
-      "history_retention_about": "À propos de conserver l'historique (jours)",
+      "history_never": "Ne jamais expirer",
+      "history_retention": "Conserver l'historique",
+      "history_retention_about": "À propos de conserver l'historique",
       "history_retention_hint": "Combien de temps une entrée d'historique terminée reste après la fin de son téléchargement. Les téléchargements eux-mêmes ne sont jamais supprimés par ceci, et la tâche « Supprimer les téléchargements non lus » supprime l'historique selon son propre planning.",
       "history_retention_tip": "Augmentez-la pour garder un plus long historique des tâches terminées.",
       "panel": "Imports",
@@ -3949,9 +3966,10 @@
       "remove_unimportable_about": "À propos de retirer les non importables",
       "remove_unimportable_hint": "Vide aussi les téléchargements que l'Arr ne peut jamais importer tout seul, quand « Vider les imports bloqués » est activé.",
       "remove_unimportable_tip": "Comme une release que l'Arr ne peut associer à aucune série ou aucun film, ou un chemin de téléchargement qu'il ne peut pas atteindre. Ceux-ci sont supprimés sans liste de blocage, car la release est en général bonne. La page File d'attente a la même action pour un Arr à la fois, que ceci soit activé ou non.",
-      "retention": "Conserver les NZB inutilisés (jours)",
-      "retention_about": "À propos de conserver les NZB inutilisés (jours)",
-      "retention_hint": "Combien de temps un NZB reste stocké après que sa tâche et ses fichiers ont disparu. 0 le supprime immédiatement.",
+      "retention": "Conserver les NZB inutilisés",
+      "retention_about": "À propos de conserver les NZB inutilisés",
+      "retention_hint": "Combien de temps un NZB reste stocké après que sa tâche et ses fichiers ont disparu.",
+      "retention_none": "Supprimer aussitôt",
       "retention_tip": "Ainsi, le même NZB renvoyé le réutilise. L'historique garde sa propre rétention ci-dessous ; les téléchargements restent dans tous les cas.",
       "sample": "Taille d'échantillon d'import",
       "availability_hint": "Vérifie la disponibilité des articles avant qu'un import ne se termine. À 100 %, un import réussi compte comme sa première vérification d'intégrité. L'échantillon seul peut manquer des articles mal placés.",
@@ -5044,7 +5062,8 @@
     "client": {
       "intro": "neodysk crée le client de téléchargement dans l’Arr, qui teste d’abord la connexion.",
       "no_arr": "Aucun Arr n’est enregistré. Ajoutez-le plus tard dans les paramètres.",
-      "manual_only": "Sportarr doit être configuré à la main, comme l’explique la documentation."
+      "manual_only": "Sportarr doit être configuré à la main, comme l’explique la documentation.",
+      "manual_only_holyarrs": "Ajoutez neodysk à la main comme client de téléchargement SABnzbd dans HolyArrs."
     },
     "library": {
       "intro": "Les téléchargements terminés apparaissent dans la bibliothèque montée, d’où votre Arr les importe.",
@@ -5319,6 +5338,9 @@
       "fewer": "Afficher moins",
       "filter": "Filtrer",
       "filter_label": "Filtrer les logs",
+      "follow": "Suivre les nouvelles entrées",
+      "held": "En pause",
+      "latest": "Afficher les dernières",
       "level": {
         "debug": "Debug",
         "error": "Erreurs",
@@ -5327,7 +5349,10 @@
       },
       "level_label": "Niveau",
       "more": "Afficher plus",
+      "new_one": "{{count, number}} nouvelle entrée",
+      "new_other": "{{count, number}} nouvelles entrées",
       "no_match": "Aucune entrée ne correspond au filtre.",
+      "pause": "Mettre en pause",
       "restarted": "Redémarré",
       "shown": "{{shown, number}} sur {{total, number}}",
       "task": "Tâche",

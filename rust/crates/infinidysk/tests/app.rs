@@ -2881,23 +2881,30 @@ async fn webhooks(addr: SocketAddr, found: &Value, database_url: &str) {
         .await
         .unwrap();
 
-    let deliver = |auth: &str, body: Value| {
+    let deliver_to = |base: &str, auth: &str, body: Value| {
         let body = body.to_string();
         format!(
-            "POST /api/v1/arr/{id}/webhook HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+            "POST {base}/api/v1/arr/{id}/webhook HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
              Authorization: Basic {auth}\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\n\r\n{body}",
             body.len()
         )
     };
+    let deliver = |auth: &str, body: Value| deliver_to("", auth, body);
     // infinidysk:sabkey, infinidysk:wrong
     let (ok, wrong) = ("aW5maW5pZHlzazpzYWJrZXk=", "aW5maW5pZHlzazp3cm9uZw==");
     let test = json!({ "eventType": "Test" });
-    assert_eq!(
-        status(addr, &deliver(wrong, test.clone())).await,
-        "HTTP/1.1 401 Unauthorized"
-    );
-    assert_eq!(status(addr, &deliver(ok, test)).await, "HTTP/1.1 200 OK");
+    // An Arr whose client has the URL base `/sabnzbd` sends below it.
+    for base in ["", "/sabnzbd"] {
+        assert_eq!(
+            status(addr, &deliver_to(base, wrong, test.clone())).await,
+            "HTTP/1.1 401 Unauthorized"
+        );
+        assert_eq!(
+            status(addr, &deliver_to(base, ok, test.clone())).await,
+            "HTTP/1.1 200 OK"
+        );
+    }
     let imported = json!({
         "eventType": "Download", "downloadId": job.to_string(),
         "episodeFile": { "id": 9, "path": "/lib/S/e.mkv", "sourcePath": "/mnt/tv/job/e.mkv" },
@@ -2912,8 +2919,8 @@ async fn webhooks(addr: SocketAddr, found: &Value, database_url: &str) {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     // Reassigning an episode in place (manualOverride) keeps the item and clears the old
-    // file id; a rename under the new id moves the path, and a manual delete under that
-    // id matches by path.
+    // file id; a rename under the new id moves the path. A manual delete under that id takes
+    // the item once a lookup gave its owner the id: a path alone can be another file's.
     let overridden = json!({
         "eventType": "EpisodeFileDelete", "deleteReason": "manualOverride",
         "episodeFile": { "id": 9, "path": "/lib/S/e.mkv" },
@@ -2947,6 +2954,8 @@ async fn webhooks(addr: SocketAddr, found: &Value, database_url: &str) {
         None,
         "a rename gives a cleared owner no id without checking the import history"
     );
+    let owner = db.owners(series_id).await.unwrap().remove(0);
+    assert!(db.refile_owner(series_id, &owner, 12).await.unwrap());
     let deleted = json!({
         "eventType": "EpisodeFileDelete", "deleteReason": "manual",
         "episodeFile": { "id": 12, "path": "/lib/S/e1-e2.mkv" },

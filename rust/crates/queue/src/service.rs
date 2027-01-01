@@ -705,6 +705,31 @@ impl Queue {
             .collect()
     }
 
+    /// The running jobs that only wait for a download slot which other work holds, such as
+    /// playback, a health check or another import. They stand still, but nothing is wrong.
+    pub fn waiting_for_slot(&self) -> Vec<JobId> {
+        let active: Vec<_> = self
+            .lock_active()
+            .iter()
+            .map(|(id, running)| (*id, Arc::clone(&running.progress)))
+            .collect();
+        active
+            .into_iter()
+            .filter(|(id, progress)| self.waits_for_slot(*id, progress))
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Whether job `id` has requests out, every download slot is taken and none of them is
+    /// its own. One that an earlier attempt left hanging is a fault, not a turn to wait for.
+    fn waits_for_slot(&self, id: JobId, progress: &Progress) -> bool {
+        progress.only_waiting_for_check()
+            || (progress.held() == 0
+                && progress.in_flight() > 0
+                && self.client.free_permits() == Some(0)
+                && self.abandoned(id).1 == 0)
+    }
+
     fn lock_active(&self) -> std::sync::MutexGuard<'_, Vec<(JobId, Running)>> {
         self.active.lock().unwrap_or_else(PoisonError::into_inner)
     }

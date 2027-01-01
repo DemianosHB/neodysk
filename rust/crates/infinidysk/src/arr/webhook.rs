@@ -33,12 +33,13 @@ const MAX_BODY: usize = 4_000_000;
 /// files of the same series.
 const REASSIGN_SETTLE: Duration = Duration::from_secs(30);
 
+/// An Arr whose client has the URL base `/sabnzbd` sends below it, as its SAB calls do:
+/// [`base`] keeps the URL base, which can also be the path of a reverse proxy.
 pub fn router(discovery: Arc<Discovery>) -> Router {
+    let hook = post(receive).layer(DefaultBodyLimit::max(MAX_BODY));
     Router::new()
-        .route(
-            "/api/v1/arr/{id}/webhook",
-            post(receive).layer(DefaultBodyLimit::max(MAX_BODY)),
-        )
+        .route("/api/v1/arr/{id}/webhook", hook.clone())
+        .route("/sabnzbd/api/v1/arr/{id}/webhook", hook)
         .with_state(discovery)
 }
 
@@ -213,7 +214,6 @@ impl Discovery {
                 }
             };
             let (id, instance, body) = next;
-            let writing = db.write_permit().await;
             let arr = instances
                 .borrow()
                 .iter()
@@ -228,7 +228,6 @@ impl Discovery {
                 Err(Failure::Retry(reason)) => {
                     tracing::warn!(reason, "applying an Arr webhook delivery failed; retrying");
                     self.delivered(instance, Some(reason));
-                    drop(writing);
                     retry = (retry * 2).clamp(RETRY_MIN, RETRY_MAX);
                     tokio::time::sleep(retry).await;
                     continue;
@@ -240,6 +239,7 @@ impl Discovery {
             };
             retry = Duration::ZERO;
             self.delivered(instance, error);
+            let _writing = db.write_permit().await;
             if let Err(error) = db.drop_arr_event(id).await {
                 tracing::warn!(reason = %error, "removing an applied Arr webhook delivery failed");
             }
@@ -360,6 +360,15 @@ impl Discovery {
 
     async fn apply(&self, db: &Db, arr: &Arr, body: &[u8]) -> Result<(), Failure> {
         let event = webhook::parse(body).map_err(|e| Failure::Drop(e.to_string()))?;
+        if arr.profile == arr::Profile::HolyArrs {
+            if matches!(
+                event,
+                Event::Imported { .. } | Event::Renamed(_) | Event::Reconcile
+            ) {
+                self.request_reconcile(arr.id);
+            }
+            return Ok(());
+        }
         if arr.profile.link_only() {
             // A path-only delete may refer to the previous occupant of a reused path.
             // Only the pointer on disk can establish the new owner.
@@ -387,6 +396,7 @@ impl Discovery {
             }
             return Ok(());
         }
+        let _writing = db.write_permit().await;
         match event {
             Event::Test | Event::Ignored => {}
             Event::Imported {
@@ -395,20 +405,14 @@ impl Discovery {
                 replaced,
                 media,
             } => {
-                for file in &replaced {
-                    release(db, arr, which(file.id, &file.path)).await?;
-                }
+                release_files(db, arr, &replaced).await?;
                 let job = download_id.and_then(|d| Uuid::parse_str(&d).ok());
                 if let Some(job) = job {
                     self.adopt(db, arr, JobId(job), files, media.as_ref(), &replaced)
                         .await?;
                 }
             }
-            Event::Deleted(files) => {
-                for file in &files {
-                    release(db, arr, which(file.id, &file.path)).await?;
-                }
-            }
+            Event::Deleted(files) => release_files(db, arr, &files).await?,
             Event::Reassigned { files, within } => {
                 let mut cleared = false;
                 for file in &files {
@@ -522,14 +526,17 @@ async fn release(db: &Db, arr: &Arr, which: OwnedFile) -> Result<(), Failure> {
     Ok(())
 }
 
-fn which(id: Option<i64>, path: &str) -> OwnedFile {
-    match id {
-        Some(id) => OwnedFile::File {
-            id,
-            path: path.to_owned(),
-        },
-        None => OwnedFile::Path(path.to_owned()),
+/// Releases `files`, which `arr` deleted or replaced. A file goes only when its id and path
+/// both fit what we recorded, so one without an id never does. Daily reconciliation decides
+/// about the others.
+async fn release_files(db: &Db, arr: &Arr, files: &[File]) -> Result<(), Failure> {
+    for File { id, path, .. } in files {
+        if let Some(id) = *id {
+            let path = path.clone();
+            release(db, arr, OwnedFile::File { id, path }).await?;
+        }
     }
+    Ok(())
 }
 
 /// Where a SAB client reaches us.
@@ -570,5 +577,9 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod holyarrs;
+#[cfg(test)]
+mod reused_ids;
 #[cfg(test)]
 mod sportarr;

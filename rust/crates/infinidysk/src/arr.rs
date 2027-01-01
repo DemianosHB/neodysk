@@ -34,6 +34,8 @@ use crate::rclone_rc::{Batch, RcClient};
 const EVERY: Duration = Duration::from_hours(1);
 const RETRY_MIN: Duration = Duration::from_mins(1);
 const RETRY_MAX: Duration = Duration::from_mins(15);
+/// Webhook-triggered link scans wait this long, so one burst of events is one scan.
+const COALESCE: Duration = Duration::from_secs(5);
 /// First retry of a failed discovery; Arrs starting alongside us are often up by then.
 const DISCOVER_RETRY_MIN: Duration = Duration::from_secs(15);
 /// URL-base suffix that marks an Arr's test calls as our probe.
@@ -284,6 +286,7 @@ impl Discovery {
         Ok(Self {
             timing,
             http: reqwest::Client::builder()
+                .redirect(infinidysk_arr::redirects())
                 // The S3 client turns on reqwest's HTTP/2; this one stays on HTTP/1.1.
                 .http1_only()
                 .timeout(Duration::from_secs(30))
@@ -474,6 +477,11 @@ impl Discovery {
         if let Some(k) = self.lock().get_mut(&arr.id) {
             k.checked_at_ms = Some(now_ms());
             k.checking = false;
+            if matches!(error.as_deref(), Some(arr::Error::Emulated)) {
+                k.webhook_url = None;
+                k.webhook_error = None;
+                k.queue_issues.clear();
+            }
             k.error = error;
             if let Some((version, clients)) = update {
                 k.version = version;
@@ -643,7 +651,6 @@ impl Discovery {
             }
             if due {
                 let done = if let Some(pending) = snapshot {
-                    let _writing = db.write_permit().await;
                     let known: Vec<Known> = self.lock().values().cloned().collect();
                     self.send_pending(db, pending, known).await
                 } else {
@@ -662,7 +669,6 @@ impl Discovery {
 
     /// One refresh round; `true` when nothing is left pending.
     async fn refresh(&self, db: &infinidysk_db::Db) -> bool {
-        let _writing = db.write_permit().await;
         let pending = match db.pending_refreshes().await {
             Ok(pending) => pending,
             Err(error) => {
@@ -712,7 +718,10 @@ impl Discovery {
             }
             if !told {
                 done = false;
-            } else if let Err(error) = db.refreshed(&category, generation).await {
+                continue;
+            }
+            let _writing = db.write_permit().await;
+            if let Err(error) = db.refreshed(&category, generation).await {
                 tracing::warn!(reason = %error, "recording an Arr refresh failed");
                 done = false;
             }
@@ -728,7 +737,9 @@ impl Discovery {
                 id: k.arr.id,
                 name: k.arr.name.clone(),
                 checked_at_ms: k.checked_at_ms,
-                version: k.version.clone(),
+                version: (k.arr.profile != Profile::HolyArrs)
+                    .then(|| k.version.clone())
+                    .flatten(),
                 error: k.error.as_ref().map(ToString::to_string),
                 clients: k
                     .clients
@@ -1002,6 +1013,74 @@ mod tests {
             url: "http://arr".to_owned(),
             api_key: "arrkey".to_owned(),
         }
+    }
+
+    #[allow(clippy::disallowed_methods)] // Tests talk to loopback servers directly (#630).
+    #[tokio::test]
+    async fn bulk_arr_reads_outlast_the_default_timeout() {
+        use axum::http::Uri;
+        use axum::{Json, Router};
+        use infinidysk_arr::{all_imports, inventory};
+        use serde_json::json;
+        use tokio::sync::{mpsc, oneshot};
+        use tokio::time::{advance, pause, resume};
+
+        let (reached, mut requests) = mpsc::channel(1);
+        let api = Router::new().fallback(move |uri: Uri| {
+            let reached = reached.clone();
+            async move {
+                let body = match uri.path() {
+                    "/api" => return Json(json!({"current": "v5"})),
+                    "/api/v5/history" => json!({"records": [{
+                        "id": 1, "downloadId": "job",
+                        "data": {"droppedPath": "/in/1.mkv", "importedPath": "/lib/1.mkv"}
+                    }]}),
+                    "/api/v3/system/status" => return Json(json!({"appName": "Radarr"})),
+                    "/api/v3/movie" => return Json(json!([{"id": 2}])),
+                    "/api/v3/moviefile" => json!([{"id": 8, "path": "/lib/8.mkv"}]),
+                    _ => panic!("unexpected Arr request"),
+                };
+                let (release, wait) = oneshot::channel::<()>();
+                reached.send(release).await.unwrap();
+                let _ = wait.await;
+                Json(body)
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let instance = |profile| Arr {
+            url: url.clone(),
+            api_key: "placeholder-arr".into(),
+            ..arr(profile)
+        };
+        let reads = async {
+            let imports = all_imports(&http, &instance(Profile::Sonarr))
+                .await
+                .unwrap();
+            assert_eq!(imports[0].imported, "/lib/1.mkv");
+            let files = inventory::files(&http, &instance(Profile::Radarr))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(files[0].id, 8);
+        };
+        tokio::pin!(reads);
+        for seconds in [166, 45] {
+            let release = tokio::select! {
+                next = requests.recv() => next.unwrap(),
+                () = &mut reads => panic!("the bulk request was skipped"),
+            };
+            pause();
+            advance(Duration::from_secs(seconds)).await;
+            resume();
+            release.send(()).unwrap();
+        }
+        reads.await;
     }
 
     fn known(arr: &Arr, key: &str, clients: &[(&str, ArrBinding)]) -> Known {

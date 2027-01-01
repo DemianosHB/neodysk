@@ -74,7 +74,14 @@
       "description": "Wird um Ersatz gebeten, wenn eine seiner Dateien defekt ist.",
       "description_locked": "Über Umgebungsvariablen festgelegt.",
       "discovered": "Gefunden",
+      "fixed_hint": "Lege einen neuen Eintrag an, um Typ oder Bibliothek zu ändern.",
+      "holyarrs": "Verwende Symlink-Importe und ordne deine Bibliotheksordner zu. Füge jede Bibliothek einzeln hinzu. HolyArrs kümmert sich selbst um seine Warteschlange und um Ersatz.",
+      "library": "HolyArrs-Bibliothek",
+      "movies": "Filme",
+      "movies_key": "Verwende den Filme-Schlüssel aus den HolyArrs-API-Schlüsseln. Die URL endet auf /radarr. Lege für Musik eine eigene Kategorie an und schalte Kategorie-Überschreibungen aus.",
       "name": "Name",
+      "shows": "Serien",
+      "shows_key": "Verwende den Serien-Schlüssel aus den HolyArrs-API-Schlüsseln. Die URL endet auf /sonarr. Lege für Musik eine eigene Kategorie an und schalte Kategorie-Überschreibungen aus.",
       "submit_add": "Arr-Instanz hinzufügen",
       "title_add": "Arr-Instanz hinzufügen",
       "title_edit": "{{name}} bearbeiten",
@@ -506,6 +513,15 @@
       "hide": "URL verbergen",
       "reveal": "URL anzeigen"
     }
+  },
+  "duration": {
+    "custom": "Eigene …",
+    "custom_days": "Anzahl Tage",
+    "days_one": "{{count, number}} Tag",
+    "days_other": "{{count, number}} Tage",
+    "default": "Standard",
+    "unit": "Tage",
+    "year": "1 Jahr"
   },
   "editor": {
     "changed": "Dieser Eintrag wurde an anderer Stelle geändert. Schließe den Editor und öffne ihn erneut.",
@@ -2653,6 +2669,12 @@
       "password_not_validated": "Das Passwort wurde nicht bestätigt"
     }
   },
+  "progress": {
+    "elapsed": "{{time}} vergangen",
+    "idle": "Seit {{time}} kein Fortschritt",
+    "time_left": "noch {{time}}",
+    "waiting": "Wartet auf eine freie Verbindung"
+  },
   "providers": {
     "add": "Anbieter hinzufügen",
     "auto_tune": "Pipeline automatisch abstimmen",
@@ -3068,9 +3090,7 @@
       "via": "über SABnzbd"
     },
     "importing": {
-      "estimating": "<step>{{step}}</step>. Restzeit wird geschätzt",
-      "progress": "Importfortschritt",
-      "time_left": "noch {{time}}"
+      "bar": "Import von {{name}}"
     },
     "issues": {
       "downloads": "Downloads",
@@ -3848,23 +3868,21 @@
       "concurrency_about": "Info zu „Gleichzeitige Importe“",
       "concurrency_hint": "Höher setzen, um eine lange Warteschlange schneller abzuarbeiten. Importe nutzen dann mehr Provider-Verbindungen.",
       "concurrency_tip": "Die Wiedergabe hat immer Vorrang. Wird der Wert gesenkt, laufen begonnene Importe noch zu Ende.",
+      "history_never": "Nie ablaufen",
       "panel": "Importe",
       "remove_unimportable": "Nicht importierbare entfernen",
       "remove_unimportable_about": "Info zu „Nicht importierbare entfernen“",
       "remove_unimportable_hint": "Entfernt zusätzlich Downloads, die das Arr nie selbst importieren kann, solange „Hängende Importe aufräumen“ an ist.",
       "remove_unimportable_tip": "Etwa ein Release, das das Arr keiner Serie und keinem Film zuordnen kann, oder ein Downloadpfad, den es nicht erreicht. Diese werden ohne Sperrliste entfernt, weil das Release meist in Ordnung ist. Die Warteschlangen-Seite bietet dieselbe Aktion pro Arr, egal ob diese Einstellung an ist.",
-      "retention": "Ungenutzte NZBs aufbewahren (Tage)",
+      "retention": "Ungenutzte NZBs aufbewahren",
       "retention_about": "Info zu „Ungenutzte NZBs aufbewahren (Tage)“",
-      "retention_hint": "Wie lange eine NZB gespeichert bleibt, nachdem ihr Auftrag und ihre Dateien weg sind. Bei 0 wird sie sofort gelöscht.",
+      "retention_hint": "Wie lange eine NZB gespeichert bleibt, nachdem ihr Auftrag und ihre Dateien weg sind.",
+      "retention_none": "Sofort löschen",
       "retention_tip": "Damit dieselbe NZB beim erneuten Senden wiederverwendet wird. Der Verlauf hat unten eine eigene Aufbewahrung; die Downloads bleiben so oder so.",
-      "history_retention": "Verlauf aufbewahren (Tage)",
+      "history_retention": "Verlauf aufbewahren",
       "history_retention_about": "Info zu „Verlauf aufbewahren (Tage)“",
       "history_retention_hint": "Wie lange ein abgeschlossener Verlaufseintrag nach dem Ende seines Downloads bleibt. Die Downloads selbst werden davon nie gelöscht; der Auftrag „Ungelesene Downloads entfernen“ löscht Verlaufseinträge nach eigenen Regeln.",
       "history_retention_tip": "Höher setzen, um einen längeren Rückblick auf fertige Aufträge zu behalten.",
-      "history_forever": "Verlauf unbegrenzt aufbewahren",
-      "history_forever_about": "Info zu „Verlauf unbegrenzt aufbewahren“",
-      "history_forever_hint": "Die zeitgesteuerte Bereinigung vergisst keinen Eintrag, die Verlaufsliste wächst also weiter; der Auftrag „Ungelesene Downloads entfernen“ löscht weiterhin die Einträge, die er abdeckt.",
-      "history_forever_tip": "Ausschalten, um wieder ab dem eingestellten Zeitraum zu löschen.",
       "sample": "Stichprobe beim Import",
       "availability_hint": "Prüft, ob die Artikel verfügbar sind, bevor ein Import abgeschlossen ist. Bei 100 % zählt ein bestandener Import als erste Integritätsprüfung. Falsch einsortierte Artikel kann die Stichprobe allein übersehen.",
       "shorten_confirm": "Kürzeren Zeitraum speichern",
@@ -5126,6 +5144,9 @@
       "fewer": "Weniger anzeigen",
       "filter": "Filtern",
       "filter_label": "Protokolle filtern",
+      "follow": "Neuen Einträgen folgen",
+      "held": "Angehalten",
+      "latest": "Neueste anzeigen",
       "level": {
         "debug": "Debug",
         "error": "Fehler",
@@ -5134,7 +5155,10 @@
       },
       "level_label": "Protokollstufe",
       "more": "Mehr anzeigen",
+      "new_one": "{{count, number}} neuer Eintrag",
+      "new_other": "{{count, number}} neue Einträge",
       "no_match": "Keine Einträge passen zum Filter.",
+      "pause": "Anhalten",
       "restarted": "Neu gestartet",
       "shown": "{{shown, number}} von {{total, number}}",
       "task": "Aufgabe",
@@ -5884,7 +5908,8 @@
     "client": {
       "intro": "neodysk legt den Download-Client im Arr an; das Arr testet vorher die Verbindung.",
       "no_arr": "Noch kein Arr gespeichert. Du kannst es später in den Einstellungen hinzufügen.",
-      "manual_only": "Sportarr muss von Hand eingerichtet werden, wie in der Dokumentation beschrieben."
+      "manual_only": "Sportarr muss von Hand eingerichtet werden, wie in der Dokumentation beschrieben.",
+      "manual_only_holyarrs": "Trage neodysk in HolyArrs von Hand als SABnzbd-Download-Client ein."
     },
     "library": {
       "intro": "Fertige Downloads erscheinen in der eingebundenen Bibliothek, aus der dein Arr sie importiert.",

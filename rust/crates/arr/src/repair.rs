@@ -83,7 +83,7 @@ async fn shape(http: &reqwest::Client, arr: &Arr) -> Result<Option<Shape>, Error
         } else {
             Shape::Series
         }),
-        Profile::Sportarr => None,
+        Profile::Sportarr | Profile::HolyArrs => None,
     })
 }
 
@@ -106,6 +106,12 @@ impl Owner {
                 _ => f.path != self.imported_path,
             }
         })
+    }
+
+    /// Whether the file the Arr holds for the media is at `path`.
+    #[must_use]
+    pub fn is_at(&self, path: &str) -> bool {
+        self.current.as_ref().is_some_and(|f| f.path == path)
     }
 
     /// Whether the Arr holds a file for the media, ours or another.
@@ -509,7 +515,7 @@ pub async fn imports(
     arr: &Arr,
     job: &str,
 ) -> Result<Vec<(String, String)>, Error> {
-    if arr.profile == Profile::Sportarr {
+    if arr.profile.link_only() {
         return Ok(Vec::new());
     }
     let s = Session::open(http, arr).await?;
@@ -530,14 +536,14 @@ pub async fn imports(
 /// result to count. Sportarr's history does not carry download ids.
 pub async fn all_imports(http: &reqwest::Client, arr: &Arr) -> Result<Vec<Import>, Error> {
     let mut imports = Vec::new();
-    if arr.profile == Profile::Sportarr {
+    if arr.profile.link_only() {
         return Ok(imports);
     }
     let s = Session::open(http, arr).await?;
     let size = PAGE.to_string();
     for page in 1_u32.. {
         let page = page.to_string();
-        let found: Page = fetch(s.call(Method::GET, "history").query(&[
+        let found: Page = fetch(s.library_list("history").query(&[
             ("eventType", IMPORTED),
             ("page", &page),
             ("pageSize", &size),

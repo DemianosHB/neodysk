@@ -18,9 +18,9 @@ use tracing::{info, warn};
 
 use super::gate::{Gated, Gates, folder_of};
 use super::{
-    GRACE_MS, HOUR_MS, LegacyView, Library, Pointer, SWEEP_PACE, Sweep, Target, dir_exists,
-    folders, holds, link_item, mount_dirs, mount_up, parse_strm, pointer_modes, put, resolve_link,
-    try_stored,
+    Confirmed, FORM_KEY, GRACE_MS, HOUR_MS, LegacyView, Library, Pointer, SWEEP_PACE, Sweep,
+    Target, dir_exists, folders, holds, link_item, mount_dirs, mount_dirs_of, mount_up, parse_strm,
+    pointer_modes, put, resolve_link, try_stored,
 };
 use crate::config::{ConfigStore, LibraryDir, Settings};
 use crate::confined::{Publish, Root};
@@ -291,7 +291,8 @@ pub(crate) struct PointerResolver {
 
 impl PointerResolver {
     pub(crate) async fn load(db: &Db, settings: &Settings) -> Result<Self, String> {
-        let mut dirs = mount_dirs(db, settings).await;
+        let confirmed: Option<Confirmed> = try_stored(db, FORM_KEY).await?;
+        let mut dirs = mount_dirs_of(confirmed.unwrap_or_default(), settings);
         let source = PathSource::from_config(&db.config().await.map_err(|e| e.to_string())?);
         let paths_state: Option<AltmountPaths> = try_stored(db, source.key()).await?;
         let strm_state: Option<AltmountStrm> = try_stored(db, source.strm_key()).await?;
@@ -349,13 +350,30 @@ impl PointerResolver {
         })
     }
 
+    /// `HolyArrs` places absolute symlinks directly into the permanent mount.
+    pub(crate) fn permanent(&self, roots: &[PathBuf], path: &Path) -> io::Result<Option<ItemId>> {
+        let root = crate::confined::Root::below(roots, path)?;
+        if root.entry(path)? != Some(crate::confined::Entry::Link) {
+            return Ok(None);
+        }
+        let link = PathBuf::from(root.read_link(path)?);
+        if !link.is_absolute()
+            || link
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .mount_dirs
+            .iter()
+            .find_map(|m| ItemId::from_ids_path(link.strip_prefix(m).ok()?.to_str()?)))
+    }
+
     /// The item pointed to by `path`, checking native pointers first and then active
-    /// altmount symlinks and STRM files.
+    /// altmount symlinks and STRM files. A missing `path` is an error too.
     pub(crate) fn pointed(&self, path: &Path) -> io::Result<Option<ItemId>> {
-        let meta = match fs::symlink_metadata(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            other => other?,
-        };
+        let meta = fs::symlink_metadata(path)?;
         if let Some(item) = super::pointed(path, &meta, &self.mount_dirs)? {
             return Ok(Some(item));
         }
