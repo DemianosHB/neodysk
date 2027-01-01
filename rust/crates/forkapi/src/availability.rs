@@ -7,6 +7,8 @@
 //! backbone list already names it, so a private host never does.
 
 use std::collections::{HashMap, HashSet};
+
+use infinidysk_profiles::merge::{self, normalized};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -127,16 +129,9 @@ pub(crate) fn imdb_id(id: &str) -> Option<&str> {
     })
 }
 
-fn normalized(name: &str) -> String {
-    name.chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
-
 /// Indexer sizes of one post differ a little, so within 5% counts as the same.
 fn same_release(known: &Known, name: &str, size: i64) -> bool {
-    known.name == name && known.size.abs_diff(size) <= size.unsigned_abs() / 20
+    known.name == name && merge::same_size(size, known.size)
 }
 
 fn client(url: &str) -> Option<reqwest::Client> {

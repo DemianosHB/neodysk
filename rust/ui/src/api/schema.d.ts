@@ -8871,6 +8871,12 @@ export interface components {
              */
             exclude_patterns: string;
             /**
+             * @description List a release that several indexers have only once; the other NZBs stay behind it
+             *     as its copies, which playback tries first (#1375). On by default.
+             * @default true
+             */
+            merge_identical_releases: boolean;
+            /**
              * @description Master switch for the external-ID resolvers (TVmaze/Wikidata/Kitsu/anime-lists).
              * @default true
              */
@@ -9370,6 +9376,7 @@ export interface components {
              *       "availability_report": false,
              *       "availability_url": "https://snzb.stream",
              *       "exclude_patterns": "",
+             *       "merge_identical_releases": true,
              *       "resolvers_enabled": true,
              *       "result_cache_seconds": 30,
              *       "search_user_agent": "nzbdav/0.0.0",

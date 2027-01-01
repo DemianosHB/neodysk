@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 const PRUNE_EVERY: u64 = 20;
 
 /// v1 `NzbResolutionCache.Candidate`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
     pub indexer_name: String,
@@ -43,6 +43,10 @@ pub struct Candidate {
     /// The indexer's details page, when it is safe to show to a third party
     /// ([`public_details_url`](crate::service::public_details_url)).
     pub details_url: Option<String>,
+    /// The NZB URL of the listed release this one is another indexer's copy of (#1375,
+    /// [`crate::merge`]). `None` for a listed release, and in groups persisted before it.
+    #[serde(default)]
+    pub copy_of: Option<String>,
 }
 
 /// v1 `NzbResolutionCache.Entry`.
@@ -325,6 +329,7 @@ mod tests {
             info_hash: None,
             verified_available: false,
             details_url: None,
+            copy_of: None,
         }
     }
 

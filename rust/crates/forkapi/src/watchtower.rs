@@ -2787,6 +2787,7 @@ fn make_candidate(p: &WtPointer) -> Candidate {
         info_hash: None,
         verified_available: false,
         details_url: None,
+        copy_of: None,
     }
 }
 

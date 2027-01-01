@@ -27,6 +27,7 @@ pub fn search_settings(s: &Settings) -> SearchSettings {
         warden_hide_dead: s.warden.hide_dead,
         result_cache_seconds: s.search.effective_result_cache_seconds(),
         require_access_tokens: s.addon.require_access_tokens,
+        merge_identical_releases: s.search.merge_identical_releases,
     }
 }
 

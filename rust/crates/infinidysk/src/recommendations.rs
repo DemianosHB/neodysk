@@ -990,6 +990,23 @@ fn recommended_toggles(settings: &Settings, out: &mut Vec<Recommendation>) {
                 ),
         );
     }
+    if !settings.search.merge_identical_releases {
+        out.push(
+            Recommendation::new(
+                "search.merge_identical_releases.off",
+                Severity::Info,
+                Area::Other,
+            )
+            .section("search")
+            .apply(
+                Action::Enable,
+                Map::from_iter([(
+                    "search".to_owned(),
+                    json!({ "merge_identical_releases": true }),
+                )]),
+            ),
+        );
+    }
 }
 
 /// A watchlist that prepares titles does nothing while preflight is off (#800).
@@ -2464,6 +2481,21 @@ mod tests {
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), recs.len());
+    }
+
+    #[test]
+    fn listing_copies_apart_is_pointed_out() {
+        let mut s = complete();
+        let probes = Probes::default();
+        assert!(!has(
+            &analyze(&s, &probes),
+            "search.merge_identical_releases.off"
+        ));
+        s.search.merge_identical_releases = false;
+        assert!(has(
+            &analyze(&s, &probes),
+            "search.merge_identical_releases.off"
+        ));
     }
 
     #[test]

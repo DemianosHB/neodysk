@@ -252,6 +252,9 @@ pub struct Search {
     pub availability_api_key: Secret,
     /// The address of the service.
     pub availability_url: String,
+    /// List a release that several indexers have only once; the other NZBs stay behind it
+    /// as its copies, which playback tries first (#1375). On by default.
+    pub merge_identical_releases: bool,
 }
 
 /// `search.result_cache_seconds` default and clamp (#761).
@@ -282,6 +285,7 @@ impl Default for Search {
             availability_report: false,
             availability_api_key: Secret::default(),
             availability_url: "https://snzb.stream".to_owned(),
+            merge_identical_releases: true,
         }
     }
 }
