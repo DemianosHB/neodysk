@@ -18,6 +18,18 @@ use crate::xml::{self, Element};
 const DEFAULT_USER_AGENT: &str = "NzbDav";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long the body of a refusal is waited for, at most half the request's time.
+const REFUSAL_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// The code of a Newznab `<error>` answer.
+#[must_use]
+pub fn error_code(body: &[u8]) -> Option<u16> {
+    xml::parse(body)
+        .ok()
+        .filter(|root| root.ns.is_none() && root.local == "error")
+        .and_then(|root| root.attr("code").and_then(|c| c.parse().ok()))
+}
+
 /// Newznab API client for one indexer. The HTTP client is rebuilt per request so a
 /// changed process-wide SOCKS5 proxy (published by config load/save) takes effect
 /// immediately, mirroring the v1 `ProxyHttpClientPool` semantics.
@@ -183,12 +195,17 @@ impl NewznabClient {
             let resp = http::get(&client, &url, &self.user_agent, ct, 2).await?;
             let refused = resp.status();
             if refused.is_client_error() || refused.is_server_error() {
-                let code = http::read_bounded(resp, self.max_response_bytes)
-                    .await
-                    .ok()
-                    .and_then(|body| xml::parse(&body).ok())
-                    .filter(|root| root.ns.is_none() && root.local == "error")
-                    .and_then(|root| root.attr("code").and_then(|c| c.parse().ok()));
+                // Its own bound: a body that stalls must not turn the refusal into a timeout.
+                let body = tokio::time::timeout(
+                    self.timeout.min(REFUSAL_BODY_WAIT) / 2,
+                    http::read_bounded(resp, self.max_response_bytes),
+                )
+                .await;
+                let code = match body {
+                    Ok(Err(Error::Cancelled)) => return Err(Error::Cancelled),
+                    Ok(Ok(body)) => error_code(&body),
+                    _ => None,
+                };
                 return Err(match code {
                     Some(code) => Error::Refused {
                         status: refused,

@@ -11,7 +11,7 @@ use crate::{Error, Options, client, read_bounded};
 const MAX_REDIRECTS: usize = 10;
 
 /// A download of a URL that came from a third party (an indexer's result link).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct PolicedGet<'a> {
     /// The URL. It may carry an API key, so it never appears in an error or a log line.
     pub url: &'a str,
@@ -32,7 +32,22 @@ pub struct PolicedGet<'a> {
     pub max_bytes: u64,
     /// Covers DNS, every redirect and the whole body.
     pub timeout: Duration,
+    /// Told the status and the start of the body of a non-success answer.
+    pub on_refusal: Option<OnRefusal<'a>>,
 }
+
+impl std::fmt::Debug for PolicedGet<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The link carries the indexer's key, so it is not printed.
+        f.debug_struct("PolicedGet").finish_non_exhaustive()
+    }
+}
+
+/// See [`PolicedGet::on_refusal`].
+pub type OnRefusal<'a> = &'a (dyn Fn(u16, &[u8]) + Send + Sync);
+
+const REFUSAL_BODY_BYTES: u64 = 64 * 1024;
+const REFUSAL_BODY_WAIT: Duration = Duration::from_secs(2);
 
 /// Downloads `request.url` under the network safety rules of [`crate::policy`], checked on
 /// every redirect hop and at DNS resolution. A non-success status gives `Ok(None)`.
@@ -92,6 +107,18 @@ async fn follow(request: &PolicedGet<'_>, mut url: Url) -> Result<Option<Vec<u8>
             continue;
         }
         if !status.is_success() {
+            if let Some(told) = request.on_refusal {
+                // A body that stalls must not turn the refusal into a timeout.
+                let body = tokio::time::timeout(
+                    REFUSAL_BODY_WAIT,
+                    read_bounded(response, REFUSAL_BODY_BYTES),
+                )
+                .await;
+                told(
+                    status.as_u16(),
+                    &body.ok().and_then(Result::ok).unwrap_or_default(),
+                );
+            }
             return Ok(None);
         }
         return read_bounded(response, request.max_bytes).await.map(Some);
@@ -173,6 +200,7 @@ mod tests {
                 trusted_host,
                 max_bytes: 1024,
                 timeout: Duration::from_secs(10),
+                on_refusal: None,
             },
             &CancellationToken::new(),
         )
@@ -326,6 +354,7 @@ mod tests {
                 trusted_host: None,
                 max_bytes: 10,
                 timeout: Duration::from_secs(5),
+                on_refusal: None,
             },
             &ct,
         )

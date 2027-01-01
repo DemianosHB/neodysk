@@ -209,6 +209,7 @@ async fn an_easynews_account_is_searched_and_its_nzb_fetched() {
             trusted_host: Some("127.0.0.1"),
             max_bytes: 1000,
             timeout: std::time::Duration::from_secs(10),
+            on_refusal: None,
         },
         &tokio_util::sync::CancellationToken::new(),
     )

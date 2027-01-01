@@ -3,7 +3,7 @@
 //! forkapi search routes through the `ForkContext` seam. The routes themselves live in
 //! `infinidysk_forkapi::search` (#73).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_util::sync::CancellationToken;
 
@@ -56,28 +56,37 @@ pub(crate) async fn transfer_nzb(
     nzb: &crate::fetch::IndexerNzb<'_>,
     cancel: &CancellationToken,
 ) -> Result<Option<Vec<u8>>, FetchError> {
-    let fetched = crate::fetch::get_indexer_nzb(nzb, cancel).await;
+    let refusal = Mutex::new(None);
+    let on_refusal = |status: u16, body: &[u8]| {
+        *refusal.lock().unwrap_or_else(PoisonError::into_inner) =
+            health::classify_download(status, infinidysk_indexer::error_code(body));
+    };
+    let fetched = crate::fetch::get_indexer_nzb(nzb, Some(&on_refusal), cancel).await;
     if matches!(fetched, Ok(Some(_))) {
         search
             .hit_tracker()
             .record(indexer, HitType::Download, jiff::Timestamp::now())
             .await;
     }
-    match &fetched {
-        Ok(Some(_)) => search.indexer_health().downloaded(indexer),
-        Err(FetchError::Failed(miss @ (NzbMiss::TimedOut | NzbMiss::Transport))) => {
-            let reason = match miss {
-                NzbMiss::TimedOut => "it did not send an NZB in time",
-                _ => "an NZB download from it failed",
-            };
-            search.indexer_health().failed(
-                indexer,
-                None,
-                health::Failure::Temporary(reason.to_owned()),
-                jiff::Timestamp::now(),
-            );
+    let temporary = |reason: &str| Some(health::Failure::Temporary(reason.to_owned()));
+    let failure = match &fetched {
+        // Some indexers answer a download they refuse with an error document.
+        Ok(Some(body)) => {
+            let code = infinidysk_indexer::error_code(body);
+            if code.is_none() {
+                search.indexer_health().downloaded(indexer);
+            }
+            code.and_then(|code| health::classify_download(200, Some(code)))
         }
-        _ => {}
+        Ok(None) => refusal.into_inner().unwrap_or_else(PoisonError::into_inner),
+        Err(FetchError::Failed(NzbMiss::TimedOut)) => temporary("it did not send an NZB in time"),
+        Err(FetchError::Failed(NzbMiss::Transport)) => temporary("an NZB download from it failed"),
+        Err(_) => None,
+    };
+    if let Some(failure) = failure {
+        search
+            .indexer_health()
+            .failed(indexer, None, failure, jiff::Timestamp::now());
     }
     fetched
 }
