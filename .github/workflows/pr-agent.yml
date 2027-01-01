@@ -65,14 +65,16 @@ jobs:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           MISTRAL.KEY: ${{ secrets.MISTRAL_API_KEY }}
           config.model: "mistral/mistral-5-flash"
-          config.fallback_models: '["mistral/mistral-small-latest"]'
+          # GLM 5.3 Flash also runs on Mistral's API, so the same key covers it. Mistral Small
+          # almost never kept to PR-Agent's review schema.
+          config.fallback_models: '["mistral/zai-glm-5-3-flash"]'
           # Mistral 5 Flash (Public Preview) has a 1M-token context and a 256K output limit,
           # built for agentic and coding workloads; the cap keeps a single review of a huge
           # diff from getting expensive.
           config.custom_model_max_tokens: "256000"
-          # Mistral 5 Flash accepts only low, high and max (not PR-Agent's default "medium").
+          # Both models accept only low, high and max (not PR-Agent's default "medium").
           config.reasoning_effort: "high"
-          # The LiteLLM version in PR-Agent does not know this model yet, and PR-Agent then
+          # PR-Agent's LiteLLM version does not know Mistral 5 Flash yet, and PR-Agent then
           # drops reasoning_effort without a warning. Keep the entry in step with config.model.
           config.additional_reasoning_effort_models: '["mistral/mistral-5-flash"]'
           # A review of a larger diff takes longer than PR-Agent's default of 120 s per model
