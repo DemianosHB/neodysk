@@ -1293,7 +1293,7 @@ async fn episode_titles(svc: &SearchService, id: &str, season: &str, ep: &str) -
             id,
             &query(&[
                 ("t", "tvsearch"),
-                ("imdbid", "1"),
+                ("imdbid", "tt1"),
                 ("season", season),
                 ("ep", ep),
             ]),
@@ -1401,6 +1401,69 @@ async fn a_daily_show_episode_is_also_found_by_its_air_date() {
             .iter()
             .any(|t| query_param(t, "q").as_deref() == Some("Show 2026 01 14")),
         "{targets:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_anime_id_is_searched_by_its_own_number_as_the_absolute_one() {
+    let (addr, requests) = serve_newznab(Arc::new(|target| {
+        if target.starts_with("/dataset.json") {
+            return br#"[{"type":"TV","kitsu_id":9,"tvdb_id":5,"season":{"tvdb":2}}]"#.to_vec();
+        }
+        match query_param(target, "q").as_deref() {
+            Some("Show 13") => rss(&lit(&[(
+                "[Grp] Show - 13 (1080p)",
+                "http://nzb.example/13.nzb",
+                1,
+            )])),
+            _ => rss(&[]),
+        }
+    }))
+    .await;
+    let mut p = profile("tok", vec![]);
+    p.tv_fallback = FallbackMode::Title;
+    let settings = SearchSettings {
+        profiles: ProfileConfig { profiles: vec![p] },
+        indexers: IndexerConfig {
+            indexers: vec![indexer("a", format!("http://{addr}/api"))],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let cfg = ResolverConfig {
+        tvmaze_base: format!("http://{addr}"),
+        wikidata_base: format!("http://{addr}/sparql"),
+        kitsu_base: format!("http://{addr}/kitsu"),
+        anime_lists_url: format!("http://{addr}/dataset.json"),
+        ..Default::default()
+    };
+    let svc = SearchService::new(settings, Resolvers::new(cfg));
+    let ct = CancellationToken::new();
+    let params = svc
+        .build_imdb_query("series", "kitsu:9:13", &ct)
+        .await
+        .expect("query");
+    let out = svc
+        .search(
+            "tok",
+            "series",
+            "kitsu:9:13",
+            &params,
+            &ct,
+            Some("Show"),
+            false,
+            false,
+        )
+        .await
+        .expect("outcome");
+    assert_eq!(
+        out.candidates
+            .iter()
+            .map(|c| c.title.as_str())
+            .collect::<Vec<_>>(),
+        ["[Grp] Show - 13 (1080p)"],
+        "{:?}",
+        requests.targets()
     );
 }
 

@@ -36,7 +36,7 @@ use crate::hits::{HitTracker, HitType};
 use crate::identity::{self, ExpectedIdentity};
 use crate::merge;
 use crate::ratelimit::RateLimiter;
-use crate::resolvers::Resolvers;
+use crate::resolvers::{EpisodeInfo, Resolvers};
 use crate::selection::AddonSelections;
 use infinidysk_search::rules::{Arranged, Kind};
 
@@ -1144,7 +1144,7 @@ impl SearchService {
             && kept(&mut deduped.iter()) < fallback_threshold
         {
             let variants = self
-                .build_fallback_queries(r#type, query_params, client_query, fallback_mode, ct)
+                .build_fallback_queries(r#type, id, query_params, client_query, fallback_mode, ct)
                 .await;
             let mut variants = variants;
             if !variants.is_empty() {
@@ -1602,22 +1602,31 @@ impl SearchService {
     async fn numbering_variants(
         &self,
         original_params: &[(String, String)],
+        content_id: &str,
         title: &str,
         ct: &CancellationToken,
     ) -> Vec<Variant> {
         let number = |key| param(original_params, key).and_then(|s| s.parse::<i32>().ok());
-        let (Some(season), Some(episode), Some(imdb)) = (
-            number("season"),
-            number("ep"),
-            param(original_params, "imdbid"),
-        ) else {
+        let (Some(season), Some(episode)) = (number("season"), number("ep")) else {
             return Vec::new();
         };
-        let info = self
-            .resolvers
-            .episodes
-            .info(imdb, season, episode, ct)
-            .await;
+        // An anime provider numbers over all seasons; the search is by another id then.
+        let parts: Vec<&str> = content_id.split(':').collect();
+        let info = if let ["kitsu" | "mal" | "anilist", _, absolute] = parts.as_slice() {
+            EpisodeInfo {
+                absolute: absolute.parse().ok(),
+                air_date: None,
+            }
+        } else {
+            let Some(imdb) = param(original_params, "imdbid") else {
+                return Vec::new();
+            };
+            let imdb = imdb.strip_prefix("tt").unwrap_or(imdb);
+            self.resolvers
+                .episodes
+                .info(imdb, season, episode, ct)
+                .await
+        };
         let mut wanted = Wanted::new(season, episode);
         wanted.absolute = info.absolute.or(wanted.absolute);
         wanted.air_date = info.air_date;
@@ -1681,6 +1690,7 @@ impl SearchService {
     async fn build_fallback_queries(
         &self,
         r#type: &str,
+        content_id: &str,
         original_params: &[(String, String)],
         client_query: Option<&str>,
         mode: FallbackMode,
@@ -1752,7 +1762,10 @@ impl SearchService {
             });
             variants.push(plain(targeted));
             variants.extend(season_pack);
-            variants.extend(self.numbering_variants(original_params, &title, ct).await);
+            variants.extend(
+                self.numbering_variants(original_params, content_id, &title, ct)
+                    .await,
+            );
             // Broad: title only — catches flat/special releases without episode metadata.
             if mode == FallbackMode::Broad && has_se {
                 variants.push(plain(vec![
