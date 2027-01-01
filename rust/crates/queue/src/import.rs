@@ -468,6 +468,8 @@ struct Input {
     format: Option<Format>,
     ids: Vec<String>,
     first: Option<First>,
+    /// Hash of the first 16 KB, when they were read.
+    hash_16k: Option<infinidysk_par2::Id>,
     proof: Option<Par2Proof>,
     /// The length an intact PAR2 packet gives the file when a rescan budget stopped it from
     /// binding a proof. It only confirms where the posted segments end; nothing is stored.
@@ -870,6 +872,7 @@ async fn plan(
         parity,
         split_hashes,
         nonuniform,
+        complete: par2_complete,
     } = read_par2(job, nzb, &firsts).await?;
     at.par2 = Some(started.elapsed());
     // A short first article cannot identify a protected file on its own.
@@ -1007,6 +1010,7 @@ async fn plan(
                 format,
                 ids: file.segments.iter().map(|s| s.id.clone()).collect(),
                 first,
+                hash_16k,
                 proof: matched.and_then(|(set_id, slice_size, f, agreed, _)| {
                     agreed.then(|| proof(set_id, slice_size, f)).flatten()
                 }),
@@ -1262,7 +1266,7 @@ async fn plan(
     .await;
     let layouts_at = started.elapsed();
     let mut volumes: BTreeMap<usize, Volume> = BTreeMap::new();
-    let mut dropped_missing = None;
+    let mut lost_files = Vec::new();
     for (&i, layout) in wanted.iter().zip(layouts) {
         let sizeless = inputs[i]
             .first
@@ -1276,18 +1280,13 @@ async fn plan(
             Ok(volume) => {
                 volumes.insert(i, volume);
             }
-            // A sidecar may go missing; media files and archive volumes fail the release.
+            // Media files and archive volumes fail the release. Others may be spare.
             Err(error @ Error::Missing(_))
                 if inputs[i].kind == Kind::Plain
                     && media::kind(&inputs[i].name).is_none()
                     && !unproven.contains(&i) =>
             {
-                tracing::warn!(file = %inputs[i].name, reason = %error, "dropping file");
-                // Keep the cause for repair and for an inner NZB whose
-                // earlier read exposed a misplaced article.
-                if job.repair || remeasure.contains(&i) {
-                    dropped_missing.get_or_insert(error);
-                }
+                lost_files.push((i, error));
             }
             Err(error) => return Err(error),
         }
@@ -1326,6 +1325,26 @@ async fn plan(
             return Err(Error::Missing(
                 "PAR2 cannot identify a repaired first article.".into(),
             ));
+        }
+    }
+    // Without the whole list, nothing shows that a file is spare.
+    let needed = !par2_complete
+        || !lost_files.is_empty() && {
+            let held = |i: &usize| lost_files.iter().all(|(lost, _)| lost != i);
+            let held: Vec<&Input> = (0..inputs.len()).filter(held).map(|i| &inputs[i]).collect();
+            lacks_described(job, &held, &par2)
+        };
+    let mut dropped_missing = None;
+    for (i, error) in lost_files {
+        let name = &inputs[i].name;
+        if needed && !names::is_sidecar(name) {
+            return Err(error);
+        }
+        tracing::warn!(file = %name, reason = %error, "dropping file");
+        // Keep the cause for repair and for an inner NZB whose
+        // earlier read exposed a misplaced article.
+        if job.repair || remeasure.contains(&i) {
+            dropped_missing.get_or_insert(error);
         }
     }
     // Set only now: a layout that failed above fails this step.
@@ -1392,6 +1411,18 @@ async fn plan(
             1 => sevenzip_set(job, vols, &numbers, set).await?,
             3 => zip_set(job, vols, set).await?,
             _ => {
+                // The numbers cannot show that the last part is missing, but PAR2 can name it.
+                let first = numbers[0].min(1);
+                if !numbers.iter().copied().eq((first..).take(numbers.len()))
+                    || par2.iter().any(|(_, _, f)| {
+                        matches!(names::classify(&f.name), Kind::Split { set, volume }
+                            if set == name && !numbers.contains(&volume))
+                    })
+                {
+                    return Err(Error::Missing(format!(
+                        "{name}: split parts are missing or listed twice"
+                    )));
+                }
                 let origin = Origin {
                     source: sources[members[0].1],
                     set,
@@ -1411,10 +1442,35 @@ async fn plan(
     Ok((outputs, dropped_missing))
 }
 
-/// Imports `nzb` into `category`. Non-media files with missing articles are left out;
-/// missing media data, broken archives and media of the wrong kind fail the import.
-/// Obfuscated names are replaced using `release`. Encrypted archives open with
-/// `password`. Every provider request is counted in `progress`. At a 100 % sample,
+/// Whether the PAR2 files describe a file that none of the `held` inputs is, and that can be
+/// media or an archive volume.
+fn lacks_described(
+    job: &Job,
+    held: &[&Input],
+    par2: &[(Option<infinidysk_par2::Id>, u64, infinidysk_par2::File)],
+) -> bool {
+    // By content first: two sets can give one file two names, or two files one name.
+    let is = |input: &Input, f: &infinidysk_par2::File| {
+        input
+            .hash_16k
+            .map_or(input.name == f.name, |hash| hash == f.hash_16k)
+    };
+    par2.iter().any(|(_, _, f)| {
+        let spare = match names::classify(&f.name) {
+            Kind::Par2 => true,
+            Kind::Plain => job.blocks(&f.name) || names::is_sidecar(&f.name),
+            Kind::Rar { .. } | Kind::SevenZip { .. } | Kind::Zip { .. } | Kind::Split { .. } => {
+                false
+            }
+        };
+        !spare && !held.iter().any(|input| is(input, f))
+    })
+}
+
+/// Imports `nzb` into `category`. Spare files with missing articles are left out; a lost
+/// file that can be media, missing media data, broken archives and media of the wrong kind
+/// fail the import. Obfuscated names are replaced using `release`. Encrypted archives open
+/// with `password`. Every provider request is counted in `progress`. At a 100 % sample,
 /// `verifier` runs each output's first health check, returned by output index.
 /// A job holding only an NZB file returns that file instead, as SABnzbd queues it.
 #[allow(
@@ -1909,10 +1965,14 @@ struct Par2Files {
     split_hashes: HashMap<usize, infinidysk_par2::Id>,
     /// Files whose interior bodies already contradict uniform placement.
     nonuniform: HashSet<usize>,
+    /// Every set seen was described in full, so `files` lists all the files they protect.
+    complete: bool,
 }
 
 /// Files described by every PAR2 index file of the release, with their set's slice size;
-/// the smallest recovery volume stands in when no index file describes any.
+/// the smallest recovery volume stands in when no index file describes any. A volume is also
+/// read while its set is not described in full and the files read so far show a part of it or
+/// a file of an unknown kind lost its first article: an index may be lost or cut short.
 async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<First>]) -> Result<Par2Files, Error> {
     let mut candidates: Vec<usize> = (0..firsts.len())
         .filter(|&i| {
@@ -1936,6 +1996,17 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<First>]) -> Result<Par
     let mut seen: HashMap<_, usize> = HashMap::new();
     let (mut articles, mut bytes) = (0, 0);
     let mut skipped = Vec::new();
+    // The sets seen, and those of which one PAR2 file described every file.
+    let (mut sets, mut full) = (HashSet::new(), HashSet::new());
+    // A file whose first article is lost and whose name says nothing needs the whole list.
+    let unknown_lost = nzb.files.iter().zip(firsts).any(|(file, first)| {
+        let name = file.name();
+        first.is_none()
+            && names::classify(name) == Kind::Plain
+            && media::kind(name).is_none()
+            && !names::is_sidecar(name)
+            && !job.blocks(name)
+    });
     for i in candidates {
         let vol = nzb.files[i].name().to_ascii_lowercase().contains(".vol");
         // A saved repair's set whose index is gone: its volumes describe the files too.
@@ -1949,12 +2020,18 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<First>]) -> Result<Par
             .filter(|&&(of, _)| set == Some(&of[..]) && !files.iter().any(|f| f.0 == Some(of)))
             .map(|&(_, file)| file)
             .collect();
-        if vol && !files.is_empty() && sought.is_empty() {
+        let partial = set
+            .and_then(|set| infinidysk_par2::Id::try_from(set).ok())
+            .filter(|set| {
+                !full.contains(set)
+                    && (unknown_lost || seen.keys().any(|(of, _)| *of == Some(*set)))
+            });
+        if vol && !files.is_empty() && sought.is_empty() && partial.is_none() {
             skipped.push(i);
             continue;
         }
         // Its descriptions may follow recovery packets, which are not kept.
-        let mut reader = if sought.is_empty() {
+        let mut reader = if sought.is_empty() && partial.is_none() {
             infinidysk_par2::Reader::default()
         } else {
             infinidysk_par2::Reader::with_recovery_limit(0)
@@ -1963,13 +2040,14 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<First>]) -> Result<Par
         if let Some(first) = &firsts[i]
             && !reader.push_bounded(&first.body.data, limit)
         {
+            let set = par2_prefix_set(
+                &first.body.data,
+                nzb.files[i].segments.len() > 1,
+                first.body.file_size.max(nzb.files[i].bytes()),
+            );
+            sets.extend(set);
             if names::classify(nzb.files[i].name()) != Kind::Par2 {
-                parity[i] = par2_prefix_set(
-                    &first.body.data,
-                    nzb.files[i].segments.len() > 1,
-                    first.body.file_size.max(nzb.files[i].bytes()),
-                )
-                .is_some();
+                parity[i] = set.is_some();
             }
             continue;
         }
@@ -2004,6 +2082,7 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<First>]) -> Result<Par
                         .any(|f| f.id == *id && !f.slices.is_empty())
                 })
             };
+            let done = done && partial.is_none_or(|set| reader.verification_set(set).is_ok());
             if done || reader.buffered() >= limit {
                 break;
             }
@@ -2066,20 +2145,27 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<First>]) -> Result<Par
                 split_hashes.insert(i, infinidysk_par2::hash_16k(&prefix));
             }
             let max_size = first.body.file_size.max(nzb.files[i].bytes());
-            parity[i] = reader.volume_set(0).is_some()
-                || truncated_header_set(
+            let set = reader.volume_set(0).or_else(|| {
+                truncated_header_set(
                     &first.body.data,
                     reader.buffered(),
                     segments_read < nzb.files[i].segments.len(),
                     max_size,
                 )
-                .is_some();
+            });
+            parity[i] = set.is_some();
+            sets.extend(set);
         }
         bytes += admitted;
         let index = reader.index();
         // A skipped packet may have described a conflicting file, so what is left over
         // cannot bind a proof.
         limited |= index.rescan_limited;
+        full.extend(
+            index
+                .set_id
+                .filter(|&set| reader.verification_set(set).is_ok()),
+        );
         for f in index.files {
             let key = (index.set_id, f.id);
             if let Some(&at) = seen.get(&key) {
@@ -2138,7 +2224,11 @@ async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<First>]) -> Result<Par
             file.0 = None;
         }
     }
+    // A set ID cleared above marks a description that was contradicted or left unread.
+    let complete =
+        !files.is_empty() && files.iter().all(|f| f.0.is_some()) && sets.is_subset(&full);
     Ok(Par2Files {
+        complete,
         files,
         limited,
         parity,
