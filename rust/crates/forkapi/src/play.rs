@@ -6899,6 +6899,9 @@ mod tests {
         assert_eq!(pick(&absolute, Some((1, 7))), None);
         let dated = [("x.2026.01.02.mkv", 5), ("x.2026.01.03.mkv", 9)];
         assert_eq!(pick(&dated, Some((2026, 1))), None);
+        // The wrong episode being left out does not make the rest the wanted one.
+        let mixed = [("x.S01E02.mkv", 9), ("plain.mkv", 5)];
+        assert_eq!(pick(&mixed, Some((1, 1))), None);
         // One video, or files without numbers, are played as before.
         assert_eq!(
             pick(&[("x.S01E02.mkv", 5)], Some((1, 1))),

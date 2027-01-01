@@ -192,11 +192,13 @@ static AIR_DATE: LazyLock<Regex> = LazyLock::new(|| {
 #[must_use]
 pub fn absolute_numbers(name: &str) -> Option<(u32, u32)> {
     let found = ABSOLUTE.captures(name)?;
+    // `[1080]` is a resolution, not a year.
     let year = found.get(3).is_some_and(|inside| {
-        let inside = inside.as_str().as_bytes();
+        let inside = inside.as_str();
         inside.len() == 4
-            && matches!(inside[0], b'1' | b'2')
-            && inside.iter().all(u8::is_ascii_digit)
+            && inside
+                .parse::<u16>()
+                .is_ok_and(|year| (1900..=2099).contains(&year))
     });
     if year {
         return None;
