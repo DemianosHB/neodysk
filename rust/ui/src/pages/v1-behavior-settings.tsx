@@ -394,6 +394,20 @@ export function PlaySettings({ title, description }: SectionProps) {
       </Field>
       </SettingsPanel>
       <AdvancedSettings summary={t("settings.play.advanced")} {...advanced("play.")}>
+        <Field
+          id="play-binge-group"
+          label={<>{t("settings.play.binge_group.label")} <Locked locked={locked("play.bingeGroup")} /></>}
+          hint={t("settings.play.binge_group.hint")}
+        >
+          <Select value={p.bingeGroup} onValueChange={(v) => patch({ bingeGroup: v })} disabled={locked("play.bingeGroup")}>
+            <SelectTrigger id="play-binge-group"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="resolution">{t("settings.play.binge_group.resolution")}</SelectItem>
+              <SelectItem value="release_group">{t("settings.play.binge_group.release_group")}</SelectItem>
+              <SelectItem value="indexer">{t("settings.play.binge_group.indexer")}</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
         <SettingsPanel>
       {numField(
         "play-verify-samples",

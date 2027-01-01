@@ -4180,6 +4180,13 @@
         "label": "Nächste Folge vorbereiten",
         "hint": "Ist eine Folge im Direktmodus größtenteils gelaufen, wird die nächste mit demselben Profil gesucht und ihr Release geprüft, damit Streamliste und Klick sofort beantwortet werden. Jede Suche zählt gegen die Abruflimits der Indexer."
       },
+      "binge_group": {
+        "hint": "Welche Releases als gleichartig gelten, wenn der Player die nächste Folge selbst startet.",
+        "indexer": "Gleicher Indexer",
+        "label": "Nächste Folge richtet sich nach",
+        "release_group": "Gleiche Auflösung und Release-Gruppe",
+        "resolution": "Gleiche Auflösung (Standard)"
+      },
       "nzb_fetch": {
         "hint": "Wie lange ein Play-Klick auf die NZB eines Releases vom Indexer wartet. Große Releases brauchen oft deutlich über 10 Sekunden: 3–120, Standard 30. Begrenzt auf das gesamte Play-Budget minus 5 Sekunden.",
         "label": "Zeitlimit für den NZB-Download (Sekunden)"

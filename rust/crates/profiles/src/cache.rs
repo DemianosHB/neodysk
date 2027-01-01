@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 const PRUNE_EVERY: u64 = 20;
 
 /// v1 `NzbResolutionCache.Candidate`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
     pub indexer_name: String,

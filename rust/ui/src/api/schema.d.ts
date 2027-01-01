@@ -6842,6 +6842,12 @@ export interface components {
              */
             baseUrl: string;
             /**
+             * @description Fork (#1377): what the `bingeGroup` of a stream is made of, so the player starts the
+             *     next episode alike: `resolution` (default), `release_group` or `indexer`.
+             * @default resolution
+             */
+            bingeGroup: string;
+            /**
              * Format: int32
              * @description v1 default 5 min, clamp 1..=1440.
              * @default 5
@@ -9245,6 +9251,7 @@ export interface components {
              *       "archiveInspectTimeoutSeconds": 20,
              *       "archiveInspectTimeoutSecondsPerGb": 2,
              *       "baseUrl": "",
+             *       "bingeGroup": "resolution",
              *       "candidateNegativeCacheMinutes": 5,
              *       "emitNzbUrl": false,
              *       "excludePatterns": "",

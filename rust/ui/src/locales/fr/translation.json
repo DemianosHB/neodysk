@@ -4280,6 +4280,13 @@
         "label": "Préparer l'épisode suivant",
         "hint": "Quand un épisode lu en direct est bien avancé, le suivant est cherché avec le même profil et sa release vérifiée, pour que la liste des flux et le clic répondent aussitôt. Chaque recherche compte dans les limites de requêtes des indexeurs."
       },
+      "binge_group": {
+        "hint": "Quelles releases sont considérées comme identiques quand le lecteur lance lui-même l’épisode suivant.",
+        "indexer": "Même indexeur",
+        "label": "L’épisode suivant reprend",
+        "release_group": "Même résolution et même groupe de release",
+        "resolution": "Même résolution (par défaut)"
+      },
       "nzb_fetch": {
         "hint": "Combien de temps un clic de lecture attend le NZB d'une release chez l'indexeur. Les grosses releases peuvent prendre bien plus de 10 secondes à télécharger : 3–120, 30 par défaut. Plafonné au budget de lecture total moins 5 secondes.",
         "label": "Délai de téléchargement du NZB (secondes)"

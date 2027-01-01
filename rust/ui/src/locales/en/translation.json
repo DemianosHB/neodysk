@@ -4322,6 +4322,13 @@
         "label": "Mark releases the player abandons"
       },
       "advanced": "Candidate limits, timeouts and failover",
+      "binge_group": {
+        "hint": "Which releases count as the same kind when the player starts the next episode by itself.",
+        "indexer": "Same indexer",
+        "label": "Next episode follows",
+        "release_group": "Same resolution and release group",
+        "resolution": "Same resolution (default)"
+      },
       "budget": {
         "hint_v2": "Longer tries more releases before a click gives up; shorter fails sooner: 3–180, default 30.",
         "label": "Total time budget (seconds)"

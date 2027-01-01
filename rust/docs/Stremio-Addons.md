@@ -96,7 +96,7 @@ Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV
 - `fileIdx`: index of the streamed video file inside the NZB (present when the NZB is in the preflight cache, i.e. the release was preflight-verified)
 - `videoSize` is the size of the file the play URL streams, because clients treat it as that file's size (subtitle lookups by size, size filters), not the size of the release with its PAR2 files and samples. It is the length a provider quorum measured for the file when the geometry cache has it; else the video file's size as its NZB lists it (a few percent above the real file, the encoding overhead of its articles), when the NZB is in the preflight cache; else the release size. No provider is asked to build a stream list. A release that is packed in an archive keeps the release size until a click has inspected its archive: while that inspection is still held, `videoSize` is the stored member's exact length from the archive headers (it carries no `videoHash`).
   `videoHash` is the `OpenSubtitles` hash of that file (its size plus the sums of its first and last 64 KB), which Stremio looks subtitles up by. It is sent only when it was computed over the measured size that goes out as `videoSize`, never over the NZB's claim, and only for releases that Watchtower warmed (it reads the first and last segment once the geometry is measured). Every other entry carries none, and the client reads the file's ends itself; building a stream list never reads a segment for this. The hash is kept in memory for as long as the measured geometry is (`play.geometry_cache_ttl_seconds`). The size in the description line stays the release's size.
-- `behaviorHints`: `filename`, `videoSize`, `bingeGroup` (`nzbdav|<indexer>|<type>`), `notWebReady` (always `true`: the play URL serves the release's own container, mostly MKV, which is what the Stremio spec marks as not web-ready), plus the hints AIOStreams reads directly instead of guessing from the text:
+- `behaviorHints`: `filename`, `videoSize`, `bingeGroup` ([below](#same-quality-for-the-next-episode)), `notWebReady` (always `true`: the play URL serves the release's own container, mostly MKV, which is what the Stremio spec marks as not web-ready), plus the hints AIOStreams reads directly instead of guessing from the text:
   - `indexer`: the indexer that listed the release
   - `publishDate`: when it was posted (RFC 3339), so AIOStreams can filter and sort by age
   - `service: "nzbdav"` and `cached`: AIOStreams treats the entry as an NzbDAV stream; `cached` is `true` when the release is in the library or preflight-verified, so a click streams at once. Without `service`, AIOStreams reads `[NZB]` in `name` as its own Usenet engine with nothing cached, and an "exclude uncached" setting hid every neodysk stream. The native `nzbUrl` entry carries no `service`.
@@ -115,6 +115,18 @@ The shorter 16-character tokens from before the change still resolve until they 
 The same `availability` marker appears on search results (`/api/search-indexers`). Availability is derived from the preflight verifier's cache plus the NZB itself — no per-request provider probing at stream-list time.
 
 The installation stays a **custom addon**: nothing about how AIOStreams, Nuvio or Stremio install the manifest URL changes; the entries above are what AIOStreams sees and labels.
+
+### Same quality for the next episode
+
+A player starts the next episode with the first stream that has the same `bingeGroup` as the running one. `play.bingeGroup` (**Settings → Play → Advanced settings → Next episode follows**) says what that group is made of:
+
+| Value | `bingeGroup` | Effect |
+|---|---|---|
+| `resolution` (default) | `nzbdav\|<type>\|<resolution>` | Same resolution, from any indexer and release group |
+| `release_group` | `nzbdav\|<type>\|<resolution>\|<group>` | Also the same release group, so look and audio stay alike; auto-play stops when the group has no next episode |
+| `indexer` | `nzbdav\|<indexer>\|<type>` | The former behavior |
+
+A resolution or release group that the release name does not state is `unknown`. Players cache stream lists, so a change shows after the next list is loaded.
 
 ## Native NZB streams (`nzbUrl`)
 

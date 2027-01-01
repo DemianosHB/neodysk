@@ -435,7 +435,7 @@ async fn stream_route_lists_candidates_with_play_urls() {
     assert_eq!(streams[1]["name"], "[NZB] a · 1080p");
     assert_eq!(s["behaviorHints"]["filename"], "Dune.2024.2160p.WEB-DL");
     assert_eq!(s["behaviorHints"]["videoSize"], 5000);
-    assert_eq!(s["behaviorHints"]["bingeGroup"], "nzbdav|a|movie");
+    assert_eq!(s["behaviorHints"]["bingeGroup"], "nzbdav|movie|2160p");
     assert_eq!(s["behaviorHints"]["notWebReady"], true);
     // The hints AIOStreams reads: its service id with the cached flag (no ready or verified
     // marker here), the indexer and the posting date.
@@ -6137,6 +6137,105 @@ async fn a_played_episode_prepares_the_next_one() {
 async fn the_next_episode_is_not_prepared_unless_switched_on() {
     let (searched, _) = play_an_episode(&[], 0, 1).await;
     assert_eq!(searched.len(), 1, "{searched:?}");
+}
+
+/// The release prepared is the one the player's `bingeGroup` picks: same resolution first,
+/// even when another indexer lists it (#1377).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_prepared_release_is_the_one_in_the_running_binge_group() {
+    const ARTICLE: usize = 700;
+    let data = Corpus::generate(7, 4, ARTICLE).data.clone();
+    let articles = post("ep", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, fetched) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let item = |name: &str, res: &str, group: &str| {
+        format!(
+            r#"<item><title>{name}.{res}-{group}</title><link>http://{nzb_addr}/{name}-{res}.nzb</link><enclosure url="http://{nzb_addr}/{name}-{res}.nzb" length="2800"/></item>"#
+        )
+    };
+    let first = item("Show.S01E01", "2160p", "grp");
+    // The 720p release shares the running release group, the 2160p one does not.
+    let second = [
+        item("Show.S01E02", "720p", "grp"),
+        item("Show.S01E02", "2160p", "other"),
+    ]
+    .concat();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let indexer = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let (first, second) = (first.clone(), second.clone());
+            tokio::spawn(async move {
+                let mut buf = vec![0; 4096];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    return;
+                };
+                let items = if String::from_utf8_lossy(&buf[..n]).contains("ep=2") {
+                    second
+                } else {
+                    first
+                };
+                let body = format!(
+                    r#"<?xml version="1.0"?><rss version="2.0"><channel>{items}</channel></rss>"#
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{indexer}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__PREPARE_NEXT_EPISODE", "true"),
+            ("INFINIDYSK__PLAY__MAX_CANDIDATES", "1"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    play.set_next_episode_poll(Duration::from_millis(20));
+
+    let list = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/series/tt777:1:1.json",
+        &[],
+    )
+    .await;
+    let url = list.json()["streams"][0]["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let at = url.find("://").map_or(0, |i| i + 3);
+    let path = url[at + url[at..].find('/').unwrap()..].to_owned();
+    let response = app
+        .clone()
+        .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    let mut read = 0;
+    while read < data.len() {
+        let frame = body.frame().await.unwrap().unwrap();
+        read += frame.into_data().unwrap().len();
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    drop(body);
+    let fetched = fetched.lock().unwrap().clone();
+    assert!(
+        fetched.iter().any(|t| t.contains("S01E02-2160p.nzb")),
+        "{fetched:?}"
+    );
+    assert!(
+        !fetched.iter().any(|t| t.contains("S01E02-720p.nzb")),
+        "{fetched:?}"
+    );
 }
 
 /// A preparation that found nothing is tried again by the next play.
