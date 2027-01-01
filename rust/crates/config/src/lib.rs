@@ -2887,6 +2887,9 @@ pub struct Provider {
     /// Download cap; once used up, requests go to other providers until it resets.
     pub quota: Option<Quota>,
     pub enabled: bool,
+    /// When the subscription ends (`YYYY-MM-DD`), for a reminder before it does.
+    #[schema(value_type = Option<String>, format = Date)]
+    pub expires_on: Option<jiff::civil::Date>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -2929,6 +2932,7 @@ impl Default for Provider {
             backbone: None,
             quota: None,
             enabled: true,
+            expires_on: None,
         }
     }
 }

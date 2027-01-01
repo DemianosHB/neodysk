@@ -11,6 +11,7 @@ import type { MessageKey } from "../i18n";
 import { notAPassword, useSaveSettings, useSettings } from "../settings";
 import { AdvancedSettings, ConfirmButton, EditorSheet, Failure, Field, IconButton, Loading, SettingsSection, Toggle } from "../ui";
 import { fromUnit, toUnit } from "../units";
+import { EndsIn } from "../expiry";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -195,6 +196,7 @@ export function IndexersPanel({ title, description }: { title: string; descripti
                         {t("settings.indexers.key_state", { key })}
                       </div>
                       {managed && <div className="text-muted-foreground text-xs font-normal">{t("settings.indexers.managed")}</div>}
+                      <EndsIn date={ix.expiresOn} />
                       {fault && (
                         <div className="text-destructive text-xs font-normal">
                           {t("settings.indexers.failing.since", { time: new Date(fault.since_ms).toLocaleString(), reason: fault.reason })}
@@ -327,7 +329,16 @@ function IndexerSheet({
   const dirty =
     JSON.stringify(draft) !== JSON.stringify(initial) || JSON.stringify(numbers) !== JSON.stringify(initialNumbers());
 
+  const endDate = (
+    <Field id="ix-expires" label={t("subscription.field")}>
+      <Input id="ix-expires" type="date" value={draft.expiresOn ?? ""} onChange={(e) => set({ expiresOn: e.target.value || null })} />
+      <p className="text-muted-foreground text-xs">{t("subscription.hint")}</p>
+    </Field>
+  );
+
   const submit = () => {
+    // The end date is the one thing Prowlarr does not manage.
+    if (managed) return onSave({ ...initial, expiresOn: draft.expiresOn });
     if (!validate(false)) return;
     const changed = !indexer || connectionOf(next) !== connectionOf(indexer);
     const verified = current?.data?.outcome === "ok";
@@ -355,7 +366,6 @@ function IndexerSheet({
       }
       dirty={dirty}
       saving={saving || check.isPending}
-      readOnly={managed}
       error={error}
       notice={
         showBlocked && (
@@ -443,6 +453,7 @@ function IndexerSheet({
           <Toggle id="ix-ignore-categories" label={t("settings.indexers.editor.ignore_categories")} checked={draft.ignoreCategoryFilter ?? false} onChange={(ignoreCategoryFilter) => set({ ignoreCategoryFilter })} />
         </AdvancedSettings>
       </fieldset>
+      {endDate}
       {!managed && (
         <div className="space-y-2">
           <Button

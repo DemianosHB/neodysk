@@ -65,6 +65,8 @@ pub(crate) async fn transfer_nzb(
     nzb: &crate::fetch::IndexerNzb<'_>,
     cancel: &CancellationToken,
 ) -> Result<Option<Vec<u8>>, FetchError> {
+    // A download that outlives its indexer's settings says nothing about the new ones.
+    let started = search.indexer_health().shown(indexer);
     let refusal = Mutex::new(None);
     let on_refusal = |status: u16, body: &[u8]| {
         *refusal.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -83,7 +85,7 @@ pub(crate) async fn transfer_nzb(
         // Only an NZB ends an outage: some indexers answer 200 with an error document or a
         // login page. The parse is kept for those, which are small.
         Ok(Some(body)) if is_nzb(body) => {
-            search.indexer_health().downloaded(indexer);
+            search.indexer_health().downloaded(indexer, started);
             None
         }
         Ok(Some(body)) => match infinidysk_indexer::error_code(body) {
@@ -98,7 +100,7 @@ pub(crate) async fn transfer_nzb(
     if let Some(failure) = failure {
         search
             .indexer_health()
-            .failed(indexer, None, failure, jiff::Timestamp::now());
+            .failed(indexer, started, failure, jiff::Timestamp::now());
     }
     fetched
 }

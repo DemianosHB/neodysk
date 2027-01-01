@@ -131,6 +131,7 @@ export function providerFromForm(form: ProviderForm, id: string): Schemas["Provi
     priority: 0,
     profile: form.profile,
     quota: null,
+    expires_on: null,
     tls: form.tls,
     username: form.username.trim(),
   };

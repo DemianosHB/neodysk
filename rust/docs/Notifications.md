@@ -23,7 +23,7 @@ Get a message on your phone when something happens in neodysk — a damaged file
 
 ## Events you can subscribe to
 
-`health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `queue.forwarded`, `queue.import.completed`, `media.scan.failed`, `provider.unreachable`, `provider.recovered`, `takedown`, `write.rejected`, `recommendation.warning`, `backup.remote.failed`, `ip.blocked`, `ip.unblocked`, `login.new_device`, `indexer.failing`, `indexer.recovered`
+`health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `queue.forwarded`, `queue.import.completed`, `media.scan.failed`, `provider.unreachable`, `provider.recovered`, `takedown`, `write.rejected`, `recommendation.warning`, `backup.remote.failed`, `ip.blocked`, `ip.unblocked`, `login.new_device`, `indexer.failing`, `indexer.recovered`, `subscription.expiring`
 
 The newest 32 events also answer the SABnzbd API's `mode=warnings` (newest first, a failure as
 `ERROR` and everything else as `WARNING`), so a SAB client such as a mobile app shows them without
@@ -32,6 +32,8 @@ a webhook. `mode=warnings&name=clear` empties that list; webhooks are unaffected
 `provider.unreachable` fires once when a provider has been down for five minutes (its circuit breaker is open or it keeps failing to connect); a short blip stays quiet. `provider.recovered` follows once, when a reported provider connects again. neodysk only reads the connection pool's own state for this and never opens a test connection.
 
 `indexer.failing` fires once when an indexer refuses its API key or account, or when at least five requests in a row over 15 minutes or more failed (no answer, a server error, an invalid answer). A used-up hit or download limit is not reported. `indexer.recovered` follows once the indexer answers a search again. neodysk judges this only by the searches and NZB downloads it makes anyway; it never asks an indexer just to check it. The Indexers page shows the same state. Changing the URL or the key, or disabling or removing the indexer, clears it without a message.
+
+`subscription.expiring` reminds you that a subscription runs out. Enter the end date on an indexer (Settings → Indexers) or a provider (Providers); it is optional. The reminder is sent 14 days before, 3 days before and on the day, each once per date, also across restarts. A date entered closer to the end sends only the nearest reminder, and a new date starts over. Disabled entries are not reminded. Days are counted in UTC.
 
 `queue.forwarded` fires when a job that cannot be streamed is handed to the external SABnzbd ([SABnzbd fallback](Everyday-Usage#forward-unstreamable-nzbs-to-another-sabnzbd)); a forwarded job that later fails is reported as `queue.import.failed`.
 

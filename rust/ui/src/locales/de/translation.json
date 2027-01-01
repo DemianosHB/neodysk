@@ -1833,7 +1833,8 @@
       "watchtower_grab_failed": "Watchtower konnte kein Release holen",
       "write_rejected": "Schreiben abgelehnt (schreibgeschützt)",
       "indexer_failing": "Indexer gestört",
-      "indexer_recovered": "Indexer funktioniert wieder"
+      "indexer_recovered": "Indexer funktioniert wieder",
+      "subscription_expiring": "Abo läuft aus"
     },
     "failed": "fehlgeschlagen",
     "field": {
@@ -6211,5 +6212,13 @@
     "edit_dialog": {
       "title": "{{name}} bearbeiten"
     }
+  },
+  "subscription": {
+    "ended": "Abo am {{date}} abgelaufen",
+    "ends_in_one": "Abo endet morgen",
+    "ends_in_other": "Abo endet in {{count}} Tagen",
+    "field": "Abo läuft bis",
+    "hint": "Optional. Du wirst 14 Tage und 3 Tage vorher und am Tag selbst erinnert.",
+    "today": "Abo endet heute"
   }
 }

@@ -23,7 +23,8 @@ export type NotificationEventKind =
   | "ip.unblocked"
   | "login.new_device"
   | "indexer.failing"
-  | "indexer.recovered";
+  | "indexer.recovered"
+  | "subscription.expiring";
 
 export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "health.failed",
@@ -47,6 +48,7 @@ export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "login.new_device",
   "indexer.failing",
   "indexer.recovered",
+  "subscription.expiring",
 ];
 
 export type WebhookFormat =
