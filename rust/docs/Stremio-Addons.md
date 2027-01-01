@@ -103,11 +103,14 @@ Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV
 - `meta`: `indexer`, `inLibrary`, `availability` (`available` when preflight-verified), `par2` (whether the NZB carries PAR2 recovery blocks), `languages`, `subtitleLanguages`
 - `failoverId` / `extra.failoverId`: the play token, so AIOStreams can group failover entries
 
-The play token is 64 random bits (the first 8 bytes of a UUIDv4). That is deliberate: it is not a
-credential of its own — the URL also carries the profile token, which is the secret — and it
-expires with `play.resolution_cache_ttl_hours` (default 168 h, env
-`INFINIDYSK__PLAY__RESOLUTION_CACHE_TTL_HOURS`), so a leaked link stops working with the group it
-belongs to. Keep the profile token private; that is the part that cannot be guessed.
+The play token is 32 hexadecimal characters from all 16 bytes of a random UUIDv4. That is 122
+random bits, because a UUIDv4 has 6 fixed bits. The play URL is the only authentication on its
+route: the profile or access token must resolve to the profile that owns the cached entry named by
+the play token. The complete URL is therefore a bearer credential. The token expires with
+`play.resolution_cache_ttl_hours` (default 168 h, env
+`INFINIDYSK__PLAY__RESOLUTION_CACHE_TTL_HOURS`), so a leaked link stops working when its entry
+leaves the cache. Keep the profile or access token private, and treat the play token as secret too.
+The shorter 16-character tokens from before the change still resolve until they expire.
 
 The same `availability` marker appears on search results (`/api/search-indexers`). Availability is derived from the preflight verifier's cache plus the NZB itself — no per-request provider probing at stream-list time.
 

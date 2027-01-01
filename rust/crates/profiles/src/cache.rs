@@ -288,9 +288,11 @@ fn group_key(entry: &Entry) -> String {
     format!("{}:{}", entry.r#type, entry.id)
 }
 
-/// A play token: all 16 bytes of a random `UUIDv4` as lowercase hex (32 chars, 128 bits). The play URL
-/// is the only authentication on its route, so the token is long enough to be unguessable. v1 used
-/// the first 8 bytes (16 chars); those entries still resolve until the cache drops them.
+/// A play token: all 16 bytes of a random `UUIDv4` as lowercase hex (32 chars, 128 bits of which
+/// 122 are random; a `UUIDv4` has 6 fixed bits). The play URL is the only authentication on its
+/// route: the profile or access token must resolve to the profile that owns the entry named by the
+/// play token, so the complete URL is a bearer credential. Keep both tokens private. v1 used the
+/// first 8 bytes (16 chars); those entries still resolve until the cache drops them.
 fn generate_token() -> String {
     use std::fmt::Write as _;
     let bytes = uuid::Uuid::new_v4();
