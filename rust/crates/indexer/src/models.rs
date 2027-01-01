@@ -172,6 +172,9 @@ pub struct ConnectionDetails {
     pub extra_tv_categories: Option<String>,
     pub ignore_category_filter: bool,
     pub filter: Option<ResultFilter>,
+    /// When the subscription ends (`YYYY-MM-DD`), for a reminder before it does.
+    #[schema(value_type = Option<String>, format = Date)]
+    pub expires_on: Option<jiff::civil::Date>,
     /// `Some` marks this entry as owned by Prowlarr pull-sync; manual entries omit it.
     pub prowlarr_indexer_id: Option<i32>,
 }
@@ -201,6 +204,7 @@ impl Default for ConnectionDetails {
             extra_tv_categories: None,
             ignore_category_filter: false,
             filter: None,
+            expires_on: None,
             prowlarr_indexer_id: None,
         }
     }

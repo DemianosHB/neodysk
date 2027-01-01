@@ -112,6 +112,7 @@ export function ResultRows({ results, category, empty }: { results: SearchResult
                   {r.posted && ` · ${date(Date.parse(r.posted))}`}
                 </div>
                 <div className="mt-1 flex flex-wrap gap-1 empty:hidden">
+                  {r.indexers && <Badge variant="outline">{t("search.badge.indexers", { count: r.indexers })}</Badge>}
                   {r.availability === "available" && <Badge variant="outline">{t("search.badge.available")}</Badge>}
                   {r.language && <Badge variant="outline">{t("search.badge.language", { language: r.language })}</Badge>}
                   {r.subs && <Badge variant="outline">{t("search.badge.subs", { subs: r.subs })}</Badge>}

@@ -12,9 +12,11 @@ use common::{items, lit, query_param, rss, serve_newznab};
 use futures_util::future::BoxFuture;
 use infinidysk_indexer::models::{ConnectionDetails, IndexerConfig, ResultFilter};
 use infinidysk_profiles::cache::Candidate;
+use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::resolvers::ResolverConfig;
-use infinidysk_profiles::{Resolvers, SearchService, SearchSettings, WarmerHook};
+use infinidysk_profiles::{IndexerHit, Resolvers, SearchService, SearchSettings, WarmerHook};
 use infinidysk_search::profile::{FallbackMode, Profile, ProfileConfig};
+use infinidysk_search::result::SearchResult;
 use tokio_util::sync::CancellationToken;
 
 fn indexer(name: &str, url: String) -> ConnectionDetails {
@@ -705,6 +707,7 @@ fn warm_candidate(nzb_url: &str) -> Candidate {
         info_hash: None,
         verified_available: false,
         details_url: None,
+        copy_of: None,
     }
 }
 
@@ -1140,4 +1143,48 @@ async fn capped_results_do_not_satisfy_the_fallback_threshold() {
             .any(|t| query_param(t, "q").is_some())
     );
     assert_eq!(out.candidates.len(), 1);
+}
+
+#[tokio::test]
+async fn the_listed_hit_of_a_release_is_from_an_indexer_with_downloads_left() {
+    let mut used_up = indexer("a", "http://127.0.0.1:1/api".into());
+    used_up.download_limit = Some(1);
+    let svc = service(
+        ProfileConfig::default(),
+        IndexerConfig {
+            indexers: vec![used_up, indexer("b", "http://127.0.0.1:1/api".into())],
+            ..Default::default()
+        },
+        "",
+    );
+    svc.hit_tracker()
+        .record("a", HitType::Download, jiff::Timestamp::now())
+        .await;
+    let hit = |name: &str| IndexerHit {
+        indexer_name: name.to_owned(),
+        indexer_user_agent: String::new(),
+        indexer_proxy_url: None,
+        item: SearchResult {
+            title: "Show.S01E01".into(),
+            size: 1000,
+            nzb_url: format!("http://{name}/x.nzb"),
+            guid: String::new(),
+            posted: None,
+            usenet_date: None,
+            grabs: None,
+            comments: None,
+            password: None,
+            files: None,
+            group: None,
+            poster: None,
+            source_indexer_name: None,
+            language: None,
+            subs: None,
+            info_hash: None,
+        },
+    };
+    let (merged, indexers) = svc.merge_hits(vec![hit("a"), hit("b")]).await;
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].indexer_name, "b");
+    assert_eq!(indexers.get("http://b/x.nzb"), Some(&2));
 }

@@ -21,6 +21,7 @@ mod scope;
 mod session;
 mod subhash;
 mod subs;
+mod voids;
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;

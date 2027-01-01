@@ -27,6 +27,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "sync"] }
 tracing.workspace = true
 utoipa.workspace = true
+jiff.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

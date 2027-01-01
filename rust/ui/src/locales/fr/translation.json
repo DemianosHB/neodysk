@@ -1953,7 +1953,10 @@
       "takedown": "Takedown détecté",
       "watchtower_found": "Watchtower a trouvé une release",
       "watchtower_grab_failed": "Échec de la récupération watchtower",
-      "write_rejected": "Écriture refusée (lecture seule)"
+      "write_rejected": "Écriture refusée (lecture seule)",
+      "indexer_failing": "Indexeur en panne",
+      "indexer_recovered": "Indexeur de nouveau opérationnel",
+      "subscription_expiring": "Abonnement bientôt terminé"
     },
     "failed": "échec",
     "field": {
@@ -3454,6 +3457,11 @@
         "user_profile": {
           "missing": "Une watchlist associe un utilisateur Overseerr ou Jellyseerr à un profil de recherche qui n'existe plus, donc ses demandes échouent. Choisissez un autre profil pour cet utilisateur."
         }
+      },
+      "search": {
+        "merge_identical_releases": {
+          "off": "Afficher la même release une fois par indexeur repousse les autres releases plus bas. Fusionnez-les ; les autres NZB sont toujours essayés quand l’un échoue."
+        }
       }
     },
     "safe": {
@@ -3532,7 +3540,10 @@
       "available": "Vérifié : disponible",
       "language": "Langue : {{language}}",
       "subs": "Sous-titres : {{subs}}",
-      "known": "Déjà dans la file ou l’historique"
+      "known": "Déjà dans la file ou l’historique",
+      "indexers_one": "{{count, number}} indexeur",
+      "indexers_other": "{{count, number}} indexeurs",
+      "indexers_many": "{{count, number}} indexeurs"
     },
     "queued": "En file",
     "again": {
@@ -4059,6 +4070,10 @@
         "key_refused": "L’indexeur a refusé la clé API.",
         "not_newznab": "L’adresse répond, mais pas comme une API Newznab. Vérifiez le chemin.",
         "failed": "L’indexeur a répondu par une erreur."
+      },
+      "failing": {
+        "badge": "En panne",
+        "since": "Depuis {{time}} : {{reason}}"
       }
     },
     "library": {
@@ -4654,6 +4669,10 @@
       "availability_url": {
         "label": "Adresse du service de disponibilité",
         "hint": "Utilisée uniquement quand la lecture ou le signalement est actif."
+      },
+      "merge": {
+        "hint": "N’afficher qu’une fois une release que plusieurs indexeurs proposent. Leurs autres NZB sont essayés en premier quand celui affiché échoue.",
+        "label": "Fusionner les releases identiques"
       }
     },
     "secret": {
@@ -6091,5 +6110,14 @@
       "enable": "Activer Watchtower",
       "settings": "Réglages de Watchtower"
     }
+  },
+  "subscription": {
+    "ended": "Abonnement terminé le {{date}}",
+    "ends_in_many": "L'abonnement se termine dans {{count}} jours",
+    "ends_in_one": "L'abonnement se termine demain",
+    "ends_in_other": "L'abonnement se termine dans {{count}} jours",
+    "field": "Fin de l'abonnement",
+    "hint": "Facultatif. Un rappel est envoyé 14 jours et 3 jours avant, puis le jour même.",
+    "today": "L'abonnement se termine aujourd'hui"
   }
 }

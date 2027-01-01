@@ -14,8 +14,10 @@ pub mod access;
 pub mod cache;
 pub mod exclude;
 pub mod filename;
+pub mod health;
 pub mod hits;
 pub mod identity;
+pub mod merge;
 pub mod preferred;
 pub mod ratelimit;
 

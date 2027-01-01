@@ -47,6 +47,7 @@ import { api, body, type Schemas } from "../api/client";
 import type { MessageKey } from "../i18n";
 import { type Opened, type Settings, useCatalog, useSaveSettings, useSettings } from "../settings";
 import { cn } from "@/lib/utils";
+import { EndsIn } from "../expiry";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -880,6 +881,7 @@ function Row({
           })}
           {provider.tls ? null : <span> · {t("providers.row.no_tls")}</span>}
         </div>
+        <EndsIn date={provider.expires_on} />
         {speed && (
           <div className="text-muted-foreground text-xs">
             <span title={t("providers.row.last_speed_test", { when: ago(speed.at) })}>

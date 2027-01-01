@@ -27,7 +27,7 @@ use tokio::time::{Instant, Sleep, sleep_until};
 
 pub use cache::{Cache, CacheConfig, CacheStats, DiskConfig};
 pub use disk::{DiskStats, RESERVE, free_space};
-pub use gaps::Gaps;
+pub use gaps::{GapPlan, Gaps};
 pub use geometry::{GeometryCache, HealedGeometry};
 
 /// Least segments fetched ahead right after opening or a far seek, capping the opening
@@ -812,6 +812,8 @@ pub struct SegmentReader {
     prewarm: bool,
     /// Background-priority reads that fail instead of filling, padding or cutting.
     strict: bool,
+    /// Reads count no damage: see [`Self::uncounted`].
+    uncounted: bool,
     /// Whether segments stream in as they arrive or only once verified.
     delivery: ArticleDelivery,
     budget: Option<Budget>,
@@ -929,6 +931,7 @@ impl SegmentReader {
             sequential_prefetch: prefetch,
             prewarm: true,
             strict: false,
+            uncounted: false,
             delivery: ArticleDelivery::Streamed,
             budget: None,
             cap: None,
@@ -1240,6 +1243,26 @@ impl SegmentReader {
         self.geometry = gaps.generation();
         self.gaps = Some(gaps);
         self
+    }
+
+    /// For a reader that only looks at what surrounds a gap: its reads of filled segments
+    /// do not count towards the damage that stops playback.
+    #[must_use]
+    pub const fn uncounted(mut self) -> Self {
+        self.uncounted = true;
+        self
+    }
+
+    /// The range of the segment holding `pos`, when that segment is a hole.
+    #[must_use]
+    pub fn hole_at(&self, pos: u64) -> Option<std::ops::Range<u64>> {
+        let gaps = self.gaps.as_ref().filter(|_| !self.strict)?;
+        let index = self.locate(pos);
+        if pos >= self.file_len() || !gaps.is_hole(index) {
+            return None;
+        }
+        let start = self.seg_start(index);
+        Some(start..start + self.seg_size(index))
     }
 
     /// Names the library item read in warnings.
@@ -2596,7 +2619,11 @@ impl SegmentReader {
                 }
                 // A failed segment is fetched again by the next read at this position.
                 let data = result?;
-                if let Some(gaps) = self.gaps.as_ref().filter(|_| !self.strict) {
+                if let Some(gaps) = self
+                    .gaps
+                    .as_ref()
+                    .filter(|_| !self.strict && !self.uncounted)
+                {
                     if data.2 {
                         let layout = &self.layout;
                         let sizes = || {

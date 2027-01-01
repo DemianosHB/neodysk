@@ -137,6 +137,7 @@ export const settingsIndex: readonly SettingEntry[] = [
   { slug: "search", anchor: "search-availability-report", label: "settings.search.availability_report.label", hint: "settings.search.availability_report.hint", path: "search.availability_report" },
   { slug: "search", anchor: "search-availability-key", label: "settings.search.availability_key.label", hint: "settings.search.availability_key.hint", path: "search.availability_api_key", keywords: words.api_key },
   { slug: "search", anchor: "search-availability-url", label: "settings.search.availability_url.label", hint: "settings.search.availability_url.hint", path: "search.availability_url" },
+  { slug: "search", anchor: "search-merge", label: "settings.search.merge.label", hint: "settings.search.merge.hint", path: "search.merge_identical_releases" },
   { slug: "search", anchor: "search-result-cache", label: "settings.search.result_cache.label", hint: "settings.search.result_cache.hint", path: "search.result_cache_seconds", keywords: words.cache },
   { slug: "watchtower", anchor: "wt-enabled", label: "settings.watchtower.enabled", hint: "settings.watchtower.enabled_hint", path: "watchtower.enabled" },
   { slug: "watchtower", anchor: "wt-profile", label: "settings.watchtower.search_profile.label", hint: "settings.watchtower.search_profile.hint", path: "watchtower.profileToken" },

@@ -18,6 +18,18 @@ use crate::xml::{self, Element};
 const DEFAULT_USER_AGENT: &str = "NzbDav";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long the body of a refusal is waited for, at most half of the time left.
+const REFUSAL_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The code of a Newznab `<error>` answer.
+#[must_use]
+pub fn error_code(body: &[u8]) -> Option<u16> {
+    xml::parse(body)
+        .ok()
+        .filter(|root| root.ns.is_none() && root.local == "error")
+        .and_then(|root| root.attr("code").and_then(|c| c.parse().ok()))
+}
+
 /// Newznab API client for one indexer. The HTTP client is rebuilt per request so a
 /// changed process-wide SOCKS5 proxy (published by config load/save) takes effect
 /// immediately, mirroring the v1 `ProxyHttpClientPool` semantics.
@@ -177,14 +189,32 @@ impl NewznabClient {
         let mut extra: Vec<(&str, &str)> =
             vec![("apikey", self.api_key.as_str()), ("extended", "1")];
         extra.extend_from_slice(params);
+        let started = tokio::time::Instant::now();
         http::with_timeout(self.timeout, ct, async {
             let url = self.build_url(&extra);
             let client = self.http_client()?;
             let resp = http::get(&client, &url, &self.user_agent, ct, 2).await?;
-            let resp = resp.error_for_status().map_err(|e| match e.status() {
-                Some(s) => Error::Status(s),
-                None => Error::Transport,
-            })?;
+            let refused = resp.status();
+            if refused.is_client_error() || refused.is_server_error() {
+                // Its own bound: a body that stalls must not turn the refusal into a timeout.
+                let body = tokio::time::timeout(
+                    (self.timeout.saturating_sub(started.elapsed()) / 2).min(REFUSAL_BODY_WAIT),
+                    http::read_bounded(resp, self.max_response_bytes),
+                )
+                .await;
+                let code = match body {
+                    Ok(Err(Error::Cancelled)) => return Err(Error::Cancelled),
+                    Ok(Ok(body)) => error_code(&body),
+                    _ => None,
+                };
+                return Err(match code {
+                    Some(code) => Error::Refused {
+                        status: refused,
+                        code,
+                    },
+                    None => Error::Status(refused),
+                });
+            }
             let status = resp.status().as_u16();
             let content_type = http::safe_media_type(resp.headers());
             let body = http::read_bounded(resp, self.max_response_bytes).await?;
@@ -195,10 +225,13 @@ impl NewznabClient {
                 let desc = root
                     .attr("description")
                     .unwrap_or("Indexer returned an error.");
-                return Err(Error::Indexer(match code {
-                    Some(c) => format!("[{c}] {desc}"),
-                    None => desc.to_owned(),
-                }));
+                return Err(Error::Indexer {
+                    code: code.and_then(|c| c.parse().ok()),
+                    message: match code {
+                        Some(c) => format!("[{c}] {desc}"),
+                        None => desc.to_owned(),
+                    },
+                });
             }
             let Some(channel) = root.child("channel") else {
                 return Ok(Vec::new());

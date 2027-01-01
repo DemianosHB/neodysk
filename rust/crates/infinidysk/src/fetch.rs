@@ -67,6 +67,7 @@ pub(crate) struct IndexerNzb<'a> {
 /// `Ok(None)`; a refusal is a failure, logged by host only.
 pub(crate) async fn get_indexer_nzb(
     req: &IndexerNzb<'_>,
+    on_refusal: Option<infinidysk_http::OnRefusal<'_>>,
     ct: &tokio_util::sync::CancellationToken,
 ) -> Result<Option<Vec<u8>>, crate::nzb_fetch::FetchError> {
     use crate::nzb_fetch::MAX_RESPONSE_BYTES;
@@ -80,6 +81,7 @@ pub(crate) async fn get_indexer_nzb(
             trusted_host: req.indexer_host,
             max_bytes: MAX_RESPONSE_BYTES,
             timeout: req.timeout,
+            on_refusal,
         },
         ct,
     )

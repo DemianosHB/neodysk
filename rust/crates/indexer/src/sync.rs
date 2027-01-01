@@ -374,6 +374,7 @@ mod tests {
         entry.download_limit = Some(10);
         entry.proxy_url = Some("http://proxy:8888".into());
         entry.enable_strict_matching = true;
+        entry.expires_on = Some("2030-01-31".parse().unwrap());
         entry.filter = Some(crate::models::ResultFilter {
             enabled: true,
             min_grabs: 5,
@@ -408,6 +409,7 @@ mod tests {
         assert_eq!(updated.download_limit, Some(500));
         assert_eq!(updated.proxy_url.as_deref(), Some("http://proxy:8888"));
         assert!(updated.enable_strict_matching);
+        assert_eq!(updated.expires_on, Some("2030-01-31".parse().unwrap()));
         assert_eq!(updated.filter.as_ref().map(|f| f.min_grabs), Some(5));
         assert_eq!(result.updated, 1);
     }

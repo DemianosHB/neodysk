@@ -227,6 +227,7 @@ pub struct Admin {
         post_arr_test,
         post_arr_download_client,
         indexer_test::post_indexer_test,
+        get_indexer_health,
         post_availability_key,
         post_remove_unimportable,
         get_reconcile,
@@ -532,6 +533,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             "/api/v1/search/availability-key",
             post(post_availability_key),
         )
+        .route("/api/v1/indexers/health", get(get_indexer_health))
         .route(
             "/api/v1/indexers/test",
             post(indexer_test::post_indexer_test),
@@ -1060,6 +1062,31 @@ async fn patch_settings(
     ))
     .await?;
     Ok(Json(view))
+}
+
+/// An indexer that is failing now.
+#[derive(Serialize, ToSchema)]
+struct IndexerFailingView {
+    name: String,
+    /// Why, in words that never hold the URL, the key or what the indexer sent.
+    reason: String,
+    since_ms: i64,
+}
+
+#[utoipa::path(get, path = "/api/v1/indexers/health", tag = "settings",
+    responses((status = 200, body = Vec<IndexerFailingView>)))]
+async fn get_indexer_health(State(admin): State<Arc<Admin>>) -> Json<Vec<IndexerFailingView>> {
+    let failing = admin.search.indexer_health().failing();
+    Json(
+        failing
+            .into_iter()
+            .map(|f| IndexerFailingView {
+                name: f.indexer,
+                reason: f.reason,
+                since_ms: f.since.as_millisecond(),
+            })
+            .collect(),
+    )
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
