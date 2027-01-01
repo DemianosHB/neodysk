@@ -412,7 +412,9 @@ jobs:
         run: |
           set -euo pipefail
           # Only a draft: a rebuild of a published release must not touch its state.
-          if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ]; then
+          # An assignment of its own, so that a failed lookup fails the step.
+          draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"
+          if [ "$draft" = true ]; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
           fi
 
