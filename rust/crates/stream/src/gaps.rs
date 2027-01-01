@@ -1,6 +1,6 @@
 //! Holes filled in one file, shared by every reader of it, and when to stop filling.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -56,6 +56,75 @@ enum Adoption {
     Done,
 }
 
+/// What a filled gap is served as: zeros, but for the few element headers written into it.
+/// Kept this small, so a file with long gaps holds no copy of them (#1373).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct GapPlan {
+    len: u64,
+    /// Runs of other bytes, by their offset into the gap.
+    patches: Vec<(u64, Vec<u8>)>,
+}
+
+impl GapPlan {
+    /// A gap of `len` bytes that stays as it was filled.
+    #[must_use]
+    pub const fn zeros(len: u64) -> Self {
+        Self {
+            len,
+            patches: Vec::new(),
+        }
+    }
+
+    /// The gap served as `bytes`.
+    #[must_use]
+    pub fn new(bytes: &[u8]) -> Self {
+        let mut patches: Vec<(u64, Vec<u8>)> = Vec::new();
+        for (at, &byte) in bytes.iter().enumerate().filter(|(_, b)| **b != 0) {
+            let at = at as u64;
+            match patches.last_mut() {
+                Some((start, run)) if *start + run.len() as u64 == at => run.push(byte),
+                _ => patches.push((at, vec![byte])),
+            }
+        }
+        Self {
+            len: bytes.len() as u64,
+            patches,
+        }
+    }
+
+    /// The gap's length.
+    #[must_use]
+    pub const fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Whether the gap is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Writes the gap's bytes from offset `from` on into `out`.
+    pub fn fill(&self, from: u64, out: &mut [u8]) {
+        out.fill(0);
+        let end = from.saturating_add(out.len() as u64);
+        for (at, run) in &self.patches {
+            let first = from.max(*at);
+            let last = end.min(at + run.len() as u64);
+            if first < last {
+                // Both offsets lie inside `out` and `run`, so they fit.
+                #[expect(clippy::cast_possible_truncation, reason = "bounded by slice lengths")]
+                let (to, of, n) = (
+                    (first - from) as usize,
+                    (first - at) as usize,
+                    (last - first) as usize,
+                );
+                out[to..to + n].copy_from_slice(&run[of..of + n]);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     /// Holes recorded in the file's metadata.
@@ -90,6 +159,8 @@ struct State {
     /// Damage is capped as health caps a `degraded` file.
     budget: bool,
     in_a_row: Vec<Instant>,
+    /// What each gap is served as, by the file offset it starts at (#1373).
+    voids: BTreeMap<u64, Arc<GapPlan>>,
     last_event: Option<Instant>,
     logged: Option<Instant>,
     suppressed: u64,
@@ -142,6 +213,34 @@ impl Gaps {
         state.known.remove(&index);
         state.found.remove(&index);
         state.filled.remove(&index);
+        // A gap that shrank is planned again.
+        state.voids.clear();
+    }
+
+    /// What is settled for the gap holding file offset `pos`, and where that gap starts.
+    #[must_use]
+    pub fn plan_at(&self, pos: u64) -> Option<(u64, Arc<GapPlan>)> {
+        let state = self.lock();
+        let settled = state.voids.range(..=pos).next_back();
+        let settled = settled.map(|(&start, plan)| (start, Arc::clone(plan)));
+        drop(state);
+        settled.filter(|(start, plan)| pos - start < plan.len)
+    }
+
+    /// Settles what the gap at `start` is served as. The first answer for a gap stays, so
+    /// every read of it gets the same bytes; only a gap that grew is answered again.
+    /// `true` when `plan` was kept.
+    pub fn settle(&self, start: u64, plan: GapPlan) -> (Arc<GapPlan>, bool) {
+        let mut state = self.lock();
+        if let Some(settled) = state.voids.get(&start)
+            && settled.len >= plan.len
+        {
+            return (Arc::clone(settled), false);
+        }
+        let plan = Arc::new(plan);
+        state.voids.insert(start, Arc::clone(&plan));
+        drop(state);
+        (plan, true)
     }
 
     /// Lets one read at a time check segment `index`'s untrusted layout against the
