@@ -1272,6 +1272,7 @@ fn service_with_metadata(addr: SocketAddr) -> SearchService {
     p.tv_fallback_min_results = 5;
     let cfg = ResolverConfig {
         tvmaze_base: format!("http://{addr}"),
+        wikidata_base: format!("http://{addr}/sparql"),
         ..Default::default()
     };
     let settings = SearchSettings {
@@ -1331,6 +1332,9 @@ async fn an_anime_episode_is_also_found_by_its_absolute_number() {
         if target.starts_with("/lookup/shows") {
             return br#"{"id":7,"type":"Animation","genres":["Anime"]}"#.to_vec();
         }
+        if target.starts_with("/sparql") {
+            return br#"{"results":{"bindings":[{"imdb":{"value":"tt1"}}]}}"#.to_vec();
+        }
         if target.starts_with("/shows/7/episodes") {
             return episode_list();
         }
@@ -1340,6 +1344,12 @@ async fn an_anime_episode_is_also_found_by_its_absolute_number() {
                 ("[Grp] Show - 14 (1080p)", "http://nzb.example/14.nzb", 2),
                 ("Show.Extras.1080p", "http://nzb.example/x.nzb", 3),
             ]))
+        } else if query_param(target, "q").as_deref() == Some("Show") {
+            rss(&lit(&[(
+                "[Grp] Show - 06 (1080p)",
+                "http://nzb.example/06.nzb",
+                4,
+            )]))
         } else {
             rss(&[])
         }
@@ -1350,8 +1360,10 @@ async fn an_anime_episode_is_also_found_by_its_absolute_number() {
         episode_titles(&svc, "tt1:2:1", "2", "1").await,
         ["[Grp] Show - 13 (1080p)"]
     );
-    // Direct play asks for the same numbers.
+    // Direct play asks for the same numbers, also for a `tmdb:` id.
     let ct = CancellationToken::new();
+    let wanted = svc.wanted("tmdb:5:2:1", &ct).await.expect("episode");
+    assert_eq!(wanted.absolute, Some(13));
     let wanted = svc.wanted("tt1:2:1", &ct).await.expect("episode");
     assert_eq!((wanted.absolute, wanted.air_date), (Some(13), None));
     // An anime id's last number is the episode; the number before it is the show.
