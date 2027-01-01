@@ -5459,12 +5459,19 @@ export interface components {
             /** Format: uuid */
             id: string;
             /**
+             * Format: int64
+             * @description How long the import has stood still: no provider answered it and its step stayed the same.
+             */
+            idle_ms: number;
+            /**
              * Format: int32
              * @description 0 to 99 while importing.
              */
             percent: number;
             /** @description What the import is doing, for people. */
             step: string;
+            /** @description It only waits for a connection that playback, health checks or other imports use. */
+            waiting: boolean;
         };
         /** @description A maintenance job running now. */
         LiveMaintenance: {
@@ -7458,7 +7465,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2c825-d387-7181-b0a6-3f6dd814b018
+             * @default 01a2d194-d34c-70e5-87d7-f46d98da9e6f
              */
             id: string;
             /**
@@ -8887,8 +8894,9 @@ export interface components {
              */
             tmdb_api_key: components["schemas"]["Secret"];
             /**
-             * @description User-Agent for NZB retrieval (v1 `api.user-agent`); default `SABnzbd/5.1.0`.
-             * @default SABnzbd/5.1.0
+             * @description User-Agent for NZB retrieval (v1 `api.user-agent`), added URLs and provider speed
+             *     tests included; default `SABnzbd/5.2.0`.
+             * @default SABnzbd/5.2.0
              */
             user_agent: string;
         };
@@ -9366,7 +9374,7 @@ export interface components {
              *       "result_cache_seconds": 30,
              *       "search_user_agent": "nzbdav/0.0.0",
              *       "tmdb_api_key": "",
-             *       "user_agent": "SABnzbd/5.1.0"
+             *       "user_agent": "SABnzbd/5.2.0"
              *     }
              */
             search: components["schemas"]["Search"];

@@ -19,6 +19,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ProgressBar } from "../progress";
 import {
   checkResults,
   CheckStatus,
@@ -835,16 +836,7 @@ function ScanLibrary() {
         <div className="mb-3">
           {running && (
             <>
-              <div
-                className="bg-muted h-1.5 w-full overflow-hidden rounded-full"
-                role="progressbar"
-                aria-label={t("health.scan.progress_label")}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(done * 100)}
-              >
-                <div className="bg-primary h-full transition-[width]" style={{ width: `${done * 100}%` }} />
-              </div>
+              <ProgressBar label={t("health.scan.progress_label")} percent={done * 100} />
               <p className="text-muted-foreground mt-1 text-xs tabular-nums">
                 {t("health.scan.progress", {
                   done: num(view.items_done),

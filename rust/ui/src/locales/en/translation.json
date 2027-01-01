@@ -2734,6 +2734,12 @@
       "password_not_validated": "The password was not confirmed"
     }
   },
+  "progress": {
+    "elapsed": "{{time}} elapsed",
+    "idle": "No progress for {{time}}",
+    "time_left": "{{time}} left",
+    "waiting": "Waiting for a free connection"
+  },
   "providers": {
     "add": "Add provider",
     "auto_tune": "Auto-tune pipeline",
@@ -3150,9 +3156,7 @@
       "via": "via SABnzbd"
     },
     "importing": {
-      "estimating": "<step>{{step}}</step>. Estimating time left",
-      "progress": "Import progress",
-      "time_left": "{{time}} left"
+      "bar": "Import of {{name}}"
     },
     "issues": {
       "downloads": "Downloads",

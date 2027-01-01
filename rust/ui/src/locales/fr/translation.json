@@ -2789,6 +2789,12 @@
       "password_not_validated": "Le mot de passe n'a pas été confirmé"
     }
   },
+  "progress": {
+    "elapsed": "{{time}} écoulées",
+    "idle": "Aucune progression depuis {{time}}",
+    "time_left": "{{time}} restantes",
+    "waiting": "En attente d’une connexion libre"
+  },
   "providers": {
     "add": "Ajouter un fournisseur",
     "auto_tune": "Régler automatiquement le pipeline",
@@ -3165,9 +3171,7 @@
       "via": "via SABnzbd"
     },
     "importing": {
-      "estimating": "<step>{{step}}</step>. Estimation du temps restant",
-      "progress": "Progression de l'import",
-      "time_left": "{{time}} restantes"
+      "bar": "Import de {{name}}"
     },
     "issues": {
       "downloads": "Téléchargements",

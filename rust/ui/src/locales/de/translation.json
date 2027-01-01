@@ -2653,6 +2653,12 @@
       "password_not_validated": "Das Passwort wurde nicht bestätigt"
     }
   },
+  "progress": {
+    "elapsed": "{{time}} vergangen",
+    "idle": "Seit {{time}} kein Fortschritt",
+    "time_left": "noch {{time}}",
+    "waiting": "Wartet auf eine freie Verbindung"
+  },
   "providers": {
     "add": "Anbieter hinzufügen",
     "auto_tune": "Pipeline automatisch abstimmen",
@@ -3068,9 +3074,7 @@
       "via": "über SABnzbd"
     },
     "importing": {
-      "estimating": "<step>{{step}}</step>. Restzeit wird geschätzt",
-      "progress": "Importfortschritt",
-      "time_left": "noch {{time}}"
+      "bar": "Import von {{name}}"
     },
     "issues": {
       "downloads": "Downloads",
