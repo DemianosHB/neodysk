@@ -17,7 +17,9 @@ const fields = (shape: Record<string, Check>): Check => (v) =>
 
 const values = fields({ require: list(text), prefer: list(text), exclude: list(text) });
 const size = fields({ minMb: count, maxMb: count });
-const pattern = fields({ name: text, pattern: text, score });
+const patternFields = fields({ name: text, pattern: text, score });
+// Nothing is filled in here: a missing or empty pattern would match every release.
+const pattern: Check = (v) => patternFields(v) && object(v) && "name" in v && "score" in v && typeof v.pattern === "string" && v.pattern !== "";
 
 /** Every field of `Rules` in crates/search/src/rules.rs; the server checks the values when saving. */
 const SHAPE: Record<keyof ProfileRules, Check> = {
@@ -58,7 +60,7 @@ function complete(rules: Partial<ProfileRules>): ProfileRules {
     const base = out[key as keyof ProfileRules];
     Object.assign(out, { [key]: object(base) && object(value) ? { ...base, ...value } : value });
   }
-  out.patterns = (out.patterns ?? []).map((p) => ({ ...p, name: p.name ?? "", pattern: p.pattern ?? "", score: p.score ?? 0 }));
+  out.patterns ??= [];
   return out;
 }
 

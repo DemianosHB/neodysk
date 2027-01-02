@@ -33,6 +33,8 @@ test("another document, a newer version and unknown fields are told apart", () =
     document({}, { token: "t" }),
     document({ audio: { prefer: "atmos" } }),
     document({ patterns: [{ name: "a", flags: "i" }] }),
+    document({ patterns: [{ score: 7 }] }),
+    document({ patterns: [{ name: "a", pattern: "", score: 1 }] }),
     document({ maxPerResolution: -1 }),
     document({ constructor: 1 }),
   ])
