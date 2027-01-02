@@ -50,6 +50,12 @@ pub struct Profile {
     pub require_addon_configuration: bool,
     /// What the profile requires, prefers and leaves out (#1256).
     pub rules: crate::rules::Rules,
+    /// Templates for the name and description of the addon's streams (#1382); empty keeps
+    /// the built-in text. See [`crate::labels`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stream_name_template: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stream_description_template: String,
 }
 
 impl Default for Profile {
@@ -68,6 +74,8 @@ impl Default for Profile {
             query_fallback_min_results: None,
             require_addon_configuration: false,
             rules: crate::rules::Rules::default(),
+            stream_name_template: String::new(),
+            stream_description_template: String::new(),
         }
     }
 }

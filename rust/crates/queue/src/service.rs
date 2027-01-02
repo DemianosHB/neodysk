@@ -325,6 +325,8 @@ pub enum QueueEvent {
     /// The job's files are stored and visible in the library (#568). `storage` is the folder
     /// handed to the Arr or written with STRM files, when there is one (#801).
     ImportCompleted {
+        /// The files published.
+        files: Vec<ItemId>,
         job: JobId,
         storage: Option<String>,
         details: ImportDetails,
@@ -1442,6 +1444,11 @@ impl Queue {
                 }
             }
             self.emit(QueueEvent::ImportCompleted {
+                files: items
+                    .iter()
+                    .filter(|i| i.kind != ItemKind::Directory)
+                    .map(|i| i.id)
+                    .collect(),
                 job: job.id,
                 storage: history.storage.clone().filter(|s| !s.is_empty()),
                 details: ImportDetails {

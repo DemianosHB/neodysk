@@ -2473,6 +2473,10 @@
     "download_limit": {
       "hint": "Begrenzt die gemeinsame Download-Geschwindigkeit aller deiner Usenet-Anbieter, damit neodysk auf einer geteilten Leitung Platz lässt. Wiedergabe und Importe teilen sich die Grenze; das Ausliefern von Dateien an Player ist nicht begrenzt."
     },
+    "edge_cache": {
+      "hint": "Hält die ersten und letzten 8 MB von Video- und Audiodateien länger auf der Platte, gefüllt nach jedem Import, damit auch ältere Dateien direkt von der Platte starten. Teil der Größe des Disk-Caches; 0 schaltet es ab.",
+      "label": "Anfang und Ende der Dateien"
+    },
     "memory_cache": {
       "hint": "Hält zuletzt gelesene Segmente im Arbeitsspeicher, damit Zurückspulen und ein zweiter Zuschauer derselben Datei keinen Download brauchen.",
       "label": "Arbeitsspeicher-Cache",
@@ -4330,6 +4334,15 @@
       },
       "indexer": "Indexer {{name}}",
       "indexer_disabled": "deaktiviert",
+      "labels": {
+        "description": "Stream-Beschreibung",
+        "empty": "Leer behält den eingebauten Text.",
+        "hint": "Eigener Name und eigene Beschreibung für die Streams im Stremio-Addon. Eine Zeile, deren Platzhalter alle leer sind, entfällt.",
+        "name": "Stream-Name",
+        "no_resolution": "Ohne {resolution} im Namen können Player wie AIOStreams die Auflösung eines Streams nicht lesen.",
+        "preview": "Vorschau mit einem erfundenen Release",
+        "title": "Stream-Beschriftungen"
+      },
       "manifest": "Manifest",
       "no_indexers": "Noch keine Indexer eingerichtet. Füge welche unter den Indexer-Einstellungen hinzu.",
       "placeholder": {
@@ -5152,6 +5165,8 @@
     },
     "description": "Version, Status von Mount und Festplatten-Cache, CPU- und Speichernutzung, Lese-Traces und aktuelle Protokolle",
     "disk": {
+      "edge_one": "Anfang und Ende der Dateien: {{count}} Segment, {{used}} von {{limit}}",
+      "edge_other": "Anfang und Ende der Dateien: {{count}} Segmente, {{used}} von {{limit}}",
       "evictions_about": "Info zur Verdrängung",
       "evictions_hint_days_one": "Ist der Cache voll, werden zuerst die am längsten nicht gelesenen Segmente verdrängt, und Segmente, die seit {{count, number}} Tag nicht gelesen wurden, werden gelöscht.",
       "evictions_hint_days_other": "Ist der Cache voll, werden zuerst die am längsten nicht gelesenen Segmente verdrängt, und Segmente, die seit {{count, number}} Tagen nicht gelesen wurden, werden gelöscht.",

@@ -385,6 +385,8 @@ export type ForkDoc = {
       tvFallbackMinResults: number;
       requireAddonConfiguration: boolean;
       rules: ProfileRules;
+      streamNameTemplate?: string;
+      streamDescriptionTemplate?: string;
     }[];
   };
   proxy: {

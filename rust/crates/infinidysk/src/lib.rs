@@ -15,6 +15,7 @@ pub use infinidysk_config as config;
 pub mod addon_tokens;
 mod confined;
 pub mod database;
+mod edge;
 pub mod feeds;
 mod fetch;
 mod files;

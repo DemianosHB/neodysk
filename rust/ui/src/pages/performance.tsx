@@ -228,6 +228,7 @@ export function PerformanceSettings({
                 disk_cache_gb: saved.disk_cache_gb,
                 disk_cache_max_age_hours: saved.disk_cache_max_age_hours,
                 pin_cache_gb: saved.pin_cache_gb,
+                edge_cache_gb: saved.edge_cache_gb,
               }),
               disk_cache_enabled: v === base.disk_cache_enabled ? null : v,
             })
@@ -295,6 +296,18 @@ export function PerformanceSettings({
               hint={t("performance.pinned.hint")}
               error={invalid("performance.pin_cache_gb")}
               onChange={(v) => set("pin_cache_gb", v)}
+            />
+            <NumberField
+              id="edge-cache-size"
+              label={t("performance.edge_cache.label")}
+              unit="GB"
+              value={get("edge_cache_gb")}
+              min={0}
+              max={100000}
+              disabled={off("edge_cache_gb")}
+              hint={t("performance.edge_cache.hint")}
+              error={invalid("performance.edge_cache_gb")}
+              onChange={(v) => set("edge_cache_gb", v)}
             />
           </>
         )}

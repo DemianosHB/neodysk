@@ -81,9 +81,10 @@ use infinidysk_profiles::preferred::{self, PreferredOrderStore};
 use infinidysk_queue::import as qimport;
 use infinidysk_queue::nzb;
 use infinidysk_queue::{Queue, Submission};
-use infinidysk_search::rules::{Attributes, Kind, Rule, Rules};
+use infinidysk_search::profile::Profile;
+use infinidysk_search::rules::{self, Attributes, Kind, Rule, Rules};
 use infinidysk_search::sorter::QualitySortMode;
-use infinidysk_search::{audio, language, quality};
+use infinidysk_search::{audio, labels, language, quality};
 use infinidysk_settings::Play as PlaySettings;
 use infinidysk_stream::Report;
 use infinidysk_vfs::{Delivery, Origin, Session, Vfs};
@@ -512,9 +513,9 @@ async fn stream(
             .is_some_and(|l| l.max_bytes_per_sec > 0 || l.monthly_bytes > 0)
     });
     let token = resolved.profile_token;
-    if state.search.service.get_profile(&token).await.is_none() {
+    let Some(profile) = state.search.service.get_profile(&token).await else {
         return StatusCode::NOT_FOUND.into_response();
-    }
+    };
     if !state
         .search
         .service
@@ -572,6 +573,7 @@ async fn stream(
                 &settings.play,
                 &state,
                 episode,
+                &profile,
             )
         })
         .filter(|s| !metered || s.nzb_url.is_none())
@@ -1128,6 +1130,7 @@ fn create_streams(
     play: &PlaySettings,
     state: &Play,
     episode: Option<Episode>,
+    profile: &Profile,
 ) -> Vec<StreamItem> {
     let ty = r#type;
     let indexer = listed_indexer(c).to_owned();
@@ -1197,13 +1200,47 @@ fn create_streams(
         description.push_str("\n🎞️ ");
         description.push_str(summary);
     }
+    // The profile's own templates replace the built-in texts (#1382).
+    let label = |name: &str| {
+        label_value(
+            name,
+            c,
+            &indexer,
+            profile,
+            &Markers {
+                in_library,
+                verified_available,
+                audio_languages: &audio_languages,
+            },
+        )
+    };
+    if !profile.stream_description_template.is_empty() {
+        let own = labels::render(
+            &profile.stream_description_template,
+            labels::MAX_DESCRIPTION_TEMPLATE,
+            label,
+        );
+        if !own.trim().is_empty() {
+            description = own;
+        }
+    }
     let native_label = play.emit_nzb_url.then(|| native_description(&description));
     let container = nzb_details
         .as_ref()
         .map_or("mkv", |d| container_extension(&d.file_name));
     // The resolution tier goes into `name`: clients derive their quality badges, sorting and
     // filters from it, like they do for debrid addons (`[RD] 1080p`) (#762).
-    let name = stream_name(&indexer, &c.title);
+    let mut name = stream_name(&indexer, &c.title);
+    if !profile.stream_name_template.is_empty() {
+        let own = labels::render(
+            &profile.stream_name_template,
+            labels::MAX_NAME_TEMPLATE,
+            label,
+        );
+        if !own.trim().is_empty() {
+            name = own;
+        }
+    }
     let mut items = vec![StreamItem {
         name: name.clone(),
         title: description.clone(),
@@ -1316,13 +1353,7 @@ fn build_description(
             format!("🌐 {indexer}")
         },
     ];
-    let mut markers = Vec::new();
-    if in_library {
-        markers.push("⚡ Ready".to_owned());
-    }
-    if verified_available {
-        markers.push("✅ Verified".to_owned());
-    }
+    let mut markers = state_markers(in_library, verified_available);
     markers.extend(audio_flag_markers(audio_languages));
     if !markers.is_empty() {
         lines.push(markers.join(" "));
@@ -1331,6 +1362,59 @@ fn build_description(
         lines.push(format!("💬 Subs: {}", subtitle_languages.join(", ")));
     }
     lines.join("\n")
+}
+
+/// What the analysis and the preflight know about a release, as the stream labels say it.
+fn state_markers(in_library: bool, verified_available: bool) -> Vec<String> {
+    let mut markers = Vec::new();
+    if in_library {
+        markers.push("⚡ Ready".to_owned());
+    }
+    if verified_available {
+        markers.push("✅ Verified".to_owned());
+    }
+    markers
+}
+
+/// What the stream list knows about a candidate beyond the candidate itself.
+struct Markers<'a> {
+    in_library: bool,
+    verified_available: bool,
+    audio_languages: &'a [String],
+}
+
+/// The value of one template placeholder; empty when the release states nothing.
+fn label_value(
+    placeholder: &str,
+    c: &Candidate,
+    indexer: &str,
+    profile: &Profile,
+    known: &Markers<'_>,
+) -> String {
+    let attributes = || Attributes::parse(&c.title);
+    let names = |values: Vec<&str>| values.join(" ");
+    match placeholder {
+        "indexer" => indexer.to_owned(),
+        "resolution" => resolution_tier(&c.title).unwrap_or_default().to_owned(),
+        "quality" => quality_label(&c.title).unwrap_or_default(),
+        "size" if c.size > 0 => format_bytes(c.size),
+        "age" => {
+            release_date(c).map_or_else(String::new, |posted| format_age(Timestamp::now() - posted))
+        }
+        "group" => rules::group_as_written(&c.title)
+            .unwrap_or_default()
+            .to_owned(),
+        "hdr" => names(attributes().hdr.iter().filter_map(|h| h.label()).collect()),
+        "codec" => names(attributes().codec.iter().map(|c| c.label()).collect()),
+        "audio" => names(attributes().audio.iter().map(|a| a.label()).collect()),
+        "languages" => known.audio_languages.join(", "),
+        "state" => state_markers(known.in_library, known.verified_available).join(" "),
+        "score" if !profile.rules.patterns.is_empty() => {
+            profile.rules.score(&c.title).0.to_string()
+        }
+        "release" => c.title.clone(),
+        _ => String::new(),
+    }
 }
 
 /// v1 `ProfileAddonFactory.FormatBytes`.
@@ -7995,6 +8079,40 @@ mod tests {
         let q = build_fallback_queue(&e, None, false, &[], QualitySortMode::Off, &rules);
         let urls: Vec<&str> = q.iter().map(|c| c.nzb_url.as_str()).collect();
         assert_eq!(urls, ["u1", "u3", "u4", "u2"]);
+    }
+
+    #[test]
+    fn stream_label_values_come_from_the_release_name() {
+        let profile = Profile {
+            stream_name_template: "{resolution}".to_owned(),
+            ..Profile::default()
+        };
+        let c = candidate("Title.2160p.WEB-DL.DV.HDR10.HEVC.Atmos-GrP", 0, "u");
+        let known = Markers {
+            in_library: true,
+            verified_available: false,
+            audio_languages: &["de".to_owned(), "en".to_owned()],
+        };
+        let value = |name: &str| label_value(name, &c, "one", &profile, &known);
+        for (name, wanted) in [
+            ("indexer", "one"),
+            ("resolution", "2160p"),
+            ("group", "GrP"),
+            ("hdr", "Dolby Vision HDR10"),
+            ("codec", "HEVC"),
+            ("audio", "Atmos"),
+            ("languages", "de, en"),
+            ("state", "⚡ Ready"),
+            // No size, and no patterns to score with.
+            ("size", ""),
+            ("score", ""),
+        ] {
+            assert_eq!(value(name), wanted, "{name}");
+        }
+        // Every placeholder the save accepts has a value here or is empty on purpose.
+        for name in labels::PLACEHOLDERS {
+            let _ = value(name);
+        }
     }
 
     #[test]

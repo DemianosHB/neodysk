@@ -213,6 +213,7 @@ const OVERRIDE_KEYS = [
   "disk_cache_gb",
   "disk_cache_max_age_hours",
   "pin_cache_gb",
+  "edge_cache_gb",
   "read_ahead_memory_mb",
   "read_ahead_hedges",
   "fuse_max_readahead_kb",
@@ -269,6 +270,8 @@ export function profileFromName(name: string, token: string): SetupProfile {
     tvFallbackMinResults: 3,
     queryFallbackMinResults: null,
     requireAddonConfiguration: false,
+    streamNameTemplate: "",
+    streamDescriptionTemplate: "",
     rules: NO_RULES,
   };
 }

@@ -4592,6 +4592,18 @@ export interface components {
              */
             capacity_bytes: number;
             dir: string;
+            /** Format: int64 */
+            edge_bytes: number;
+            /**
+             * Format: int64
+             * @description `performance.edge_cache_gb` in bytes; `0` while it is off.
+             */
+            edge_limit_bytes: number;
+            /**
+             * Format: int64
+             * @description Starts and ends of files the edge cache holds, and their bytes (#1379).
+             */
+            edge_segments: number;
             /**
              * Format: int64
              * @description Deleted to stay under the size limit or because they were not read in time.
@@ -6874,6 +6886,11 @@ export interface components {
              * Format: int32
              * @default null
              */
+            edge_cache_gb: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
             fuse_max_background: number | null;
             /**
              * Format: int32
@@ -7574,6 +7591,14 @@ export interface components {
              */
             rules: components["schemas"]["Rules"];
             /** @default  */
+            streamDescriptionTemplate: string;
+            /**
+             * @description Templates for the name and description of the addon's streams (#1382); empty keeps
+             *     the built-in text. See [`crate::labels`].
+             * @default
+             */
+            streamNameTemplate: string;
+            /** @default  */
             token: string;
             /** @default Off */
             tvFallback: components["schemas"]["FallbackMode"];
@@ -7639,7 +7664,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2d70c-1454-7047-b070-02949e7a7455
+             * @default 01a2d722-35d2-7569-8009-be8687b2a1d6
              */
             id: string;
             /**
@@ -9435,6 +9460,7 @@ export interface components {
              *       "disk_cache_enabled": null,
              *       "disk_cache_gb": null,
              *       "disk_cache_max_age_hours": null,
+             *       "edge_cache_gb": null,
              *       "fuse_max_background": null,
              *       "fuse_max_readahead_kb": null,
              *       "memory_cache_enabled": null,
@@ -10203,6 +10229,8 @@ export interface components {
             disk_cache_gb: number;
             /** Format: int32 */
             disk_cache_max_age_hours: number;
+            /** Format: int32 */
+            edge_cache_gb: number;
             /** Format: int32 */
             fuse_max_background: number;
             /** Format: int32 */

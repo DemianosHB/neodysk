@@ -321,7 +321,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let repair = !playback && !archive && repair_bench::scenarios(&filter).next().is_some();
     // `disk-` also matches the playback suite's `disk-hit-256mib-w4`, so the prefix decides.
     let disk = filter.starts_with("disk-") && disk_bench::matches(&filter);
-    if !playback && !archive && !repair && !disk {
+    let edge = filter == disk_bench::EDGE_SCENARIO;
+    if !playback && !archive && !repair && !disk && !edge {
         return Err(format!("no scenario matches {filter:?}").into());
     }
 
@@ -347,6 +348,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         None => Builder::new_multi_thread().enable_all().build()?,
     };
+    if edge {
+        return disk_bench::edge_open(&server_rt, &client_rt, primary.as_ref());
+    }
     if disk {
         if trace {
             return Err("--trace is not supported by the disk-cache scenarios".into());
@@ -625,6 +629,7 @@ fn run(
                         max_bytes: 2 * corpus.data.len() as u64,
                         max_age: Duration::from_secs(3600),
                         file_mode: None,
+                        edge_bytes: 0,
                     }),
                 })
                 .await;

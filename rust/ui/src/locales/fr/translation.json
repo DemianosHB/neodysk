@@ -2663,6 +2663,10 @@
     "download_limit": {
       "hint": "Limite la vitesse de téléchargement combinée de tous vos fournisseurs Usenet, pour que neodysk laisse de la marge sur une connexion partagée. La lecture et les imports partagent ce plafond ; servir les fichiers aux lecteurs n'est pas limité."
     },
+    "edge_cache": {
+      "hint": "Garde plus longtemps sur disque les 8 premiers et derniers Mo des fichiers vidéo et audio, remplis après chaque import, pour qu'un fichier ancien démarre depuis le disque. Fait partie de la taille du cache disque ; 0 le désactive.",
+      "label": "Début et fin des fichiers"
+    },
     "memory_cache": {
       "hint": "Conserve les segments récents en mémoire, pour qu'un retour arrière ou un second spectateur du même fichier ne téléchargent rien.",
       "label": "Cache mémoire",
@@ -4477,6 +4481,15 @@
       },
       "indexer": "Indexeur {{name}}",
       "indexer_disabled": "désactivé",
+      "labels": {
+        "description": "Description du flux",
+        "empty": "Vide, le texte intégré est conservé.",
+        "hint": "Votre propre nom et description pour les flux de l'addon Stremio. Une ligne dont tous les champs sont vides est omise.",
+        "name": "Nom du flux",
+        "no_resolution": "Sans {resolution} dans le nom, des lecteurs comme AIOStreams ne peuvent pas lire la résolution d'un flux.",
+        "preview": "Aperçu avec une release inventée",
+        "title": "Libellés des flux"
+      },
       "manifest": "manifest",
       "no_indexers": "Aucun indexeur configuré pour le moment. Ajoutez-en sous les paramètres Indexeurs.",
       "placeholder": {
@@ -5393,6 +5406,9 @@
     },
     "description": "État de la version, du montage et du cache disque, utilisation CPU et mémoire, traces de lecture et logs récents",
     "disk": {
+      "edge_many": "Début et fin des fichiers : {{count}} segments, {{used}} sur {{limit}}",
+      "edge_one": "Début et fin des fichiers : {{count}} segment, {{used}} sur {{limit}}",
+      "edge_other": "Début et fin des fichiers : {{count}} segments, {{used}} sur {{limit}}",
       "evictions_about": "À propos des expulsions",
       "evictions_hint_days_one": "Quand le cache est plein, les segments les moins récemment lus partent d'abord, et les segments non lus depuis {{count, number}} jour sont supprimés.",
       "evictions_hint_days_other": "Quand le cache est plein, les segments les moins récemment lus partent d'abord, et les segments non lus depuis {{count, number}} jours sont supprimés.",
