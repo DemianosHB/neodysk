@@ -360,6 +360,8 @@ impl Disk {
             let mut index = self.lock();
             index.set_pinned(pinned);
         }
+        // An unpinned article counts against the class again.
+        self.trim_edge();
         let weak = Arc::downgrade(self);
         let dir = self.dir.clone();
         infinidysk_nntp::spawn_named("disk-cache-pins", async move {
@@ -822,11 +824,17 @@ async fn persist_edge(disk: Weak<Disk>, dir: PathBuf) {
         let _ = writeln!(text, "{key:032x} {owner:032x}");
     }
     let tmp = dir.join(format!("{EDGE_FILE}.{}", disk.tmp_suffix));
-    if tokio::fs::write(&tmp, text).await.is_ok() {
-        if let Some(mode) = disk.mode() {
-            let _ = tokio::fs::set_permissions(&tmp, Permissions::from_mode(mode)).await;
+    let saved = match tokio::fs::write(&tmp, text).await {
+        Ok(()) => {
+            if let Some(mode) = disk.mode() {
+                let _ = tokio::fs::set_permissions(&tmp, Permissions::from_mode(mode)).await;
+            }
+            tokio::fs::rename(&tmp, dir.join(EDGE_FILE)).await
         }
-        let _ = tokio::fs::rename(&tmp, dir.join(EDGE_FILE)).await;
+        Err(error) => Err(error),
+    };
+    if let Err(error) = saved {
+        tracing::warn!(reason = %error, "the edge cache list was not saved");
     }
 }
 
@@ -1499,6 +1507,20 @@ mod tests {
         disk.set_edge_limit(0);
         disk.evict().await;
         assert_eq!(held(&disk, &names), [false; 4]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn unpinning_an_edge_article_trims_the_class_at_once() {
+        let (disk, dir) = open_empty("unpin-edge").await;
+        let names = ["e1@x", "e2@x"];
+        write(&disk, &names).await;
+        let file = disk.stats().bytes / 2;
+        disk.set_pinned([key("e1@x")].into());
+        disk.add_edge(1, names.map(key));
+        disk.set_edge_limit(file * 15 / 10);
+        disk.set_pinned(HashSet::new());
+        until(|| disk.stats().items == 1).await;
         std::fs::remove_dir_all(dir).ok();
     }
 

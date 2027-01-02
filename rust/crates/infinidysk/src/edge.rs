@@ -148,6 +148,8 @@ impl Filler {
             Ok(articles) => articles,
             Err(reason) => {
                 tracing::warn!(item = %file.0, reason, "the edge cache skipped a file");
+                // What it had belongs to metadata that cannot be read any more.
+                self.cache.add_edge(file.0.as_u128(), std::iter::empty());
                 return;
             }
         };
