@@ -84,8 +84,9 @@ pub(crate) struct Disk {
     edge_limit: AtomicU64,
     /// [`playback_clock`] at the last playback read; `0` before the first.
     last_playback: AtomicU64,
-    /// One writer of the edge sidecar at a time.
-    edge_saving: tokio::sync::Mutex<()>,
+    /// One writer of the edge sidecar at a time; `true` once the file was read back, which
+    /// has to happen before the first write.
+    edge_saving: tokio::sync::Mutex<bool>,
     index: Mutex<Index>,
     writes: mpsc::Sender<Write>,
     /// Article bytes queued in `writes`; see [`QUEUED_WRITE_BYTES`].
@@ -274,7 +275,7 @@ impl Disk {
                 max_age_secs: AtomicU64::new(max_age_secs),
                 edge_limit: AtomicU64::new(edge_limit),
                 last_playback: AtomicU64::new(0),
-                edge_saving: tokio::sync::Mutex::new(()),
+                edge_saving: tokio::sync::Mutex::new(false),
                 index: Mutex::default(),
                 writes,
                 queued_bytes: Arc::new(AtomicUsize::new(0)),
@@ -799,6 +800,14 @@ async fn scan(disk: Weak<Disk>, dir: PathBuf, ours: String) {
 /// Reads the edge class the sidecar file persisted; a missing or damaged file leaves the
 /// class as it is.
 async fn load_edge(disk: &Arc<Disk>) {
+    let mut loaded = disk.edge_saving.lock().await;
+    load_edge_once(disk, &mut loaded).await;
+}
+
+async fn load_edge_once(disk: &Disk, loaded: &mut bool) {
+    if std::mem::replace(loaded, true) {
+        return;
+    }
     let Ok(text) = tokio::fs::read_to_string(disk.dir.join(EDGE_FILE)).await else {
         return;
     };
@@ -820,13 +829,12 @@ async fn load_edge(disk: &Arc<Disk>) {
         return;
     };
     let mut index = disk.lock();
-    let mut loaded: HashMap<u128, Vec<u128>> = HashMap::new();
     for (key, owner) in stored {
-        loaded.entry(key).or_default().push(owner);
-    }
-    for (key, owners) in loaded {
-        // What was added since the start is newer than the file.
-        index.edge.entry(key).or_insert(owners);
+        // A file filled since the start keeps the article along with the stored ones.
+        let owners = index.edge.entry(key).or_default();
+        if !owners.contains(&owner) {
+            owners.push(owner);
+        }
     }
     index.recount();
 }
@@ -836,7 +844,8 @@ async fn persist_edge(disk: Weak<Disk>, dir: PathBuf) {
     let Some(disk) = disk.upgrade() else {
         return;
     };
-    let _saving = disk.edge_saving.lock().await;
+    let mut loaded = disk.edge_saving.lock().await;
+    load_edge_once(&disk, &mut loaded).await;
     let mut keys: Vec<(u128, u128)> = {
         let index = disk.lock();
         index

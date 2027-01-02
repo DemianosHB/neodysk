@@ -157,8 +157,6 @@ impl Filler {
             Ok(articles) => articles,
             Err(reason) => {
                 tracing::warn!(item = %file.0, reason, "the edge cache skipped a file");
-                // What it had belongs to metadata that cannot be read any more.
-                self.cache.add_edge(file.0.as_u128(), std::iter::empty());
                 return;
             }
         };
@@ -205,13 +203,18 @@ impl Filler {
         let Some(meta) = item.meta_blob else {
             return Ok(Vec::new());
         };
-        let bytes = self
-            .db
-            .blob(meta)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "metadata blob is missing".to_owned())?;
-        let meta = blob::decode_meta(&bytes).map_err(|e| e.to_string())?;
+        // A database that cannot be asked says nothing about the file; metadata that is
+        // gone or damaged does, and the file leaves the class.
+        let bytes = self.db.blob(meta).await.map_err(|e| e.to_string())?;
+        let meta = bytes.as_deref().map(blob::decode_meta);
+        let Some(Ok(meta)) = meta else {
+            tracing::warn!(
+                item = %file.0,
+                reason = "metadata is missing or damaged",
+                "the edge cache dropped a file"
+            );
+            return Ok(Vec::new());
+        };
         Ok(edge_articles(&item.name, &meta))
     }
 }
