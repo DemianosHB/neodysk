@@ -2547,6 +2547,7 @@ version = "0.0.0"
 dependencies = [
  "fancy-regex",
  "futures-util",
+ "infinidysk-core",
  "infinidysk-db",
  "infinidysk-indexer",
  "infinidysk-search",
@@ -2615,6 +2616,7 @@ name = "infinidysk-search"
 version = "0.0.0"
 dependencies = [
  "fancy-regex",
+ "infinidysk-core",
  "jiff 1.1.1",
  "serde",
  "serde_json",

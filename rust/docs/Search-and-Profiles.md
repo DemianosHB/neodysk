@@ -38,6 +38,10 @@ Three more rules are not part of a profile and apply to every profile: **exclude
 
 The same profile serves the **Search page**, the **Stremio addon** ([Stremio addons](Stremio-Addons)), the **Newznab adapter** for Prowlarr, and **Watchtower** ([Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)).
 
+### Episodes
+
+For a series, neodysk reads the episode from each release name: `S01E02`, `1x02`, ranges, season packs, absolute numbers (`- 05`, `- 05v2`, `- 01-12`, counted as the episode number in season 1) and air dates. A release that names another episode or season is not listed.
+
 ### Release rules
 
 Release rules narrow and order what a profile lists. A new profile has none and lists whatever the indexers return. neodysk reads the values from the release name, the way the quality sort does, so a name that states nothing counts as that: no resolution is **Not stated**, and no dynamic range tag is SDR.

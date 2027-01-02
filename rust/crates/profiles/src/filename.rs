@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use fancy_regex::Regex;
+use infinidysk_core::episode;
 use unicode_normalization::UnicodeNormalization;
 
 static BOUNDARY: LazyLock<Regex> = LazyLock::new(|| {
@@ -26,8 +27,14 @@ static ALT_EPISODE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SEASON_WORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:season|series)[. _]*(\d{1,2})\b").expect("valid regex"));
-static SEASON_TOKEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\bs(\d{1,2})(?![. _-]?e?\d)\b").expect("valid regex"));
+static SEASON_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bs(\d{1,2})(?![. _-]?e\d|[. _-]\d{1,2}\b|\d)\b").expect("valid regex")
+});
+
+static SEASON_RANGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:s|seasons?[. _]?)(\d{1,2})(?:-|\s?-\s?(?:s|season[. _]?))(\d{1,2})\b")
+        .expect("valid regex")
+});
 
 static LEADING_ARTICLES: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| HashSet::from(["the", "a", "an"]));
@@ -157,9 +164,107 @@ pub fn parse_episode(title: Option<&str>) -> Option<EpisodeTag> {
     None
 }
 
+/// The episode a click asks for, in every form a release may name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wanted {
+    pub season: i32,
+    pub episode: i32,
+    /// The number counted over all seasons, as anime releases use it.
+    pub absolute: Option<i32>,
+    /// Year, month and day of the first broadcast.
+    pub air_date: Option<(u16, u8, u8)>,
+}
+
+impl Wanted {
+    #[must_use]
+    pub fn new(season: i32, episode: i32) -> Self {
+        Self {
+            season,
+            episode,
+            // In the first season both numberings count the same.
+            absolute: (season == 1).then_some(episode),
+            air_date: None,
+        }
+    }
+}
+
+/// What a name says about the wanted episode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Match,
+    Mismatch,
+    /// The name does not say, such as a season pack of the wanted season.
+    Unknown,
+}
+
+/// What the release or file name `title` says about `wanted`.
+#[must_use]
+pub fn judge(title: &str, wanted: &Wanted) -> Verdict {
+    let within = |n: i32, (first, last): (u32, u32)| {
+        let n = u32::try_from(n).ok();
+        if n.is_some_and(|n| (first..=last).contains(&n)) {
+            Verdict::Match
+        } else {
+            Verdict::Mismatch
+        }
+    };
+    if let Ok(Some(range)) = SEASON_RANGE.captures(title)
+        && let (Some(first), Some(last)) = (group_i32(&range, 1), group_i32(&range, 2))
+        && first < last
+        && parse_episode(Some(title)).is_none_or(|tag| tag.episode.is_none())
+    {
+        return if (first..=last).contains(&wanted.season) {
+            Verdict::Unknown
+        } else {
+            Verdict::Mismatch
+        };
+    }
+    let absolute = episode::absolute_numbers(title);
+    if let Some(tag) = parse_episode(Some(title)) {
+        if tag.season != wanted.season {
+            return Verdict::Mismatch;
+        }
+        return match (tag.episode, absolute) {
+            (Some(first), _) => {
+                let end = tag.episode_end.unwrap_or(first);
+                if (first..=end).contains(&wanted.episode) {
+                    Verdict::Match
+                } else {
+                    Verdict::Mismatch
+                }
+            }
+            // `S2 - 05`: the number counts within that season.
+            (None, Some(numbers)) => within(wanted.episode, numbers),
+            (None, None) => Verdict::Unknown,
+        };
+    }
+    if let Some(date) = episode::air_date(title) {
+        return match wanted.air_date {
+            Some(aired) if aired == date => Verdict::Match,
+            Some(_) => Verdict::Mismatch,
+            None => Verdict::Unknown,
+        };
+    }
+    match (absolute, wanted.absolute) {
+        (Some(numbers), Some(number)) => within(number, numbers),
+        _ => Verdict::Unknown,
+    }
+}
+
+/// Whether a file name numbers its episode in any form.
+#[must_use]
+pub fn carries_number(name: &str) -> bool {
+    parse_episode(Some(name)).is_some_and(|tag| tag.episode.is_some())
+        || episode::absolute_numbers(name).is_some()
+        || episode::air_date(name).is_some()
+}
+
 /// v1 `EpisodeCompatible`.
 #[must_use]
 pub fn episode_compatible(title: Option<&str>, season: Option<i32>, episode: Option<i32>) -> bool {
+    if let (Some(title), Some(season), Some(episode)) = (title, season, episode) {
+        return judge(title, &Wanted::new(season, episode)) != Verdict::Mismatch;
+    }
     let Some(tag) = parse_episode(title) else {
         return true;
     };
@@ -526,6 +631,51 @@ mod tests {
             &love_is_blind,
             Some("Love.Is.Blind.S11E13.1080p.WEB.H264-HOTDOGWATER")
         ));
+    }
+
+    #[test]
+    fn a_name_matches_mismatches_or_does_not_say() {
+        use Verdict::{Match, Mismatch, Unknown};
+        let mut wanted = Wanted::new(1, 5);
+        wanted.air_date = Some((2026, 1, 2));
+        for (name, verdict) in [
+            ("Show.S01E05.1080p", Match),
+            ("Show.S01E04-E06", Match),
+            ("Show.S01E04", Mismatch),
+            ("Show.S02E05", Mismatch),
+            ("Show.1x05", Match),
+            ("[Grp] Show - 05 (1080p)", Match),
+            ("[Grp] Show - 05 [1080]", Match),
+            ("[Grp] Show - 1071 (1080p)", Mismatch),
+            ("[Grp] Show - 1999", Unknown),
+            ("[Grp] Show - 05v2 [720p].mkv", Match),
+            ("[Grp] Show - 06 (1080p)", Mismatch),
+            ("[Grp] Show - 01-12 [1080p]", Match),
+            ("[Grp] Show - 07 ~ 12 [1080p]", Mismatch),
+            ("Show S2 - 05 [1080p]", Mismatch),
+            ("Show.2026.01.02.1080p", Match),
+            ("Show 2026-01-03 720p", Mismatch),
+            ("Show.S01.1080p", Unknown),
+            ("Show.S02.1080p", Mismatch),
+            ("Show.S01-S03.1080p", Unknown),
+            ("Show.1080p.WEB", Unknown),
+            ("Show.2026.1080p", Unknown),
+            ("Title - 1922 (2017) 1080p", Unknown),
+        ] {
+            assert_eq!(judge(name, &wanted), verdict, "{name}");
+        }
+        // A range of seasons holds each of them, and no other.
+        let second = Wanted::new(2, 1);
+        assert_eq!(judge("Show.S01-S03.1080p", &second), Unknown);
+        assert_eq!(judge("Show.S01-S03.1080p", &Wanted::new(4, 1)), Mismatch);
+        assert_eq!(judge("Show Season 1-3", &second), Unknown);
+        // A file's own tag counts more than the range its release is named by.
+        assert_eq!(judge("Show.S01-S03.S02E05", &Wanted::new(2, 5)), Match);
+        // Without an absolute number or an air date, those forms do not say.
+        let later = Wanted::new(2, 5);
+        assert_eq!(judge("[Grp] Show - 17 (1080p)", &later), Unknown);
+        assert_eq!(judge("Show.2026.01.03.1080p", &later), Unknown);
+        assert_eq!(judge("Show S2 - 05 [1080p]", &later), Match);
     }
 
     #[test]

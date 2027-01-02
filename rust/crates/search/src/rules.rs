@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use fancy_regex::Regex;
+use infinidysk_core::episode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -307,22 +308,13 @@ static EPISODE: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 static SEASON: LazyLock<Regex> =
-    LazyLock::new(|| tag(r"s[0-9]{1,2}|season[. _-]?[0-9]{1,2}", WORD));
-
-/// ` - 05` before a bracket or the end: absolute numbering. A year in brackets after it
-/// means a movie with a number in its name.
-static ABSOLUTE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\s-\s[0-9]{1,3}(?:v[0-9])?(?:\s*[\[(](?![12][0-9]{3}[\])])|\.(?:mkv|mp4|avi)$|$)",
-    )
-    .expect("valid regex literal")
-});
+    LazyLock::new(|| tag(r"s[0-9]{1,2}|seasons?[. _-]?[0-9]{1,2}", WORD));
 
 impl Kind {
     /// Read from the name, for lists that do not say what was asked for.
     #[must_use]
     pub fn of_name(name: &str) -> Self {
-        if EPISODE.is_match(name).unwrap_or(false) || ABSOLUTE.is_match(name).unwrap_or(false) {
+        if EPISODE.is_match(name).unwrap_or(false) || episode::absolute_numbers(name).is_some() {
             Self::Episode
         } else if SEASON.is_match(name).unwrap_or(false) {
             Self::SeasonPack
@@ -679,6 +671,7 @@ mod tests {
         assert_eq!(Kind::of_name("Show.1x02"), Kind::Episode);
         assert_eq!(Kind::of_name("Show.S01.1080p"), Kind::SeasonPack);
         assert_eq!(Kind::of_name("Show Season 2"), Kind::SeasonPack);
+        assert_eq!(Kind::of_name("Show.Seasons.1-3"), Kind::SeasonPack);
         assert_eq!(Kind::of_name(WEB), Kind::Movie);
     }
 
