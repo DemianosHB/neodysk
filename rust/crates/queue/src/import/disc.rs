@@ -97,8 +97,10 @@ impl Root {
         } else {
             rest.len() == 1
                 && extension(&rest[0]).is_some_and(|(_, e)| {
-                    ["m2ts", "mpls", "clpi", "bdmv", "bdjo", "jar", "inf", "crt"]
-                        .contains(&e.as_str())
+                    [
+                        "m2ts", "mpls", "clpi", "bdmv", "bdjo", "jar", "inf", "crt", "ssif",
+                    ]
+                    .contains(&e.as_str())
                 })
         }
     }
@@ -138,26 +140,24 @@ pub(super) async fn collapse(
         .collect();
     let (playlists, complete) = read_playlists(job, &outputs, &root).await?;
     // A playlist left out could have been the main title, or an episode before these.
-    if !complete && !names_season(release) {
-        return Ok(outputs);
-    }
-    let Some(main) = mpls::main_title(&playlists, &sizes) else {
-        return Ok(outputs);
-    };
+    let main = mpls::main_title(&playlists, &sizes).filter(|_| complete || names_season(release));
 
-    let first = main.items.first().and_then(|i| clips.get(&i.clip));
-    let protected = outputs.iter().any(|o| {
-        root.below(&o.path)
-            .and_then(<[String]>::first)
-            .is_some_and(|d| d.eq_ignore_ascii_case("AACS"))
-    });
+    // Also without a title: a disc left as it is would still play its largest clip.
     // Posted without its folders, a disc shows no `AACS`, so the clip is always read.
-    if (protected || !root.tree)
-        && let Some(&first) = first
-    {
-        let volume = Volume::of("clip".to_owned(), &outputs[first].meta);
+    let protected = !root.tree
+        || outputs.iter().any(|o| {
+            root.below(&o.path)
+                .and_then(<[String]>::first)
+                .is_some_and(|d| d.eq_ignore_ascii_case("AACS"))
+        });
+    let probed = match main {
+        Some(main) => main.items.first().map(|i| &i.clip),
+        None => sizes.iter().max_by_key(|(_, size)| **size).map(|(c, _)| c),
+    };
+    if protected && let Some(&at) = probed.and_then(|clip| clips.get(clip)) {
+        let volume = Volume::of("clip".to_owned(), &outputs[at].meta);
         let data = volume
-            .read(job, 0, PROBE.min(outputs[first].meta.size()))
+            .read(job, 0, PROBE.min(outputs[at].meta.size()))
             .await?;
         if data.chunks(PACKET).any(scrambled) {
             return Err(Error::Unsupported(
@@ -165,6 +165,9 @@ pub(super) async fn collapse(
             ));
         }
     }
+    let Some(main) = main else {
+        return Ok(outputs);
+    };
 
     let stem = names::sanitize(release).unwrap_or_else(|| "disc".to_owned());
     let mut titles: Vec<(String, &Playlist)> = vec![(format!("{stem}.m2ts"), main)];
