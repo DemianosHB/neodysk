@@ -69,6 +69,7 @@ use tracing::{debug, info, warn};
 
 use crate::analyzed::Analyzed;
 use crate::availability::{self, Availability};
+use infinidysk_core::link;
 use infinidysk_core::{FileMeta, JobId, NzbFile, Segment, Segments, redact};
 use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
 use infinidysk_db::{Db, HealthState, Item, JobStatus};
@@ -499,6 +500,17 @@ async fn stream(
     let Some(resolved) = search::resolve_url_token(&state.search, &url_token).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // A native entry is fetched past neodysk, so a link with a bandwidth or data limit
+    // gets none: neither could be enforced there (#1383).
+    let metered = resolved.access_id.is_some_and(|id| {
+        state
+            .search
+            .service
+            .access()
+            .meter()
+            .limits(id)
+            .is_some_and(|l| l.max_bytes_per_sec > 0 || l.monthly_bytes > 0)
+    });
     let token = resolved.profile_token;
     if state.search.service.get_profile(&token).await.is_none() {
         return StatusCode::NOT_FOUND.into_response();
@@ -562,6 +574,7 @@ async fn stream(
                 episode,
             )
         })
+        .filter(|s| !metered || s.nzb_url.is_none())
         .collect();
     search::cors_headers(Json(StreamResponse { streams }).into_response())
 }
@@ -755,6 +768,7 @@ async fn subtitles(
     let Some(resolved) = search::resolve_url_token(&state.search, &url_token).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let access_id = resolved.access_id;
     let token = resolved.profile_token;
     if state.search.service.get_profile(&token).await.is_none() {
         return StatusCode::NOT_FOUND.into_response();
@@ -828,7 +842,7 @@ async fn subtitles(
                         id: format!("{}:{}", item.id, stream.ordinal),
                         label: stream.title.clone().or_else(|| Some(lang.clone())),
                         lang,
-                        url: view_url(base, &format!("{dir}/{name}"), &settings),
+                        url: view_url(base, &format!("{dir}/{name}"), &settings, access_id),
                     });
                 }
             } else if infinidysk_core::subs::is_subtitle(&item.name)
@@ -838,7 +852,7 @@ async fn subtitles(
                     id: item.id.to_string(),
                     label: Some(lang.clone()),
                     lang,
-                    url: view_url(base, &item.path, &settings),
+                    url: view_url(base, &item.path, &settings, access_id),
                 });
             }
         }
@@ -896,12 +910,68 @@ fn cached_sidecar_subtitles(
 }
 
 /// A `/view` URL that serves `path` (a `/content/…` path, real or virtual) to a player.
-fn view_url(base: &str, path: &str, settings: &PlayView) -> String {
-    format!(
-        "{base}/view{}?downloadKey={}",
-        encode_path(path),
-        settings.download_key
-    )
+/// An access link gets a key of its own for that one file, never the shared one (#1383).
+fn view_url(base: &str, path: &str, settings: &PlayView, link: Option<uuid::Uuid>) -> String {
+    let encoded = encode_path(path);
+    match link {
+        Some(link) => format!(
+            "{base}/view{encoded}?{}",
+            link_query(settings, path, link, link::UNCOUNTED)
+        ),
+        None => format!("{base}/view{encoded}?downloadKey={}", settings.download_key),
+    }
+}
+
+/// The query of a `/view` URL that only works for `link`, counting as `stream`.
+fn link_query(settings: &PlayView, path: &str, link: uuid::Uuid, stream: &str) -> String {
+    let secret = if settings.strm_key.is_empty() {
+        &settings.download_key
+    } else {
+        &settings.strm_key
+    };
+    let key = infinidysk_webdav::link_view_key(secret, path, link, stream);
+    format!("downloadKey={key}&link={link}&stream={stream}")
+}
+
+/// What a play of an access link answers: its bytes counted against the link, and a
+/// redirect to the library turned into a URL that still knows the link (#1383).
+fn under_link(
+    mut response: Response,
+    slot: Option<link::Slot>,
+    link: uuid::Uuid,
+    stream: &str,
+    prefix: &str,
+    settings: &PlayView,
+) -> Response {
+    if response.status() == StatusCode::FOUND {
+        let view = format!("{prefix}/view/");
+        let url = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|url| url.strip_prefix(&view))
+            .and_then(|url| url.split_once('?'))
+            .and_then(|(path, query)| {
+                let extension = query.split('&').find(|p| p.starts_with("extension="))?;
+                let query = link_query(settings, path, link, stream);
+                HeaderValue::from_str(&format!("{view}{path}?{query}&{extension}")).ok()
+            });
+        if let Some(url) = url {
+            response.headers_mut().insert(header::LOCATION, url);
+        }
+        // The `/view` request takes its own place under the same stream.
+        return response;
+    }
+    match slot {
+        Some(slot) if response.status().is_success() => {
+            response.map(|body| infinidysk_webdav::metered_body(body, slot))
+        }
+        Some(slot) => {
+            slot.discard();
+            response
+        }
+        None => response,
+    }
 }
 
 /// A player-facing URL for one sidecar subtitle of a streamed release: the play route of the
@@ -1363,6 +1433,40 @@ async fn play(
     // One read of the settings for the whole request, passed down (#664).
     let settings = state.view().await;
     let prefix = public_path_prefix(&headers, configured_base_url(&settings), &uri);
+    // An access link counts one stream per piece of content, and its place is taken before
+    // any NZB is fetched, so a refusal costs no indexer hit (#1383). A subtitle and a
+    // probe serve no video: only the end date applies, which the token check covered.
+    let link = resolved.access_id.map(|id| {
+        let entry = state.search.service.cache().get(nzb_token);
+        let content = entry
+            .as_ref()
+            .and_then(|e| content_group_key(&e.r#type, &e.id))
+            .unwrap_or_else(|| nzb_token.to_owned());
+        (id, content, entry)
+    });
+    let mut slot = None;
+    if let Some((id, content, entry)) = &link
+        && sidecar.is_none()
+        && method != Method::HEAD
+    {
+        match state.search.service.access().acquire(*id, content) {
+            Ok(taken) => slot = Some(taken),
+            Err(refused) => {
+                match entry {
+                    Some(entry) => {
+                        record_refusal(&state, entry, resolved.label.as_deref(), refused);
+                    }
+                    // Not cached any more: the refusal is still logged, by its content key.
+                    None => state.search.service.access().meter().report_refused(
+                        *id,
+                        refused,
+                        content.clone(),
+                    ),
+                }
+                return infinidysk_webdav::link_refused(refused);
+            }
+        }
+    }
     let req = DirectReq {
         headers: &headers,
         head: method == Method::HEAD,
@@ -1381,6 +1485,10 @@ async fn play(
         Some(name) => play_sidecar(&state, &token, &nzb_token, name, &req).await,
         None => handle(&state, &token, &nzb_token, &prefix, &settings, &req).await,
     };
+    if let Some((id, content, _)) = &link {
+        let stream = link::stream_id(content);
+        response = under_link(response, slot, *id, &stream, &prefix, &settings);
+    }
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store, no-cache, must-revalidate"),
@@ -2744,6 +2852,7 @@ pub(crate) fn build_fallback_queue(
             video_codec: prefer_only(&rules.video_codec),
             audio: prefer_only(&rules.audio),
             group: prefer_only(&rules.group),
+            patterns: rules.patterns.clone(),
             ..Rules::default()
         };
         ordered = order
@@ -6711,6 +6820,28 @@ pub(crate) fn record_follower_stream(
     );
 }
 
+/// A Watchdog row for a play an access link's limits refused (#1383).
+fn record_refusal(state: &Arc<Play>, entry: &Entry, label: Option<&str>, refused: link::Refused) {
+    let click_id = uuid::Uuid::new_v4().as_simple().to_string();
+    state.note_click(&click_id, label);
+    let primary = entry.primary();
+    record_attempt(
+        state,
+        &click_id,
+        primary,
+        &entry.r#type,
+        &primary.title,
+        0,
+        WatchdogOutcome::LinkRefused,
+        Some(refused.message().to_owned()),
+        &HashMap::new(),
+        false,
+        content_group_key(&entry.r#type, &entry.id).as_deref(),
+        None,
+        None,
+    );
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "v1 watchdog row: click, candidate, request and outcome context"
@@ -7880,6 +8011,30 @@ mod tests {
         let q = build_fallback_queue(&e, None, false, &[], QualitySortMode::Off, &rules);
         let urls: Vec<&str> = q.iter().map(|c| c.nzb_url.as_str()).collect();
         assert_eq!(urls, ["u1", "u3", "u4", "u2"]);
+    }
+
+    #[test]
+    fn fallback_queue_tries_higher_pattern_scores_first() {
+        let e = entry(
+            vec![
+                candidate("A", 1000, "u1"),
+                candidate("B", 900, "u2"),
+                candidate("C.goodtag", 800, "u3"),
+            ],
+            0,
+        );
+        let rules = Rules {
+            patterns: vec![infinidysk_search::rules::Pattern {
+                name: "good".to_owned(),
+                pattern: "goodtag".to_owned(),
+                score: 5,
+            }],
+            ..Rules::default()
+        };
+        let q = build_fallback_queue(&e, None, false, &[], QualitySortMode::Off, &rules);
+        let urls: Vec<&str> = q.iter().map(|c| c.nzb_url.as_str()).collect();
+        // The clicked release stays first; the rest follow the score.
+        assert_eq!(urls, ["u1", "u3", "u2"]);
     }
 
     #[test]

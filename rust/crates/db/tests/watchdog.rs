@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use infinidysk_db::Db;
 use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
 
-const OUTCOMES: [(WatchdogOutcome, i16, &str); 10] = [
+const OUTCOMES: [(WatchdogOutcome, i16, &str); 11] = [
     (WatchdogOutcome::PreVerifyAvailable, 0, "PreVerifyAvailable"),
     (WatchdogOutcome::PreVerifyDead, 1, "PreVerifyDead"),
     (WatchdogOutcome::PreVerifyTimeout, 2, "PreVerifyTimeout"),
@@ -18,6 +18,7 @@ const OUTCOMES: [(WatchdogOutcome, i16, &str); 10] = [
     (WatchdogOutcome::BudgetTimeout, 7, "BudgetTimeout"),
     (WatchdogOutcome::ExcludedByPattern, 8, "ExcludedByPattern"),
     (WatchdogOutcome::Streamed, 9, "Streamed"),
+    (WatchdogOutcome::LinkRefused, 10, "LinkRefused"),
 ];
 
 fn now_ms() -> i64 {
@@ -61,7 +62,7 @@ fn every_outcome_round_trips_through_its_v1_ordinal() {
 
 #[test]
 fn an_ordinal_outside_the_v1_set_reads_as_available() {
-    for unknown in [-1, 10, 42, i16::MAX, i16::MIN] {
+    for unknown in [-1, 11, 42, i16::MAX, i16::MIN] {
         assert_eq!(
             WatchdogOutcome::from_i16(unknown),
             WatchdogOutcome::PreVerifyAvailable,

@@ -9,10 +9,11 @@ export function entryKey(e: WatchdogEntry): string {
 }
 
 /**
- * The outcomes the "Only failures" filter counts. The server reports ten; these five say that a
+ * The outcomes the "Only failures" filter counts. The server reports eleven; these five say that a
  * candidate did not work: it was found dead, its queue job or enqueue failed, or it ran out of
  * time. `Cancelled` (the play stopped trying) and `ExcludedByPattern` (the user's own rule ruled
- * the candidate out) are decisions, not defects. `PreVerifyAvailable`, `QueueCompleted` and
+ * the candidate out) are decisions, not defects, and so is `LinkRefused` (an access link's
+ * limit). `PreVerifyAvailable`, `QueueCompleted` and
  * `Streamed` worked. A new server outcome is not a failure until it is added here.
  */
 const FAILURE_OUTCOMES: ReadonlySet<string> = new Set([

@@ -340,6 +340,8 @@ struct Opening {
 }
 
 pub struct Vfs {
+    /// Limits of access links (#1383), for reads served under one; set once at startup.
+    link_meter: std::sync::OnceLock<Arc<infinidysk_core::link::LinkMeter>>,
     db: Db,
     client: Arc<Client>,
     budget: RwLock<Budget>,
@@ -581,6 +583,16 @@ pub struct MetaCacheStats {
 }
 
 impl Vfs {
+    /// Names the meter of the access links; the first call wins.
+    pub fn set_link_meter(&self, meter: Arc<infinidysk_core::link::LinkMeter>) {
+        let _ = self.link_meter.set(meter);
+    }
+
+    #[must_use]
+    pub fn link_meter(&self) -> Option<&Arc<infinidysk_core::link::LinkMeter>> {
+        self.link_meter.get()
+    }
+
     fn paced_read_ahead(&self, origin: &Origin) -> Option<pace::PaceOptions> {
         pace::PaceOptions::for_delivery(&self.paces, origin)
     }
@@ -594,6 +606,7 @@ impl Vfs {
         mount_dir: &str,
     ) -> Self {
         Self {
+            link_meter: std::sync::OnceLock::new(),
             db,
             client,
             budget: RwLock::new(budget),

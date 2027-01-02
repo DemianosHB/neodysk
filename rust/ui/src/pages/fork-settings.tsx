@@ -192,7 +192,7 @@ function ProfileSheet({
           <TagInput id="prof-edit-audio" value={draft.preferredAudioLanguages ?? []} disabled={false} onChange={(v) => set({ preferredAudioLanguages: v.length ? v : null })} />
         </Field>
       </FieldGroup>
-      <ProfileRulesFields rules={draft.rules} onChange={(rules) => set({ rules })} />
+      <ProfileRulesFields name={draft.name} rules={draft.rules} onChange={(rules) => set({ rules })} />
       <FieldGroup title={t("settings.profiles.group.fallback")}>
         {fallback("movie")}
         {fallback("tv")}

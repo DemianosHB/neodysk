@@ -70,6 +70,23 @@ The link has the same shape as the profile URL, with the access token (`ndaddon_
 - Existing installs need no change: profile URLs keep working until you turn on **Require access links** (`addon.require_access_tokens`). Once on, a bare profile token answers `404` as well. A tip on the Recommendations page suggests it once the first link exists.
 - A link follows its profile: when the profile is removed, the link opens nothing until a profile with that token is back.
 
+## Limits per link
+
+Each link can have its own limits, set with the gauge button on its row. All are empty (no limit) for a new link and for links from before this feature; a change applies to the next request, without a restart. Units are decimal.
+
+| Limit | What happens at the limit |
+| - | - |
+| Streams at the same time | A play of another movie or episode answers `429` before any indexer is asked. Ranges, seeks, reconnects and failover of what already plays never count again. A stream counts until 30 seconds after its last request ended. |
+| Bandwidth in MB/s | All streams of the link share it. Other links are not slowed, also when they read the same file. |
+| Data per month in GB | New streams are refused for the rest of the calendar month (server time); one that is running may finish. Bytes sent to players are written once a minute, so a crash loses at most that much. |
+| Last day of the link | From the next midnight the link answers like a revoked one and shows **Expired**. |
+
+- Refused plays appear in the **Watchdog** log with the person's name and the reason.
+- Limits hold for URLs the link gets. Before this release, subtitle URLs handed to a link carried the key that opens `/view` for every library file; someone who kept one can still use it without limits. Changing `webdav.download_key` ends that, and also breaks STRM files written with the old key.
+- A link with a bandwidth or data limit lists no native `nzbUrl` entries: Stremio fetches those itself, so neodysk could not enforce either.
+- The limits cover the addon's play URLs and the `/view` URLs they redirect to. NZB downloads and subtitles only follow the end date. WebDAV and the mount have no limits.
+- The shared profile URL stays unlimited. Turn on **Require access links** if everyone should be limited.
+
 ## Report playback to Trakt, Simkl or MDBList
 
 An access link can be connected to a Trakt, Simkl or MDBList account, one of each if you like, so what that person plays through the addon shows up in their history. It is off until you connect a link. Bare profile tokens are shared by several people and are never reported.

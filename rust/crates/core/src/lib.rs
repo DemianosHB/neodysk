@@ -5,6 +5,7 @@ pub mod blob;
 pub mod crypt;
 pub mod episode;
 pub mod gate;
+pub mod link;
 pub mod matroska;
 pub mod media;
 mod meta;
