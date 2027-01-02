@@ -4505,8 +4505,10 @@
           "name": "Nom du motif {{row}}",
           "name_placeholder": "Nom",
           "pattern": "Motif {{row}}",
+          "pattern_placeholder": "\\.remastered\\.",
           "remove": "Retirer le motif {{row}}",
           "score": "Score du motif {{row}}",
+          "score_placeholder": "0",
           "title": "Motifs de nom"
         },
         "per_resolution": "Maximum par résolution",

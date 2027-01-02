@@ -4588,8 +4588,10 @@
           "name": "Name of pattern {{row}}",
           "name_placeholder": "Name",
           "pattern": "Pattern {{row}}",
+          "pattern_placeholder": "\\.remastered\\.",
           "remove": "Remove pattern {{row}}",
           "score": "Score of pattern {{row}}",
+          "score_placeholder": "0",
           "title": "Name patterns"
         },
         "per_resolution": "Most per resolution",

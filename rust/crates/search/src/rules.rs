@@ -3,7 +3,7 @@
 //! rule changes nothing.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use fancy_regex::Regex;
 use infinidysk_core::episode;
@@ -297,19 +297,27 @@ pub struct Pattern {
 
 /// `pattern` compiled, once per distinct text: profiles are cloned for every search.
 fn compiled(pattern: &str) -> Option<Arc<regex::Regex>> {
+    let found = cache().get(pattern).cloned();
+    found.unwrap_or_else(|| {
+        let built = build(pattern).ok().map(Arc::new);
+        remember(pattern, built.clone());
+        built
+    })
+}
+
+fn cache() -> MutexGuard<'static, HashMap<String, Option<Arc<regex::Regex>>>> {
     static CACHE: LazyLock<Mutex<HashMap<String, Option<Arc<regex::Regex>>>>> =
         LazyLock::new(Mutex::default);
-    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(found) = cache.get(pattern) {
-        return found.clone();
-    }
+    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn remember(pattern: &str, built: Option<Arc<regex::Regex>>) {
+    let mut cache = cache();
     // Edits leave old texts behind; starting over costs one compile per live pattern.
     if cache.len() >= 10 * MAX_PATTERNS {
         cache.clear();
     }
-    let built = build(pattern).ok().map(Arc::new);
-    cache.insert(pattern.to_owned(), built.clone());
-    built
+    cache.insert(pattern.to_owned(), built);
 }
 
 fn build(pattern: &str) -> Result<regex::Regex, regex::Error> {
@@ -475,8 +483,10 @@ impl Rules {
                     "the score of pattern {which} is between -{MAX_SCORE} and {MAX_SCORE}"
                 ));
             }
-            if let Err(e) = build(&p.pattern) {
-                return Err(format!("pattern {which}: {e}"));
+            // Kept, so that no search compiles the pattern of saved settings.
+            match build(&p.pattern) {
+                Ok(built) => remember(&p.pattern, Some(Arc::new(built))),
+                Err(e) => return Err(format!("pattern {which}: {e}")),
             }
         }
         Ok(())
