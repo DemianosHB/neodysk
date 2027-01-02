@@ -1069,6 +1069,19 @@ pub async fn serve_with_primary(
     fork_ctx_impl.set_arr_probes(Arc::clone(&arr_probes));
     fork_ctx_impl.set_metrics(Arc::clone(&metrics));
     fork_ctx_impl.set_titles(Arc::clone(&titles));
+    let (scrobbling, opened) = crate::scrobble::Scrobbling::channel();
+    fork_ctx_impl.set_scrobbling(scrobbling);
+    let scrobble_task = spawn_named("scrobble", {
+        let parts = crate::scrobble::Parts {
+            db: db.clone(),
+            config: Arc::clone(&config),
+            search: Arc::clone(&search_service),
+            vfs: Arc::clone(&vfs),
+            trakt_base: crate::watchlists::Endpoints::default().trakt,
+        };
+        let cancel = cancel.clone();
+        async move { crate::scrobble::run(parts, opened, cancel).await }
+    });
     let fork_ctx = fork_ctx_impl.clone() as Arc<dyn infinidysk_forkapi::ForkContext>;
     let sab = Sab::new(sab::Parts {
         queue: Arc::clone(&queue),
@@ -1422,6 +1435,10 @@ pub async fn serve_with_primary(
         notifier,
         feeds: Arc::clone(&feeds),
         watchlists: Arc::clone(&watchlists),
+        scrobble: Arc::new(crate::scrobble::accounts::Accounts::new(
+            db.clone(),
+            &crate::watchlists::Endpoints::default().trakt,
+        )),
         titles,
         database: Arc::clone(&database),
         api_docs: boot.api_docs,
@@ -1581,6 +1598,7 @@ pub async fn serve_with_primary(
     if let Some(saver) = altmount_strm_saver {
         saver.finish(DRAIN).await;
     }
+    let _ = scrobble_task.await;
     let _ = metrics_task.await;
     let _ = quota_task.await;
     #[cfg(target_os = "linux")]

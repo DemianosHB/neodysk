@@ -8,6 +8,7 @@ import { appOrigin } from "../base";
 import { ago, stamp } from "../format";
 import { copyText, notAPassword, usePatchSettings, useSettings } from "../settings";
 import { ConfirmDialog, Empty, Field, Loading, NotRefreshed, ReadFailure, SettingsSection, Status } from "../ui";
+import { TraktApp, TraktCell } from "./addon-trakt";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -119,6 +120,7 @@ export function AddonAccess() {
                 <TableHead>{t("addon_access.column.label")}</TableHead>
                 <TableHead>{t("addon_access.column.profile")}</TableHead>
                 <TableHead>{t("addon_access.column.last_used")}</TableHead>
+                <TableHead>{t("addon_access.column.trakt")}</TableHead>
                 <TableHead className="w-0" />
               </TableRow>
             </TableHeader>
@@ -150,6 +152,9 @@ export function AddonAccess() {
                       <span title={stamp(token.last_used_at)}>{ago(token.last_used_at)}</span>
                     )}
                   </TableCell>
+                  <TableCell>
+                    <TraktCell token={token} available={tokens.data.trakt_available} />
+                  </TableCell>
                   <TableCell className="w-0">
                     <div className="flex items-center gap-1">
                       {token.revoked_at == null && (
@@ -179,6 +184,7 @@ export function AddonAccess() {
             </TableBody>
           </Table>
         )}
+        <TraktApp />
       </div>
 
       <AddDialog

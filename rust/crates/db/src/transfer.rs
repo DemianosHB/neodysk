@@ -72,6 +72,8 @@ pub(crate) const TABLES: &[(&str, Key)] = &[
     ("nntp_tokens", Key::One("id")),
     // #794 (migration 0040): per-person access tokens of the addon and the Newznab adapter.
     ("addon_tokens", Key::One("id")),
+    // #1381 (migration 0057): the accounts playback of an access token is reported to.
+    ("scrobble_accounts", Key::Two("token_id", "service")),
     ("passkeys", Key::One("id")),
     // #828 (migration 0044): addresses blocked after repeated failed sign-ins.
     ("ip_blocks", Key::One("address")),

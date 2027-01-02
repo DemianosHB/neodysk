@@ -62,6 +62,9 @@ pub struct AppForkContext {
     /// The metadata service of the addon's title catalog; set at boot, and a harness
     /// without one offers no such catalog.
     titles: std::sync::OnceLock<Arc<crate::titles::Titles>>,
+    /// Where direct play reports what is opened through an access link (#1381); set at
+    /// boot, and a harness without it reports nothing.
+    scrobbling: std::sync::OnceLock<crate::scrobble::Scrobbling>,
 }
 
 impl AppForkContext {
@@ -85,7 +88,13 @@ impl AppForkContext {
             metrics: std::sync::RwLock::new(None),
             fetcher: std::sync::OnceLock::new(),
             titles: std::sync::OnceLock::new(),
+            scrobbling: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Wires the playback reporting (see field doc).
+    pub fn set_scrobbling(&self, scrobbling: crate::scrobble::Scrobbling) {
+        let _ = self.scrobbling.set(scrobbling);
     }
 
     /// Wires the title search (see field doc).
@@ -429,6 +438,12 @@ impl ForkContext for AppForkContext {
             drop(store);
             payload
         })
+    }
+
+    fn playback_opened(&self, playback: infinidysk_forkapi::Playback) {
+        if let Some(scrobbling) = self.scrobbling.get() {
+            scrobbling.opened(playback);
+        }
     }
 
     fn titles_enabled(&self) -> BoxFuture<'_, bool> {

@@ -43,6 +43,7 @@ pub mod repair_jobs;
 pub mod replacements;
 pub mod resolution;
 pub mod sab_forward;
+pub mod scrobble;
 pub mod subs;
 pub mod transfer;
 pub mod warden;
@@ -61,6 +62,7 @@ pub use nntp_tokens::{NntpToken, hash_nntp_token};
 pub use passkeys::PasskeyRow;
 use sab_forward::owe_delete;
 pub use sab_forward::{DeleteTarget, Forward, ForwardDelete, ForwardState, ForwardedResult};
+pub use scrobble::ScrobbleAccount;
 pub use watchlists::{WatchlistAuthRow, WatchlistItemRow};
 
 /// The SQLite migrations; [`check_file`] compares a backup's history with them.

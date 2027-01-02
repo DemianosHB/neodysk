@@ -59,6 +59,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/addon/tokens/{id}/trakt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Switches reporting for the token on or off; the login is kept. */
+        put: operations["put_trakt"];
+        post?: never;
+        /** Forgets the Trakt login of the token. */
+        delete: operations["delete_trakt"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/addon/tokens/{id}/trakt/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts the login: shows a code to approve at Trakt. */
+        post: operations["post_trakt_connect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/addon/tokens/{id}/trakt/connect/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Asks whether the code was approved yet. */
+        post: operations["post_trakt_connect_poll"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/arr/discover": {
         parameters: {
             query?: never;
@@ -3319,6 +3371,17 @@ export interface components {
              * @default false
              */
             require_access_tokens: boolean;
+            /**
+             * @description The client id of the user's own Trakt app (#1381). With the secret it enables
+             *     connecting an access token to a Trakt account, so its playback is reported there.
+             * @default
+             */
+            trakt_client_id: string;
+            /**
+             * @description The client secret of that app. Masked like the other secrets.
+             * @default
+             */
+            trakt_client_secret: components["schemas"]["Secret"];
         };
         /** @description One token as the page shows it. Never carries the token itself. */
         AddonTokenView: {
@@ -3341,9 +3404,12 @@ export interface components {
             profile_token: string;
             /** Format: int64 */
             revoked_at?: number | null;
+            trakt?: components["schemas"]["TraktLinkView"] | null;
         };
         AddonTokensView: {
             tokens: components["schemas"]["AddonTokenView"][];
+            /** @description A Trakt app is entered, so a token can be connected. */
+            trakt_available: boolean;
         };
         /**
          * @description Direct-play reads and what they did. They have no health check, so their stream is all
@@ -7507,7 +7573,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2d1a3-a027-7407-bd9d-429bf155f410
+             * @default 01a2d61d-e378-712a-9b86-897300f7a49b
              */
             id: string;
             /**
@@ -8881,6 +8947,9 @@ export interface components {
             name: string;
             state: components["schemas"]["ItemHealth"];
         };
+        ScrobbleEnabled: {
+            enabled: boolean;
+        };
         /**
          * @description v1-fork search settings: `search.exclude-patterns` and the `api.*-user-agent` values,
          *     plus the master switch for the external-ID resolvers.
@@ -9038,7 +9107,9 @@ export interface components {
             /**
              * @description Fork `addon.*` — addressing of the addon and the Newznab adapter.
              * @default {
-             *       "require_access_tokens": false
+             *       "require_access_tokens": false,
+             *       "trakt_client_id": "",
+             *       "trakt_client_secret": ""
              *     }
              */
             addon: components["schemas"]["Addon"];
@@ -10000,6 +10071,13 @@ export interface components {
              */
             until?: number | null;
         };
+        /** @description What the page shows of a token's Trakt login. Never carries its tokens. */
+        TraktLinkView: {
+            /** @description Trakt refused the login; it has to be connected again. */
+            disconnected: boolean;
+            /** @description Playback is reported while this is on. */
+            enabled: boolean;
+        };
         /**
          * @description Complete object bodies on this connection, including verification and marker reads.
          *     A lost PUT reply cannot confirm an upload. These counts exclude partial transfers,
@@ -10788,6 +10866,138 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    put_trakt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScrobbleEnabled"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_trakt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_trakt_connect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectStart"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_trakt_connect_poll: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectState"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
             404: {
                 headers: {
