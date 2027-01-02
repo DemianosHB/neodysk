@@ -4619,6 +4619,27 @@
         "resolution": "Resolution",
         "set_one": "{{count}} set",
         "set_other": "{{count}} set",
+        "share": {
+          "apply": "Take over",
+          "changes": "Taking over “{{name}}” changes these rules. They are stored when you save the profile.",
+          "choose_file": "Choose a file",
+          "copy": "Copy rules",
+          "document": "Rules to import",
+          "download": "Export rules",
+          "episode_size": "Episode size",
+          "import": "Import rules",
+          "import_hint": "Paste exported rules or choose the file.",
+          "import_title": "Import rules",
+          "movie_size": "Movie size",
+          "problem": {
+            "fields": "This document has fields or values this version does not know.",
+            "json": "This is not a JSON document.",
+            "kind": "This is not an export of neodysk search rules.",
+            "version": "This export comes from a newer version of neodysk."
+          },
+          "same": "These rules are the ones the profile already has.",
+          "unset": "not set"
+        },
         "sort": {
           "add": "Add sort step",
           "audio": "Audio format",

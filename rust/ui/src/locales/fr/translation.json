@@ -4537,6 +4537,27 @@
         "resolution": "Résolution",
         "set_one": "{{count}} définie",
         "set_other": "{{count}} définies",
+        "share": {
+          "apply": "Reprendre",
+          "changes": "Reprendre « {{name}} » modifie ces règles. Elles sont enregistrées quand vous enregistrez le profil.",
+          "choose_file": "Choisir un fichier",
+          "copy": "Copier les règles",
+          "document": "Règles à importer",
+          "download": "Exporter les règles",
+          "episode_size": "Taille d'un épisode",
+          "import": "Importer des règles",
+          "import_hint": "Collez des règles exportées ou choisissez le fichier.",
+          "import_title": "Importer des règles",
+          "movie_size": "Taille d'un film",
+          "problem": {
+            "fields": "Ce document contient des champs ou des valeurs que cette version ne connaît pas.",
+            "json": "Ce n'est pas un document JSON.",
+            "kind": "Ce n'est pas un export de règles de recherche neodysk.",
+            "version": "Cet export vient d'une version plus récente de neodysk."
+          },
+          "same": "Ce sont les règles que le profil a déjà.",
+          "unset": "non définie"
+        },
         "sort": {
           "score": "Score des motifs",
           "title": "Ordre de tri",
