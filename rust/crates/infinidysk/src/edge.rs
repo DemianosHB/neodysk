@@ -95,29 +95,38 @@ impl Filler {
         mut imports: mpsc::UnboundedReceiver<Vec<ItemId>>,
         mut listings: broadcast::Receiver<ListingChange>,
     ) {
-        let mut every = tokio::time::interval(RECONCILE_EVERY);
-        // The class a restart read back may hold files deleted since.
-        let mut changed = true;
-        loop {
-            tokio::select! {
-                () = self.cancel.cancelled() => return,
-                Some(files) = imports.recv() => {
-                    for file in files {
-                        self.fill(file).await;
-                    }
+        // Apart from each other: a fill may wait as long as something plays.
+        let fill = async {
+            while let Some(files) = imports.recv().await {
+                for file in files {
+                    self.fill(file).await;
                 }
-                change = listings.recv() => {
-                    if matches!(change, Err(broadcast::error::RecvError::Closed)) {
-                        return;
+            }
+        };
+        let reconcile = async {
+            let mut every = tokio::time::interval(RECONCILE_EVERY);
+            // The class a restart read back may hold files deleted since.
+            let mut changed = true;
+            loop {
+                tokio::select! {
+                    change = listings.recv() => {
+                        if matches!(change, Err(broadcast::error::RecvError::Closed)) {
+                            return;
+                        }
+                        changed = true;
                     }
-                    changed = true;
-                }
-                _ = every.tick() => {
-                    if std::mem::take(&mut changed) {
-                        self.reconcile().await;
+                    _ = every.tick() => {
+                        if std::mem::take(&mut changed) {
+                            self.reconcile().await;
+                        }
                     }
                 }
             }
+        };
+        tokio::select! {
+            () = self.cancel.cancelled() => {}
+            // Without listing changes there is nothing left to do; imports end with them.
+            () = async { tokio::join!(fill, reconcile); } => {}
         }
     }
 

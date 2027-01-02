@@ -116,8 +116,10 @@ struct Index {
     pinned: HashSet<u128>,
     /// Bytes held by pinned entries.
     pinned_bytes: u64,
-    /// The edge class: article key to the file that owns it, whether or not it is held.
-    edge: HashMap<u128, u128>,
+    /// The edge class: article key to the files that have it, whether or not it is held.
+    edge: HashMap<u128, Vec<u128>>,
+    /// Edge entries held now and not pinned.
+    edge_items: u64,
     /// Bytes held by edge entries that are not pinned.
     edge_bytes: u64,
 }
@@ -136,6 +138,7 @@ impl Index {
             self.pinned_bytes += bytes;
         } else if self.edge.contains_key(&key) {
             self.edge_bytes += bytes;
+            self.edge_items += 1;
         }
     }
 
@@ -144,6 +147,7 @@ impl Index {
             self.pinned_bytes -= bytes;
         } else if self.edge.contains_key(&key) {
             self.edge_bytes -= bytes;
+            self.edge_items -= 1;
         }
     }
 
@@ -169,14 +173,29 @@ impl Index {
         self.recount();
     }
 
+    /// Takes these files off every edge article, and out of the class the articles no
+    /// file has any more; `true` when one of them had any. The caller recounts.
+    fn drop_owners(&mut self, gone: &HashSet<u128>) -> bool {
+        let mut had = false;
+        self.edge.retain(|_, owners| {
+            let before = owners.len();
+            owners.retain(|o| !gone.contains(o));
+            had |= owners.len() < before;
+            !owners.is_empty()
+        });
+        had
+    }
+
     fn recount(&mut self) {
         self.pinned_bytes = 0;
         self.edge_bytes = 0;
+        self.edge_items = 0;
         for (key, entry) in &self.entries {
             if self.pinned.contains(key) {
                 self.pinned_bytes += entry.bytes;
             } else if self.edge.contains_key(key) {
                 self.edge_bytes += entry.bytes;
+                self.edge_items += 1;
             }
         }
     }
@@ -316,17 +335,12 @@ impl Disk {
     pub(crate) fn stats(&self) -> DiskStats {
         let (bytes, items, pinned_items, pinned_bytes, edge_items, edge_bytes) = {
             let index = self.lock();
-            let edge_items = index
-                .edge
-                .keys()
-                .filter(|k| index.entries.contains_key(k) && !index.pinned.contains(k))
-                .count();
             (
                 index.total,
                 index.entries.len() as u64,
                 index.pinned.len() as u64,
                 index.pinned_bytes,
-                edge_items as u64,
+                index.edge_items,
                 index.edge_bytes,
             )
         };
@@ -401,12 +415,16 @@ impl Disk {
         let keys: Vec<u128> = keys.into_iter().collect();
         {
             let mut index = self.lock();
-            let before = index.edge.len();
-            index.edge.retain(|_, held| *held != owner);
-            if keys.is_empty() && index.edge.len() == before {
+            let had = index.drop_owners(&HashSet::from([owner]));
+            if keys.is_empty() && !had {
                 return;
             }
-            index.edge.extend(keys.into_iter().map(|key| (key, owner)));
+            for key in keys {
+                let owners = index.edge.entry(key).or_default();
+                if !owners.contains(&owner) {
+                    owners.push(owner);
+                }
+            }
             index.recount();
         }
         self.save_edge();
@@ -417,14 +435,14 @@ impl Disk {
     pub(crate) fn remove_edge_owners(self: &Arc<Self>, owners: &HashSet<u128>) {
         {
             let mut index = self.lock();
-            index.edge.retain(|_, owner| !owners.contains(owner));
+            index.drop_owners(owners);
             index.recount();
         }
         self.save_edge();
     }
 
     pub(crate) fn edge_owners(&self) -> HashSet<u128> {
-        self.lock().edge.values().copied().collect()
+        self.lock().edge.values().flatten().copied().collect()
     }
 
     fn save_edge(self: &Arc<Self>) {
@@ -579,9 +597,11 @@ impl Disk {
     /// Takes the entries to delete out of the index.
     fn choose_victims(&self) -> Vec<u128> {
         let oldest = now().saturating_sub(self.max_age_secs.load(Ordering::Relaxed));
-        let edge_limit = self.edge_limit.load(Ordering::Relaxed);
+        let mut edge_limit = self.edge_limit.load(Ordering::Relaxed);
         let mut index = self.lock();
         let capacity = self.capacity(index.total);
+        // Room stays for what is being played, however large the class may be.
+        edge_limit = edge_limit.min(capacity / 5 * 4);
         let target = if index.total > capacity {
             capacity / 100 * EVICT_TO_PERCENT
         } else {
@@ -800,9 +820,13 @@ async fn load_edge(disk: &Arc<Disk>) {
         return;
     };
     let mut index = disk.lock();
+    let mut loaded: HashMap<u128, Vec<u128>> = HashMap::new();
     for (key, owner) in stored {
+        loaded.entry(key).or_default().push(owner);
+    }
+    for (key, owners) in loaded {
         // What was added since the start is newer than the file.
-        index.edge.entry(key).or_insert(owner);
+        index.edge.entry(key).or_insert(owners);
     }
     index.recount();
 }
@@ -815,7 +839,11 @@ async fn persist_edge(disk: Weak<Disk>, dir: PathBuf) {
     let _saving = disk.edge_saving.lock().await;
     let mut keys: Vec<(u128, u128)> = {
         let index = disk.lock();
-        index.edge.iter().map(|(k, o)| (*k, *o)).collect()
+        index
+            .edge
+            .iter()
+            .flat_map(|(k, owners)| owners.iter().map(|o| (*k, *o)))
+            .collect()
     };
     keys.sort_unstable();
     let mut text = String::new();
@@ -1507,6 +1535,34 @@ mod tests {
         disk.set_edge_limit(0);
         disk.evict().await;
         assert_eq!(held(&disk, &names), [false; 4]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_full_edge_class_leaves_room_for_what_is_playing() {
+        let (disk, dir) = open_empty("room").await;
+        let names = ["e1@x", "e2@x", "e3@x", "e4@x", "n1@x"];
+        write(&disk, &names).await;
+        let file = disk.stats().bytes / 5;
+        disk.add_edge(1, [key("e1@x"), key("e2@x"), key("e3@x"), key("e4@x")]);
+        disk.set_edge_limit(file * 10);
+        disk.set_limits(file * 45 / 10, 3600);
+        disk.evict().await;
+        assert_eq!(held(&disk, &names), [false, true, true, true, true]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn an_article_of_two_files_stays_until_both_leave() {
+        let (disk, dir) = open_empty("shared").await;
+        write(&disk, &["a@x"]).await;
+        disk.add_edge(1, [key("a@x")]);
+        disk.add_edge(2, [key("a@x")]);
+        disk.remove_edge_owners(&[2].into());
+        assert_eq!(disk.stats().edge_items, 1);
+        assert_eq!(disk.edge_owners(), [1].into());
+        disk.add_edge(1, []);
+        assert_eq!(disk.stats().edge_items, 0);
         std::fs::remove_dir_all(dir).ok();
     }
 
