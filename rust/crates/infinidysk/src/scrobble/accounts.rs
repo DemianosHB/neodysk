@@ -29,6 +29,20 @@ struct Pending {
     asking: bool,
 }
 
+/// The poll of one login that is at the service.
+struct Asking<'a> {
+    accounts: &'a Accounts,
+    key: (Uuid, Service),
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        if let Some(pending) = self.accounts.codes().get_mut(&self.key) {
+            pending.asking = false;
+        }
+    }
+}
+
 /// The account rows and the logins that are waiting for their person.
 pub struct Accounts {
     db: Db,
@@ -129,13 +143,17 @@ impl Accounts {
             Ok(code) => code,
             Err(state) => return Ok(state),
         };
+        // Released on every way out, a dropped request included.
+        let _asking = Asking {
+            accounts: self,
+            key,
+        };
         let polled = match service {
             Service::Trakt => self.trakt(apps).poll(&code, now_ms()).await,
             Service::Simkl => self.simkl(apps).poll(&code, now_ms()).await,
             Service::Mdblist => return Ok("no_code"),
         };
         if let Some(pending) = self.codes().get_mut(&key) {
-            pending.asking = false;
             if matches!(polled, Ok(Poll::SlowDown)) {
                 pending.slowed += SLOW_DOWN;
             }
@@ -381,6 +399,19 @@ mod tests {
         // The stub answers the first poll `authorization_pending`, so a second request
         // would have connected.
         assert_eq!((first.unwrap(), second.unwrap()), ("pending", "pending"));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_poll_does_not_hold_back_the_next_one() {
+        let (accounts, _db, token) = accounts(Arc::new(AtomicU16::new(200))).await;
+        accounts.start(token, TRAKT, &app()).await.unwrap();
+        let apps = app();
+        let dropped = tokio::time::timeout(Duration::ZERO, accounts.poll(token, TRAKT, &apps));
+        assert!(dropped.await.is_err());
+        assert_eq!(
+            accounts.poll(token, TRAKT, &apps).await.unwrap(),
+            "connected"
+        );
     }
 
     #[tokio::test]
