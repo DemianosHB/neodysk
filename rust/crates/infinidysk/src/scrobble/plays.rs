@@ -19,6 +19,9 @@ const NO_RUNTIME_BYTES: u64 = 64 * 1024 * 1024;
 /// A read that starts past this is a look for the index at the end, unless it goes on
 /// where the playback stood.
 const INDEX_FROM: f64 = 0.95;
+/// A look for the index is over within this; a read of the end that lasts longer, with
+/// nothing else open, is the person watching the end.
+const INDEX_LOOK_MS: i64 = 30_000;
 /// A new read that starts this close to where the last one stood continues it.
 const CONTINUES: f64 = 0.02;
 /// The most a play without a runtime reports: below the 80 % a service marks as watched.
@@ -142,7 +145,7 @@ impl Play {
         self.played_ms += u64::try_from(until - from).unwrap_or(0);
         self.last_open_ms = until;
         for session in sessions {
-            if !self.is_index_read(session) {
+            if !self.is_index_read(now_ms, session, sessions) {
                 let seen = self.served.entry(session.session).or_insert(0);
                 *seen = (*seen).max(session.served);
             }
@@ -155,18 +158,22 @@ impl Play {
         None
     }
 
-    fn is_index_read(&self, session: &Sample) -> bool {
-        session.from() >= INDEX_FROM
-            && self.anchor.as_ref().is_none_or(|a| {
-                a.session != session.session && (session.from() - a.reached).abs() > CONTINUES
-            })
+    fn is_index_read(&self, now_ms: i64, session: &Sample, sessions: &[Sample]) -> bool {
+        let goes_on = self.anchor.as_ref().is_some_and(|a| {
+            a.session == session.session || (session.from() - a.reached).abs() <= CONTINUES
+        });
+        let beside_another = sessions
+            .iter()
+            .any(|s| s.closed_ms.is_none() && s.from() < INDEX_FROM);
+        let short = session.closed_ms.unwrap_or(now_ms) - session.opened_ms < INDEX_LOOK_MS;
+        session.from() >= INDEX_FROM && !goes_on && (beside_another || short)
     }
 
     /// Moves the estimate along the read that serves the most.
     fn follow(&mut self, now_ms: i64, sessions: &[Sample]) {
         let Some(main) = sessions
             .iter()
-            .filter(|s| s.served >= MIN_MAIN && !self.is_index_read(s))
+            .filter(|s| s.served >= MIN_MAIN && !self.is_index_read(now_ms, s, sessions))
             .max_by_key(|s| (s.served, s.session))
         else {
             return;
@@ -368,6 +375,25 @@ mod tests {
         assert!(
             matches!(end, Some(Event::Nothing | Event::Stop(0.0..5.0))),
             "{end:?}"
+        );
+    }
+
+    #[test]
+    fn watching_on_from_near_the_end_counts() {
+        let mut play = movie();
+        let events = play_for(&mut play, 1, 0, 0.96, 140);
+        assert!(
+            matches!(events[..], [Event::Start(p)] if p >= 95.0),
+            "{events:?}"
+        );
+
+        let mut play = movie();
+        play_for(&mut play, 1, 0, 0.0, 300);
+        play_for(&mut play, 2, 300_000, 0.97, 60);
+        let stop = idle(&mut play, 600_000);
+        assert!(
+            matches!(stop, Some(Event::Stop(p)) if p >= 97.0),
+            "{stop:?}"
         );
     }
 

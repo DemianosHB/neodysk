@@ -14,7 +14,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::admin::{Admin, ApiError, Fail};
-use crate::scrobble::send::TRAKT;
+use crate::scrobble::service::Service;
 
 /// Longest label; it is a name on a page, not an identifier.
 const LABEL_MAX: usize = 100;
@@ -35,24 +35,26 @@ pub struct AddonTokenView {
     pub created_at: i64,
     pub last_used_at: Option<i64>,
     pub revoked_at: Option<i64>,
-    /// The connected Trakt account (#1381); `None` while none is connected.
-    pub trakt: Option<TraktLinkView>,
+    /// The services the link is connected to (#1381).
+    pub accounts: Vec<ScrobbleLinkView>,
 }
 
-/// What the page shows of a token's Trakt login. Never carries its tokens.
+/// What the page shows of one login of a token. Never carries its tokens or key.
 #[derive(Serialize, ToSchema)]
-pub struct TraktLinkView {
+pub struct ScrobbleLinkView {
+    /// `trakt`, `simkl` or `mdblist`.
+    pub service: String,
     /// Playback is reported while this is on.
     pub enabled: bool,
-    /// Trakt refused the login; it has to be connected again.
+    /// The service refused the login; it has to be connected again.
     pub disconnected: bool,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct AddonTokensView {
     pub tokens: Vec<AddonTokenView>,
-    /// A Trakt app is entered, so a token can be connected.
-    pub trakt_available: bool,
+    /// The services a token can be connected to, with the apps the settings name.
+    pub services: Vec<String>,
 }
 
 /// The answer to creating a token: the only time the raw value is shown.
@@ -113,7 +115,7 @@ fn view(token: AddonToken, names: &std::collections::HashMap<String, String>) ->
         created_at: token.created_at,
         last_used_at: token.last_used_at,
         revoked_at: token.revoked_at,
-        trakt: None,
+        accounts: Vec::new(),
     }
 }
 
@@ -130,21 +132,25 @@ pub async fn get_addon_tokens(
         .into_iter()
         .map(|t| {
             let mut view = view(t, &names);
-            view.trakt = accounts
+            view.accounts = accounts
                 .iter()
-                .find(|a| a.token_id == view.id && a.service == TRAKT)
-                .map(|a| TraktLinkView {
+                .filter(|a| a.token_id == view.id)
+                .map(|a| ScrobbleLinkView {
+                    service: a.service.clone(),
                     enabled: a.enabled,
                     disconnected: a.disconnected,
-                });
+                })
+                .collect();
             view
         })
         .collect();
-    let trakt_available = crate::scrobble::app_of(&admin.config).await.is_set();
-    Ok(Json(AddonTokensView {
-        tokens,
-        trakt_available,
-    }))
+    let apps = crate::scrobble::apps_of(&admin.config).await;
+    let services = Service::ALL
+        .into_iter()
+        .filter(|s| apps.has(*s))
+        .map(|s| s.name().to_owned())
+        .collect();
+    Ok(Json(AddonTokensView { tokens, services }))
 }
 
 /// Creates a token for a profile and returns its raw value once.

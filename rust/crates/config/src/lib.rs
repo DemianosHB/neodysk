@@ -966,6 +966,9 @@ pub struct Addon {
     pub trakt_client_id: String,
     /// The client secret of that app. Masked like the other secrets.
     pub trakt_client_secret: Secret,
+    /// The client id of the user's own Simkl app (#1381), which enables connecting an access
+    /// token to Simkl. Its device login needs no secret.
+    pub simkl_client_id: String,
 }
 
 /// v1 `warden.*` — the dead-release list (Phase 3).

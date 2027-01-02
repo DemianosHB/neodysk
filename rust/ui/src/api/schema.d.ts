@@ -39,6 +39,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/addon/tokens/{id}/mdblist/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Connects the token to `MDBList` with the person's API key. */
+        post: operations["post_scrobble_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/addon/tokens/{id}/revoke": {
         parameters: {
             query?: never;
@@ -59,7 +76,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/addon/tokens/{id}/trakt": {
+    "/api/v1/addon/tokens/{id}/{service}": {
         parameters: {
             query?: never;
             header?: never;
@@ -68,16 +85,16 @@ export interface paths {
         };
         get?: never;
         /** Switches reporting for the token on or off; the login is kept. */
-        put: operations["put_trakt"];
+        put: operations["put_scrobble"];
         post?: never;
-        /** Forgets the Trakt login of the token. */
-        delete: operations["delete_trakt"];
+        /** Forgets the login of the token at that service. */
+        delete: operations["delete_scrobble"];
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/addon/tokens/{id}/trakt/connect": {
+    "/api/v1/addon/tokens/{id}/{service}/connect": {
         parameters: {
             query?: never;
             header?: never;
@@ -86,15 +103,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Starts the login: shows a code to approve at Trakt. */
-        post: operations["post_trakt_connect"];
+        /** Starts the login: shows a code to approve at Trakt or Simkl. */
+        post: operations["post_scrobble_connect"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/addon/tokens/{id}/trakt/connect/poll": {
+    "/api/v1/addon/tokens/{id}/{service}/connect/poll": {
         parameters: {
             query?: never;
             header?: never;
@@ -104,7 +121,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** Asks whether the code was approved yet. */
-        post: operations["post_trakt_connect_poll"];
+        post: operations["post_scrobble_connect_poll"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3372,6 +3389,12 @@ export interface components {
              */
             require_access_tokens: boolean;
             /**
+             * @description The client id of the user's own Simkl app (#1381), which enables connecting an access
+             *     token to Simkl. Its device login needs no secret.
+             * @default
+             */
+            simkl_client_id: string;
+            /**
              * @description The client id of the user's own Trakt app (#1381). With the secret it enables
              *     connecting an access token to a Trakt account, so its playback is reported there.
              * @default
@@ -3385,6 +3408,8 @@ export interface components {
         };
         /** @description One token as the page shows it. Never carries the token itself. */
         AddonTokenView: {
+            /** @description The services the link is connected to (#1381). */
+            accounts: components["schemas"]["ScrobbleLinkView"][];
             /**
              * Format: int64
              * @description Unix milliseconds.
@@ -3404,12 +3429,11 @@ export interface components {
             profile_token: string;
             /** Format: int64 */
             revoked_at?: number | null;
-            trakt?: components["schemas"]["TraktLinkView"] | null;
         };
         AddonTokensView: {
+            /** @description The services a token can be connected to, with the apps the settings name. */
+            services: string[];
             tokens: components["schemas"]["AddonTokenView"][];
-            /** @description A Trakt app is entered, so a token can be connected. */
-            trakt_available: boolean;
         };
         /**
          * @description Direct-play reads and what they did. They have no health check, so their stream is all
@@ -7573,7 +7597,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2d61d-e378-712a-9b86-897300f7a49b
+             * @default 01a2d643-1fb6-7649-9279-8c683262281b
              */
             id: string;
             /**
@@ -8950,6 +8974,19 @@ export interface components {
         ScrobbleEnabled: {
             enabled: boolean;
         };
+        ScrobbleKey: {
+            /** @description The person's `MDBList` API key. */
+            api_key: string;
+        };
+        /** @description What the page shows of one login of a token. Never carries its tokens or key. */
+        ScrobbleLinkView: {
+            /** @description The service refused the login; it has to be connected again. */
+            disconnected: boolean;
+            /** @description Playback is reported while this is on. */
+            enabled: boolean;
+            /** @description `trakt`, `simkl` or `mdblist`. */
+            service: string;
+        };
         /**
          * @description v1-fork search settings: `search.exclude-patterns` and the `api.*-user-agent` values,
          *     plus the master switch for the external-ID resolvers.
@@ -9108,6 +9145,7 @@ export interface components {
              * @description Fork `addon.*` — addressing of the addon and the Newznab adapter.
              * @default {
              *       "require_access_tokens": false,
+             *       "simkl_client_id": "",
              *       "trakt_client_id": "",
              *       "trakt_client_secret": ""
              *     }
@@ -10071,13 +10109,6 @@ export interface components {
              */
             until?: number | null;
         };
-        /** @description What the page shows of a token's Trakt login. Never carries its tokens. */
-        TraktLinkView: {
-            /** @description Trakt refused the login; it has to be connected again. */
-            disconnected: boolean;
-            /** @description Playback is reported while this is on. */
-            enabled: boolean;
-        };
         /**
          * @description Complete object bodies on this connection, including verification and marker reads.
          *     A lost PUT reply cannot confirm an upload. These counts exclude partial transfers,
@@ -10850,6 +10881,45 @@ export interface operations {
             };
         };
     };
+    post_scrobble_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScrobbleKey"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     post_revoke_addon_token: {
         parameters: {
             query?: never;
@@ -10877,12 +10947,13 @@ export interface operations {
             };
         };
     };
-    put_trakt: {
+    put_scrobble: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 id: string;
+                service: string;
             };
             cookie?: never;
         };
@@ -10908,12 +10979,13 @@ export interface operations {
             };
         };
     };
-    delete_trakt: {
+    delete_scrobble: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 id: string;
+                service: string;
             };
             cookie?: never;
         };
@@ -10935,12 +11007,14 @@ export interface operations {
             };
         };
     };
-    post_trakt_connect: {
+    post_scrobble_connect: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 id: string;
+                /** @description trakt or simkl */
+                service: string;
             };
             cookie?: never;
         };
@@ -10972,12 +11046,13 @@ export interface operations {
             };
         };
     };
-    post_trakt_connect_poll: {
+    post_scrobble_connect_poll: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 id: string;
+                service: string;
             };
             cookie?: never;
         };

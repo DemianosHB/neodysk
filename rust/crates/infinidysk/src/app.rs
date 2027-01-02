@@ -1077,7 +1077,7 @@ pub async fn serve_with_primary(
             config: Arc::clone(&config),
             search: Arc::clone(&search_service),
             vfs: Arc::clone(&vfs),
-            trakt_base: crate::watchlists::Endpoints::default().trakt,
+            bases: crate::scrobble::service::Bases::default(),
         };
         let cancel = cancel.clone();
         async move { crate::scrobble::run(parts, opened, cancel).await }
@@ -1437,7 +1437,7 @@ pub async fn serve_with_primary(
         watchlists: Arc::clone(&watchlists),
         scrobble: Arc::new(crate::scrobble::accounts::Accounts::new(
             db.clone(),
-            &crate::watchlists::Endpoints::default().trakt,
+            &crate::scrobble::service::Bases::default(),
         )),
         titles,
         database: Arc::clone(&database),

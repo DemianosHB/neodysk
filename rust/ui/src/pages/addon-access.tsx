@@ -6,23 +6,58 @@ import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
 import { appOrigin } from "../base";
 import { ago, stamp } from "../format";
-import { copyText, notAPassword, usePatchSettings, useSettings } from "../settings";
-import { ConfirmDialog, Empty, Field, Loading, NotRefreshed, ReadFailure, SettingsSection, Status } from "../ui";
-import { TraktApp, TraktCell } from "./addon-trakt";
+import {
+  copyText,
+  notAPassword,
+  usePatchSettings,
+  useSettings,
+} from "../settings";
+import {
+  ConfirmDialog,
+  Empty,
+  Field,
+  Loading,
+  NotRefreshed,
+  ReadFailure,
+  SettingsSection,
+  Status,
+} from "../ui";
+import { ScrobbleApps, ScrobbleCell } from "./addon-scrobble";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
 type Token = Schemas["AddonTokenView"];
 
 const tokensKey = ["addon-tokens"] as const;
 
 /** The addon install URL of one access token; `secret` is shown once, when it is created. */
-const installUrl = (secret: string) => appOrigin() + "/adapters/addon/" + secret + "/manifest.json";
+const installUrl = (secret: string) =>
+  appOrigin() + "/adapters/addon/" + secret + "/manifest.json";
 
 /** Per-person addon access links (`/api/v1/addon/tokens`): one URL each, revoked alone. */
 export function AddonAccess() {
@@ -30,7 +65,10 @@ export function AddonAccess() {
   const client = useQueryClient();
   const settings = useSettings();
   const patch = usePatchSettings();
-  const tokens = useQuery({ queryKey: tokensKey, queryFn: () => body(api.GET("/api/v1/addon/tokens")) });
+  const tokens = useQuery({
+    queryKey: tokensKey,
+    queryFn: () => body(api.GET("/api/v1/addon/tokens")),
+  });
   const [adding, setAdding] = useState(false);
   const [created, setCreated] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<Token | null>(null);
@@ -49,7 +87,12 @@ export function AddonAccess() {
     onError: fail,
   });
   const revoke = useMutation({
-    mutationFn: (id: string) => body(api.POST("/api/v1/addon/tokens/{id}/revoke", { params: { path: { id } } })),
+    mutationFn: (id: string) =>
+      body(
+        api.POST("/api/v1/addon/tokens/{id}/revoke", {
+          params: { path: { id } },
+        }),
+      ),
     onSuccess: () => {
       setRevoking(null);
       toast.success(t("addon_access.toast.revoked"));
@@ -58,7 +101,10 @@ export function AddonAccess() {
     onError: fail,
   });
   const remove = useMutation({
-    mutationFn: (id: string) => body(api.DELETE("/api/v1/addon/tokens/{id}", { params: { path: { id } } })),
+    mutationFn: (id: string) =>
+      body(
+        api.DELETE("/api/v1/addon/tokens/{id}", { params: { path: { id } } }),
+      ),
     onSuccess: () => {
       setDeleting(null);
       toast.success(t("addon_access.toast.deleted"));
@@ -87,7 +133,11 @@ export function AddonAccess() {
       title={title}
       description={description}
       actions={
-        <Button size="sm" onClick={() => setAdding(true)} disabled={profiles.length === 0}>
+        <Button
+          size="sm"
+          onClick={() => setAdding(true)}
+          disabled={profiles.length === 0}
+        >
           <Plus className="size-4" /> {t("addon_access.add")}
         </Button>
       }
@@ -105,14 +155,19 @@ export function AddonAccess() {
             disabled={patch.isPending}
             onCheckedChange={(on) =>
               patch.mutate(
-                { changes: { addon: { require_access_tokens: on } }, revision: view.revision },
+                {
+                  changes: { addon: { require_access_tokens: on } },
+                  revision: view.revision,
+                },
                 { onError: fail },
               )
             }
           />
         </Field>
         {rows.length === 0 ? (
-          <Empty title={t("addon_access.empty.title")}>{t("addon_access.empty.body")}</Empty>
+          <Empty title={t("addon_access.empty.title")}>
+            {t("addon_access.empty.body")}
+          </Empty>
         ) : (
           <Table>
             <TableHeader>
@@ -120,7 +175,7 @@ export function AddonAccess() {
                 <TableHead>{t("addon_access.column.label")}</TableHead>
                 <TableHead>{t("addon_access.column.profile")}</TableHead>
                 <TableHead>{t("addon_access.column.last_used")}</TableHead>
-                <TableHead>{t("addon_access.column.trakt")}</TableHead>
+                <TableHead>{t("addon_access.column.scrobble")}</TableHead>
                 <TableHead className="w-0" />
               </TableRow>
             </TableHeader>
@@ -136,24 +191,36 @@ export function AddonAccess() {
                       )}
                       <div>
                         <div className="font-medium">{token.label}</div>
-                        <div className="text-muted-foreground text-xs" title={stamp(token.created_at)}>
-                          {t("addon_access.created", { when: ago(token.created_at) })}
+                        <div
+                          className="text-muted-foreground text-xs"
+                          title={stamp(token.created_at)}
+                        >
+                          {t("addon_access.created", {
+                            when: ago(token.created_at),
+                          })}
                         </div>
                       </div>
                     </div>
                   </TableCell>
                   <TableCell className="text-sm">
-                    {token.profile_missing ? t("addon_access.profile_missing") : token.profile_name}
+                    {token.profile_missing
+                      ? t("addon_access.profile_missing")
+                      : token.profile_name}
                   </TableCell>
                   <TableCell className="text-muted-foreground text-xs">
                     {token.last_used_at == null ? (
                       t("addon_access.never_used")
                     ) : (
-                      <span title={stamp(token.last_used_at)}>{ago(token.last_used_at)}</span>
+                      <span title={stamp(token.last_used_at)}>
+                        {ago(token.last_used_at)}
+                      </span>
                     )}
                   </TableCell>
                   <TableCell>
-                    <TraktCell token={token} available={tokens.data.trakt_available} />
+                    <ScrobbleCell
+                      token={token}
+                      available={tokens.data.services}
+                    />
                   </TableCell>
                   <TableCell className="w-0">
                     <div className="flex items-center gap-1">
@@ -161,7 +228,9 @@ export function AddonAccess() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          aria-label={t("addon_access.revoke_named", { name: token.label })}
+                          aria-label={t("addon_access.revoke_named", {
+                            name: token.label,
+                          })}
                           title={t("addon_access.revoke")}
                           onClick={() => setRevoking(token)}
                         >
@@ -171,7 +240,9 @@ export function AddonAccess() {
                       <Button
                         size="sm"
                         variant="ghost"
-                        aria-label={t("addon_access.delete_named", { name: token.label })}
+                        aria-label={t("addon_access.delete_named", {
+                          name: token.label,
+                        })}
                         title={t("addon_access.delete")}
                         onClick={() => setDeleting(token)}
                       >
@@ -184,7 +255,7 @@ export function AddonAccess() {
             </TableBody>
           </Table>
         )}
-        <TraktApp />
+        <ScrobbleApps />
       </div>
 
       <AddDialog
@@ -199,7 +270,9 @@ export function AddonAccess() {
         open={revoking !== null}
         onOpenChange={(open) => !open && setRevoking(null)}
         title={t("addon_access.revoke_dialog.title")}
-        message={t("addon_access.revoke_dialog.message", { name: revoking?.label ?? "" })}
+        message={t("addon_access.revoke_dialog.message", {
+          name: revoking?.label ?? "",
+        })}
         confirm={t("addon_access.revoke_dialog.confirm")}
         onConfirm={() => revoking && revoke.mutate(revoking.id)}
       />
@@ -207,7 +280,9 @@ export function AddonAccess() {
         open={deleting !== null}
         onOpenChange={(open) => !open && setDeleting(null)}
         title={t("addon_access.delete_dialog.title")}
-        message={t("addon_access.delete_dialog.message", { name: deleting?.label ?? "" })}
+        message={t("addon_access.delete_dialog.message", {
+          name: deleting?.label ?? "",
+        })}
         confirm={t("addon_access.delete_dialog.confirm")}
         onConfirm={() => deleting && remove.mutate(deleting.id)}
       />
@@ -231,13 +306,17 @@ function AddDialog({
   const { t } = useTranslation();
   const [label, setLabel] = useState("");
   const [chosen, setChosen] = useState("");
-  const profile = profiles.some((p) => p.token === chosen) ? chosen : (profiles[0]?.token ?? "");
+  const profile = profiles.some((p) => p.token === chosen)
+    ? chosen
+    : (profiles[0]?.token ?? "");
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t("addon_access.add")}</DialogTitle>
-          <DialogDescription>{t("addon_access.add_dialog.description")}</DialogDescription>
+          <DialogDescription>
+            {t("addon_access.add_dialog.description")}
+          </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
           <Field id="addon-access-label" label={t("addon_access.field.label")}>
@@ -250,7 +329,11 @@ function AddDialog({
               {...notAPassword}
             />
           </Field>
-          <Field id="addon-access-profile" label={t("addon_access.field.profile")} hint={t("addon_access.hint.profile")}>
+          <Field
+            id="addon-access-profile"
+            label={t("addon_access.field.profile")}
+            hint={t("addon_access.hint.profile")}
+          >
             <Select value={profile} onValueChange={setChosen}>
               <SelectTrigger id="addon-access-profile">
                 <SelectValue />
@@ -285,7 +368,13 @@ function AddDialog({
 }
 
 /** Shows the new install URL once; the server keeps only the token's hash. */
-function SecretDialog({ secret, onClose }: { secret: string | null; onClose: () => void }) {
+function SecretDialog({
+  secret,
+  onClose,
+}: {
+  secret: string | null;
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
   const url = secret === null ? "" : installUrl(secret);
   return (
@@ -293,10 +382,14 @@ function SecretDialog({ secret, onClose }: { secret: string | null; onClose: () 
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t("addon_access.secret.title")}</DialogTitle>
-          <DialogDescription>{t("addon_access.secret.description")}</DialogDescription>
+          <DialogDescription>
+            {t("addon_access.secret.description")}
+          </DialogDescription>
         </DialogHeader>
         <Alert>
-          <AlertDescription>{t("addon_access.secret.warning")}</AlertDescription>
+          <AlertDescription>
+            {t("addon_access.secret.warning")}
+          </AlertDescription>
         </Alert>
         <div className="flex items-center gap-2">
           <Input
