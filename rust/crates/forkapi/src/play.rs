@@ -1441,6 +1441,11 @@ async fn play(
         let content = entry
             .as_ref()
             .and_then(|e| content_group_key(&e.r#type, &e.id))
+            // A pinned stream outlives its search: a seek stays the same stream.
+            .or_else(|| {
+                let pinned = state.pins.get(&token, nzb_token)?;
+                Some(pinned.link?.content_group_key)
+            })
             .unwrap_or_else(|| nzb_token.to_owned());
         (id, content, entry)
     });
