@@ -423,6 +423,40 @@ async fn stream_name_has_no_tier_when_the_title_names_no_resolution() {
     assert_eq!(streams[0]["name"], "[NZB] a");
 }
 
+/// #1382: a profile's templates replace the stream's name and description; the built-in text
+/// stays for a profile without them.
+#[tokio::test]
+async fn stream_labels_follow_the_profiles_templates() {
+    let (addr, _t) = http_server(200, RSS).await;
+    let templated = Box::leak(
+        PROFILES
+            .replacen(
+                r#""name":"#,
+                r#""streamNameTemplate":"{resolution} | {indexer}","streamDescriptionTemplate":"{release}\n{languages}\n{size}","name":"#,
+                1,
+            )
+            .into_boxed_str(),
+    );
+    let (app, _play, _db) = build_app(&format!("http://{addr}/api"), templated, &[]).await;
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/tt123.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let v = r.json();
+    let s = &v["streams"][0];
+    assert_eq!(s["name"], "2160p | a");
+    let description = s["description"].as_str().unwrap();
+    // The line of the languages, which the release does not state, is left out.
+    assert_eq!(description.lines().count(), 2, "{description}");
+    assert!(description.starts_with("Dune.2024.2160p.WEB-DL\n"));
+    assert_eq!(s["title"], s["description"]);
+    assert_eq!(s["behaviorHints"]["bingeGroup"], "nzbdav|movie|2160p");
+}
+
 #[tokio::test]
 async fn stream_route_lists_candidates_with_play_urls() {
     let (addr, _t) = http_server(200, RSS).await;

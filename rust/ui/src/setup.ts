@@ -269,6 +269,8 @@ export function profileFromName(name: string, token: string): SetupProfile {
     tvFallbackMinResults: 3,
     queryFallbackMinResults: null,
     requireAddonConfiguration: false,
+    streamNameTemplate: "",
+    streamDescriptionTemplate: "",
     rules: NO_RULES,
   };
 }

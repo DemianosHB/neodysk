@@ -11,6 +11,7 @@ import { copyWithToast } from "../copy";
 import { useSaveSettings, useSettings } from "../settings";
 import { ConfirmButton, EditorSheet, Failure, Field, FieldGroup, IconButton, Loading, ReadFailure, SettingsSection } from "../ui";
 import { useSettingsForm } from "./settings/form";
+import { ProfileLabelFields } from "./profile-labels";
 import { ProfileRulesFields } from "./profile-rules";
 import { NO_RULES } from "../setup";
 import { Badge } from "@/components/ui/badge";
@@ -193,6 +194,7 @@ function ProfileSheet({
         </Field>
       </FieldGroup>
       <ProfileRulesFields name={draft.name} rules={draft.rules} onChange={(rules) => set({ rules })} />
+      <ProfileLabelFields name={draft.streamNameTemplate ?? ""} description={draft.streamDescriptionTemplate ?? ""} onChange={set} />
       <FieldGroup title={t("settings.profiles.group.fallback")}>
         {fallback("movie")}
         {fallback("tv")}

@@ -8,6 +8,7 @@
 //! releases whose language cannot be detected confidently are never demoted.
 
 pub mod audio;
+pub mod labels;
 pub mod language;
 pub mod profile;
 pub mod quality;

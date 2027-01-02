@@ -3529,12 +3529,21 @@ impl Settings {
         validate_feeds(&mut self.feeds, &self.sab)?;
         validate_watchlists(&mut self.watchlists, &self.sab, &self.profiles)?;
         for profile in &self.profiles.profiles {
-            profile.rules.check().map_err(|why| {
-                invalid(
-                    "profiles.profiles",
-                    format!("Search profile {:?}: {why}", profile.name),
-                )
-            })?;
+            use infinidysk_search::labels;
+            labels::check(&profile.stream_name_template, labels::MAX_NAME_TEMPLATE)
+                .and_then(|()| {
+                    labels::check(
+                        &profile.stream_description_template,
+                        labels::MAX_DESCRIPTION_TEMPLATE,
+                    )
+                })
+                .and_then(|()| profile.rules.check())
+                .map_err(|why| {
+                    invalid(
+                        "profiles.profiles",
+                        format!("Search profile {:?}: {why}", profile.name),
+                    )
+                })?;
         }
         check(
             "health.check_percent",

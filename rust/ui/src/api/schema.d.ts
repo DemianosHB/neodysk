@@ -7574,6 +7574,14 @@ export interface components {
              */
             rules: components["schemas"]["Rules"];
             /** @default  */
+            streamDescriptionTemplate: string;
+            /**
+             * @description Templates for the name and description of the addon's streams (#1382); empty keeps
+             *     the built-in text. See [`crate::labels`].
+             * @default
+             */
+            streamNameTemplate: string;
+            /** @default  */
             token: string;
             /** @default Off */
             tvFallback: components["schemas"]["FallbackMode"];
@@ -7639,7 +7647,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2d70c-1454-7047-b070-02949e7a7455
+             * @default 01a2d722-35d2-7569-8009-be8687b2a1d6
              */
             id: string;
             /**
