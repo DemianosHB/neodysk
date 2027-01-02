@@ -83,6 +83,73 @@ impl Db {
         }))
     }
 
+    /// Stores refreshed tokens on the login they were refreshed from. Writes nothing when
+    /// that login is gone or was replaced, and leaves the person's switch alone.
+    pub async fn refresh_scrobble_tokens(&self, account: &ScrobbleAccount) -> Result<(), Error> {
+        on!(self, pool => {
+            sqlx::query(
+                "UPDATE scrobble_accounts SET access_token = $1, refresh_token = $2, \
+                 expires_at = $3, updated_at = $4 \
+                 WHERE token_id = $5 AND service = $6 AND connected_at = $7",
+            )
+            .bind(&account.access_token)
+            .bind(&account.refresh_token)
+            .bind(account.expires_at)
+            .bind(account.updated_at)
+            .bind(account.token_id)
+            .bind(&account.service)
+            .bind(account.connected_at)
+            .execute(pool)
+            .await?;
+            Ok::<_, Error>(())
+        })
+    }
+
+    /// Marks the login as refused by its service, unless it was replaced since.
+    pub async fn refuse_scrobble_account(
+        &self,
+        account: &ScrobbleAccount,
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        on!(self, pool => {
+            sqlx::query(
+                "UPDATE scrobble_accounts SET disconnected = $1, updated_at = $2 \
+                 WHERE token_id = $3 AND service = $4 AND connected_at = $5",
+            )
+            .bind(true)
+            .bind(now_ms)
+            .bind(account.token_id)
+            .bind(&account.service)
+            .bind(account.connected_at)
+            .execute(pool)
+            .await?;
+            Ok::<_, Error>(())
+        })
+    }
+
+    /// Switches reporting on or off. `false` when there is no account.
+    pub async fn set_scrobble_enabled(
+        &self,
+        token_id: Uuid,
+        service: &str,
+        enabled: bool,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        Ok(on!(self, pool => {
+            sqlx::query(
+                "UPDATE scrobble_accounts SET enabled = $1, updated_at = $2 \
+                 WHERE token_id = $3 AND service = $4",
+            )
+            .bind(enabled)
+            .bind(now_ms)
+            .bind(token_id)
+            .bind(service)
+            .execute(pool)
+            .await?
+            .rows_affected()
+        }) == 1)
+    }
+
     /// `false` when there was no account.
     pub async fn delete_scrobble_account(
         &self,
@@ -153,6 +220,37 @@ mod tests {
         assert_eq!(db.scrobble_accounts().await.unwrap().len(), 1);
         assert!(db.delete_scrobble_account(id, "trakt").await.unwrap());
         assert!(!db.delete_scrobble_account(id, "trakt").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_late_write_neither_brings_back_a_login_nor_switches_it_on() {
+        let db = db().await;
+        let id = token(&db, "a").await;
+        let stale = account(id);
+        db.save_scrobble_account(&stale).await.unwrap();
+        assert!(
+            db.set_scrobble_enabled(id, "trakt", false, 7)
+                .await
+                .unwrap()
+        );
+        let mut refreshed = stale.clone();
+        refreshed.access_token = "a2".to_owned();
+        db.refresh_scrobble_tokens(&refreshed).await.unwrap();
+        db.refuse_scrobble_account(&stale, 8).await.unwrap();
+        let now = db.scrobble_account(id, "trakt").await.unwrap().unwrap();
+        assert_eq!(
+            (now.access_token.as_str(), now.enabled, now.disconnected),
+            ("a2", false, true)
+        );
+        db.delete_scrobble_account(id, "trakt").await.unwrap();
+        db.refresh_scrobble_tokens(&refreshed).await.unwrap();
+        db.refuse_scrobble_account(&stale, 9).await.unwrap();
+        assert!(db.scrobble_account(id, "trakt").await.unwrap().is_none());
+        assert!(
+            !db.set_scrobble_enabled(id, "trakt", true, 10)
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]

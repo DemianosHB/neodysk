@@ -11,11 +11,12 @@ pub mod media;
 pub mod plays;
 pub mod send;
 pub mod service;
+mod starting;
 pub mod tracker;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use infinidysk_db::{Db, now_ms};
 use infinidysk_forkapi::Playback;
@@ -29,6 +30,7 @@ use crate::config::ConfigStore;
 use plays::Sample;
 use send::{App, Apps, Job, Sender};
 use service::{Bases, Service};
+use starting::Starting;
 use tracker::{Key, Source, Tracker};
 
 /// How often the plays are looked at.
@@ -57,7 +59,10 @@ impl Scrobbling {
     /// Takes note of an open without waiting.
     pub fn opened(&self, playback: Playback) {
         if self.tx.try_send(playback).is_err() {
-            tracing::debug!("too many plays to follow; one was left out");
+            tracing::warn!(
+                reason = "too many plays were opened at once",
+                "a playback will not be reported"
+            );
         }
     }
 }
@@ -138,8 +143,11 @@ pub async fn run(parts: Parts, mut rx: mpsc::Receiver<Playback>, cancel: Cancell
     });
 
     let (durations_tx, mut durations) = mpsc::channel::<(Key, Option<u64>)>(QUEUE);
+    let (found_tx, mut found) = mpsc::channel::<Found>(QUEUE);
     let mut follow = Follow {
         parts,
+        starting: Starting::default(),
+        found: found_tx,
         tracker: Tracker::default(),
         media: HashMap::new(),
         durations: durations_tx,
@@ -150,7 +158,8 @@ pub async fn run(parts: Parts, mut rx: mpsc::Receiver<Playback>, cancel: Cancell
     loop {
         tokio::select! {
             () = cancel.cancelled() => break,
-            Some(playback) = rx.recv() => follow.open(playback, &cancel).await,
+            Some(playback) = rx.recv() => follow.open(playback, &cancel),
+            Some(found) = found.recv() => follow.begin(found),
             Some((key, duration)) = durations.recv() => follow.tracker.set_duration(&key, duration),
             _ = tick.tick() => {
                 let due = follow.tracker.tick(now_ms());
@@ -178,39 +187,88 @@ struct Follow {
     media: HashMap<Key, (Value, Vec<(Service, i64)>)>,
     durations: mpsc::Sender<(Key, Option<u64>)>,
     outbox: mpsc::Sender<Job>,
+    /// The plays whose title and logins are still being looked up.
+    starting: Starting<Arc<Session>>,
+    found: mpsc::Sender<Found>,
+}
+
+/// What looking up a new play gave.
+struct Found {
+    key: Key,
+    playback: Playback,
+    logins: Vec<(Service, i64)>,
+    /// `None` when there is no login to report to, or no id to report by.
+    media: Option<Value>,
 }
 
 impl Follow {
-    async fn open(&mut self, playback: Playback, cancel: &CancellationToken) {
+    /// Never waits: a new play is looked up on the side, so a slow resolver holds up no
+    /// other play.
+    fn open(&mut self, playback: Playback, cancel: &CancellationToken) {
         let key = Key {
             access_id: playback.access_id,
             content: format!("{}:{}", playback.content_type, playback.content_id),
         };
-        if !self.tracker.contains(&key) && !self.begin(&key, &playback, cancel).await {
+        let session = Arc::clone(&playback.session);
+        if self.tracker.contains(&key) {
+            self.tracker.open(key, Box::new(SessionSource(session)));
             return;
         }
-        self.tracker
-            .open(key, Box::new(SessionSource(playback.session)));
+        if !self.starting.open(&key, session, Instant::now()) {
+            return;
+        }
+        let (db, config, search, found, cancel) = (
+            self.parts.db.clone(),
+            Arc::clone(&self.parts.config),
+            Arc::clone(&self.parts.search),
+            self.found.clone(),
+            cancel.clone(),
+        );
+        tokio::spawn(async move {
+            let logins = logins(&db, &config, key.access_id).await;
+            let media = if logins.is_empty() {
+                None
+            } else {
+                media::resolve(
+                    &search,
+                    &playback.content_type,
+                    &playback.content_id,
+                    &cancel,
+                )
+                .await
+            };
+            let _ = found
+                .send(Found {
+                    key,
+                    playback,
+                    logins,
+                    media,
+                })
+                .await;
+        });
     }
 
-    /// Whether this is a play to follow: its person connected an account and the title has
-    /// an id. Starts looking for its runtime.
-    async fn begin(&mut self, key: &Key, playback: &Playback, cancel: &CancellationToken) -> bool {
-        let logins = logins(&self.parts.db, &self.parts.config, key.access_id).await;
-        if logins.is_empty() {
-            return false;
-        }
-        let Some(media) = media::resolve(
-            &self.parts.search,
-            &playback.content_type,
-            &playback.content_id,
-            cancel,
-        )
-        .await
-        else {
-            tracing::debug!("no id to report this title by");
-            return false;
+    /// Follows a play that was looked up, and starts looking for its runtime.
+    fn begin(&mut self, found: Found) {
+        let Found {
+            key,
+            playback,
+            logins,
+            media,
+        } = found;
+        let reads = self.starting.done(&key);
+        let Some(media) = media else {
+            // Nobody connected is not remembered: a person may connect at any moment.
+            if !logins.is_empty() {
+                tracing::debug!("no id to report this title by");
+                self.starting.give_up(key, Instant::now());
+            }
+            return;
         };
+        for session in reads {
+            self.tracker
+                .open(key.clone(), Box::new(SessionSource(session)));
+        }
         self.media.insert(key.clone(), (media, logins));
         let (vfs, meta, name, geometry_key, size) = (
             Arc::clone(&self.parts.vfs),
@@ -219,7 +277,7 @@ impl Follow {
             playback.geometry_key.clone(),
             playback.session.size,
         );
-        let (durations, key) = (self.durations.clone(), key.clone());
+        let durations = self.durations.clone();
         tokio::spawn(async move {
             let duration = infinidysk_forkapi::play::container_duration(
                 &vfs,
@@ -231,7 +289,6 @@ impl Follow {
             .await;
             let _ = durations.send((key, duration)).await;
         });
-        true
     }
 
     fn send(&mut self, due: Vec<tracker::Due>) {

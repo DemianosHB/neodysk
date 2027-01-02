@@ -14,7 +14,7 @@ use crate::watchlists::item::SourceError;
 use crate::watchlists::simkl::Simkl;
 use crate::watchlists::trakt::{DeviceCode, Poll, Trakt};
 
-/// How long a service is left alone after it asked for slower polling.
+/// How much longer a service is left between polls each time it asks for slower polling.
 const SLOW_DOWN: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
@@ -23,6 +23,10 @@ struct Pending {
     until: Instant,
     /// Polls before this answer `pending` without asking the service.
     not_before: Instant,
+    /// Added between two polls once the service asked for slower polling.
+    slowed: Duration,
+    /// A poll is at the service; another one waits for it.
+    asking: bool,
 }
 
 /// The account rows and the logins that are waiting for their person.
@@ -85,9 +89,32 @@ impl Accounts {
                 code: code.device_code.clone(),
                 until,
                 not_before: Instant::now(),
+                slowed: Duration::ZERO,
+                asking: false,
             },
         );
         Ok(code)
+    }
+
+    /// The device code to ask about, marked as being asked about; else the state to
+    /// answer without asking the service.
+    fn claim(&self, key: (Uuid, Service)) -> Result<String, &'static str> {
+        let now = Instant::now();
+        let mut codes = self.codes();
+        if codes.get(&key).is_some_and(|p| p.until <= now) {
+            codes.remove(&key);
+            return Err("expired");
+        }
+        let answer = match codes.get_mut(&key) {
+            None => Err("no_code"),
+            Some(p) if p.asking || p.not_before > now => Err("pending"),
+            Some(p) => {
+                p.asking = true;
+                Ok(p.code.clone())
+            }
+        };
+        drop(codes);
+        answer
     }
 
     /// `pending`, `connected`, `denied`, `expired` or `no_code`.
@@ -98,29 +125,25 @@ impl Accounts {
         apps: &Apps,
     ) -> Result<&'static str, SourceError> {
         let key = (token_id, service);
-        let Some(pending) = self.codes().get(&key).cloned() else {
-            return Ok("no_code");
+        let code = match self.claim(key) {
+            Ok(code) => code,
+            Err(state) => return Ok(state),
         };
-        if pending.until <= Instant::now() {
-            self.codes().remove(&key);
-            return Ok("expired");
-        }
-        if pending.not_before > Instant::now() {
-            return Ok("pending");
-        }
         let polled = match service {
-            Service::Trakt => self.trakt(apps).poll(&pending.code, now_ms()).await?,
-            Service::Simkl => self.simkl(apps).poll(&pending.code, now_ms()).await?,
+            Service::Trakt => self.trakt(apps).poll(&code, now_ms()).await,
+            Service::Simkl => self.simkl(apps).poll(&code, now_ms()).await,
             Service::Mdblist => return Ok("no_code"),
         };
-        let (state, tokens) = match polled {
-            Poll::Pending => return Ok("pending"),
-            Poll::SlowDown => {
-                if let Some(pending) = self.codes().get_mut(&key) {
-                    pending.not_before = Instant::now() + SLOW_DOWN;
-                }
-                return Ok("pending");
+        if let Some(pending) = self.codes().get_mut(&key) {
+            pending.asking = false;
+            if matches!(polled, Ok(Poll::SlowDown)) {
+                pending.slowed += SLOW_DOWN;
             }
+            pending.not_before = Instant::now() + pending.slowed;
+        }
+        let polled = polled?;
+        let (state, tokens) = match polled {
+            Poll::Pending | Poll::SlowDown => return Ok("pending"),
             Poll::Denied => ("denied", None),
             Poll::Expired => ("expired", None),
             Poll::Done(tokens) => ("connected", Some(tokens)),
@@ -191,13 +214,9 @@ impl Accounts {
         service: Service,
         enabled: bool,
     ) -> Result<bool, infinidysk_db::Error> {
-        let Some(mut account) = self.db.scrobble_account(token_id, service.name()).await? else {
-            return Ok(false);
-        };
-        account.enabled = enabled;
-        account.updated_at = now_ms();
-        self.db.save_scrobble_account(&account).await?;
-        Ok(true)
+        self.db
+            .set_scrobble_enabled(token_id, service.name(), enabled, now_ms())
+            .await
     }
 
     /// Forgets the login of `token_id`. `false` when it had none.
@@ -347,6 +366,21 @@ mod tests {
             accounts.poll(token, TRAKT, &app()).await.unwrap(),
             "no_code"
         );
+    }
+
+    #[tokio::test]
+    async fn two_polls_at_once_ask_the_service_once() {
+        let (accounts, _db, token) = accounts(Arc::new(AtomicU16::new(200))).await;
+        let simkl = Service::Simkl;
+        accounts.start(token, simkl, &app()).await.unwrap();
+        let apps = app();
+        let (first, second) = tokio::join!(
+            accounts.poll(token, simkl, &apps),
+            accounts.poll(token, simkl, &apps)
+        );
+        // The stub answers the first poll `authorization_pending`, so a second request
+        // would have connected.
+        assert_eq!((first.unwrap(), second.unwrap()), ("pending", "pending"));
     }
 
     #[tokio::test]
