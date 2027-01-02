@@ -3552,6 +3552,14 @@ impl Settings {
         self.sab_fallback.validate(&self.sab)?;
         validate_feeds(&mut self.feeds, &self.sab)?;
         validate_watchlists(&mut self.watchlists, &self.sab, &self.profiles)?;
+        for profile in &self.profiles.profiles {
+            profile.rules.check().map_err(|why| {
+                invalid(
+                    "profiles.profiles",
+                    format!("Search profile {:?}: {why}", profile.name),
+                )
+            })?;
+        }
         check(
             "health.check_percent",
             "Check percent",

@@ -198,6 +198,12 @@ struct ResultItem {
     title: String,
     nzb_url: String,
     size: i64,
+    /// The summed pattern score, when the chosen profile has patterns (#1382).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    score: Option<i32>,
+    /// The names of the patterns that matched.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    matched: Vec<String>,
     posted: Option<Timestamp>,
     source_indexer: Option<String>,
     language: Option<String>,
@@ -467,9 +473,19 @@ async fn search_indexers(
         merged = indexers;
         all
     };
+    let rules = match &profile {
+        Some(token) => state.service.get_profile(token).await.map(|p| p.rules),
+        None => None,
+    }
+    .filter(|r| !r.patterns.is_empty());
     let item = |h: IndexerHit| {
         let i = h.item;
+        let scored = rules.as_ref().map(|r| r.score(&i.title));
         ResultItem {
+            score: scored.as_ref().map(|(score, _)| *score),
+            matched: scored.map_or_else(Vec::new, |(_, names)| {
+                names.into_iter().map(str::to_owned).collect()
+            }),
             resolution: quality.then(|| resolution_name(&i.title)).flatten(),
             availability: state
                 .ctx

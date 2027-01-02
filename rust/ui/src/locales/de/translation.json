@@ -3406,6 +3406,7 @@
     "no_results": "Keine Treffer für „{{query}}“",
     "placeholder": "Indexer durchsuchen…",
     "queue": "Einreihen",
+    "score": "Punkte {{score}}",
     "searching": "Suche läuft…",
     "submit": "Suchen",
     "title": "Suche",
@@ -3458,6 +3459,7 @@
       "confirm": "Erneut einreihen"
     },
     "left_out": {
+      "below_score": "Muster-Punktzahl {{score}} liegt unter dem Minimum",
       "title_one": "{{count}} Release durch die Profilregeln ausgelassen",
       "title_other": "{{count}} Releases durch die Profilregeln ausgelassen",
       "excluded": "{{rule}} ist ausgeschlossen",
@@ -4375,11 +4377,25 @@
         },
         "movie_max": "Film, höchstens",
         "movie_min": "Film, mindestens",
+        "patterns": {
+          "add": "Muster hinzufügen",
+          "hint": "Releases, deren Name zu einem Muster passt, bekommen dessen Punkte; Punkte werden addiert und dürfen negativ sein. Reguläre Ausdrücke ohne Look-around, ohne Groß-/Kleinschreibung, Unterstriche zählen als Punkte.",
+          "minimum": "Mindestpunktzahl (leer: keine)",
+          "name": "Name von Muster {{row}}",
+          "name_placeholder": "Name",
+          "pattern": "Muster {{row}}",
+          "pattern_placeholder": "\\.remastered\\.",
+          "remove": "Muster {{row}} entfernen",
+          "score": "Punkte von Muster {{row}}",
+          "score_placeholder": "0",
+          "title": "Namensmuster"
+        },
         "per_resolution": "Höchstzahl je Auflösung",
         "resolution": "Auflösung",
         "set_one": "{{count}} gesetzt",
         "set_other": "{{count}} gesetzt",
         "sort": {
+          "score": "Muster-Punktzahl",
           "title": "Sortierreihenfolge",
           "hint": "Leer nutzt die Qualitätssortierung oben. Bevorzugte Releases und Tonsprachen bleiben vorn.",
           "resolution": "Auflösung",

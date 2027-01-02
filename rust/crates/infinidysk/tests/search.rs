@@ -1506,3 +1506,85 @@ async fn a_refused_tmdb_key_lists_nothing_and_no_key_means_no_catalog() {
         StatusCode::NOT_FOUND
     );
 }
+
+const PATTERN_RSS: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>"#,
+    r#"<item><title>Sample.Feature.2024.2160p.WEB-DL</title><guid>g1</guid><link>http://nzb.example/a.nzb</link><pubDate>Fri, 09 Jan 2026 12:00:00 +0000</pubDate><enclosure url="http://nzb.example/a.nzb" length="5000"/><newznab:attr name="grabs" value="9"/></item>"#,
+    r#"<item><title>Sample.Feature.2024.1080p.BluRay</title><guid>g2</guid><link>http://nzb.example/b.nzb</link><pubDate>Thu, 08 Jan 2026 12:00:00 +0000</pubDate><enclosure url="http://nzb.example/b.nzb" length="3000"/><newznab:attr name="grabs" value="3"/></item>"#,
+    r#"</channel></rss>"#
+);
+
+/// #1382: a profile's name patterns order the Search page's results, say what matched and
+/// leave out what scores below the minimum.
+#[tokio::test]
+async fn profile_patterns_order_and_explain_the_search_results() {
+    let (addr, _t) = newznab_server(PATTERN_RSS).await;
+    let indexers =
+        format!(r#"[{{"name":"a","url":"http://{addr}/api","apiKey":"k","enabled":true}}]"#);
+    let search = |profiles: &'static str| {
+        let indexers = indexers.clone();
+        async move {
+            let (app, _) = build_app_with_indexers(&indexers, profiles).await;
+            let r = send(
+                &app,
+                "GET",
+                "/api/search-indexers?q=sample&apikey=sabkey&profile=p",
+                &[],
+            )
+            .await;
+            assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+            r.json()
+        }
+    };
+    let plain = search(r#"[{"token":"p","name":"P"}]"#).await;
+    let titles = |v: &Value| -> Vec<String> {
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let before = titles(&plain);
+    assert!(before.len() > 1 && plain["results"][0].get("score").is_none());
+
+    // The last release of the plain list is the one the pattern prefers.
+    let last = before.last().unwrap().clone();
+    let profiles: &'static str = Box::leak(
+        serde_json::json!([{
+            "token": "p", "name": "P",
+            "rules": {"patterns": [
+                {"name": "wanted", "pattern": format!("^{}$", regex_escape(&last)), "score": 10}
+            ]}
+        }])
+        .to_string()
+        .into_boxed_str(),
+    );
+    let scored = search(profiles).await;
+    assert_eq!(titles(&scored)[0], last);
+    assert_eq!(scored["results"][0]["score"], 10);
+    assert_eq!(
+        scored["results"][0]["matched"],
+        serde_json::json!(["wanted"])
+    );
+    assert_eq!(scored["results"][1]["score"], 0);
+
+    let minimum: &'static str = Box::leak(
+        profiles
+            .replace(r#""rules":{"#, r#""rules":{"minScore":1,"#)
+            .into_boxed_str(),
+    );
+    let only = search(minimum).await;
+    assert_eq!(titles(&only), [last]);
+    assert_eq!(only["leftOut"][0]["reason"]["rule"], "belowScore");
+}
+
+/// The characters a release name can hold that a pattern would read otherwise.
+fn regex_escape(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            let escape = "\\.+*?()|[]{}^$".contains(c);
+            escape.then_some('\\').into_iter().chain([c])
+        })
+        .collect()
+}
