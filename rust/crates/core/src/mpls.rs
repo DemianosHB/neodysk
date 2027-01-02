@@ -151,14 +151,26 @@ pub fn episodes<'a, S: BuildHasher>(
     best
 }
 
+/// The most play items of all playlists together that [`series`] compares; the work grows
+/// with playlists times items.
+const MAX_SERIES_ITEMS: usize = 10_000;
+
 /// The titles of a series disc, in episode order: the [`episodes`], or the main title
-/// alone. `None` when another title is long enough to be an episode too, so that numbering
-/// them could start the wrong one.
+/// alone. `None` when numbering them could start the wrong one: another title is long
+/// enough to be an episode too, or one misses a clip.
 #[must_use]
 pub fn series<'a, S: BuildHasher>(
     playlists: &'a [Playlist],
     clips: &HashMap<String, u64, S>,
 ) -> Option<Vec<&'a Playlist>> {
+    let missing = |p: &Playlist| p.items.iter().any(|i| !clips.contains_key(&i.clip));
+    if playlists.iter().map(|p| p.items.len()).sum::<usize>() > MAX_SERIES_ITEMS
+        || playlists
+            .iter()
+            .any(|p| p.ticks() >= MIN_TITLE && missing(p))
+    {
+        return None;
+    }
     let mut found = episodes(playlists, clips);
     if found.is_empty() {
         found.extend(main_title(playlists, clips));
@@ -278,6 +290,16 @@ mod tests {
             assert_eq!(numbers(&lists), None, "{odd}");
         }
         assert_eq!(numbers(&extra[..1]), Some(vec![1]));
+        // An episode with a clip that is not there would shift every number after it.
+        let gap = [
+            playlist(1, &[(9, 2700)]),
+            playlist(2, &[(1, 2700)]),
+            playlist(3, &[(2, 2600)]),
+        ];
+        assert_eq!(numbers(&gap), None);
+        // Too many items in all to compare.
+        let huge: Vec<Playlist> = (0..30).map(|n| playlist(n, &[(1, 3); 400])).collect();
+        assert_eq!(numbers(&huge), None);
     }
 
     #[test]
