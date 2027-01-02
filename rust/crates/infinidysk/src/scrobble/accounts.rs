@@ -117,8 +117,8 @@ mod tests {
     use axum::{Json, Router};
     use infinidysk_db::hash_nntp_token;
     use serde_json::json;
-    use std::sync::atomic::{AtomicU16, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU16, Ordering};
     use uuid::Uuid;
 
     async fn accounts(poll_status: Arc<AtomicU16>) -> (Accounts, Db, Uuid) {

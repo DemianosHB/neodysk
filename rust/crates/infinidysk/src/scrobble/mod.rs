@@ -54,7 +54,10 @@ impl Scrobbling {
     /// Takes note of an open without waiting.
     pub fn opened(&self, playback: Playback) {
         if self.tx.try_send(playback).is_err() {
-            tracing::debug!(service = TRAKT, "too many plays to follow; one was left out");
+            tracing::debug!(
+                service = TRAKT,
+                "too many plays to follow; one was left out"
+            );
         }
     }
 }
@@ -89,8 +92,7 @@ pub struct Parts {
 }
 
 pub(crate) async fn app_of(config: &RwLock<ConfigStore>) -> App {
-    let config = config.read().await;
-    let addon = &config.settings().addon;
+    let addon = config.read().await.settings().addon.clone();
     App {
         client_id: addon.trakt_client_id.trim().to_owned(),
         client_secret: addon.trakt_client_secret.0.trim().to_owned(),

@@ -22,7 +22,6 @@ use uuid::Uuid;
 
 pub mod addon;
 pub mod addon_tokens;
-pub mod scrobble;
 mod backup;
 mod connect;
 pub mod feed_items;
@@ -44,6 +43,7 @@ pub mod repair_jobs;
 pub mod replacements;
 pub mod resolution;
 pub mod sab_forward;
+pub mod scrobble;
 pub mod subs;
 pub mod transfer;
 pub mod warden;
@@ -52,7 +52,6 @@ pub mod watchlists;
 pub mod watchtower;
 
 pub use addon_tokens::AddonToken;
-pub use scrobble::ScrobbleAccount;
 pub use backup::{FileCheck, check_file, latest_sqlite_schema};
 pub use connect::ConnectFailure;
 pub use feed_items::FeedItemState;
@@ -63,6 +62,7 @@ pub use nntp_tokens::{NntpToken, hash_nntp_token};
 pub use passkeys::PasskeyRow;
 use sab_forward::owe_delete;
 pub use sab_forward::{DeleteTarget, Forward, ForwardDelete, ForwardState, ForwardedResult};
+pub use scrobble::ScrobbleAccount;
 pub use watchlists::{WatchlistAuthRow, WatchlistItemRow};
 
 /// The SQLite migrations; [`check_file`] compares a backup's history with them.

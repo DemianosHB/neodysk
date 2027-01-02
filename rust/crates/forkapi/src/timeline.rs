@@ -360,6 +360,7 @@ where
     Ok(None)
 }
 
+#[expect(clippy::cast_precision_loss, reason = "a runtime is far below 2^52")]
 async fn matroska_duration<R>(source: &mut R, size: u64) -> io::Result<Option<u64>>
 where
     R: AsyncRead + AsyncSeek + Unpin,
@@ -407,9 +408,15 @@ fn float(data: &[u8]) -> Option<f64> {
 
 /// A duration in milliseconds, if it is a sensible one.
 fn millis(ms: f64) -> Option<u64> {
-    (ms.is_finite() && ms >= 1.0 && ms < 1e11).then(|| ms as u64)
+    let ms = std::time::Duration::try_from_secs_f64(ms / 1000.0)
+        .ok()?
+        .as_millis();
+    u64::try_from(ms)
+        .ok()
+        .filter(|ms| (1..100_000_000_000).contains(ms))
 }
 
+#[expect(clippy::cast_precision_loss, reason = "a runtime is far below 2^52")]
 async fn mp4_duration<R>(source: &mut R, size: u64) -> io::Result<Option<u64>>
 where
     R: AsyncRead + AsyncSeek + Unpin,

@@ -59,9 +59,8 @@ impl Db {
         token_id: Uuid,
         service: &str,
     ) -> Result<Option<ScrobbleAccount>, Error> {
-        let sql = format!(
-            "SELECT {COLUMNS} FROM scrobble_accounts WHERE token_id = $1 AND service = $2"
-        );
+        let sql =
+            format!("SELECT {COLUMNS} FROM scrobble_accounts WHERE token_id = $1 AND service = $2");
         Ok(on!(self, pool => {
             sqlx::query_as::<_, ScrobbleAccount>(sqlx::AssertSqlSafe(sql))
                 .bind(token_id)

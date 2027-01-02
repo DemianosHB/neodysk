@@ -2,6 +2,9 @@
 //! reconnects after a seek and may read the end of a file before it starts, so the session
 //! list is not the play. This is the pure part: samples in, at most one event out.
 
+// Byte counts and milliseconds of one file are far below 2^52, where an f64 stays exact.
+#![allow(clippy::cast_precision_loss)]
+
 use std::collections::HashMap;
 
 /// A play ends after this long without an open session.
@@ -202,7 +205,9 @@ impl Play {
         }
         match self.duration_ms {
             // More than the bytes those minutes of the film take.
-            Some(duration) => served as f64 >= anchor.size as f64 * need_ms as f64 / duration as f64,
+            Some(duration) => {
+                served as f64 >= anchor.size as f64 * need_ms as f64 / duration as f64
+            }
             None => served >= NO_RUNTIME_BYTES,
         }
     }
@@ -223,6 +228,7 @@ impl Play {
 }
 
 #[cfg(test)]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 mod tests {
     use super::*;
 
@@ -274,9 +280,16 @@ mod tests {
         let mut play = movie();
         let events = play_for(&mut play, 1, 0, 0.0, 600);
         assert!(matches!(events[..], [Event::Start(p)] if (2.0..6.0).contains(&p)));
-        assert_eq!(idle(&mut play, 600_000 + 60_000), None, "still may reconnect");
+        assert_eq!(
+            idle(&mut play, 600_000 + 60_000),
+            None,
+            "still may reconnect"
+        );
         let stop = idle(&mut play, 600_000 + 121_000);
-        assert!(matches!(stop, Some(Event::Stop(p)) if (15.0..18.0).contains(&p)), "{stop:?}");
+        assert!(
+            matches!(stop, Some(Event::Stop(p)) if (15.0..18.0).contains(&p)),
+            "{stop:?}"
+        );
         assert!(play.is_over());
     }
 

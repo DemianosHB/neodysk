@@ -6551,8 +6551,14 @@ async fn only_a_read_through_an_access_link_is_reported_for_scrobbling() {
     let url = |token: &str| format!("/api/search/{token}/play/{}.mkv", tokens[0]);
 
     // A bare profile token is shared by several people, and a probe is no playback.
-    assert_eq!(send(&app, "GET", &url("tok"), &[]).await.code, StatusCode::OK);
-    assert_eq!(send(&app, "HEAD", &url(&secret), &[]).await.code, StatusCode::OK);
+    assert_eq!(
+        send(&app, "GET", &url("tok"), &[]).await.code,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&app, "HEAD", &url(&secret), &[]).await.code,
+        StatusCode::OK
+    );
     assert!(opened.try_recv().is_err());
 
     let r = send(&app, "GET", &url(&secret), &[]).await;
@@ -6564,7 +6570,12 @@ async fn only_a_read_through_an_access_link_is_reported_for_scrobbling() {
     assert_eq!(playback.session.size, data.len() as u64);
 
     // A revoked link opens nothing, so it reports nothing.
-    play.search.service.access().revoke(row.id, 2).await.unwrap();
+    play.search
+        .service
+        .access()
+        .revoke(row.id, 2)
+        .await
+        .unwrap();
     assert_eq!(
         send(&app, "GET", &url(&secret), &[]).await.code,
         StatusCode::NOT_FOUND

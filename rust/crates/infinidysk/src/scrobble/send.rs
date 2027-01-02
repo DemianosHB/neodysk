@@ -124,7 +124,11 @@ impl Sender {
                 // 409: this play is already reported. 422: a progress the service does not
                 // take, such as a stop right after the start.
                 Ok((200 | 201 | 409 | 422, _)) => {
-                    tracing::debug!(service = TRAKT, action = job.action.path(), "playback reported");
+                    tracing::debug!(
+                        service = TRAKT,
+                        action = job.action.path(),
+                        "playback reported"
+                    );
                     return Delivered::Sent;
                 }
                 Ok((401, _)) if !refreshed => match self.refresh(&trakt, &mut account).await {
@@ -145,7 +149,11 @@ impl Sender {
                     }
                 }
                 Ok((status, _)) => {
-                    tracing::warn!(service = TRAKT, status, "the service refused a playback report");
+                    tracing::warn!(
+                        service = TRAKT,
+                        status,
+                        "the service refused a playback report"
+                    );
                     return Delivered::Failed;
                 }
                 Err(e) => {
@@ -251,15 +259,16 @@ mod tests {
         let db = Db::connect(&format!(
             "sqlite:{}",
             std::env::temp_dir()
-                .join(format!("infinidysk-scrobble-send-{}.sqlite", Uuid::new_v4()))
+                .join(format!(
+                    "infinidysk-scrobble-send-{}.sqlite",
+                    Uuid::new_v4()
+                ))
                 .display()
         ))
         .await
         .unwrap();
         let stub = Arc::new(Stub::default());
-        let app = Router::new()
-            .fallback(answer)
-            .with_state(Arc::clone(&stub));
+        let app = Router::new().fallback(answer).with_state(Arc::clone(&stub));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
@@ -430,7 +439,7 @@ mod tests {
                 .await,
             Delivered::Skipped
         );
-        assert!(f.seen().is_empty());
+        assert_eq!(f.seen(), []);
     }
 
     #[tokio::test]

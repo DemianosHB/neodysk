@@ -8,8 +8,14 @@ use infinidysk_profiles::SearchService;
 /// A content id as the player asked for it, taken apart.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Wanted {
-    Movie { id: Id },
-    Episode { show: Id, season: i32, number: i32 },
+    Movie {
+        id: Id,
+    },
+    Episode {
+        show: Id,
+        season: i32,
+        number: i32,
+    },
     /// An anime id; the movie or show behind it has to be looked up.
     Anime {
         provider: &'static str,
@@ -120,7 +126,11 @@ pub async fn resolve(
             id,
             episode: wanted,
         } => {
-            let found = search.resolvers().external.resolve(provider, id, ct).await?;
+            let found = search
+                .resolvers()
+                .external
+                .resolve(provider, id, ct)
+                .await?;
             let show = found
                 .imdb_id
                 .as_deref()
