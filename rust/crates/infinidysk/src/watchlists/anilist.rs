@@ -8,9 +8,12 @@ use serde_json::{Value, json};
 use super::http;
 use super::item::{ListItem, Media, SourceError};
 
-const QUERY: &str = "query ($name: String) { MediaListCollection(userName: $name, type: ANIME, \
-    status: PLANNING) { lists { entries { media { id format seasonYear \
-    title { romaji english } } } } } }";
+const QUERY: &str = "query ($name: String, $chunk: Int) { MediaListCollection(userName: $name, \
+    type: ANIME, status: PLANNING, chunk: $chunk, perChunk: 500) { hasNextChunk lists { \
+    entries { media { id format seasonYear title { romaji english } } } } } }";
+
+/// `AniList` returns at most 11,000 entries of a list, 500 a chunk.
+const MAX_CHUNKS: u32 = 22;
 
 pub struct Anilist<'a> {
     pub base: &'a str,
@@ -18,36 +21,49 @@ pub struct Anilist<'a> {
 
 impl Anilist<'_> {
     pub async fn items(&self, user: &str) -> Result<Vec<ListItem>, SourceError> {
-        let request = http::client(&http::host_of(self.base))?
-            .post(self.base)
-            .json(&json!({ "query": QUERY, "variables": { "name": user } }));
-        let reply = http::send(request).await?;
-        if reply.status.as_u16() == 404 {
-            return Err(SourceError::Failed(
-                "AniList does not know that user, or the list is private".to_owned(),
-            ));
-        }
-        if !reply.status.is_success() {
-            // There is no login to renew, so 403 is only a refusal.
-            return Err(match reply.status.as_u16() {
-                429 => http::refusal(&reply, "AniList"),
-                code => SourceError::Failed(format!("AniList: the service answered HTTP {code}")),
-            });
-        }
-        let value: Value = serde_json::from_slice(&reply.body).map_err(|_| unexpected())?;
-        let lists = value["data"]["MediaListCollection"]["lists"]
-            .as_array()
-            .ok_or_else(unexpected)?;
+        let client = http::client(&http::host_of(self.base))?;
         // A title can be on a custom list as well.
         let mut seen = HashSet::new();
-        Ok(lists
-            .iter()
-            .filter_map(|list| list["entries"].as_array())
-            .flatten()
-            .filter_map(|entry| item(&entry["media"]))
-            .filter(|item| seen.insert(item.anilist))
-            .collect())
+        let mut out = Vec::new();
+        for chunk in 1..=MAX_CHUNKS {
+            let request = client
+                .post(self.base)
+                .json(&json!({ "query": QUERY, "variables": { "name": user, "chunk": chunk } }));
+            let collection = read(request).await?;
+            let lists = collection["lists"].as_array().ok_or_else(unexpected)?;
+            out.extend(
+                lists
+                    .iter()
+                    .filter_map(|list| list["entries"].as_array())
+                    .flatten()
+                    .filter_map(|entry| item(&entry["media"]))
+                    .filter(|item| seen.insert(item.anilist)),
+            );
+            if collection["hasNextChunk"] != true {
+                break;
+            }
+        }
+        Ok(out)
     }
+}
+
+/// One answer's `MediaListCollection`.
+async fn read(request: reqwest::RequestBuilder) -> Result<Value, SourceError> {
+    let reply = http::send(request).await?;
+    if reply.status.as_u16() == 404 {
+        return Err(SourceError::Failed(
+            "AniList does not know that user, or the list is private".to_owned(),
+        ));
+    }
+    if !reply.status.is_success() {
+        // There is no login to renew, so 403 is only a refusal.
+        return Err(match reply.status.as_u16() {
+            429 => http::refusal(&reply, "AniList"),
+            code => SourceError::Failed(format!("AniList: the service answered HTTP {code}")),
+        });
+    }
+    let mut value: Value = serde_json::from_slice(&reply.body).map_err(|_| unexpected())?;
+    Ok(value["data"]["MediaListCollection"].take())
 }
 
 fn unexpected() -> SourceError {
@@ -55,6 +71,9 @@ fn unexpected() -> SourceError {
 }
 
 fn item(media: &Value) -> Option<ListItem> {
+    if media["format"] == "MUSIC" {
+        return None;
+    }
     let text = |name: &str| media["title"][name].as_str();
     Some(ListItem {
         media: if media["format"] == "MOVIE" {

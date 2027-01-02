@@ -550,16 +550,23 @@ async fn an_anilist_planning_list_needs_no_login() {
             if body["variables"]["name"] != "me" {
                 return (StatusCode::NOT_FOUND, Json(Value::Null));
             }
+            let chunk = body["variables"]["chunk"].as_u64().unwrap_or(0);
             let entry = |id: u64, format: &str| {
                 json!({"media": {"id": id, "format": format,
                     "title": {"english": null, "romaji": "R"}}})
             };
             // The same title again on a custom list.
-            let lists = json!([{"entries": [entry(1, "TV"), entry(2, "MOVIE")]},
-                {"entries": [entry(1, "TV")]}]);
+            // A music video is neither a film nor a show.
+            let lists = if chunk == 1 {
+                json!([{"entries": [entry(1, "TV"), entry(3, "MUSIC")]},
+                    {"entries": [entry(1, "TV")]}])
+            } else {
+                json!([{"entries": [entry(2, "MOVIE")]}])
+            };
             (
                 StatusCode::OK,
-                Json(json!({"data": {"MediaListCollection": {"lists": lists}}})),
+                Json(json!({"data": {"MediaListCollection":
+                    {"hasNextChunk": chunk == 1, "lists": lists}}})),
             )
         }),
     );
