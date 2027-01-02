@@ -1478,3 +1478,68 @@ async fn an_anime_id_is_searched_by_its_own_number_as_the_absolute_one() {
         requests.targets()
     );
 }
+
+#[tokio::test]
+async fn a_release_under_another_title_is_searched_for_and_passes_strict_matching() {
+    let (addr, requests) = serve_newznab(Arc::new(|target| {
+        if target.starts_with("/lookup/shows") {
+            return br#"{"id":7,"type":"Scripted","name":"Original"}"#.to_vec();
+        }
+        if target.starts_with("/shows/7/akas") {
+            return br#"[{"name":"SHOW","country":null},
+                {"name":"Die Serie","country":{"code":"DE"}},
+                {"name":"La Serie","country":{"code":"ES"}},
+                {"name":"Show","country":{"code":"DE"}},
+                {"name":"My Query","country":{"code":"DE"}},
+                {"name":"The Program","country":null},
+                {"name":"Third Name","country":null}]"#
+                .to_vec();
+        }
+        match query_param(target, "q").as_deref() {
+            Some("Die Serie") => rss(&lit(&[(
+                "Die.Serie.S01E02.1080p",
+                "http://nzb.example/de.nzb",
+                1,
+            )])),
+            _ => rss(&[]),
+        }
+    }))
+    .await;
+    let mut p = profile("tok", vec![]);
+    p.tv_fallback = FallbackMode::Title;
+    p.preferred_audio_languages = Some(vec!["de".to_owned()]);
+    let mut strict = indexer("a", format!("http://{addr}/api"));
+    strict.enable_strict_matching = true;
+    let settings = SearchSettings {
+        profiles: ProfileConfig { profiles: vec![p] },
+        indexers: IndexerConfig {
+            indexers: vec![strict],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let cfg = ResolverConfig {
+        tvmaze_base: format!("http://{addr}"),
+        wikidata_base: format!("http://{addr}/sparql"),
+        ..Default::default()
+    };
+    let svc = SearchService::new(settings, Resolvers::new(cfg));
+
+    // The client asks for "Show"; the alias of that name is not asked for twice, so both
+    // places go to other names.
+    assert_eq!(
+        episode_titles(&svc, "tt1:1:2", "1", "2").await,
+        ["Die.Serie.S01E02.1080p"]
+    );
+    let asked: std::collections::BTreeSet<String> = requests
+        .targets()
+        .iter()
+        .filter(|t| t.starts_with("/api"))
+        .filter_map(|t| query_param(t, "q"))
+        .collect();
+    // Two aliases at most, the show's own title not among them.
+    assert!(asked.contains("My Query"), "{asked:?}");
+    assert!(!asked.contains("The Program"), "{asked:?}");
+    assert!(!asked.contains("La Serie"), "{asked:?}");
+    assert!(!asked.contains("SHOW"), "{asked:?}");
+}

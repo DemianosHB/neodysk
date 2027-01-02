@@ -1083,7 +1083,16 @@ impl SearchService {
         let strict_identity = if strict_indexers.is_empty() {
             ExpectedIdentity::default()
         } else {
-            self.build_expected_identity(r#type, query_params, ct).await
+            let mut identity = self.build_expected_identity(r#type, query_params, ct).await;
+            if !identity.normalized_titles.is_empty() {
+                let aliases = self
+                    .aliases(r#type, query_params, id, &preferred_audio, client_query, ct)
+                    .await;
+                identity
+                    .normalized_titles
+                    .extend(aliases.iter().map(|a| filename::normalize_title(Some(a))));
+            }
+            identity
         };
         deduped = apply_strict_matching_logged(
             &deduped,
@@ -1146,6 +1155,13 @@ impl SearchService {
             let variants = self
                 .build_fallback_queries(r#type, id, query_params, client_query, fallback_mode, ct)
                 .await;
+            let mut variants = variants;
+            if !variants.is_empty() {
+                let aliases = self
+                    .aliases(r#type, query_params, id, &preferred_audio, client_query, ct)
+                    .await;
+                add_alias_variants(&mut variants, &aliases);
+            }
             if !variants.is_empty() {
                 tracing::info!(
                     "Profile {} {}/{}: only {} result(s) (< {fallback_threshold}); running {fallback_mode:?} text-query fallback ({} variant(s))",
@@ -1663,6 +1679,38 @@ impl SearchService {
         variants
     }
 
+    /// Up to [`MAX_ALIASES`] other titles of what the query asks for by id, none of them
+    /// the same name as its own title or one another.
+    async fn aliases(
+        &self,
+        r#type: &str,
+        query_params: &[(String, String)],
+        content_id: &str,
+        languages: &[String],
+        client_query: Option<&str>,
+        ct: &CancellationToken,
+    ) -> Vec<String> {
+        let imdb = param(query_params, "imdbid").map(|s| s.strip_prefix("tt").unwrap_or(s));
+        let tvdb = param(query_params, "tvdbid").and_then(|s| s.parse::<i32>().ok());
+        let title = self.resolvers.title.get_title(r#type, imdb, tvdb, ct).await;
+        // The client's own title is the one the other queries ask under.
+        let mut seen = HashSet::from([
+            filename::normalize_title(title.as_deref()),
+            filename::normalize_title(client_query),
+        ]);
+        let mut aliases = self
+            .resolvers
+            .aliases
+            .aliases(r#type, imdb, content_id, languages, ct)
+            .await;
+        aliases.retain(|a| {
+            let name = filename::normalize_title(Some(a));
+            !name.is_empty() && seen.insert(name)
+        });
+        aliases.truncate(MAX_ALIASES);
+        aliases
+    }
+
     async fn build_fallback_queries(
         &self,
         r#type: &str,
@@ -2058,11 +2106,45 @@ fn language_tier(preferred: &[String], language: Option<&str>, title: &str) -> u
 }
 
 /// One extra search of the fallback.
+#[derive(Clone)]
 struct Variant {
     params: Vec<(String, String)>,
     /// What the log calls it.
     name: &'static str,
     keep: Keep,
+}
+
+/// The most other titles one search asks under, and the most fallback variants it runs.
+const MAX_ALIASES: usize = 2;
+const MAX_VARIANTS: usize = 6;
+
+/// Asks under each alias as the first searches did: by season and episode and for the season
+/// pack. The search by title alone stays last.
+fn add_alias_variants(variants: &mut Vec<Variant>, aliases: &[String]) {
+    let broad = (variants.len() > 1
+        && variants.last().is_some_and(|v| {
+            v.name == "text" && !v.params.iter().any(|(k, _)| k == "season" || k == "ep")
+        }))
+    .then(|| variants.pop())
+    .flatten();
+    // The season-pack search by id ignores the title.
+    let templates: Vec<Variant> = variants
+        .iter()
+        .filter(|v| {
+            matches!(v.name, "text" | "season-pack") && v.params.iter().any(|(k, _)| k == "q")
+        })
+        .cloned()
+        .collect();
+    for template in templates {
+        for alias in aliases {
+            let mut variant = template.clone();
+            remove_param(&mut variant.params, "q");
+            variant.params.push(("q".into(), alias.clone()));
+            variants.push(variant);
+        }
+    }
+    variants.truncate(MAX_VARIANTS - usize::from(broad.is_some()));
+    variants.extend(broad);
 }
 
 /// Which results of a fallback variant count.
