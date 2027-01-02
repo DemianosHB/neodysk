@@ -165,9 +165,17 @@ async fn dvd(job: &Arc<Job>, outputs: Vec<Output>, release: &str) -> Result<Vec<
     let Some(disc) = sets.keys().next().map(|(dirs, _)| dirs.clone()) else {
         return Ok(outputs);
     };
+    // A title set holds a series' episodes one after another, and its loose files would play
+    // as whichever episode was asked for.
+    let series =
+        || Error::Unsupported("The episodes of a series on DVD cannot be told apart.".to_owned());
     // ponytail (#353): one disc per release, as for Blu-ray.
     if sets.keys().any(|(dirs, _)| *dirs != disc) {
-        return Ok(outputs);
+        return if names_season(release) {
+            Err(series())
+        } else {
+            Ok(outputs)
+        };
     }
     let size = |parts: &BTreeMap<u8, usize>| -> u64 {
         parts.values().map(|&i| outputs[i].meta.size()).sum()
@@ -178,7 +186,11 @@ async fn dvd(job: &Arc<Job>, outputs: Vec<Output>, release: &str) -> Result<Vec<
         .filter(|p| p.keys().copied().eq((1..).take(p.len())))
         .max_by_key(|p| size(p))
     else {
-        return Ok(outputs);
+        return if names_season(release) {
+            Err(series())
+        } else {
+            Ok(outputs)
+        };
     };
     let files: Vec<&Output> = parts.values().map(|&i| &outputs[i]).collect();
 
@@ -191,12 +203,8 @@ async fn dvd(job: &Arc<Job>, outputs: Vec<Output>, release: &str) -> Result<Vec<
             "Encrypted discs cannot be played.".to_owned(),
         ));
     }
-    // A title set holds a series' episodes one after another: playing it for one of them
-    // would start the wrong one.
     if names_season(release) {
-        return Err(Error::Unsupported(
-            "The episodes of a series on DVD cannot be told apart.".to_owned(),
-        ));
+        return Err(series());
     }
 
     let (meta, origin) = joined(&files).ok_or_else(unplayable)?;

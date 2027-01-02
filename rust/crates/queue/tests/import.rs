@@ -7686,3 +7686,17 @@ async fn a_scrambled_or_series_dvd_fails_with_the_reason() {
         assert_eq!(history.fail_message.as_deref(), Some(reason));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_series_dvd_with_a_part_missing_leaves_no_loose_files_to_play() {
+    let data = sevenzip(&[("VIDEO_TS/VTS_01_2.VOB", &vob(20, 5, 0x80))]);
+    let articles = post("o", "source.7z", &data, 16 << 10);
+    let xml = nzb(&[("source.7z", &articles, data.len(), 16 << 10)]);
+    let (_server, queue) = setup(articles).await;
+    let db = queue.db().clone();
+    let history = run_as(&queue, &db, "pack.S01E02.nzb", &xml).await;
+    assert_eq!(
+        history.fail_message.as_deref(),
+        Some("The episodes of a series on DVD cannot be told apart.")
+    );
+}
