@@ -59,7 +59,7 @@ substitution (`credentials: ${INFINIDYSK_ADMIN_KEY}`) or a secrets manager.
 | `infinidysk_cache_hits_total` | counter | `tier` (`memory`, `disk`, `shared`) | Segments served from a cache tier without a provider request of their own |
 | `infinidysk_cache_misses_total` | counter | — | Segments fetched from providers |
 | `infinidysk_cache_bytes_served_total` | counter | — | Bytes served from the cache |
-| `infinidysk_disk_cache_bytes` | gauge | `state` (`used`, `pinned`) | Bytes the disk cache tier holds; only present while the disk tier runs. `pinned` are entries kept on disk via "keep on disk" |
+| `infinidysk_disk_cache_bytes` | gauge | `state` (`used`, `pinned`, `edge`) | Bytes the disk cache tier holds; only present while the disk tier runs. `pinned` are entries kept on disk via "keep on disk", `edge` the starts and ends of files (`performance.edge_cache_gb`) |
 | `infinidysk_geometry_cache_total` | counter | `result` (`hit`, `miss`, `store`) | Healed-geometry cache lookups: a live entry served, no entry (absent or expired), or a quorum measurement stored |
 | `infinidysk_layout_adoption_seconds` | summary (`_sum`, `_count`) | — | Time from a file's first read of an untrusted layout until a provider quorum's posted layout was adopted, summed over files; `_count` is the number of files. Each adoption also logs one unthrottled `the posted layout was adopted` line with `took_ms` |
 

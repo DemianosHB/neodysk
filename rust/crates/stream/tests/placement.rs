@@ -488,6 +488,7 @@ async fn a_disk_copy_posted_elsewhere_is_replaced_on_disk() {
                 max_bytes: 1 << 30,
                 max_age: Duration::from_secs(3600),
                 file_mode: None,
+                edge_bytes: 0,
             }),
         })
         .await;

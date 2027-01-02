@@ -3,7 +3,7 @@
 //! instead of repeating. Each body keeps where it is posted, so a reader whose layout
 //! puts the article elsewhere asks providers instead of taking it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::hash::RandomState;
 use std::path::PathBuf;
@@ -214,6 +214,8 @@ pub struct DiskConfig {
     pub max_age: Duration,
     /// Mode cached files are chmodded to; `None` leaves what the process umask gives them.
     pub file_mode: Option<u32>,
+    /// Budget of the edge class inside `max_bytes` (#1379); `0` turns it off.
+    pub edge_bytes: u64,
 }
 
 /// Counters since start, and what the tiers hold now.
@@ -300,6 +302,40 @@ impl Cache {
         }
     }
 
+    /// Puts these articles of file `owner` in the disk tier's edge class (#1379), which
+    /// eviction keeps longer than other articles, up to the configured budget. Articles a
+    /// read stores later belong to the class as well.
+    pub fn add_edge<'a>(&self, owner: u128, message_ids: impl IntoIterator<Item = &'a str>) {
+        if let Some(disk) = self.disk() {
+            disk.add_edge(owner, message_ids.into_iter().map(key));
+        }
+    }
+
+    /// Takes the articles of these files out of the edge class.
+    pub fn remove_edge_owners(&self, owners: &HashSet<u128>) {
+        if let Some(disk) = self.disk() {
+            disk.remove_edge_owners(owners);
+        }
+    }
+
+    /// The files that have articles in the edge class.
+    pub fn edge_owners(&self) -> HashSet<u128> {
+        self.disk()
+            .map_or_else(HashSet::new, |disk| disk.edge_owners())
+    }
+
+    /// Marks that playback reads now; background fills hold back for a while.
+    pub fn note_playback(&self) {
+        if let Some(disk) = self.disk() {
+            disk.note_playback();
+        }
+    }
+
+    /// Whether no playback read asked for an article during the last `quiet`.
+    pub fn stream_quiet_for(&self, quiet: Duration) -> bool {
+        self.disk().is_none_or(|disk| disk.quiet_for(quiet))
+    }
+
     /// Fetches one article from providers for a pin job and keeps it in the disk tier,
     /// replacing a misplaced copy through the checked [`keep`](Self::keep) path. A fitting
     /// copy already on disk needs no provider request. Runs as a background workload, so
@@ -340,6 +376,7 @@ impl Cache {
             (Some(want), Some(disk)) if disk.dir() == want.dir => {
                 disk.set_limits(want.max_bytes, want.max_age.as_secs());
                 disk.set_file_mode(want.file_mode);
+                disk.set_edge_limit(want.edge_bytes);
                 Some(disk)
             }
             (Some(want), current) => {
@@ -352,6 +389,7 @@ impl Cache {
                 .await
                 {
                     Ok(disk) => {
+                        disk.set_edge_limit(want.edge_bytes);
                         // A symlinked or relative path reopens the same instance.
                         if current.is_some_and(|current| !Arc::ptr_eq(&current, &disk)) {
                             tracing::warn!(
@@ -516,6 +554,9 @@ impl Cache {
         probe: Option<&Probe>,
         progress: Option<Progress>,
     ) -> Served {
+        if workload == Workload::Stream {
+            self.note_playback();
+        }
         let cached = self
             .enabled
             .load(Ordering::Relaxed)
@@ -1092,6 +1133,7 @@ mod tests {
                     max_bytes: 1 << 30,
                     max_age: Duration::from_secs(3600),
                     file_mode: None,
+                    edge_bytes: 0,
                 }),
             })
             .await;
@@ -1131,6 +1173,7 @@ mod tests {
                 max_bytes: 1 << 30,
                 max_age: Duration::from_secs(3600),
                 file_mode: None,
+                edge_bytes: 0,
             }),
         };
         let cache = Cache::new(true, 1 << 20);

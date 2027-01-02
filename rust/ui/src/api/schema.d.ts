@@ -4566,6 +4566,18 @@ export interface components {
              */
             capacity_bytes: number;
             dir: string;
+            /** Format: int64 */
+            edge_bytes: number;
+            /**
+             * Format: int64
+             * @description `performance.edge_cache_gb` in bytes; `0` while it is off.
+             */
+            edge_limit_bytes: number;
+            /**
+             * Format: int64
+             * @description Starts and ends of files the edge cache holds, and their bytes (#1379).
+             */
+            edge_segments: number;
             /**
              * Format: int64
              * @description Deleted to stay under the size limit or because they were not read in time.
@@ -6832,6 +6844,11 @@ export interface components {
              * Format: int32
              * @default null
              */
+            edge_cache_gb: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
             fuse_max_background: number | null;
             /**
              * Format: int32
@@ -7597,7 +7614,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2d654-d9ad-71b4-8ed1-83afda92d354
+             * @default 01a2d733-0575-715d-a715-5b31fb525129
              */
             id: string;
             /**
@@ -9382,6 +9399,7 @@ export interface components {
              *       "disk_cache_enabled": null,
              *       "disk_cache_gb": null,
              *       "disk_cache_max_age_hours": null,
+             *       "edge_cache_gb": null,
              *       "fuse_max_background": null,
              *       "fuse_max_readahead_kb": null,
              *       "memory_cache_enabled": null,
@@ -10150,6 +10168,8 @@ export interface components {
             disk_cache_gb: number;
             /** Format: int32 */
             disk_cache_max_age_hours: number;
+            /** Format: int32 */
+            edge_cache_gb: number;
             /** Format: int32 */
             fuse_max_background: number;
             /** Format: int32 */

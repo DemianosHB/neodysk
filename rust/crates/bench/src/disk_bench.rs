@@ -221,6 +221,7 @@ async fn open(dir: &Path) -> Result<Arc<Cache>> {
                 max_bytes: 4_000_000_000,
                 max_age: Duration::from_hours(30 * 24),
                 file_mode: None,
+                edge_bytes: 0,
             }),
         })
         .await;
@@ -661,6 +662,63 @@ pub(super) fn run(
         )?;
     }
     validation?;
+    Ok(())
+}
+
+pub(super) const EDGE_SCENARIO: &str = "edge-open";
+/// Articles of the file, and how many the edge class keeps at each end.
+const EDGE_FILE_ARTICLES: usize = 64;
+const EDGE_ARTICLES: usize = 11;
+const OPENS: usize = 5;
+
+/// Opens a file and reads its head and tail against a paced provider, with an empty disk
+/// cache and with the edge articles filled beforehand (#1379). Prints the median time to
+/// the first byte of each.
+pub(super) fn edge_open(
+    server_rt: &Runtime,
+    client_rt: &Runtime,
+    primary: Option<&PrimaryHooks>,
+) -> Result<()> {
+    let scenario = Scenario {
+        articles: EDGE_FILE_ARTICLES,
+        article_size: 768 * KIB,
+        ..paced(EDGE_SCENARIO, 4, 8)
+    };
+    let fixture = Fixture::new(&scenario, server_rt, client_rt, primary)?;
+    let scratch = Scratch::create(&std::env::temp_dir(), "edge")?;
+    client_rt.block_on(async {
+        let size = fixture.article_size;
+        let tail = fixture.data.len() - size;
+        for (label, warm) in [("cold edge", false), ("warm edge", true)] {
+            let (mut head_ms, mut tail_ms) = (Vec::new(), Vec::new());
+            for open_no in 0..OPENS {
+                let cache = open(&scratch.0.join(format!("{warm}-{open_no}"))).await?;
+                if warm {
+                    let ids = (0..EDGE_ARTICLES)
+                        .chain(EDGE_FILE_ARTICLES - EDGE_ARTICLES..EDGE_FILE_ARTICLES)
+                        .map(|i| format!("bench-{i:04}@loopback"));
+                    for id in ids {
+                        cache.prefetch(&fixture.client, &id, None).await?;
+                    }
+                    fixture.settle(&cache).await?;
+                    time::sleep(Duration::from_millis(200)).await;
+                }
+                let head = fixture.read(&cache, 0..size, 1, false).await?;
+                let end = fixture.read(&cache, tail..tail + size, 1, false).await?;
+                head_ms.push(head.as_secs_f64() * 1e3);
+                tail_ms.push(end.as_secs_f64() * 1e3);
+                fixture.settle(&cache).await?;
+            }
+            head_ms.sort_by(f64::total_cmp);
+            tail_ms.sort_by(f64::total_cmp);
+            println!(
+                "{EDGE_SCENARIO} {label}: first byte of the head {:.1} ms, of the tail {:.1} ms (median of {OPENS})",
+                head_ms[OPENS / 2],
+                tail_ms[OPENS / 2],
+            );
+        }
+        Ok::<_, Box<dyn Error>>(())
+    })?;
     Ok(())
 }
 

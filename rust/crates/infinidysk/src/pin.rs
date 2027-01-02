@@ -223,6 +223,7 @@ mod tests {
                     max_bytes: 1 << 30,
                     max_age: Duration::from_secs(3600),
                     file_mode: None,
+                    edge_bytes: 0,
                 }),
             })
             .await;

@@ -2586,6 +2586,10 @@
     "download_limit": {
       "hint": "Caps the combined download speed from all your Usenet providers, so neodysk leaves room on a shared connection. Playback and imports share the cap; serving files to players is not limited."
     },
+    "edge_cache": {
+      "hint": "Keeps the first and last 8 MB of video and audio files on disk longer, filled after each import, so that opening an older file starts from disk. Part of the disk cache size; 0 turns it off.",
+      "label": "Start and end of files"
+    },
     "memory_cache": {
       "hint": "Keeps recent segments in memory, so rewinds and a second viewer of the same file need no download.",
       "label": "Memory cache",
@@ -5271,6 +5275,8 @@
     },
     "description": "Version, mount and disk cache status, CPU and memory use, read traces and recent logs",
     "disk": {
+      "edge_one": "Start and end of files: {{count}} segment, {{used}} of {{limit}}",
+      "edge_other": "Start and end of files: {{count}} segments, {{used}} of {{limit}}",
       "evictions_about": "About evictions",
       "evictions_hint_days_one": "When the cache is full the least recently read segments go first, and segments not read for {{count, number}} day are deleted.",
       "evictions_hint_days_other": "When the cache is full the least recently read segments go first, and segments not read for {{count, number}} days are deleted.",

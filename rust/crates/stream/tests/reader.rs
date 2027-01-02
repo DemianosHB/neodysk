@@ -301,6 +301,7 @@ async fn repaired_articles_beat_cached_bytes_and_known_holes_in_order() {
                         max_bytes: 1_000_000,
                         max_age: Duration::from_secs(3600),
                         file_mode: None,
+                        edge_bytes: 0,
                     }),
                 })
                 .await;
@@ -1388,6 +1389,7 @@ async fn disk_cache_hits_keep_the_ramp() {
                 max_bytes: 1 << 30,
                 max_age: Duration::from_secs(3600),
                 file_mode: None,
+                edge_bytes: 0,
             }),
         })
         .await;
@@ -1681,6 +1683,7 @@ async fn the_disk_cache_survives_a_restart() {
             max_bytes: 1 << 30,
             max_age: Duration::from_secs(3600),
             file_mode: None,
+            edge_bytes: 0,
         }),
     };
     let read = |cache: &Arc<Cache>| {

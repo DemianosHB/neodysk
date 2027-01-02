@@ -106,6 +106,8 @@ const DISK_CACHE_GB: RangeInclusive<u32> = 1..=100_000;
 const DISK_CACHE_MAX_AGE_HOURS: RangeInclusive<u32> = 1..=8760;
 /// 0: pinned files share the disk cache's whole size limit.
 const PIN_CACHE_GB: RangeInclusive<u32> = 0..=100_000;
+/// 0: off. Part of the disk cache, never more than it (#1379).
+const EDGE_CACHE_GB: RangeInclusive<u32> = 0..=100_000;
 const READ_AHEAD_MEMORY_MB: RangeInclusive<u32> = 64..=65_536;
 const FUSE_MAX_READAHEAD_KB: RangeInclusive<u32> = 128..=65_536;
 const FUSE_MAX_BACKGROUND: RangeInclusive<u16> = 1..=1024;
@@ -2637,6 +2639,7 @@ pub struct Performance {
     pub disk_cache_max_age_hours: Option<u32>,
     /// Bytes pinned files may hold in the disk cache; 0 for no separate limit.
     pub pin_cache_gb: Option<u32>,
+    pub edge_cache_gb: Option<u32>,
     /// Decoded bytes all open files together may hold in flight.
     pub read_ahead_memory_mb: Option<u32>,
     /// Segments ahead of the reader whose stalled provider reply is raced by a second
@@ -2667,6 +2670,7 @@ pub struct Tuning {
     pub disk_cache_gb: u32,
     pub disk_cache_max_age_hours: u32,
     pub pin_cache_gb: u32,
+    pub edge_cache_gb: u32,
     pub read_ahead_memory_mb: u32,
     pub read_ahead_hedges: u32,
     pub fuse_max_readahead_kb: u32,
@@ -2714,6 +2718,7 @@ impl Preset {
             disk_cache_gb: 25,
             disk_cache_max_age_hours: 168,
             pin_cache_gb: 0,
+            edge_cache_gb: 0,
             read_ahead_memory_mb,
             read_ahead_hedges,
             fuse_max_readahead_kb: fuse_kb,
@@ -2740,6 +2745,7 @@ impl Performance {
                 .disk_cache_max_age_hours
                 .unwrap_or(base.disk_cache_max_age_hours),
             pin_cache_gb: self.pin_cache_gb.unwrap_or(base.pin_cache_gb),
+            edge_cache_gb: self.edge_cache_gb.unwrap_or(base.edge_cache_gb),
             read_ahead_memory_mb: self
                 .read_ahead_memory_mb
                 .unwrap_or(base.read_ahead_memory_mb),
@@ -2788,6 +2794,12 @@ impl Performance {
             &mut self.pin_cache_gb,
             &PIN_CACHE_GB,
             p.pin_cache_gb,
+        );
+        reset_override(
+            "performance.edge_cache_gb",
+            &mut self.edge_cache_gb,
+            &EDGE_CACHE_GB,
+            p.edge_cache_gb,
         );
         reset_override(
             "performance.read_ahead_memory_mb",
@@ -2853,6 +2865,18 @@ impl Performance {
             t.pin_cache_gb,
             &PIN_CACHE_GB,
         )?;
+        check(
+            "performance.edge_cache_gb",
+            "Edge cache size",
+            t.edge_cache_gb,
+            &EDGE_CACHE_GB,
+        )?;
+        if t.edge_cache_gb > t.disk_cache_gb {
+            return Err(invalid(
+                "performance.edge_cache_gb",
+                "Edge cache size is part of the disk cache and cannot exceed it".to_owned(),
+            ));
+        }
         check(
             "performance.read_ahead_memory_mb",
             "Read-ahead memory",

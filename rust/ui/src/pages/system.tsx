@@ -533,6 +533,7 @@ function DiskCache({ cache: c }: { cache: Schemas["DiskCacheStatus"] }) {
           {t("system.disk.since_start", { count: c.hits, written: bytes(c.written_bytes), evicted: bytes(c.evicted_bytes) })}
           <InfoTip label={t("system.disk.evictions_about")}>{evictions}</InfoTip>
         </p>
+        {c.edge_limit_bytes > 0 && <p>{t("system.disk.edge", { count: c.edge_segments, used: bytes(c.edge_bytes), limit: bytes(c.edge_limit_bytes) })}</p>}
         {c.indexing && (
           <p className="flex items-center gap-1.5">
             <Loader2 className="text-primary size-3.5 animate-spin" />

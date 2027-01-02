@@ -89,7 +89,7 @@ free memory. On a smaller machine, run them one at a time
 ## Presets and your own values
 
 Choosing a preset on **Settings → Platform → Performance** puts the values the preset sets back to
-its own. The disk cache size, its age limit and the pinned-file space are not part of any preset, so
+its own. The disk cache size, its age limit, the pinned-file space and the space for starts and ends of files are not part of any preset, so
 they stay as you set them. Values set by an environment variable stay too.
 
 ## FUSE background requests
