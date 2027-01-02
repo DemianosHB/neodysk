@@ -1351,18 +1351,15 @@ async fn title_metas(
 /// The two-letter code of the profile's first preferred audio language, which is what
 /// TMDB takes; `None` without one it would know.
 fn tmdb_language(preferred: Option<&[String]>) -> Option<String> {
+    // The first word names the language; what follows is a region, as in `pt-BR`. The
+    // parsed set has no order to pick from.
     let first = preferred?.first()?;
-    let code = language::parse_languages(Some(first)).into_iter().next()?;
-    let code = match code.as_str() {
-        "swe" => "sv",
-        "nor" => "no",
-        "dan" => "da",
-        "fin" => "fi",
-        "pol" => "pl",
-        "tur" => "tr",
-        other => other,
-    };
-    (code.len() == 2).then(|| code.to_owned())
+    let word = first
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|w| !w.is_empty())?;
+    let code = language::parse_languages(Some(word)).into_iter().next()?;
+    let code = infinidysk_core::subs::lang2(&code);
+    (code.len() == 2).then_some(code)
 }
 
 /// Splits Stremio's catalog extras (`key=value&key=value`); a client may omit any of them.
@@ -1801,6 +1798,31 @@ async fn failover_order(
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    fn headers_language(value: &str) -> Option<String> {
+        tmdb_language(Some(&[value.to_owned()]))
+    }
+
+    #[test]
+    fn a_preferred_language_becomes_the_code_tmdb_takes() {
+        for (preferred, code) in [
+            ("eng", "en"),
+            ("German", "de"),
+            ("fra", "fr"),
+            ("swe", "sv"),
+            ("cze", "cs"),
+            ("hun", "hu"),
+            ("pt-BR", "pt"),
+        ] {
+            assert_eq!(
+                headers_language(preferred).as_deref(),
+                Some(code),
+                "{preferred}"
+            );
+        }
+        assert_eq!(headers_language("unheard of"), None);
+        assert_eq!(tmdb_language(None), None);
+    }
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();
