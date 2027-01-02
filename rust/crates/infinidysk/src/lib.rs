@@ -52,6 +52,7 @@ mod release_notes;
 pub mod repair;
 mod reset_password;
 pub mod sab_forward;
+pub mod scrobble;
 pub mod search;
 mod security_headers;
 pub mod titles;

@@ -73,6 +73,7 @@ impl Db {
 
     /// Revokes a token for good. `false` when there is none or it was revoked already.
     pub async fn revoke_addon_token(&self, id: Uuid, now_ms: i64) -> Result<bool, Error> {
+        self.delete_scrobble_accounts_of(id).await?;
         Ok(on!(self, pool => {
             sqlx::query(
                 "UPDATE addon_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL",
@@ -87,6 +88,7 @@ impl Db {
 
     /// Removes a token's row, revoked or not. `false` when there is none.
     pub async fn delete_addon_token(&self, id: Uuid) -> Result<bool, Error> {
+        self.delete_scrobble_accounts_of(id).await?;
         Ok(on!(self, pool => {
             sqlx::query("DELETE FROM addon_tokens WHERE id = $1")
                 .bind(id)
@@ -94,6 +96,16 @@ impl Db {
                 .await?
                 .rows_affected()
         }) == 1)
+    }
+
+    async fn delete_scrobble_accounts_of(&self, id: Uuid) -> Result<(), Error> {
+        on!(self, pool => {
+            sqlx::query("DELETE FROM scrobble_accounts WHERE token_id = $1")
+                .bind(id)
+                .execute(pool)
+                .await?;
+            Ok::<_, Error>(())
+        })
     }
 
     /// Records that a token opened the addon.

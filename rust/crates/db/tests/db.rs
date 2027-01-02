@@ -4464,6 +4464,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
          ALTER TABLE queue DROP COLUMN unread_consent; \
          ALTER TABLE queue DROP COLUMN waiting_par2_job; \
          ALTER TABLE library_files DROP COLUMN wrote_target; \
+         DROP TABLE scrobble_accounts; \
          DELETE FROM _sqlx_migrations WHERE version >= 23;",
     )
     .execute(&pool)

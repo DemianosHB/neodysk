@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 pub mod addon;
 pub mod addon_tokens;
+pub mod scrobble;
 mod backup;
 mod connect;
 pub mod feed_items;
@@ -51,6 +52,7 @@ pub mod watchlists;
 pub mod watchtower;
 
 pub use addon_tokens::AddonToken;
+pub use scrobble::ScrobbleAccount;
 pub use backup::{FileCheck, check_file, latest_sqlite_schema};
 pub use connect::ConnectFailure;
 pub use feed_items::FeedItemState;
