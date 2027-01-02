@@ -5421,7 +5421,7 @@ async fn run_inspection(job: Inspection) -> Found {
     let disc = disc_release(&doc)
         && !outputs
             .iter()
-            .any(|o| o.path.last().is_some_and(|n| ends_in(n, "mpls")));
+            .any(|o| o.path.last().is_some_and(|n| is_disc_marker(n)));
     members.extend(
         plain_videos(&doc)
             .filter(|file| !(disc && (ends_in(file.name(), "m2ts") || ends_in(file.name(), "vob"))))
@@ -5555,10 +5555,11 @@ fn choose_member(members: &[Member], episode: Option<Episode>) -> Option<Member>
 
 /// Whether the NZB posts the files of a disc folder: Blu-ray playlists or DVD title sets.
 fn disc_release(doc: &nzb::Nzb) -> bool {
-    doc.files.iter().any(|f| {
-        ends_in(f.name(), "mpls")
-            || ends_in(f.name(), "vob") && f.name().to_ascii_lowercase().starts_with("vts_")
-    })
+    doc.files.iter().any(|f| is_disc_marker(f.name()))
+}
+
+fn is_disc_marker(name: &str) -> bool {
+    ends_in(name, "mpls") || ends_in(name, "vob") && name.to_ascii_lowercase().starts_with("vts_")
 }
 
 fn ends_in(name: &str, extension: &str) -> bool {

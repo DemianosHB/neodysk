@@ -161,7 +161,7 @@ async fn dvd(job: &Arc<Job>, outputs: Vec<Output>, release: &str) -> Result<Vec<
     let Some(disc) = sets.keys().next().map(|(dirs, _)| dirs.clone()) else {
         return Ok(outputs);
     };
-    // ponytail: one disc per release, as for Blu-ray.
+    // ponytail (#353): one disc per release, as for Blu-ray.
     if sets.keys().any(|(dirs, _)| *dirs != disc) {
         return Ok(outputs);
     }
