@@ -224,8 +224,9 @@ fn tokens(reply: &Reply, now_ms: i64) -> Result<Tokens, SourceError> {
     })
 }
 
-/// One row of a list. Anime is searched by its `AniList` id where it has one: its other
-/// ids name the whole series, not the season of this entry.
+/// One row of a list. Anime is searched by its `AniList` id: its other ids name the whole
+/// series, not the season of this entry, so a show without one is left out. A film has no
+/// season and keeps them.
 fn item(bucket: &str, row: &Value) -> Option<ListItem> {
     let title = row.get("movie").or_else(|| row.get("show"))?;
     let movie =
@@ -240,6 +241,9 @@ fn item(bucket: &str, row: &Value) -> Option<ListItem> {
     };
     let anilist = (bucket == "anime").then(|| number("anilist")).flatten();
     let other = anilist.is_none();
+    if bucket == "anime" && other && !movie {
+        return None;
+    }
     Some(ListItem {
         media: if movie { Media::Movie } else { Media::Show },
         title: title
@@ -314,8 +318,11 @@ mod tests {
     }
 
     #[test]
-    fn an_anime_without_an_anilist_id_keeps_the_others() {
-        let row = json!({"show": {"title": "D", "ids": {"imdb": "tt3"}}});
-        assert_eq!(item("anime", &row).unwrap().imdb.as_deref(), Some("tt3"));
+    fn without_an_anilist_id_only_an_anime_film_is_kept() {
+        let ids = json!({"imdb": "tt3"});
+        let series = json!({"show": {"title": "D", "ids": ids}});
+        assert_eq!(item("anime", &series), None);
+        let film = json!({"anime_type": "movie", "show": {"title": "E", "ids": ids}});
+        assert_eq!(item("anime", &film).unwrap().imdb.as_deref(), Some("tt3"));
     }
 }

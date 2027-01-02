@@ -34,7 +34,7 @@ Register your own app at simkl.com (**Settings → Developer**) for **AUTH V2**;
 1. **Watchlists → Add watchlist → Simkl**, paste the client id.
 2. Press **Connect**, open the link shown and approve the code at Simkl.
 
-The **Plan to Watch** list is read: movies, shows and anime. neodysk asks for read access only. Each run first asks Simkl when the account last changed and reads the list again only after a change. An anime entry is searched by its AniList id where Simkl has one, so each season is found by itself.
+The **Plan to Watch** list is read: movies, shows and anime. neodysk asks for read access only. Each run first asks Simkl when the account last changed and reads the list again only after a change. An anime is searched by its AniList id, so each season is found by itself; a series Simkl has no AniList id for is left out.
 
 ## AniList
 
