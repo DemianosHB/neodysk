@@ -44,6 +44,8 @@ For a series, neodysk reads the episode from each release name: `S01E02`, `1x02`
 
 When a profile's series fallback is on and an episode search returns too few results, neodysk also searches for the season alone and takes that season's packs and the wanted episode from it. Playing an episode from a pack streams that episode.
 
+neodysk reads the show's type and episode list from TVmaze (unless **external ID resolvers** are off). For anime, the absolute number is then counted over all seasons, and the fallback also searches for the title with that number. For talk shows, news, sports, variety, reality and game shows, it also searches by the air date.
+
 ### Release rules
 
 Release rules narrow and order what a profile lists. A new profile has none and lists whatever the indexers return. neodysk reads the values from the release name, the way the quality sort does, so a name that states nothing counts as that: no resolution is **Not stated**, and no dynamic range tag is SDR.

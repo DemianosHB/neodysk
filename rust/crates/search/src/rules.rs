@@ -314,7 +314,10 @@ impl Kind {
     /// Read from the name, for lists that do not say what was asked for.
     #[must_use]
     pub fn of_name(name: &str) -> Self {
-        if EPISODE.is_match(name).unwrap_or(false) || episode::absolute_numbers(name).is_some() {
+        if EPISODE.is_match(name).unwrap_or(false)
+            || episode::absolute_numbers(name).is_some()
+            || episode::air_date(name).is_some()
+        {
             Self::Episode
         } else if SEASON.is_match(name).unwrap_or(false) {
             Self::SeasonPack
@@ -672,6 +675,7 @@ mod tests {
         assert_eq!(Kind::of_name("Show.S01.1080p"), Kind::SeasonPack);
         assert_eq!(Kind::of_name("Show Season 2"), Kind::SeasonPack);
         assert_eq!(Kind::of_name("Show.Seasons.1-3"), Kind::SeasonPack);
+        assert_eq!(Kind::of_name("Show.2026.01.14.1080p"), Kind::Episode);
         assert_eq!(Kind::of_name("Show Seasons 1 - 3"), Kind::SeasonPack);
         assert_eq!(Kind::of_name(WEB), Kind::Movie);
     }

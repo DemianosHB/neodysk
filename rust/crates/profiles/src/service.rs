@@ -30,12 +30,13 @@ use crate::access::{Access, AccessTokens};
 use crate::cache::{Candidate, ResolutionCache};
 use crate::exclude::{self, ParsedPattern};
 use crate::filename;
+use crate::filename::{Verdict, Wanted};
 use crate::health::{self, IndexerHealth};
 use crate::hits::{HitTracker, HitType};
 use crate::identity::{self, ExpectedIdentity};
 use crate::merge;
 use crate::ratelimit::RateLimiter;
-use crate::resolvers::Resolvers;
+use crate::resolvers::{EpisodeInfo, Resolvers};
 use crate::selection::AddonSelections;
 use infinidysk_search::rules::{Arranged, Kind};
 
@@ -354,6 +355,52 @@ impl SearchService {
     #[must_use]
     pub fn resolvers(&self) -> &Resolvers {
         &self.resolvers
+    }
+
+    /// The episode a series content id (`{id}:{season}:{episode}`, or
+    /// `{anime provider}:{id}:{episode}`) asks for, in every form a release may name it.
+    pub async fn wanted(&self, id: &str, ct: &CancellationToken) -> Option<Wanted> {
+        let parts: Vec<&str> = id.split(':').collect();
+        let number = |i: usize| parts.get(i).and_then(|p| p.parse::<i32>().ok());
+        if let [provider @ ("kitsu" | "mal" | "anilist"), show, _] = parts.as_slice() {
+            let episode = number(2)?;
+            let season = match show.parse() {
+                Ok(show) => self
+                    .resolvers
+                    .external
+                    .resolve(provider, show, ct)
+                    .await
+                    .map_or(1, |m| m.season),
+                Err(_) => 1,
+            };
+            let mut wanted = Wanted::new(season, episode);
+            wanted.absolute = Some(episode);
+            return Some(wanted);
+        }
+        let (season, episode) = match parts.len() {
+            0..=2 => return None,
+            n => (number(n - 2)?, number(n - 1)?),
+        };
+        let mut wanted = Wanted::new(season, episode);
+        // The search resolves a `tmdb:` id to its IMDb id; playback takes the same one.
+        let imdb = match parts.as_slice() {
+            [provider @ "tmdb", show, _, _] => self
+                .resolvers
+                .imdb_for_external_id("series", &format!("{provider}:{show}"), ct)
+                .await
+                .and_then(|id| strip_imdb_prefix(&id)),
+            _ => strip_imdb_prefix(parts[0]),
+        };
+        if let Some(imdb) = imdb {
+            let info = self
+                .resolvers
+                .episodes
+                .info(&imdb, season, episode, ct)
+                .await;
+            wanted.absolute = info.absolute.or(wanted.absolute);
+            wanted.air_date = info.air_date;
+        }
+        Some(wanted)
     }
 
     /// The per-person access tokens (#794).
@@ -1097,7 +1144,7 @@ impl SearchService {
             && kept(&mut deduped.iter()) < fallback_threshold
         {
             let variants = self
-                .build_fallback_queries(r#type, query_params, client_query, fallback_mode, ct)
+                .build_fallback_queries(r#type, id, query_params, client_query, fallback_mode, ct)
                 .await;
             if !variants.is_empty() {
                 tracing::info!(
@@ -1109,6 +1156,16 @@ impl SearchService {
                     variants.len()
                 );
                 let mut combined: Vec<IndexerHit> = per_indexer.iter().flatten().cloned().collect();
+                // Once the episode's other forms are known, a name saying another one is out.
+                let wanted = variants.iter().find_map(|v| match v.keep {
+                    Keep::Named(wanted) => Some(wanted),
+                    _ => None,
+                });
+                let episode_ok = |h: &IndexerHit| {
+                    episode_ok(h)
+                        && wanted
+                            .is_none_or(|w| filename::judge(&h.item.title, &w) != Verdict::Mismatch)
+                };
                 // Escalate through variants (targeted -> broad), stopping as soon as we clear
                 // the threshold so a broad title-only query only runs when needed.
                 for variant in &variants {
@@ -1124,18 +1181,19 @@ impl SearchService {
                         .await;
                     let found = variant_per_indexer.into_iter().flatten();
                     let before = combined.len();
-                    combined.extend(found.filter(|h| {
-                        !variant.season_only
-                            || pack_or_episode(&h.item.title, req_season, req_episode)
+                    combined.extend(found.filter(|h| match variant.keep {
+                        Keep::All => true,
+                        Keep::PackOrEpisode => {
+                            pack_or_episode(&h.item.title, req_season, req_episode)
+                        }
+                        Keep::Named(wanted) => {
+                            filename::judge(&h.item.title, &wanted) == Verdict::Match
+                        }
                     }));
                     tracing::info!(
                         "Profile {} {type}/{id}: {} variant kept {} result(s)",
                         profile.name,
-                        if variant.season_only {
-                            "season-pack"
-                        } else {
-                            "text"
-                        },
+                        variant.name,
                         combined.len() - before
                     );
                     let mut distinct = HashMap::new();
@@ -1542,9 +1600,73 @@ impl SearchService {
         true
     }
 
+    /// The searches by the forms releases use instead of season and episode: the absolute
+    /// number of an anime episode, the air date of a daily show.
+    async fn numbering_variants(
+        &self,
+        original_params: &[(String, String)],
+        content_id: &str,
+        title: &str,
+        ct: &CancellationToken,
+    ) -> Vec<Variant> {
+        let number = |key| param(original_params, key).and_then(|s| s.parse::<i32>().ok());
+        let (Some(season), Some(episode)) = (number("season"), number("ep")) else {
+            return Vec::new();
+        };
+        // An anime provider numbers over all seasons; the search is by another id then.
+        let parts: Vec<&str> = content_id.split(':').collect();
+        let info = if let ["kitsu" | "mal" | "anilist", _, absolute] = parts.as_slice() {
+            EpisodeInfo {
+                absolute: absolute.parse().ok(),
+                air_date: None,
+            }
+        } else {
+            let Some(imdb) = param(original_params, "imdbid") else {
+                return Vec::new();
+            };
+            let imdb = imdb.strip_prefix("tt").unwrap_or(imdb);
+            self.resolvers
+                .episodes
+                .info(imdb, season, episode, ct)
+                .await
+        };
+        let mut wanted = Wanted::new(season, episode);
+        wanted.absolute = info.absolute.or(wanted.absolute);
+        wanted.air_date = info.air_date;
+        let text = |q: String| Variant {
+            params: vec![
+                ("t".into(), "tvsearch".into()),
+                ("q".into(), q),
+                ("cat".into(), "5000".into()),
+            ],
+            name: "numbering",
+            keep: Keep::Named(wanted),
+        };
+        let mut variants = Vec::new();
+        if let Some(absolute) = info.absolute {
+            variants.push(text(format!("{title} {absolute:02}")));
+        }
+        if let Some((year, month, day)) = info.air_date {
+            // Newznab's form of a daily episode.
+            let mut params = original_params.to_vec();
+            remove_param(&mut params, "season");
+            remove_param(&mut params, "ep");
+            params.push(("season".into(), year.to_string()));
+            params.push(("ep".into(), format!("{month:02}/{day:02}")));
+            variants.push(Variant {
+                params,
+                name: "air-date",
+                keep: Keep::Named(wanted),
+            });
+            variants.push(text(format!("{title} {year} {month:02} {day:02}")));
+        }
+        variants
+    }
+
     async fn build_fallback_queries(
         &self,
         r#type: &str,
+        content_id: &str,
         original_params: &[(String, String)],
         client_query: Option<&str>,
         mode: FallbackMode,
@@ -1570,7 +1692,8 @@ impl SearchService {
 
         let plain = |params| Variant {
             params,
-            season_only: false,
+            name: "text",
+            keep: Keep::All,
         };
         if r#type == "movie" {
             return vec![plain(vec![
@@ -1609,11 +1732,16 @@ impl SearchService {
                 remove_param(&mut params, "ep");
                 Variant {
                     params,
-                    season_only: true,
+                    name: "season-pack",
+                    keep: Keep::PackOrEpisode,
                 }
             });
             variants.push(plain(targeted));
             variants.extend(season_pack);
+            variants.extend(
+                self.numbering_variants(original_params, content_id, &title, ct)
+                    .await,
+            );
             // Broad: title only — catches flat/special releases without episode metadata.
             if mode == FallbackMode::Broad && has_se {
                 variants.push(plain(vec![
@@ -1932,8 +2060,19 @@ fn language_tier(preferred: &[String], language: Option<&str>, title: &str) -> u
 /// One extra search of the fallback.
 struct Variant {
     params: Vec<(String, String)>,
-    /// Asked for the season alone, so only its packs and the wanted episode are taken.
-    season_only: bool,
+    /// What the log calls it.
+    name: &'static str,
+    keep: Keep,
+}
+
+/// Which results of a fallback variant count.
+#[derive(Clone, Copy)]
+enum Keep {
+    All,
+    /// A pack of the season, or the episode itself.
+    PackOrEpisode,
+    /// Only names that say it is the episode.
+    Named(Wanted),
 }
 
 /// Whether the season search's `title` is a season pack or names the wanted episode.

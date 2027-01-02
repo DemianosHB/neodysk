@@ -73,6 +73,7 @@ use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
 use infinidysk_db::{Db, HealthState, Item, JobStatus};
 use infinidysk_nntp::Workload;
 use infinidysk_profiles::cache::{Candidate, Entry};
+use infinidysk_profiles::filename::Wanted;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred::{self, PreferredOrderStore};
 use infinidysk_queue::import as qimport;
@@ -527,7 +528,7 @@ async fn stream(
         .map(|n| n.to_lowercase())
         .collect();
     let base_url = search::public_base_url(&headers, &uri, configured_base_url(&settings));
-    let episode = requested_episode(&result.r#type, &id);
+    let episode = requested_episode(&state.search.service, &result.r#type, &id, &ct).await;
     let streams: Vec<StreamItem> = result
         .candidates
         .iter()
@@ -4977,7 +4978,8 @@ async fn pick_stream_meta(
     total_ct: &CancellationToken,
     workload: Workload,
 ) -> Option<(Arc<FileMeta>, String)> {
-    let episode = requested_episode(&entry.r#type, &entry.id);
+    let episode =
+        requested_episode(&state.search.service, &entry.r#type, &entry.id, total_ct).await;
     let plain = pick_stream_file_for(doc, episode);
     // A small video next to an archive is the packed release's sample, not the release, and
     // one tagged with another episode leaves the clicked one in the archive: inspect it.
@@ -5311,27 +5313,32 @@ fn nzb_file_meta(file: &nzb::File) -> FileMeta {
     })
 }
 
-/// The episode a series click asks for, as season and episode number.
-type Episode = (i32, i32);
+/// The episode a series click asks for.
+type Episode = Wanted;
 
-/// The episode of a series content id (`{id}:{season}:{episode}`), if it names one.
-fn requested_episode(r#type: &str, id: &str) -> Option<Episode> {
-    match parse_season_episode(r#type, id) {
-        (Some(season), Some(episode)) => Some((season, episode)),
-        _ => None,
+/// The episode of a series content id, if it names one.
+async fn requested_episode(
+    search: &infinidysk_profiles::SearchService,
+    r#type: &str,
+    id: &str,
+    ct: &CancellationToken,
+) -> Option<Episode> {
+    if r#type != "series" {
+        return None;
     }
+    search.wanted(id, ct).await
 }
 
 /// Whether the episode tag of a file name covers `episode`.
-fn names_episode(name: &str, (season, episode): Episode) -> bool {
-    use infinidysk_profiles::filename::{Verdict, Wanted, judge};
-    judge(name, &Wanted::new(season, episode)) == Verdict::Match
+fn names_episode(name: &str, episode: Episode) -> bool {
+    use infinidysk_profiles::filename::{Verdict, judge};
+    judge(name, &episode) == Verdict::Match
 }
 
 /// Whether a file name is numbered, and with another episode than `episode`.
-fn names_another_episode(name: &str, (season, episode): Episode) -> bool {
-    use infinidysk_profiles::filename::{Verdict, Wanted, judge, parse_episode};
-    match judge(name, &Wanted::new(season, episode)) {
+fn names_another_episode(name: &str, episode: Episode) -> bool {
+    use infinidysk_profiles::filename::{Verdict, judge, parse_episode};
+    match judge(name, &episode) {
         Verdict::Match => false,
         Verdict::Mismatch => true,
         // A pack's tag without an episode still names no wanted one.
@@ -5701,12 +5708,15 @@ async fn best_video_of_history(
     if videos.is_empty() {
         return None;
     }
-    let (season, episode) = match entry {
-        Some(e) => parse_season_episode(&e.r#type, &e.id),
-        None => (None, None),
+    let episode = match entry {
+        Some(e) => {
+            let ct = CancellationToken::new();
+            requested_episode(&state.search.service, &e.r#type, &e.id, &ct).await
+        }
+        None => None,
     };
     let primary_title = entry.map(|e| e.primary().title.as_str());
-    select_best_video(&videos, season, episode, primary_title).cloned()
+    select_best_video(&videos, episode, primary_title).cloned()
 }
 
 /// The fallback candidates of `entry` a mid-stream swap may still try, best first: not the
@@ -6280,25 +6290,6 @@ fn redirect_response(item: &Item, extension: &str, prefix: &str, settings: &Play
     response
 }
 
-/// v1 `TryParseSeasonEpisode`: series ids of the form `{imdb}:{season}:{episode}`.
-fn parse_season_episode(r#type: &str, id: &str) -> (Option<i32>, Option<i32>) {
-    if r#type != "series" || id.is_empty() {
-        return (None, None);
-    }
-    let parts: Vec<&str> = id.split(':').collect();
-    // An anime id without a season part leaves the season unknown.
-    if parts.len() < 3 || matches!(parts.as_slice(), ["kitsu" | "mal" | "anilist", _, _]) {
-        return (None, None);
-    }
-    match (
-        parts[parts.len() - 2].parse::<i32>(),
-        parts[parts.len() - 1].parse::<i32>(),
-    ) {
-        (Ok(s), Ok(e)) => (Some(s), Some(e)),
-        _ => (None, None),
-    }
-}
-
 // --- v1 VideoSelection ---
 
 /// v1 `VideoSelection.IsProbablyDecoy`.
@@ -6362,15 +6353,14 @@ fn is_sample_candidate(candidate: &Item, videos: &[&Item]) -> bool {
 /// v1 `VideoSelection.SelectBest`.
 fn select_best_video<'a>(
     videos: &[&'a Item],
-    season: Option<i32>,
-    episode: Option<i32>,
+    episode: Option<Episode>,
     primary_title: Option<&str>,
 ) -> Option<&'a Item> {
     if videos.is_empty() {
         return None;
     }
-    if let (Some(s), Some(e)) = (season, episode) {
-        if let Some(file) = select_episode_file(videos, s, e) {
+    if let Some(episode) = episode {
+        if let Some(file) = select_episode_file(videos, episode) {
             return Some(file);
         }
         let real: Vec<&&Item> = videos
@@ -6422,14 +6412,14 @@ fn select_best_video<'a>(
     if best_score > 0 { best } else { None }
 }
 
-fn select_episode_file<'a>(videos: &[&'a Item], season: i32, episode: i32) -> Option<&'a Item> {
+fn select_episode_file<'a>(videos: &[&'a Item], episode: Episode) -> Option<&'a Item> {
     let mut best: Option<&Item> = None;
     let mut best_size = -1i64;
     for v in videos {
         if is_sample_candidate(v, videos) || is_probably_decoy(&v.name) {
             continue;
         }
-        if !names_episode(&v.name, (season, episode)) {
+        if !names_episode(&v.name, episode) {
             continue;
         }
         #[allow(clippy::cast_possible_wrap)]
@@ -7006,39 +6996,40 @@ mod tests {
             ("x.S01E03-E04.mkv", 7),
             ("x.S01E01-sample.mkv", 1),
         ];
-        assert_eq!(pick(&pack, Some((1, 1))), Some("x.S01E01.mkv"));
-        assert_eq!(pick(&pack, Some((1, 4))), Some("x.S01E03-E04.mkv"));
+        assert_eq!(pick(&pack, Some(Wanted::new(1, 1))), Some("x.S01E01.mkv"));
+        assert_eq!(
+            pick(&pack, Some(Wanted::new(1, 4))),
+            Some("x.S01E03-E04.mkv")
+        );
         // No episode asked for: the largest, as before.
         assert_eq!(pick(&pack, None), Some("x.S01E02.mkv"));
         // A numbered pack without the episode does not play another one.
-        assert_eq!(pick(&pack, Some((2, 1))), None);
+        assert_eq!(pick(&pack, Some(Wanted::new(2, 1))), None);
         let absolute = [("x - 05.mkv", 5), ("x - 06.mkv", 9)];
-        assert_eq!(pick(&absolute, Some((1, 5))), Some("x - 05.mkv"));
-        assert_eq!(pick(&absolute, Some((1, 7))), None);
+        assert_eq!(pick(&absolute, Some(Wanted::new(1, 5))), Some("x - 05.mkv"));
+        assert_eq!(pick(&absolute, Some(Wanted::new(1, 7))), None);
         let dated = [("x.2026.01.02.mkv", 5), ("x.2026.01.03.mkv", 9)];
-        assert_eq!(pick(&dated, Some((2026, 1))), None);
+        assert_eq!(pick(&dated, Some(Wanted::new(2026, 1))), None);
         // The wrong episode being left out does not make the rest the wanted one.
         let mixed = [("x.S01E02.mkv", 9), ("plain.mkv", 5)];
-        assert_eq!(pick(&mixed, Some((1, 1))), None);
+        assert_eq!(pick(&mixed, Some(Wanted::new(1, 1))), None);
         // A sample next to the wrong episode does not make it the only video.
         let sampled = [("x.S01E02.mkv", 900), ("x.S01E01-sample.mkv", 5)];
-        assert_eq!(pick(&sampled, Some((1, 1))), None);
+        assert_eq!(pick(&sampled, Some(Wanted::new(1, 1))), None);
         // One video, or files without numbers, are played as before.
         assert_eq!(
-            pick(&[("x.S01E02.mkv", 5)], Some((1, 1))),
+            pick(&[("x.S01E02.mkv", 5)], Some(Wanted::new(1, 1))),
             Some("x.S01E02.mkv")
         );
         let plain = [("abc.mkv", 5), ("def.mkv", 9)];
-        assert_eq!(pick(&plain, Some((1, 1))), Some("def.mkv"));
+        assert_eq!(pick(&plain, Some(Wanted::new(1, 1))), Some("def.mkv"));
         assert_eq!(
-            pick(&[("obfuscated.mkv", 3)], Some((1, 1))),
+            pick(&[("obfuscated.mkv", 3)], Some(Wanted::new(1, 1))),
             Some("obfuscated.mkv")
         );
-        assert_eq!(pick(&[], Some((1, 1))), None);
-        assert!(names_another_episode("x.S01E02.mkv", (1, 1)));
-        assert!(!names_another_episode("obfuscated.mkv", (1, 1)));
-        assert_eq!(requested_episode("series", "tt1:2:3"), Some((2, 3)));
-        assert_eq!(requested_episode("movie", "tt1"), None);
+        assert_eq!(pick(&[], Some(Wanted::new(1, 1))), None);
+        assert!(names_another_episode("x.S01E02.mkv", Wanted::new(1, 1)));
+        assert!(!names_another_episode("obfuscated.mkv", Wanted::new(1, 1)));
     }
 
     #[test]
@@ -7745,7 +7736,11 @@ mod tests {
         let decoy = item("Show.S01E02.unpack.mkv", 9_999);
         let sample = item("Show.S01E02.sample.mkv", 10);
         let videos = vec![&ep, &other, &decoy, &sample];
-        let best = select_best_video(&videos, Some(1), Some(2), Some("Show.S01E02.1080p.WEB-DL"));
+        let best = select_best_video(
+            &videos,
+            Some(Wanted::new(1, 2)),
+            Some("Show.S01E02.1080p.WEB-DL"),
+        );
         assert_eq!(best.map(|b| b.name.as_str()), Some("Show.S01E02.1080p.mkv"));
     }
 
@@ -7754,11 +7749,11 @@ mod tests {
         let first = item("Show.S01E01.mkv", 4_000);
         let second = item("Show.S01E02.mkv", 3_900);
         let videos = vec![&first, &second];
-        let best = select_best_video(&videos, Some(1), Some(3), Some("Show.S01.1080p"));
+        let best = select_best_video(&videos, Some(Wanted::new(1, 3)), Some("Show.S01.1080p"));
         assert_eq!(best.map(|b| b.name.as_str()), None);
         let sample = item("Show.S01E03-sample.mkv", 40);
         let sampled = vec![&first, &sample];
-        let best = select_best_video(&sampled, Some(1), Some(3), Some("Show.S01.1080p"));
+        let best = select_best_video(&sampled, Some(Wanted::new(1, 3)), Some("Show.S01.1080p"));
         assert_eq!(best.map(|b| b.name.as_str()), None);
     }
 
@@ -7769,10 +7764,10 @@ mod tests {
         let decoy = item("Release.unpack.mkv", 9_999);
         let videos = vec![&a, &b, &decoy];
         // v1 returns None when no file token overlaps the clicked title.
-        let best = select_best_video(&videos, None, None, Some("Unrelated Title XYZ"));
+        let best = select_best_video(&videos, None, Some("Unrelated Title XYZ"));
         assert_eq!(best.map(|x| x.name.as_str()), None);
         // With overlap, the tie breaks to the larger file; the decoy never wins.
-        let best = select_best_video(&videos, None, None, Some("Release.B.2024.WEB-DL"));
+        let best = select_best_video(&videos, None, Some("Release.B.2024.WEB-DL"));
         assert_eq!(best.map(|x| x.name.as_str()), Some("Release.B.mkv"));
     }
 
@@ -7787,22 +7782,6 @@ mod tests {
         assert!(is_sample_file("a.sample.mkv", 10, 100));
         assert!(!is_sample_file("a.sample.mkv", 50, 100));
         assert!(!is_sample_file("a.mkv", 10, 100));
-    }
-
-    #[test]
-    fn season_episode_parsing() {
-        assert_eq!(
-            parse_season_episode("series", "tt123:2:5"),
-            (Some(2), Some(5))
-        );
-        assert_eq!(parse_season_episode("movie", "tt123:2:5"), (None, None));
-        assert_eq!(parse_season_episode("series", "tt123"), (None, None));
-        // `{provider}:{id}:{episode}`: the second number is the show, not a season.
-        assert_eq!(parse_season_episode("series", "kitsu:123:5"), (None, None));
-        assert_eq!(
-            parse_season_episode("series", "mal:123:2:5"),
-            (Some(2), Some(5))
-        );
     }
 
     #[test]

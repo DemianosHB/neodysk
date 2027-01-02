@@ -319,6 +319,157 @@ impl<T: Clone> Cache<T> {
     }
 }
 
+/// What a series' episode list says beyond season and episode number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EpisodeInfo {
+    /// The number counted over all seasons; anime only.
+    pub absolute: Option<i32>,
+    /// The first broadcast in the show's own country; only for shows released by date.
+    pub air_date: Option<(u16, u8, u8)>,
+}
+
+type AirDate = (u16, u8, u8);
+
+/// Whether `date` has come. A day of slack, as a show airs in its own time zone.
+fn aired(date: AirDate) -> bool {
+    // A timestamp prints as UTC and starts with its date.
+    let tomorrow = (Timestamp::now() + SignedDuration::from_hours(24)).to_string();
+    tomorrow
+        .get(..10)
+        .and_then(parse_date)
+        .is_none_or(|tomorrow| date <= tomorrow)
+}
+
+/// A show's type and its regular episodes, in order.
+#[derive(Debug, Clone)]
+struct EpisodeList {
+    anime: bool,
+    dated: bool,
+    episodes: Vec<(i32, i32, Option<AirDate>)>,
+}
+
+impl EpisodeList {
+    fn info(&self, season: i32, episode: i32) -> EpisodeInfo {
+        let Some(at) = self
+            .episodes
+            .iter()
+            // Without an air date, or with one still to come, nothing releases it yet.
+            .position(|&(s, n, date)| (s, n) == (season, episode) && date.is_some_and(aired))
+        else {
+            return EpisodeInfo::default();
+        };
+        EpisodeInfo {
+            absolute: self.anime.then(|| i32::try_from(at + 1).ok()).flatten(),
+            air_date: self.dated.then_some(self.episodes[at].2).flatten(),
+        }
+    }
+}
+
+/// The show types `TVmaze` lists whose releases are named by air date.
+const DATED_TYPES: &[&str] = &[
+    "Talk Show",
+    "News",
+    "Sports",
+    "Variety",
+    "Reality",
+    "Game Show",
+];
+
+/// Reads `YYYY-MM-DD`.
+fn parse_date(date: &str) -> Option<(u16, u8, u8)> {
+    let mut parts = date.split('-');
+    Some((
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ))
+}
+
+/// A series' episode list from `TVmaze`, for releases not named by season and episode.
+pub struct EpisodeResolver {
+    cfg: ResolverConfig,
+    cache: Cache<Arc<EpisodeList>>,
+}
+
+impl EpisodeResolver {
+    #[must_use]
+    pub fn new(cfg: ResolverConfig) -> Self {
+        Self {
+            cfg,
+            cache: Cache::new(),
+        }
+    }
+
+    /// Fail-open: an unknown show, episode or failed lookup says nothing.
+    pub async fn info(
+        &self,
+        imdb_digits: &str,
+        season: i32,
+        episode: i32,
+        ct: &CancellationToken,
+    ) -> EpisodeInfo {
+        if !self.cfg.enabled || imdb_digits.is_empty() {
+            return EpisodeInfo::default();
+        }
+        let list = if let Some(cached) = self.cache.get(imdb_digits).await {
+            cached
+        } else {
+            let list = self.fetch(imdb_digits, ct).await.map(Arc::new);
+            if list.is_some() || !ct.is_cancelled() {
+                self.cache.put(imdb_digits, list.clone()).await;
+            }
+            list
+        };
+        list.map_or_else(EpisodeInfo::default, |l| l.info(season, episode))
+    }
+
+    async fn fetch(&self, imdb_digits: &str, ct: &CancellationToken) -> Option<EpisodeList> {
+        let base = &self.cfg.tvmaze_base;
+        let url = format!("{base}/lookup/shows?imdb=tt{imdb_digits}");
+        let show = fetch_json(&url, None, LOOKUP_TIMEOUT, 1 << 20, ct).await?;
+        let id = show.get("id").and_then(Value::as_i64)?;
+        let kind = show.get("type").and_then(Value::as_str).unwrap_or_default();
+        let anime = kind == "Animation"
+            || show
+                .get("genres")
+                .and_then(Value::as_array)
+                .is_some_and(|g| g.iter().any(|g| g.as_str() == Some("Anime")));
+        let dated = DATED_TYPES.contains(&kind);
+        if !anime && !dated {
+            return Some(EpisodeList {
+                anime,
+                dated,
+                episodes: Vec::new(),
+            });
+        }
+        let url = format!("{base}/shows/{id}/episodes");
+        let list = fetch_json(&url, None, LOOKUP_TIMEOUT, 10_000_000, ct).await?;
+        let number = |e: &Value, key: &str| {
+            e.get(key)
+                .and_then(Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+                .filter(|&n| n > 0)
+        };
+        let mut episodes: Vec<_> = list
+            .as_array()?
+            .iter()
+            .filter_map(|e| {
+                let date = e
+                    .get("airdate")
+                    .and_then(Value::as_str)
+                    .and_then(parse_date);
+                Some((number(e, "season")?, number(e, "number")?, date))
+            })
+            .collect();
+        episodes.sort_unstable_by_key(|&(s, n, _)| (s, n));
+        Some(EpisodeList {
+            anime,
+            dated,
+            episodes,
+        })
+    }
+}
+
 // --- TVmaze / Wikidata parsing helpers (also unit-tested directly) ---
 
 fn tvmaze_thetvdb(root: &Value) -> Option<i32> {
@@ -1219,6 +1370,7 @@ pub struct Resolvers {
     pub tmdb: TmdbIdResolver,
     pub title: ImdbTitleResolver,
     pub external: ExternalIdResolver,
+    pub episodes: EpisodeResolver,
 }
 
 impl Resolvers {
@@ -1229,6 +1381,7 @@ impl Resolvers {
             tvdb: TvdbIdResolver::new(cfg.clone()),
             tmdb: TmdbIdResolver::new(cfg.clone()),
             title: ImdbTitleResolver::new(cfg.clone()),
+            episodes: EpisodeResolver::new(cfg.clone()),
             external: ExternalIdResolver::new(cfg, anime_lists),
         }
     }
@@ -1274,6 +1427,23 @@ impl Resolvers {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_episode_without_an_air_date_has_no_other_form() {
+        let list = super::EpisodeList {
+            anime: true,
+            dated: false,
+            episodes: vec![(1, 1, Some((2026, 1, 1))), (1, 2, None)],
+        };
+        assert_eq!(list.info(1, 1).absolute, Some(1));
+        assert_eq!(list.info(1, 2), super::EpisodeInfo::default());
+        // Neither has one scheduled for later.
+        let later = super::EpisodeList {
+            episodes: vec![(1, 1, Some((2999, 1, 1)))],
+            ..list
+        };
+        assert_eq!(later.info(1, 1), super::EpisodeInfo::default());
+    }
+
     use super::*;
     use serde_json::json;
 

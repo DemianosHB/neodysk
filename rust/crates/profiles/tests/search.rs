@@ -1264,3 +1264,217 @@ async fn the_listed_hit_of_a_release_is_from_an_indexer_with_downloads_left() {
     assert_eq!(merged[0].indexer_name, "b");
     assert_eq!(indexers.get("http://b/x.nzb"), Some(&2));
 }
+
+/// A service whose `TVmaze` lookups are answered by the same stub as its indexer.
+fn service_with_metadata(addr: SocketAddr) -> SearchService {
+    let mut p = profile("tok", vec![]);
+    p.tv_fallback = FallbackMode::Title;
+    p.tv_fallback_min_results = 5;
+    let cfg = ResolverConfig {
+        tvmaze_base: format!("http://{addr}"),
+        wikidata_base: format!("http://{addr}/sparql"),
+        ..Default::default()
+    };
+    let settings = SearchSettings {
+        profiles: ProfileConfig { profiles: vec![p] },
+        indexers: IndexerConfig {
+            indexers: vec![indexer("a", format!("http://{addr}/api"))],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    SearchService::new(settings, Resolvers::new(cfg))
+}
+
+async fn episode_titles(svc: &SearchService, id: &str, season: &str, ep: &str) -> Vec<String> {
+    let out = svc
+        .search(
+            "tok",
+            "series",
+            id,
+            &query(&[
+                ("t", "tvsearch"),
+                ("imdbid", "tt1"),
+                ("season", season),
+                ("ep", ep),
+            ]),
+            &CancellationToken::new(),
+            Some("Show"),
+            false,
+            false,
+        )
+        .await
+        .expect("outcome");
+    let mut titles: Vec<String> = out.candidates.iter().map(|c| c.title.clone()).collect();
+    titles.sort();
+    titles
+}
+
+/// Season 1 with twelve episodes and three of season 2, aired on 2026-01-01 onwards.
+fn episode_list() -> Vec<u8> {
+    let episodes: Vec<String> = (1..=12)
+        .map(|n| (1, n))
+        .chain((1..=3).map(|n| (2, n)))
+        .enumerate()
+        .map(|(i, (season, number))| {
+            format!(
+                r#"{{"season":{season},"number":{number},"airdate":"2026-01-{:02}"}}"#,
+                i + 1
+            )
+        })
+        .collect();
+    format!("[{}]", episodes.join(",")).into_bytes()
+}
+
+#[tokio::test]
+async fn an_anime_episode_is_also_found_by_its_absolute_number() {
+    let (addr, _requests) = serve_newznab(Arc::new(|target| {
+        if target.starts_with("/lookup/shows") {
+            return br#"{"id":7,"type":"Animation","genres":["Anime"]}"#.to_vec();
+        }
+        if target.starts_with("/sparql") {
+            return br#"{"results":{"bindings":[{"imdb":{"value":"tt1"}}]}}"#.to_vec();
+        }
+        if target.starts_with("/shows/7/episodes") {
+            return episode_list();
+        }
+        if query_param(target, "q").as_deref() == Some("Show 13") {
+            rss(&lit(&[
+                ("[Grp] Show - 13 (1080p)", "http://nzb.example/13.nzb", 1),
+                ("[Grp] Show - 14 (1080p)", "http://nzb.example/14.nzb", 2),
+                ("Show.Extras.1080p", "http://nzb.example/x.nzb", 3),
+            ]))
+        } else if query_param(target, "q").as_deref() == Some("Show") {
+            rss(&lit(&[(
+                "[Grp] Show - 06 (1080p)",
+                "http://nzb.example/06.nzb",
+                4,
+            )]))
+        } else {
+            rss(&[])
+        }
+    }))
+    .await;
+    let svc = service_with_metadata(addr);
+    assert_eq!(
+        episode_titles(&svc, "tt1:2:1", "2", "1").await,
+        ["[Grp] Show - 13 (1080p)"]
+    );
+    // Direct play asks for the same numbers, also for a `tmdb:` id.
+    let ct = CancellationToken::new();
+    let wanted = svc.wanted("tmdb:5:2:1", &ct).await.expect("episode");
+    assert_eq!(wanted.absolute, Some(13));
+    let wanted = svc.wanted("tt1:2:1", &ct).await.expect("episode");
+    assert_eq!((wanted.absolute, wanted.air_date), (Some(13), None));
+    // An anime id's last number is the episode; the number before it is the show.
+    let wanted = svc.wanted("kitsu:123:5", &ct).await.expect("episode");
+    assert_eq!(
+        (wanted.season, wanted.episode, wanted.absolute),
+        (1, 5, Some(5))
+    );
+}
+
+#[tokio::test]
+async fn a_daily_show_episode_is_also_found_by_its_air_date() {
+    let (addr, requests) = serve_newznab(Arc::new(|target| {
+        if target.starts_with("/lookup/shows") {
+            return br#"{"id":7,"type":"Talk Show","genres":[]}"#.to_vec();
+        }
+        if target.starts_with("/shows/7/episodes") {
+            return episode_list();
+        }
+        if query_param(target, "season").as_deref() == Some("2026") {
+            rss(&lit(&[
+                ("Show.2026.01.14.1080p", "http://nzb.example/14.nzb", 1),
+                ("Show.2026.01.15.1080p", "http://nzb.example/15.nzb", 2),
+            ]))
+        } else {
+            rss(&[])
+        }
+    }))
+    .await;
+    let svc = service_with_metadata(addr);
+    assert_eq!(
+        episode_titles(&svc, "tt1:2:2", "2", "2").await,
+        ["Show.2026.01.14.1080p"]
+    );
+    let targets = requests.targets();
+    let by_id = targets
+        .iter()
+        .find(|t| query_param(t, "season").as_deref() == Some("2026"))
+        .expect("a search by date");
+    assert_eq!(
+        query_param(by_id, "ep").as_deref(),
+        Some("01/14"),
+        "{by_id}"
+    );
+    assert!(
+        targets
+            .iter()
+            .any(|t| query_param(t, "q").as_deref() == Some("Show 2026 01 14")),
+        "{targets:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_anime_id_is_searched_by_its_own_number_as_the_absolute_one() {
+    let (addr, requests) = serve_newznab(Arc::new(|target| {
+        if target.starts_with("/dataset.json") {
+            return br#"[{"type":"TV","kitsu_id":9,"tvdb_id":5,"season":{"tvdb":2}}]"#.to_vec();
+        }
+        match query_param(target, "q").as_deref() {
+            Some("Show 13") => rss(&lit(&[(
+                "[Grp] Show - 13 (1080p)",
+                "http://nzb.example/13.nzb",
+                1,
+            )])),
+            _ => rss(&[]),
+        }
+    }))
+    .await;
+    let mut p = profile("tok", vec![]);
+    p.tv_fallback = FallbackMode::Title;
+    let settings = SearchSettings {
+        profiles: ProfileConfig { profiles: vec![p] },
+        indexers: IndexerConfig {
+            indexers: vec![indexer("a", format!("http://{addr}/api"))],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let cfg = ResolverConfig {
+        tvmaze_base: format!("http://{addr}"),
+        wikidata_base: format!("http://{addr}/sparql"),
+        kitsu_base: format!("http://{addr}/kitsu"),
+        anime_lists_url: format!("http://{addr}/dataset.json"),
+        ..Default::default()
+    };
+    let svc = SearchService::new(settings, Resolvers::new(cfg));
+    let ct = CancellationToken::new();
+    let params = svc
+        .build_imdb_query("series", "kitsu:9:13", &ct)
+        .await
+        .expect("query");
+    let out = svc
+        .search(
+            "tok",
+            "series",
+            "kitsu:9:13",
+            &params,
+            &ct,
+            Some("Show"),
+            false,
+            false,
+        )
+        .await
+        .expect("outcome");
+    assert_eq!(
+        out.candidates
+            .iter()
+            .map(|c| c.title.as_str())
+            .collect::<Vec<_>>(),
+        ["[Grp] Show - 13 (1080p)"],
+        "{:?}",
+        requests.targets()
+    );
+}
