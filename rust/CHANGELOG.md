@@ -1,5 +1,73 @@
 # Changelog
 
+## [3.2.0](https://github.com/DemianosHB/neodysk/compare/v3.1.0...v3.2.0) (2027-01-02)
+
+
+### Features
+
+* **addon:** limit streams, bandwidth and data per access link ([#1410](https://github.com/DemianosHB/neodysk/issues/1410)) (@DemianosHB) ([3f226f4](https://github.com/DemianosHB/neodysk/commit/3f226f46f43b791680e04471dc4f8884c48be85b))
+* **addon:** state what library files contain in the stream list ([#1401](https://github.com/DemianosHB/neodysk/issues/1401)) (@DemianosHB) ([6c0a199](https://github.com/DemianosHB/neodysk/commit/6c0a199c8c682ab798e67d5fd0e2558de1d91ebe))
+* **addon:** templates for the name and description of a stream ([#1413](https://github.com/DemianosHB/neodysk/issues/1413)) (@DemianosHB) ([cc56e42](https://github.com/DemianosHB/neodysk/commit/cc56e42680c269cb5f2cf7fbdfecc877023faa0f))
+* **addon:** title catalog with posters inside the player ([#1402](https://github.com/DemianosHB/neodysk/issues/1402)) (@DemianosHB) ([894e1d7](https://github.com/DemianosHB/neodysk/commit/894e1d7340d32931471eab66dfaa29fdc35eeb9f))
+* **api:** export waiting reads to Prometheus ([#1293](https://github.com/DemianosHB/neodysk/issues/1293)) (@DemianosHB) ([dec9bc6](https://github.com/DemianosHB/neodysk/commit/dec9bc694553ba76e510a40e5222a54bc94c1eef)), refs [#2415](https://github.com/DemianosHB/neodysk/issues/2415)
+* **api:** the next episode starts in the same quality ([#1388](https://github.com/DemianosHB/neodysk/issues/1388)) (@DemianosHB) ([9ef7f65](https://github.com/DemianosHB/neodysk/commit/9ef7f6557381d30b2b72157290efdd8371e45db5))
+* **api:** the same release from several indexers is listed once, with automatic fallback between them ([#1389](https://github.com/DemianosHB/neodysk/issues/1389)) (@DemianosHB) ([ebbe475](https://github.com/DemianosHB/neodysk/commit/ebbe475ba52a102aa0d3f4ff852c0215657ea6fe))
+* job progress, HolyArrs libraries and safer library cleanup from upstream ([#1366](https://github.com/DemianosHB/neodysk/issues/1366)) (@DemianosHB) ([8797295](https://github.com/DemianosHB/neodysk/commit/879729572a9b65fdd2e8cc1034c099bc51012b5c))
+* **notifications:** remind before an indexer or provider subscription ends ([#1391](https://github.com/DemianosHB/neodysk/issues/1391)) (@DemianosHB) ([4a29b07](https://github.com/DemianosHB/neodysk/commit/4a29b072429b3d3db182d21c172b4e3b657a8164))
+* **notifications:** say when an indexer stops working, and when it is back ([#1390](https://github.com/DemianosHB/neodysk/issues/1390)) (@DemianosHB) ([0c2d689](https://github.com/DemianosHB/neodysk/commit/0c2d689c7e59517d49640322d924af14b96ae4ff))
+* reset a forgotten password, allow file manager deletes from Settings and port upstream fixes ([#1334](https://github.com/DemianosHB/neodysk/issues/1334)) (@DemianosHB) ([613924f](https://github.com/DemianosHB/neodysk/commit/613924feb4b6e26541197355a464afdccc94582c))
+* **scrobble:** report playback of access links to Trakt ([#1403](https://github.com/DemianosHB/neodysk/issues/1403)) (@DemianosHB) ([85a1bec](https://github.com/DemianosHB/neodysk/commit/85a1bec7f472d9f506612b45a5663e270ed24402))
+* **scrobble:** report playback to Simkl and MDBList too ([#1404](https://github.com/DemianosHB/neodysk/issues/1404)) (@DemianosHB) ([adb5110](https://github.com/DemianosHB/neodysk/commit/adb51108fff9c5bcbfe573c7246add22190d4f6f))
+* **search:** also search under a title's other names ([#1399](https://github.com/DemianosHB/neodysk/issues/1399)) (@DemianosHB) ([55e28a8](https://github.com/DemianosHB/neodysk/commit/55e28a882e7223565f06376b702edb7b61d102d7))
+* **search:** export and import a search profile's release rules ([#1412](https://github.com/DemianosHB/neodysk/issues/1412)) (@DemianosHB) ([7361bfe](https://github.com/DemianosHB/neodysk/commit/7361bfe397ca4b268accf2462bd08f0877fb4354))
+* **search:** fill short episode results with season packs ([#1397](https://github.com/DemianosHB/neodysk/issues/1397)) (@DemianosHB) ([dbee368](https://github.com/DemianosHB/neodysk/commit/dbee368e21e657cf40416bd856cf292492501828))
+* **search:** find anime by absolute number and daily shows by air date ([#1398](https://github.com/DemianosHB/neodysk/issues/1398)) (@DemianosHB) ([d488379](https://github.com/DemianosHB/neodysk/commit/d488379e0759797c6b99e2f7f04c220c4cc31451))
+* **search:** score releases by name patterns in search profiles ([#1411](https://github.com/DemianosHB/neodysk/issues/1411)) (@DemianosHB) ([47275d2](https://github.com/DemianosHB/neodysk/commit/47275d28d570e9c66a6ce4b9f9b21506f1801731))
+* smarter settings search, steadier pages and upstream fixes ([#1344](https://github.com/DemianosHB/neodysk/issues/1344)) (@DemianosHB) ([7986c4e](https://github.com/DemianosHB/neodysk/commit/7986c4ee34a1d060eec16f23952abcb0eebfcb44))
+* **stream:** keep the start and end of library files on disk ([#1414](https://github.com/DemianosHB/neodysk/issues/1414)) (@DemianosHB) ([56a1053](https://github.com/DemianosHB/neodysk/commit/56a10538ca8b3bebc7dfa20c97e983238f27d900))
+* **ui:** separate Arr and streaming client keys in Download client settings ([#1295](https://github.com/DemianosHB/neodysk/issues/1295)) (@DemianosHB) ([ea071b9](https://github.com/DemianosHB/neodysk/commit/ea071b9885b1b9c9a6a4ad395ba250a03a2f1c19)), refs [#2423](https://github.com/DemianosHB/neodysk/issues/2423)
+* **watchlists:** read Simkl and AniList watchlists ([#1405](https://github.com/DemianosHB/neodysk/issues/1405)) (@DemianosHB) ([3a8a6a9](https://github.com/DemianosHB/neodysk/commit/3a8a6a9fcdba5ea38ad46c6ef7f8b2b870a67d3d))
+
+
+### Bug Fixes
+
+* **db:** fail a SQLite backup when the repair store cannot open (@DemianosHB) ([6acfa0b](https://github.com/DemianosHB/neodysk/commit/6acfa0b3eb32b0a300a455468f908a4b180e6f05)), refs [#2421](https://github.com/DemianosHB/neodysk/issues/2421)
+* **db:** preserve the last backup when the repair store cannot open ([#1292](https://github.com/DemianosHB/neodysk/issues/1292)) (@DemianosHB) ([6acfa0b](https://github.com/DemianosHB/neodysk/commit/6acfa0b3eb32b0a300a455468f908a4b180e6f05))
+* **db:** start reliably after an upgrade with a large SQLite library ([#1408](https://github.com/DemianosHB/neodysk/issues/1408)) (@DemianosHB) ([bb0c7e5](https://github.com/DemianosHB/neodysk/commit/bb0c7e5d44bf803fb69c64353cce16e9611da590))
+* **deps:** bump glob in the UI ([#1348](https://github.com/DemianosHB/neodysk/issues/1348)) (@DemianosHB) ([3e82981](https://github.com/DemianosHB/neodysk/commit/3e829815aeb37ffb230f5b740a70325676c0e1ee)), refs [#2478](https://github.com/DemianosHB/neodysk/issues/2478)
+* **deps:** Bump the npm-minor-and-patch group in /rust/ui with 3 updates ([#1393](https://github.com/DemianosHB/neodysk/issues/1393)) ([@dependabot](https://github.com/dependabot)[bot]) ([b284806](https://github.com/DemianosHB/neodysk/commit/b284806b6a9ff57831122a69f049d7e494c0901a))
+* **import:** fail on missing content and accept repeated RAR volumes ([#1370](https://github.com/DemianosHB/neodysk/issues/1370)) (@DemianosHB) ([ba0b7ea](https://github.com/DemianosHB/neodysk/commit/ba0b7ead2c7af965bd340eb7a347c37b95ecc9b5))
+* **import:** keep handed off files when a commit is not confirmed ([#1294](https://github.com/DemianosHB/neodysk/issues/1294)) (@DemianosHB) ([99e6f94](https://github.com/DemianosHB/neodysk/commit/99e6f94046dd4f2a56c11fcb4d5293e39dc4de62)), refs [#2426](https://github.com/DemianosHB/neodysk/issues/2426)
+* **import:** recover leading reposts and check duplicate part numbers ([#1333](https://github.com/DemianosHB/neodysk/issues/1333)) (@DemianosHB) ([e7d40d4](https://github.com/DemianosHB/neodysk/commit/e7d40d49ce9735caf8cfebe2bb8dd9d2c89a86a7)), refs [#2438](https://github.com/DemianosHB/neodysk/issues/2438)
+* list each version once in the release notes and publish only images that start ([#1372](https://github.com/DemianosHB/neodysk/issues/1372)) (@DemianosHB) ([7ff0f1e](https://github.com/DemianosHB/neodysk/commit/7ff0f1ec53fabd0df8175616c3a38466b7c0a363))
+* **mount:** distinguish system containers from image containers (@DemianosHB) ([7662b5c](https://github.com/DemianosHB/neodysk/commit/7662b5cce3fa5356bfc9f363f41d835fecbb8449)), refs [#2446](https://github.com/DemianosHB/neodysk/issues/2446)
+* **mount:** distinguish system containers from image runtimes ([#1332](https://github.com/DemianosHB/neodysk/issues/1332)) (@DemianosHB) ([7662b5c](https://github.com/DemianosHB/neodysk/commit/7662b5cce3fa5356bfc9f363f41d835fecbb8449))
+* **mount:** preserve lookup timeouts and secure direct mounts ([#1317](https://github.com/DemianosHB/neodysk/issues/1317)) (@DemianosHB) ([d7a452c](https://github.com/DemianosHB/neodysk/commit/d7a452c3f7c0f5261c460f485487d89da9604dbd))
+* **mount:** prevent peer recovery from interrupting mount cleanup ([#1320](https://github.com/DemianosHB/neodysk/issues/1320)) (@DemianosHB) ([dae2991](https://github.com/DemianosHB/neodysk/commit/dae299187213054fc1c1b6d49666f66227a0ce8a))
+* **nntp:** prevent TLS certificate errors for Supernews users ([#1290](https://github.com/DemianosHB/neodysk/issues/1290)) (@DemianosHB) ([e0e20c4](https://github.com/DemianosHB/neodysk/commit/e0e20c48adf0723a0823ff57d31cea714aab182f)), refs [#2411](https://github.com/DemianosHB/neodysk/issues/2411)
+* **playback:** damaged MKV and WebM files keep playing in strict players ([#1392](https://github.com/DemianosHB/neodysk/issues/1392)) (@DemianosHB) ([9badff3](https://github.com/DemianosHB/neodysk/commit/9badff30dd96daee098abae26caa4b1a27f39f16))
+* **sab:** identify shared NZB downloads as SABnzbd 5.2.0 ([#1291](https://github.com/DemianosHB/neodysk/issues/1291)) (@DemianosHB) ([135c669](https://github.com/DemianosHB/neodysk/commit/135c669e1016d07c86d14f48ce7151839c4ab1bc))
+* **sab:** send SABnzbd/5.2.0 for shared NZB downloads (@DemianosHB) ([135c669](https://github.com/DemianosHB/neodysk/commit/135c669e1016d07c86d14f48ce7151839c4ab1bc)), refs [#2413](https://github.com/DemianosHB/neodysk/issues/2413)
+* **search:** never play another episode than the one clicked ([#1396](https://github.com/DemianosHB/neodysk/issues/1396)) (@DemianosHB) ([7f3b082](https://github.com/DemianosHB/neodysk/commit/7f3b082c6979ffd74a39089c3a55f8f3f840776f))
+* **stream:** keep later viewers from losing read-ahead during playback ([#1321](https://github.com/DemianosHB/neodysk/issues/1321)) (@DemianosHB) ([9d37ee9](https://github.com/DemianosHB/neodysk/commit/9d37ee9cd9fd4f19a8540ed38aed7908ad2d0870))
+* **ui:** preserve page state through connection outages ([#1349](https://github.com/DemianosHB/neodysk/issues/1349)) (@DemianosHB) ([2a6fa76](https://github.com/DemianosHB/neodysk/commit/2a6fa768af385705c72ea23b69db67c6a7d21a07))
+* **ui:** preserve stored keys and clarify settings ([#1303](https://github.com/DemianosHB/neodysk/issues/1303)) (@DemianosHB) ([77178e6](https://github.com/DemianosHB/neodysk/commit/77178e6912801355011170456a8dc6dddf0dbc88)), refs [#2429](https://github.com/DemianosHB/neodysk/issues/2429)
+
+
+### Performance Improvements
+
+* **mount:** advertise a 1 MiB max_write (@DemianosHB) ([0e25158](https://github.com/DemianosHB/neodysk/commit/0e25158097e46215767345a3faff726d1d281568))
+* **mount:** allow larger kernel page-cache reads ([#1308](https://github.com/DemianosHB/neodysk/issues/1308)) (@DemianosHB) ([0e25158](https://github.com/DemianosHB/neodysk/commit/0e25158097e46215767345a3faff726d1d281568))
+* **mount:** raise the Balanced FUSE background limit to 256 ([#1281](https://github.com/DemianosHB/neodysk/issues/1281)) (@DemianosHB) ([24e79ca](https://github.com/DemianosHB/neodysk/commit/24e79ca2f0999be3e1683e9ffec2707383848ce7))
+* **mount:** report a smaller read size for directories (@DemianosHB) ([c153b8e](https://github.com/DemianosHB/neodysk/commit/c153b8e874e8cc78377a6a44cb6bdb334e0e7993)), refs [#2437](https://github.com/DemianosHB/neodysk/issues/2437)
+* **mount:** report smaller IO blocks for folders (@DemianosHB) ([968e239](https://github.com/DemianosHB/neodysk/commit/968e239f6ca3061a7839a72f5e8134d58808defc))
+* **mount:** use smaller directory buffers for folder scans ([#1309](https://github.com/DemianosHB/neodysk/issues/1309)) (@DemianosHB) ([968e239](https://github.com/DemianosHB/neodysk/commit/968e239f6ca3061a7839a72f5e8134d58808defc))
+* **mount:** use smaller directory read buffers for folder scans ([#1322](https://github.com/DemianosHB/neodysk/issues/1322)) (@DemianosHB) ([c153b8e](https://github.com/DemianosHB/neodysk/commit/c153b8e874e8cc78377a6a44cb6bdb334e0e7993))
+* **nntp:** jumping in a playing file starts sooner when connections are busy ([#1272](https://github.com/DemianosHB/neodysk/issues/1272)) (@DemianosHB) ([12a90e2](https://github.com/DemianosHB/neodysk/commit/12a90e28214af52e1a55ffb85c6868917e91a152)), refs [#2409](https://github.com/DemianosHB/neodysk/issues/2409)
+* **stream:** download less when players drop ranges early ([#1311](https://github.com/DemianosHB/neodysk/issues/1311)) (@DemianosHB) ([453c1e8](https://github.com/DemianosHB/neodysk/commit/453c1e803a34abcaab9eca8e7cf4bbf19faae203))
+* **stream:** grow read-ahead for sustained large direct reads ([#1301](https://github.com/DemianosHB/neodysk/issues/1301)) (@DemianosHB) ([2833e0f](https://github.com/DemianosHB/neodysk/commit/2833e0ffbcfbf2a88dd028e4f673b5edf3039574))
+* **stream:** keep read-ahead when playback steps back ([#1310](https://github.com/DemianosHB/neodysk/issues/1310)) (@DemianosHB) ([64f1ef7](https://github.com/DemianosHB/neodysk/commit/64f1ef7d49c8626fb7ceb81b3b3e72167d7d39b9))
+
 ## [3.1.0](https://github.com/DemianosHB/neodysk/compare/v3.0.0...v3.1.0) (2026-12-25)
 
 
