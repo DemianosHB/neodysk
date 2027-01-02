@@ -135,7 +135,9 @@ pub async fn run(parts: Parts, mut rx: mpsc::Receiver<Playback>, cancel: Cancell
     let due = follow.tracker.stop_all(now_ms());
     follow.send(due);
     drop(follow);
-    if tokio::time::timeout(DRAIN, delivery).await.is_err() {
+    let mut delivery = delivery;
+    if tokio::time::timeout(DRAIN, &mut delivery).await.is_err() {
+        delivery.abort();
         tracing::warn!(
             service = TRAKT,
             reason = "the service did not answer in time",
@@ -147,8 +149,8 @@ pub async fn run(parts: Parts, mut rx: mpsc::Receiver<Playback>, cancel: Cancell
 struct Follow {
     parts: Parts,
     tracker: Tracker,
-    /// What each play is reported as.
-    media: HashMap<Key, Value>,
+    /// What each play is reported as, and under which login it began.
+    media: HashMap<Key, (Value, i64)>,
     durations: mpsc::Sender<(Key, Option<u64>)>,
     outbox: mpsc::Sender<Job>,
 }
@@ -172,14 +174,14 @@ impl Follow {
         if !app_of(&self.parts.config).await.is_set() {
             return false;
         }
-        match self.parts.db.scrobble_account(key.access_id, TRAKT).await {
-            Ok(Some(account)) if account.enabled && !account.disconnected => {}
+        let connected_at = match self.parts.db.scrobble_account(key.access_id, TRAKT).await {
+            Ok(Some(account)) if account.enabled && !account.disconnected => account.connected_at,
             Ok(_) => return false,
             Err(e) => {
                 tracing::warn!(service = TRAKT, reason = %e, "could not read the scrobble account");
                 return false;
             }
-        }
+        };
         let Some(media) = media::resolve(
             &self.parts.search,
             &playback.content_type,
@@ -191,7 +193,7 @@ impl Follow {
             tracing::debug!(service = TRAKT, "no id to report this title by");
             return false;
         };
-        self.media.insert(key.clone(), media);
+        self.media.insert(key.clone(), (media, connected_at));
         let (vfs, meta, name, geometry_key, size) = (
             Arc::clone(&self.parts.vfs),
             Arc::clone(&playback.meta),
@@ -220,11 +222,12 @@ impl Follow {
                 access_id: due.access_id,
                 content: due.content,
             };
-            let Some(media) = self.media.get(&key) else {
+            let Some((media, connected_at)) = self.media.get(&key) else {
                 continue;
             };
             let job = Job {
                 token_id: due.access_id,
+                connected_at: *connected_at,
                 action: due.action,
                 media: media.clone(),
                 progress: due.progress,

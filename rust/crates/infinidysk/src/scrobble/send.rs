@@ -50,6 +50,8 @@ impl Action {
 #[derive(Clone, Debug)]
 pub struct Job {
     pub token_id: Uuid,
+    /// The login the play began under ([`ScrobbleAccount::connected_at`]).
+    pub connected_at: i64,
     pub action: Action,
     /// `{"movie": {...}}` or `{"show": {...}, "episode": {...}}`.
     pub media: Value,
@@ -87,7 +89,7 @@ impl Sender {
     /// and the outcome only.
     pub async fn deliver(&self, job: &Job, app: &App) -> Delivered {
         let mut account = match self.db.scrobble_account(job.token_id, TRAKT).await {
-            Ok(Some(a)) if a.enabled && !a.disconnected => a,
+            Ok(Some(a)) if a.enabled && !a.disconnected && a.connected_at == job.connected_at => a,
             Ok(_) => return Delivered::Skipped,
             Err(e) => {
                 tracing::warn!(service = TRAKT, reason = %e, "could not read the scrobble account");
@@ -121,9 +123,8 @@ impl Sender {
                 .scrobble(&account.access_token, job.action.path(), &body)
                 .await
             {
-                // 409: this play is already reported. 422: a progress the service does not
-                // take, such as a stop right after the start.
-                Ok((200 | 201 | 409 | 422, _)) => {
+                // 409: this play is already reported.
+                Ok((200 | 201 | 409, _)) => {
                     tracing::debug!(
                         service = TRAKT,
                         action = job.action.path(),
@@ -284,6 +285,7 @@ mod tests {
             expires_at,
             enabled: true,
             disconnected: false,
+            connected_at: 1,
             updated_at: 1,
         })
         .await
@@ -303,6 +305,7 @@ mod tests {
     fn job(token: Uuid, action: Action) -> Job {
         Job {
             token_id: token,
+            connected_at: 1,
             action,
             media: json!({"movie": {"ids": {"imdb": "tt0000001"}}}),
             progress: 42.5,
@@ -362,6 +365,30 @@ mod tests {
         assert_eq!(
             f.sender.deliver(&job(f.token, Action::Stop), &app()).await,
             Delivered::Sent
+        );
+        assert_eq!(f.seen().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_report_for_a_login_that_was_replaced_is_not_sent() {
+        let f = fixture(FAR).await;
+        let mut account = f.account().await;
+        account.connected_at += 1;
+        f.db.save_scrobble_account(&account).await.unwrap();
+        assert_eq!(
+            f.sender.deliver(&job(f.token, Action::Stop), &app()).await,
+            Delivered::Skipped
+        );
+        assert_eq!(f.seen(), []);
+    }
+
+    #[tokio::test]
+    async fn a_body_trakt_cannot_process_is_not_called_reported() {
+        let f = fixture(FAR).await;
+        f.answers(&[422]);
+        assert_eq!(
+            f.sender.deliver(&job(f.token, Action::Stop), &app()).await,
+            Delivered::Failed
         );
         assert_eq!(f.seen().len(), 1);
     }

@@ -11,6 +11,8 @@ CREATE TABLE scrobble_accounts (
     enabled BOOLEAN NOT NULL,
     -- The service refused the login; it has to be connected again.
     disconnected BOOLEAN NOT NULL,
+    -- When this login was made; a report queued for an earlier one is dropped.
+    connected_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
     PRIMARY KEY (token_id, service)
 );

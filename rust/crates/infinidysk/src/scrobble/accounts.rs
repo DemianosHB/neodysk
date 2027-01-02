@@ -11,12 +11,23 @@ use super::send::{App, TRAKT};
 use crate::watchlists::item::SourceError;
 use crate::watchlists::trakt::{DeviceCode, Poll, Trakt};
 
+/// How long Trakt is left alone after it asked for slower polling.
+const SLOW_DOWN: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+struct Pending {
+    code: String,
+    until: Instant,
+    /// Polls before this answer `pending` without asking Trakt.
+    not_before: Instant,
+}
+
 /// The account rows and the logins that are waiting for their person.
 pub struct Accounts {
     db: Db,
     base: String,
-    /// The device codes of logins in progress, by access token.
-    codes: Mutex<HashMap<Uuid, (String, Instant)>>,
+    /// The logins in progress, by access token.
+    codes: Mutex<HashMap<Uuid, Pending>>,
 }
 
 impl Accounts {
@@ -37,7 +48,7 @@ impl Accounts {
         }
     }
 
-    fn codes(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, (String, Instant)>> {
+    fn codes(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Pending>> {
         self.codes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -45,22 +56,37 @@ impl Accounts {
     pub async fn start(&self, token_id: Uuid, app: &App) -> Result<DeviceCode, SourceError> {
         let code = self.trakt(app).device_code().await?;
         let until = Instant::now() + Duration::from_secs(code.expires_in);
-        self.codes()
-            .insert(token_id, (code.device_code.clone(), until));
+        self.codes().insert(
+            token_id,
+            Pending {
+                code: code.device_code.clone(),
+                until,
+                not_before: Instant::now(),
+            },
+        );
         Ok(code)
     }
 
     /// `pending`, `connected`, `denied`, `expired` or `no_code`.
     pub async fn poll(&self, token_id: Uuid, app: &App) -> Result<&'static str, SourceError> {
-        let Some((code, until)) = self.codes().get(&token_id).cloned() else {
+        let Some(pending) = self.codes().get(&token_id).cloned() else {
             return Ok("no_code");
         };
-        if until <= Instant::now() {
+        if pending.until <= Instant::now() {
             self.codes().remove(&token_id);
             return Ok("expired");
         }
-        let (state, tokens) = match self.trakt(app).poll(&code, now_ms()).await? {
-            Poll::Pending | Poll::SlowDown => return Ok("pending"),
+        if pending.not_before > Instant::now() {
+            return Ok("pending");
+        }
+        let (state, tokens) = match self.trakt(app).poll(&pending.code, now_ms()).await? {
+            Poll::Pending => return Ok("pending"),
+            Poll::SlowDown => {
+                if let Some(pending) = self.codes().get_mut(&token_id) {
+                    pending.not_before = Instant::now() + SLOW_DOWN;
+                }
+                return Ok("pending");
+            }
             Poll::Denied => ("denied", None),
             Poll::Expired => ("expired", None),
             Poll::Done(tokens) => ("connected", Some(tokens)),
@@ -76,6 +102,7 @@ impl Accounts {
                     expires_at: tokens.expires_at,
                     enabled: true,
                     disconnected: false,
+                    connected_at: now_ms(),
                     updated_at: now_ms(),
                 })
                 .await
@@ -183,6 +210,16 @@ mod tests {
         assert!(account.enabled && !account.disconnected);
         assert_eq!(account.access_token, "a");
         assert_eq!(accounts.poll(token, &app()).await.unwrap(), "no_code");
+    }
+
+    #[tokio::test]
+    async fn a_slow_down_is_obeyed_before_trakt_is_asked_again() {
+        let status = Arc::new(AtomicU16::new(429));
+        let (accounts, _db, token) = accounts(Arc::clone(&status)).await;
+        accounts.start(token, &app()).await.unwrap();
+        assert_eq!(accounts.poll(token, &app()).await.unwrap(), "pending");
+        status.store(200, Ordering::Relaxed);
+        assert_eq!(accounts.poll(token, &app()).await.unwrap(), "pending");
     }
 
     #[tokio::test]

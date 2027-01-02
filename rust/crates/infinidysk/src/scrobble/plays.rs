@@ -16,6 +16,9 @@ const START_AFTER_MS: u64 = 2 * 60 * 1000;
 const MIN_MAIN: u64 = 4 * 1024 * 1024;
 /// Without a runtime, this many bytes stand for "more than a probe".
 const NO_RUNTIME_BYTES: u64 = 64 * 1024 * 1024;
+/// A read that starts past this is a look for the index at the end, unless it goes on
+/// where the playback stood.
+const INDEX_FROM: f64 = 0.95;
 /// A new read that starts this close to where the last one stood continues it.
 const CONTINUES: f64 = 0.02;
 /// The most a play without a runtime reports: below the 80 % a service marks as watched.
@@ -139,8 +142,10 @@ impl Play {
         self.played_ms += u64::try_from(until - from).unwrap_or(0);
         self.last_open_ms = until;
         for session in sessions {
-            let seen = self.served.entry(session.session).or_insert(0);
-            *seen = (*seen).max(session.served);
+            if !self.is_index_read(session) {
+                let seen = self.served.entry(session.session).or_insert(0);
+                *seen = (*seen).max(session.served);
+            }
         }
         self.follow(now_ms, sessions);
         if !self.started && self.is_playback() {
@@ -150,11 +155,18 @@ impl Play {
         None
     }
 
+    fn is_index_read(&self, session: &Sample) -> bool {
+        session.from() >= INDEX_FROM
+            && self.anchor.as_ref().is_none_or(|a| {
+                a.session != session.session && (session.from() - a.reached).abs() > CONTINUES
+            })
+    }
+
     /// Moves the estimate along the read that serves the most.
     fn follow(&mut self, now_ms: i64, sessions: &[Sample]) {
         let Some(main) = sessions
             .iter()
-            .filter(|s| s.served >= MIN_MAIN)
+            .filter(|s| s.served >= MIN_MAIN && !self.is_index_read(s))
             .max_by_key(|s| (s.served, s.session))
         else {
             return;
@@ -342,6 +354,21 @@ mod tests {
             panic!("no stop");
         };
         assert!((15.0..18.0).contains(&p), "{p}");
+    }
+
+    #[test]
+    fn a_big_read_of_the_end_while_the_start_is_slow_is_not_progress() {
+        let mut play = movie();
+        for s in (5..=300).step_by(5) {
+            let main = read(1, 0, 0.0, 0.005, GB);
+            let index = read(2, 0, 0.97, 1.0, GB);
+            play.tick(s * 1000, &[main, index]);
+        }
+        let end = idle(&mut play, 600_000);
+        assert!(
+            matches!(end, Some(Event::Nothing | Event::Stop(0.0..5.0))),
+            "{end:?}"
+        );
     }
 
     #[test]

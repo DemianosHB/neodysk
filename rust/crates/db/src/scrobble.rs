@@ -21,12 +21,14 @@ pub struct ScrobbleAccount {
     pub enabled: bool,
     /// The service refused the login; the account has to be connected again.
     pub disconnected: bool,
+    /// Unix milliseconds this login was made; a refresh keeps it.
+    pub connected_at: i64,
     /// Unix milliseconds.
     pub updated_at: i64,
 }
 
 const COLUMNS: &str = "token_id, service, access_token, refresh_token, expires_at, enabled, \
-                       disconnected, updated_at";
+                       disconnected, connected_at, updated_at";
 
 impl Db {
     /// Stores or replaces the account of `token_id` for its service.
@@ -34,11 +36,11 @@ impl Db {
         on!(self, pool => {
             sqlx::query(
                 "INSERT INTO scrobble_accounts (token_id, service, access_token, refresh_token, \
-                 expires_at, enabled, disconnected, updated_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+                 expires_at, enabled, disconnected, updated_at, connected_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
                  ON CONFLICT (token_id, service) DO UPDATE SET access_token = $3, \
                  refresh_token = $4, expires_at = $5, enabled = $6, disconnected = $7, \
-                 updated_at = $8",
+                 updated_at = $8, connected_at = $9",
             )
             .bind(account.token_id)
             .bind(&account.service)
@@ -48,6 +50,7 @@ impl Db {
             .bind(account.enabled)
             .bind(account.disconnected)
             .bind(account.updated_at)
+            .bind(account.connected_at)
             .execute(pool)
             .await?;
             Ok::<_, Error>(())
@@ -131,6 +134,7 @@ mod tests {
             expires_at: 100,
             enabled: true,
             disconnected: false,
+            connected_at: 4,
             updated_at: 5,
         }
     }
