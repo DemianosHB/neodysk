@@ -112,6 +112,8 @@ struct Device {
     not_before: Instant,
     /// Added between two polls each time the service asks for slower polling.
     slowed: Duration,
+    /// A poll is at the service; another one answers `pending` without asking.
+    polling: bool,
 }
 
 #[derive(Default)]

@@ -139,6 +139,25 @@ pub struct SeerrUsersView {
     pub users: Vec<SeerrUserView>,
 }
 
+/// The poll of one source's device login that is at the service.
+struct PollClaim<'a> {
+    lists: &'a Watchlists,
+    source: &'a str,
+}
+
+impl Drop for PollClaim<'_> {
+    fn drop(&mut self) {
+        if let Some(device) = self
+            .lists
+            .lock()
+            .get_mut(self.source)
+            .and_then(|state| state.device.as_mut())
+        {
+            device.polling = false;
+        }
+    }
+}
+
 impl Watchlists {
     /// The view of every configured source.
     pub async fn views(
@@ -211,6 +230,7 @@ impl Watchlists {
                 until: Instant::now() + Duration::from_secs(pin.expires_in),
                 not_before: Instant::now(),
                 slowed: Duration::ZERO,
+                polling: false,
             });
             return Ok(ConnectStart {
                 user_code: pin.code,
@@ -229,6 +249,7 @@ impl Watchlists {
             until: Instant::now() + Duration::from_secs(code.expires_in),
             not_before: Instant::now(),
             slowed: Duration::ZERO,
+            polling: false,
         });
         Ok(ConnectStart {
             user_code: code.user_code,
@@ -258,20 +279,30 @@ impl Watchlists {
         let code = {
             let mut state = self.lock();
             let entry = state.entry(source.id.clone()).or_default();
-            let found = match &entry.device {
+            let found = match &mut entry.device {
                 None => Err("no_code"),
                 Some(device) if device.until <= Instant::now() => {
                     entry.device = None;
                     Err("expired")
                 }
-                Some(device) if device.not_before > Instant::now() => Err("pending"),
-                Some(device) => Ok(device.code.clone()),
+                Some(device) if device.polling || device.not_before > Instant::now() => {
+                    Err("pending")
+                }
+                Some(device) => {
+                    device.polling = true;
+                    Ok(device.code.clone())
+                }
             };
             drop(state);
             match found {
                 Ok(code) => code,
                 Err(state) => return Ok(state),
             }
+        };
+        // Released on every way out, a dropped request included.
+        let _claim = PollClaim {
+            lists: self,
+            source: &source.id,
         };
         let at = now_ms();
         if source.kind == WatchlistKind::Plex {
