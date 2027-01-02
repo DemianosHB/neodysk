@@ -100,6 +100,8 @@ pub(crate) struct Disk {
     /// gives them.
     file_mode: AtomicU32,
     indexing: AtomicBool,
+    /// A write of the edge class is queued and has not yet taken its snapshot.
+    edge_save_queued: AtomicBool,
     written: AtomicU64,
     evicted: AtomicU64,
     skipped: AtomicU64,
@@ -284,6 +286,7 @@ impl Disk {
                 tmp_suffix,
                 file_mode: AtomicU32::new(file_mode.unwrap_or(MODE_UNSET)),
                 indexing: AtomicBool::new(true),
+                edge_save_queued: AtomicBool::new(false),
                 written: AtomicU64::new(0),
                 evicted: AtomicU64::new(0),
                 skipped: AtomicU64::new(0),
@@ -452,6 +455,10 @@ impl Disk {
     }
 
     fn save_edge(self: &Arc<Self>) {
+        // A queued write has yet to look at the class, so it takes this change with it.
+        if self.edge_save_queued.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let weak = Arc::downgrade(self);
         let dir = self.dir.clone();
         infinidysk_nntp::spawn_named("disk-cache-edge", async move {
@@ -806,8 +813,13 @@ async fn load_edge_once(disk: &Disk, loaded: &mut bool) {
     if std::mem::replace(loaded, true) {
         return;
     }
-    let Ok(text) = tokio::fs::read_to_string(disk.dir.join(EDGE_FILE)).await else {
-        return;
+    let text = match tokio::fs::read_to_string(disk.dir.join(EDGE_FILE)).await {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(reason = %error, "the edge cache list was not read back");
+            return;
+        }
     };
     let stored: Option<Vec<(u128, u128)>> = text
         .lines()
@@ -820,9 +832,9 @@ async fn load_edge_once(disk: &Disk, loaded: &mut bool) {
         })
         .collect();
     let Some(stored) = stored else {
-        tracing::debug!(
-            reason = "damaged sidecar file",
-            "edge cache class not loaded"
+        tracing::warn!(
+            reason = "the file is damaged",
+            "the edge cache list was not read back"
         );
         return;
     };
@@ -844,6 +856,7 @@ async fn persist_edge(disk: Weak<Disk>, dir: PathBuf) {
     };
     let mut loaded = disk.edge_saving.lock().await;
     load_edge_once(&disk, &mut loaded).await;
+    disk.edge_save_queued.store(false, Ordering::Release);
     let mut keys: Vec<(u128, u128)> = {
         let index = disk.lock();
         index
