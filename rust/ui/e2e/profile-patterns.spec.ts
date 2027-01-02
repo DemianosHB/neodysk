@@ -22,7 +22,7 @@ test("keeps the name patterns and minimum score of a search profile", async ({ p
 
   // A look-around pattern is refused, and what was typed stays.
   await sheet.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByText(/look-around/)).toBeVisible();
+  await expect(page.getByText(/pattern 1:.*look-around/s)).toBeVisible();
   await sheet.getByRole("textbox", { name: "Pattern 1", exact: true }).fill("remastered");
   await sheet.getByRole("button", { name: "Save" }).click();
   await expect(sheet).toBeHidden();
