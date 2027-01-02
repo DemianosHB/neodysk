@@ -412,6 +412,11 @@ impl Disk {
 
     /// Makes these the edge articles of file `owner`, held or not; what it had before
     /// leaves the class.
+    pub(crate) async fn load_edge(&self) {
+        let mut loaded = self.edge_saving.lock().await;
+        load_edge_once(self, &mut loaded).await;
+    }
+
     pub(crate) fn add_edge(self: &Arc<Self>, owner: u128, keys: impl IntoIterator<Item = u128>) {
         let keys: Vec<u128> = keys.into_iter().collect();
         {
@@ -792,16 +797,9 @@ async fn scan(disk: Weak<Disk>, dir: PathBuf, ours: String) {
     }
     if let Some(disk) = disk.upgrade() {
         load_pinned(&disk).await;
-        load_edge(&disk).await;
+        disk.load_edge().await;
         disk.evict().await;
     }
-}
-
-/// Reads the edge class the sidecar file persisted; a missing or damaged file leaves the
-/// class as it is.
-async fn load_edge(disk: &Arc<Disk>) {
-    let mut loaded = disk.edge_saving.lock().await;
-    load_edge_once(disk, &mut loaded).await;
 }
 
 async fn load_edge_once(disk: &Disk, loaded: &mut bool) {

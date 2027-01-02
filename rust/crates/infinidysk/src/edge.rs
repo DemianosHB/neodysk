@@ -136,6 +136,8 @@ impl Filler {
     pub async fn reconcile(&self) -> bool {
         let mut gone = HashSet::new();
         let mut failed = None;
+        // After a restart the class is only known once the stored list is read.
+        self.cache.load_edge().await;
         for owner in self.cache.edge_owners() {
             let id = ItemId(Uuid::from_u128(owner));
             match self.db.item(id).await {
@@ -171,12 +173,15 @@ impl Filler {
                 return;
             }
         };
+        // Read back first, so the stored list cannot restore what this replaces.
+        self.cache.load_edge().await;
         // Also for none: a replaced file leaves the class with what it had.
         self.cache
             .add_edge(file.0.as_u128(), articles.iter().map(|(id, _)| id.as_str()));
         futures_util::stream::iter(articles)
             .for_each_concurrent(CONCURRENCY, |(id, expect)| async move {
-                if !self.wait_for_quiet().await {
+                // Turned off while waiting: the queued reads are dropped.
+                if !self.wait_for_quiet().await || !self.enabled() {
                     return;
                 }
                 let fetched = tokio::select! {
@@ -424,6 +429,32 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(on.cache.stats().disk.expect("disk").edge_items, 16);
+
+        // Turned off while the fill waits: nothing more is read.
+        let (mut held, held_file, off_dir) = filler(&server, 1 << 30).await;
+        let playing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let seen = Arc::clone(&playing);
+        held.playing = Box::new(move || seen.load(std::sync::atomic::Ordering::SeqCst));
+        let turn_off = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            held.cache
+                .configure(&CacheConfig {
+                    memory_enabled: false,
+                    memory_bytes: 0,
+                    disk: Some(DiskConfig {
+                        dir: off_dir.clone(),
+                        max_bytes: 1 << 30,
+                        max_age: Duration::from_secs(3600),
+                        file_mode: None,
+                        edge_bytes: 0,
+                    }),
+                })
+                .await;
+            playing.store(false, std::sync::atomic::Ordering::SeqCst);
+        };
+        tokio::join!(held.fill(held_file), turn_off);
+        assert_eq!(server.body_commands(), 16, "the queued reads are dropped");
+        std::fs::remove_dir_all(off_dir).ok();
 
         // A deleted file leaves the class.
         on.db.delete_item(file).await.expect("delete");

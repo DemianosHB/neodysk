@@ -311,6 +311,13 @@ impl Cache {
         }
     }
 
+    /// Reads the stored edge class, once; returns when it is there.
+    pub async fn load_edge(&self) {
+        if let Some(disk) = self.disk() {
+            disk.load_edge().await;
+        }
+    }
+
     /// Takes the articles of these files out of the edge class.
     pub fn remove_edge_owners(&self, owners: &HashSet<u128>) {
         if let Some(disk) = self.disk() {
