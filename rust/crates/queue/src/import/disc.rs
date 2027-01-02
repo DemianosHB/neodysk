@@ -166,6 +166,12 @@ pub(super) async fn collapse(
         }
     }
     let Some(main) = main else {
+        // A season's loose clips would play as whichever episode was asked for.
+        if names_season(release) {
+            return Err(Error::Unsupported(
+                "The episodes on this disc cannot be told apart.".to_owned(),
+            ));
+        }
         return Ok(outputs);
     };
 
