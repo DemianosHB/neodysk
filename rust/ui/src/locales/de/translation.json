@@ -6053,6 +6053,11 @@
       "mdblist_key": "MDBList-API-Schlüssel",
       "privacy": "Wenn für einen Link aktiviert, sendet neodysk diesem Dienst die IDs des Titels und wie weit er abgespielt wurde: einmal nach etwa zwei Minuten Wiedergabe und einmal beim Stoppen. Es werden keine Dateinamen und nichts über andere Links gesendet. Aus, bis du einen Link verbindest.",
       "report_named": "Wiedergabe von {{name}} an {{service}} melden",
+      "service": {
+        "mdblist": "MDBList",
+        "simkl": "Simkl",
+        "trakt": "Trakt"
+      },
       "simkl_hint": "Aus deiner eigenen App auf simkl.com unter Settings, Developer. Es muss eine AUTH-V2-App sein.",
       "simkl_id": "Simkl-Client-ID",
       "title": "Wiedergabe an Trakt, Simkl oder MDBList melden",
