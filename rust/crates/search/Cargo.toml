@@ -13,6 +13,7 @@ infinidysk-core = { path = "../core" }
 serde_json.workspace = true
 fancy-regex.workspace = true
 jiff.workspace = true
+regex.workspace = true
 serde.workspace = true
 unicode-normalization.workspace = true
 utoipa.workspace = true

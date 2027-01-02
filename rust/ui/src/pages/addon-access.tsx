@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, Copy, Plus, Trash2 } from "lucide-react";
+import { Ban, Copy, Gauge, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -22,6 +22,12 @@ import {
   SettingsSection,
   Status,
 } from "../ui";
+import {
+  expired,
+  LimitsCell,
+  LimitsDialog,
+  type Limits,
+} from "./addon-limits";
 import { ScrobbleApps, ScrobbleCell } from "./addon-scrobble";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -73,6 +79,7 @@ export function AddonAccess() {
   const [created, setCreated] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<Token | null>(null);
   const [deleting, setDeleting] = useState<Token | null>(null);
+  const [limiting, setLimiting] = useState<Token | null>(null);
   const refresh = () => client.invalidateQueries({ queryKey: tokensKey });
   const fail = (e: unknown) => toast.error((e as Error).message);
 
@@ -108,6 +115,22 @@ export function AddonAccess() {
     onSuccess: () => {
       setDeleting(null);
       toast.success(t("addon_access.toast.deleted"));
+      void refresh();
+    },
+    onError: fail,
+  });
+
+  const limit = useMutation({
+    mutationFn: ({ id, limits }: { id: string; limits: Limits }) =>
+      body(
+        api.PUT("/api/v1/addon/tokens/{id}", {
+          params: { path: { id } },
+          body: limits,
+        }),
+      ),
+    onSuccess: () => {
+      setLimiting(null);
+      toast.success(t("addon_access.toast.saved"));
       void refresh();
     },
     onError: fail,
@@ -175,6 +198,7 @@ export function AddonAccess() {
                 <TableHead>{t("addon_access.column.label")}</TableHead>
                 <TableHead>{t("addon_access.column.profile")}</TableHead>
                 <TableHead>{t("addon_access.column.last_used")}</TableHead>
+                <TableHead>{t("addon_access.column.limits")}</TableHead>
                 <TableHead>{t("addon_access.column.scrobble")}</TableHead>
                 <TableHead className="w-0" />
               </TableRow>
@@ -187,6 +211,11 @@ export function AddonAccess() {
                       {token.revoked_at != null && (
                         <Status tone="destructive" compact>
                           {t("addon_access.revoked")}
+                        </Status>
+                      )}
+                      {token.revoked_at == null && expired(token) && (
+                        <Status tone="warning" compact>
+                          {t("addon_access.expired")}
                         </Status>
                       )}
                       <div>
@@ -217,6 +246,9 @@ export function AddonAccess() {
                     )}
                   </TableCell>
                   <TableCell>
+                    <LimitsCell token={token} />
+                  </TableCell>
+                  <TableCell>
                     <ScrobbleCell
                       token={token}
                       available={tokens.data.services}
@@ -224,6 +256,19 @@ export function AddonAccess() {
                   </TableCell>
                   <TableCell className="w-0">
                     <div className="flex items-center gap-1">
+                      {token.revoked_at == null && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label={t("addon_access.limits.edit_named", {
+                            name: token.label,
+                          })}
+                          title={t("addon_access.limits.edit")}
+                          onClick={() => setLimiting(token)}
+                        >
+                          <Gauge className="size-4" />
+                        </Button>
+                      )}
                       {token.revoked_at == null && (
                         <Button
                           size="sm"
@@ -265,6 +310,15 @@ export function AddonAccess() {
         onClose={() => setAdding(false)}
         onCreate={(r) => create.mutate(r)}
       />
+      {limiting && (
+        <LimitsDialog
+          key={limiting.id}
+          token={limiting}
+          pending={limit.isPending}
+          onClose={() => setLimiting(null)}
+          onSave={(limits) => limit.mutate({ id: limiting.id, limits })}
+        />
+      )}
       <SecretDialog secret={created} onClose={() => setCreated(null)} />
       <ConfirmDialog
         open={revoking !== null}

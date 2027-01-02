@@ -29,6 +29,19 @@ test("creates a personal addon link, shows it once and revokes it alone", async 
   expect((await fetch(links.Anna)).status).toBe(200);
   expect((await fetch(links.Ben)).status).toBe(200);
 
+  // A limit is saved, shown, and a past last day ends the link like a revocation.
+  await page.getByRole("button", { name: "Edit limits of Ben" }).click();
+  const limits = page.getByRole("dialog");
+  await limits.getByLabel("Streams at the same time").fill("2");
+  await limits.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("2 streams")).toBeVisible();
+  await page.getByRole("button", { name: "Edit limits of Anna" }).click();
+  await limits.getByLabel("Last day of the link").fill("2020-01-31");
+  await limits.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Expired", { exact: true })).toBeVisible();
+  expect((await fetch(links.Anna)).status).toBe(404);
+  expect((await fetch(links.Ben)).status).toBe(200);
+
   // Revoking Anna ends her link and leaves Ben's.
   await page.getByRole("button", { name: "Revoke Anna" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Revoke" }).click();

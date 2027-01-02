@@ -30,7 +30,8 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        /** Changes a usable token's label and limits; they apply to its next request. */
+        put: operations["put_addon_token"];
         post?: never;
         /** Removes a token's row, revoked or not; a usable one stops working. */
         delete: operations["delete_addon_token"];
@@ -3415,12 +3416,32 @@ export interface components {
              * @description Unix milliseconds.
              */
             created_at: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds the link ends.
+             */
+            expires_at?: number | null;
             /** Format: uuid */
             id: string;
             /** @description Who the token is for. */
             label: string;
             /** Format: int64 */
             last_used_at?: number | null;
+            /**
+             * Format: int32
+             * @description Bandwidth in MB/s; 0 is no limit.
+             */
+            max_mb_per_sec: number;
+            /**
+             * Format: int32
+             * @description Streams at the same time; 0 is no limit.
+             */
+            max_streams: number;
+            /**
+             * Format: int32
+             * @description Data per calendar month in GB; 0 is no limit.
+             */
+            monthly_gb: number;
             /** @description The profile was removed, so the token opens nothing until the profile is back. */
             profile_missing: boolean;
             /** @description The profile's name; empty when the profile no longer exists. */
@@ -3429,6 +3450,11 @@ export interface components {
             profile_token: string;
             /** Format: int64 */
             revoked_at?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes sent to players this calendar month.
+             */
+            used_bytes: number;
         };
         AddonTokensView: {
             /** @description The services a token can be connected to, with the apps the settings name. */
@@ -6785,6 +6811,22 @@ export interface components {
              */
             to: string;
         };
+        /** @description A name pattern with a score (#1382): a release whose name matches gets the score. */
+        Pattern: {
+            /** @default  */
+            name: string;
+            /**
+             * @description A regular expression without look-around, matched without case on the release name
+             *     with underscores as dots.
+             * @default
+             */
+            pattern: string;
+            /**
+             * Format: int32
+             * @default 0
+             */
+            score: number;
+        };
         Paused: {
             paused: boolean;
         };
@@ -7597,7 +7639,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2d654-d9ad-71b4-8ed1-83afda92d354
+             * @default 01a2d70c-1454-7047-b070-02949e7a7455
              */
             id: string;
             /**
@@ -8730,12 +8772,23 @@ export interface components {
              */
             maxPerResolution: number;
             /**
+             * Format: int32
+             * @description Releases that score less are left out.
+             * @default null
+             */
+            minScore: number | null;
+            /**
              * @default {
              *       "maxMb": 0,
              *       "minMb": 0
              *     }
              */
             movieSize: components["schemas"]["SizeRange"];
+            /**
+             * @description Name patterns whose scores add up (#1382).
+             * @default []
+             */
+            patterns: components["schemas"]["Pattern"][];
             /**
              * @default {
              *       "exclude": [],
@@ -9678,7 +9731,7 @@ export interface components {
          * @description One step of a profile's own sort order, best first.
          * @enum {string}
          */
-        SortKey: "resolution" | "source" | "hdr" | "videoCodec" | "audio" | "size" | "smallest" | "grabs" | "age" | "group";
+        SortKey: "resolution" | "source" | "hdr" | "videoCodec" | "audio" | "size" | "smallest" | "grabs" | "age" | "group" | "score";
         Speed: {
             /** Format: int64 */
             at: number;
@@ -10191,6 +10244,22 @@ export interface components {
             url: string;
             /** @description Image tag of the newer release. */
             version: string;
+        };
+        /** @description A link's label and limits; an omitted limit is none. */
+        UpdateAddonToken: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            expires_at?: number | null;
+            /** @description Who the token is for. */
+            label: string;
+            /** Format: int32 */
+            max_mb_per_sec?: number;
+            /** Format: int32 */
+            max_streams?: number;
+            /** Format: int32 */
+            monthly_gb?: number;
         };
         UpdateToken: {
             enabled: boolean;
@@ -10850,6 +10919,45 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    put_addon_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAddonToken"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

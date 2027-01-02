@@ -223,6 +223,9 @@ export type SearchResult = {
   availability: string | null;
   /** What the release name states; missing when it states none. */
   resolution?: string;
+  /** Summed pattern score and the matching patterns, when the profile has patterns. */
+  score?: number;
+  matched?: string[];
 };
 
 export type SearchIndexersData = {
@@ -331,7 +334,8 @@ export type ProfileRules = Schemas["Rules"];
 export type LeftOutReason =
   | { rule: "excluded"; field: string; value: string }
   | { rule: "notRequired"; field: string }
-  | { rule: "tooSmall" | "tooLarge" | "overLimit" };
+  | { rule: "tooSmall" | "tooLarge" | "overLimit" }
+  | { rule: "belowScore"; score: number };
 
 // Casing mirrors each Rust struct's serde attribute: `watchtower`/`warden`/`indexers`/
 // `profiles` are camelCase, `prowlarr` is snake_case.
