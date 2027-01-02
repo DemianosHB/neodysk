@@ -117,7 +117,8 @@ impl Filler {
                     }
                     _ = every.tick() => {
                         if std::mem::take(&mut changed) {
-                            self.reconcile().await;
+                            // Unfinished: the next tick tries again.
+                            changed = !self.reconcile().await;
                         }
                     }
                 }
@@ -130,18 +131,28 @@ impl Filler {
         }
     }
 
-    /// Drops the files that no longer exist.
-    pub async fn reconcile(&self) {
+    /// Drops the files that no longer exist; `false` when the database could not be asked
+    /// about one of them.
+    pub async fn reconcile(&self) -> bool {
         let mut gone = HashSet::new();
+        let mut failed = None;
         for owner in self.cache.edge_owners() {
             let id = ItemId(Uuid::from_u128(owner));
-            if matches!(self.db.item(id).await, Ok(None)) {
-                gone.insert(owner);
+            match self.db.item(id).await {
+                Ok(None) => {
+                    gone.insert(owner);
+                }
+                Ok(Some(_)) => {}
+                Err(error) => failed = Some(error),
             }
         }
         if !gone.is_empty() {
             self.cache.remove_edge_owners(&gone);
         }
+        if let Some(error) = &failed {
+            tracing::warn!(reason = %error, "the edge cache could not check for deleted files");
+        }
+        failed.is_none()
     }
 
     fn enabled(&self) -> bool {
