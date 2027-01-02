@@ -4648,7 +4648,7 @@
       },
       "tmdb_key": {
         "copy": "Copier la clé TMDB",
-        "hint": "Clé API ou jeton d'accès en lecture de votre compte TMDB. Active la recherche par titre sur la page Recherche ; les noms saisis y sont envoyés à TMDB. Vide la désactive.",
+        "hint": "Clé API ou jeton d'accès en lecture de votre compte TMDB. Active la recherche par titre sur la page Recherche et dans l'addon Stremio ; les noms saisis y sont envoyés à TMDB. Vide la désactive.",
         "label": "Clé TMDB"
       },
       "availability_read": {

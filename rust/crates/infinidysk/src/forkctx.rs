@@ -11,6 +11,8 @@ use std::sync::Arc;
 use axum::http::Extensions;
 use std::time::Duration;
 
+use crate::titles::TitleKind;
+use infinidysk_forkapi::TitleTile;
 use infinidysk_forkapi::{
     BoxFuture, CommitOk, CommitSync, ForkContext, NotifyKind, NzbFetchError, NzbFetchRequest,
     PlayView, PreflightCacheHitDto, ProviderUsage, ProwlarrSnapshot, SabFetch, SabFetched,
@@ -57,6 +59,9 @@ pub struct AppForkContext {
     /// [`Self::warm_nzb_fetcher`] so a broken TLS setup still fails at start, as it did
     /// while the SAB module owned the fetcher.
     fetcher: std::sync::OnceLock<Result<crate::fetch::Fetcher, String>>,
+    /// The metadata service of the addon's title catalog; set at boot, and a harness
+    /// without one offers no such catalog.
+    titles: std::sync::OnceLock<Arc<crate::titles::Titles>>,
 }
 
 impl AppForkContext {
@@ -79,7 +84,28 @@ impl AppForkContext {
             arr_probes: std::sync::RwLock::new(None),
             metrics: std::sync::RwLock::new(None),
             fetcher: std::sync::OnceLock::new(),
+            titles: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Wires the title search (see field doc).
+    pub fn set_titles(&self, titles: Arc<crate::titles::Titles>) {
+        let _ = self.titles.set(titles);
+    }
+
+    /// The user's TMDB key, `None` while the title search is off.
+    async fn tmdb_key(&self) -> Option<String> {
+        let key = self
+            .config
+            .read()
+            .await
+            .settings()
+            .search
+            .tmdb_api_key
+            .0
+            .clone();
+        let key = key.trim();
+        (!key.is_empty()).then(|| key.to_owned())
     }
 
     /// Wires the warden service once it exists (see field doc).
@@ -402,6 +428,30 @@ impl ForkContext for AppForkContext {
             );
             drop(store);
             payload
+        })
+    }
+
+    fn titles_enabled(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move { self.titles.get().is_some() && self.tmdb_key().await.is_some() })
+    }
+
+    fn title_search<'a>(
+        &'a self,
+        series: bool,
+        query: &'a str,
+        language: Option<&'a str>,
+    ) -> BoxFuture<'a, Vec<TitleTile>> {
+        Box::pin(async move {
+            let (Some(titles), Some(key)) = (self.titles.get(), self.tmdb_key().await) else {
+                return Vec::new();
+            };
+            let kind = if series {
+                TitleKind::Series
+            } else {
+                TitleKind::Movie
+            };
+            let wait = crate::titles::catalog::DEADLINE;
+            crate::titles::catalog::lookup(titles, &key, kind, query, language, wait).await
         })
     }
 

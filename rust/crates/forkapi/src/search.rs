@@ -42,6 +42,7 @@ use infinidysk_profiles::health;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred::{self, PreferredOrderStore};
 use infinidysk_profiles::{IndexerHit, Resolved, SearchService};
+use infinidysk_search::language;
 use infinidysk_search::profile::Profile;
 use infinidysk_search::quality;
 use infinidysk_search::rules::Rejection;
@@ -933,21 +934,36 @@ async fn manifest(State(state): State<Arc<Search>>, Path(url_token): Path<String
     } else {
         profile.name.clone()
     };
-    let catalogs = ["movie", "series"]
-        .iter()
-        .map(|catalog_type| ManifestCatalog {
-            r#type: (*catalog_type).to_owned(),
-            id: catalog_id(&url_token),
-            name: format!("{name} search"),
-            extra: ["search", "skip"]
+    let catalog =
+        |r#type: &str, id: String, label: &str, extras: &[(&str, bool)]| ManifestCatalog {
+            r#type: r#type.to_owned(),
+            id,
+            name: format!("{name} {label}"),
+            extra: extras
                 .iter()
-                .map(|extra| ManifestExtra {
+                .map(|(extra, is_required)| ManifestExtra {
                     name: (*extra).to_owned(),
-                    is_required: false,
+                    is_required: *is_required,
                 })
                 .collect(),
-        })
-        .collect();
+        };
+    let types = ["movie", "series"];
+    let mut catalogs = Vec::new();
+    // Titles first; `search` is required, so no client shows an empty row on its home.
+    if state.ctx.titles_enabled().await {
+        catalogs.extend(types.map(|t| {
+            catalog(
+                t,
+                title_catalog_id(&url_token),
+                "titles",
+                &[("search", true)],
+            )
+        }));
+    }
+    catalogs.extend(types.map(|t| {
+        let extras = [("search", false), ("skip", false)];
+        catalog(t, catalog_id(&url_token), "search", &extras)
+    }));
     let manifest = AddonManifest {
         id: format!("nzbdav.profile.{url_token}"),
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -1133,6 +1149,11 @@ fn catalog_id(token: &str) -> String {
     format!("neodysk-{token}")
 }
 
+/// The catalog of movies and series (#1378), beside the release catalog.
+fn title_catalog_id(token: &str) -> String {
+    format!("neodysk-titles-{token}")
+}
+
 /// The Stremio id of a catalog tile: `search:{escaped query}`, plus `|{tile}` for every
 /// tile after the first, so the tiles of one search keep distinct ids. The stream route
 /// reads only the query.
@@ -1208,7 +1229,10 @@ struct CatalogMeta {
     name: String,
     poster: String,
     poster_shape: &'static str,
+    #[serde(skip_serializing_if = "String::is_empty")]
     description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_info: Option<String>,
 }
 
 async fn catalog_options() -> Response {
@@ -1234,9 +1258,12 @@ async fn catalog(
         return StatusCode::NOT_FOUND.into_response();
     };
     let token = resolved.profile_token;
-    if state.service.get_profile(&token).await.is_none()
-        || !state.service.is_adapter_enabled(&token, "addon").await
-        || id != catalog_id(&url_token)
+    let Some(profile) = state.service.get_profile(&token).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let titles = id == title_catalog_id(&url_token);
+    if !state.service.is_adapter_enabled(&token, "addon").await
+        || !(titles && state.ctx.titles_enabled().await || id == catalog_id(&url_token))
         || !matches!(r#type.as_str(), "movie" | "series")
     {
         return StatusCode::NOT_FOUND.into_response();
@@ -1255,6 +1282,17 @@ async fn catalog(
     else {
         return cors_headers(Json(CatalogResponse { metas: Vec::new() }).into_response());
     };
+
+    if titles {
+        // One page: a title search has few hits.
+        let language = tmdb_language(profile.preferred_audio_languages.as_deref());
+        let metas = if skip == 0 {
+            title_metas(&state, &r#type, query, language.as_deref()).await
+        } else {
+            Vec::new()
+        };
+        return cors_headers(Json(CatalogResponse { metas }).into_response());
+    }
 
     let ct = CancellationToken::new();
     // The catalog only lists releases, so it does not start a preflight; the play URL a
@@ -1277,10 +1315,54 @@ async fn catalog(
             poster: ADDON_LOGO.to_owned(),
             poster_shape: "regular",
             description: catalog_description(&candidate),
+            release_info: None,
         })
         .skip(skip)
         .collect();
     cors_headers(Json(CatalogResponse { metas }).into_response())
+}
+
+/// The tiles of the title catalog. Their `tt` ids make the client load the detail page
+/// from its own metadata addon and ask this one for streams.
+async fn title_metas(
+    state: &Search,
+    r#type: &str,
+    query: &str,
+    language: Option<&str>,
+) -> Vec<CatalogMeta> {
+    let found = state
+        .ctx
+        .title_search(r#type == "series", query, language)
+        .await;
+    found
+        .into_iter()
+        .map(|title| CatalogMeta {
+            id: title.imdb_id,
+            r#type: r#type.to_owned(),
+            name: title.name,
+            poster: title.poster.unwrap_or_else(|| ADDON_LOGO.to_owned()),
+            poster_shape: "poster",
+            description: String::new(),
+            release_info: title.year.map(|year| year.to_string()),
+        })
+        .collect()
+}
+
+/// The two-letter code of the profile's first preferred audio language, which is what
+/// TMDB takes; `None` without one it would know.
+fn tmdb_language(preferred: Option<&[String]>) -> Option<String> {
+    let first = preferred?.first()?;
+    let code = language::parse_languages(Some(first)).into_iter().next()?;
+    let code = match code.as_str() {
+        "swe" => "sv",
+        "nor" => "no",
+        "dan" => "da",
+        "fin" => "fi",
+        "pol" => "pl",
+        "tur" => "tr",
+        other => other,
+    };
+    (code.len() == 2).then(|| code.to_owned())
 }
 
 /// Splits Stremio's catalog extras (`key=value&key=value`); a client may omit any of them.

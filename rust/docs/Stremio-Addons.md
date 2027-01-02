@@ -21,6 +21,7 @@ http(s)://<neodysk-host>:3000/adapters/addon/<token>/manifest.json
 The manifest advertises:
 
 - id `nzbdav.profile.<token>`, resources `stream`, `subtitles` and `catalog`, types `movie` and `series`
+- with a TMDB key set, first the catalog `neodysk-titles-<token>` for both types, with the required extra `search` ([title catalog](#title-catalog-movies-and-series-with-posters))
 - the catalog `neodysk-<token>` for both types, with the optional extras `search` and `skip` ([searchable catalog](#searchable-catalog-search-from-inside-the-player))
 - id prefixes `tt`, `tmdb`, `tvdb`, `kitsu`, `mal`, `anilist` and `search` (the catalog's own ids, [searchable catalog](#searchable-catalog-search-from-inside-the-player))
 - `behaviorHints.configurable` always `true`: the addon has a configure page ([configure page](#configure-page-pick-the-profile-while-installing-316))
@@ -33,6 +34,7 @@ Relevant routes behind it:
 |---|---|
 | `GET /adapters/addon/<token>/manifest.json` | Addon manifest |
 | `GET /adapters/addon/<token>/catalog/{type}/neodysk-<token>/search=<query>.json` | Search the profile's indexers from inside the player ([searchable catalog](#searchable-catalog-search-from-inside-the-player)) |
+| `GET /adapters/addon/<token>/catalog/{type}/neodysk-titles-<token>/search=<name>.json` | Movies or series by name, with posters ([title catalog](#title-catalog-movies-and-series-with-posters)) |
 | `GET /adapters/addon/<token>/stream/{type}/{id}.json` | Stream list for a movie/series id |
 | `GET /adapters/addon/<token>/subtitles/{type}/{id}.json` | Subtitle list for a movie/series id ([subtitle selection](#subtitle-selection-subtitles-resource)) |
 | `GET /adapters/addon/<token>/play/<nzbToken>.<container>` | Plays the chosen release as an on-demand stream (`.mkv` when the release's own container is not known from its NZB) |
@@ -199,7 +201,19 @@ GET /adapters/addon/<token>/catalog/{movie|series}/neodysk-<token>/search=<query
 - **The meta id carries the query** (`search:<query>`, plus `|1`, `|2`, … to keep the tiles of one search apart; `<query>` is percent-escaped). Clicking a tile therefore lands on `/stream/{type}/search:<query>.json`, which the stream route answers with a free-text search instead of an `imdbid` lookup — no server-side session is needed. For series the player appends the season/episode (`search:<query>:2:7`), which targets the episode query.
 - **No preflight on the catalog.** Listing results costs the indexer queries the shortlist needs (one page per indexer, more only until the configured depth is reached) and nothing else; the preflight that marks a release `Verified` starts with the play URL a click produces.
 
-Searching inside a player this way shows release names, not titles: the tiles are the releases neodysk found, so a click is one step away from playback. For title-level browsing keep using the catalog of a metadata addon and let this addon answer the `stream` requests.
+Searching inside a player this way shows release names, not titles: the tiles are the releases neodysk found, so a click is one step away from playback. For titles with seasons and episodes, use the title catalog below.
+
+## Title catalog: movies and series with posters
+
+With a [TMDB key](Search-and-Profiles#find-releases-by-title) set (`search.tmdb_api_key`), the addon offers a second catalog, `neodysk-titles-<token>`, listed before the release catalog. A search shows one tile per movie or series with poster, name and year. A tile carries the `IMDb` id (`tt…`), so the player opens its normal detail page with seasons and episodes from its own metadata addon, and asks neodysk for the streams as usual.
+
+**Players keep the manifest.** After setting or removing the key, reinstall or refresh the addon once.
+
+- The search needs a query; the catalog shows nothing on the player's home page. There is one page of results (up to 20 hits of both types), and a title TMDB knows no `IMDb` id for is left out.
+- The names are in the profile's first preferred audio language, when it has one.
+- The player loads posters from `image.tmdb.org` itself.
+- When TMDB is slow or refuses the key, the list is empty or shorter after at most 5 seconds, and the log names the reason.
+- Without a key the manifest and the release catalog are as before.
 
 ## Configure page: pick the profile while installing (#316)
 
@@ -218,5 +232,6 @@ The adapter routes accept a UI session, the admin API key, or a SAB-style `?apik
 - **404 on the manifest**: unknown token, or the `addon` adapter is disabled for that profile (`enabledAdapters`).
 - **No streams for an id**: check that the profile's indexers are enabled and return results for the title (see the search on the Search page), and that the id type is one of the supported prefixes.
 - **The addon searches the wrong indexers**: the installation has a stored profile pick — open `/adapters/addon/<token>/configure` and choose the profile it should search with (its own profile removes the pick).
+- **Empty title catalog**: check the TMDB key and look for `title catalog: TMDB search failed` in the log. A player that does not show the catalog at all still has the old manifest: reinstall the addon.
 - **Empty catalog search**: the search runs the profile's indexers, so an empty result means the indexers have nothing under that term (and the search on the Search page is empty too). Check the indexer hit limits and the profile's indexer selection as well.
 - **Playback stalls**: watch the read trace on the Overview/System pages; the Watchdog log lists each play attempt and its outcome.

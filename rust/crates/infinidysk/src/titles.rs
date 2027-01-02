@@ -11,6 +11,7 @@ use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
 pub mod api;
+pub mod catalog;
 
 /// The largest answer read from the metadata service.
 const MAX_BODY: u64 = 1024 * 1024;
@@ -20,11 +21,14 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long an answer is reused, and how many are kept.
 const CACHE_TTL: Duration = Duration::from_secs(600);
 const CACHE_ENTRIES: usize = 128;
+/// How long a title's `IMDb` id is remembered, which does not change, and for how many.
+const ID_TTL: Duration = Duration::from_hours(7 * 24);
+const ID_ENTRIES: usize = 4096;
 const MAX_TITLES: usize = 20;
 /// The longest name that is searched for.
 pub const MAX_QUERY: usize = 200;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TitleKind {
     Movie,
@@ -106,11 +110,15 @@ pub fn poster_file(path: &str) -> Option<&str> {
     (plain && matches!(suffix, "jpg" | "jpeg" | "png")).then_some(file)
 }
 
+/// A title's `IMDb` id and when it was read.
+type Ids = HashMap<(TitleKind, u64), (Instant, Option<String>)>;
+
 pub struct Titles {
     api: String,
     images: String,
     timeout: Duration,
     cache: Mutex<HashMap<String, (Instant, Vec<u8>)>>,
+    ids: Mutex<Ids>,
 }
 
 impl Titles {
@@ -130,6 +138,7 @@ impl Titles {
             images,
             timeout: TIMEOUT,
             cache: Mutex::default(),
+            ids: Mutex::default(),
         }
     }
 
@@ -190,6 +199,12 @@ impl Titles {
         kind: TitleKind,
         id: u64,
     ) -> Result<Option<String>, TitleError> {
+        let held = (kind, id);
+        if let Some((at, imdb)) = self.ids.lock().await.get(&held)
+            && at.elapsed() < ID_TTL
+        {
+            return Ok(imdb.clone());
+        }
         let kind = match kind {
             TitleKind::Movie => "movie",
             TitleKind::Series => "tv",
@@ -197,10 +212,19 @@ impl Titles {
         let ids: ExternalIds = self
             .get(key, &format!("/{kind}/{id}/external_ids"), &[])
             .await?;
-        Ok(ids.imdb_id.filter(|imdb| {
+        let imdb = ids.imdb_id.filter(|imdb| {
             imdb.strip_prefix("tt")
                 .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        }))
+        });
+        // A title without an id may get one: that answer lasts only as long as any other.
+        if imdb.is_some() {
+            let mut ids = self.ids.lock().await;
+            if ids.len() >= ID_ENTRIES {
+                ids.clear();
+            }
+            ids.insert(held, (Instant::now(), imdb.clone()));
+        }
+        Ok(imdb)
     }
 
     /// A poster's bytes. `file` is a name [`poster_file`] accepts.
