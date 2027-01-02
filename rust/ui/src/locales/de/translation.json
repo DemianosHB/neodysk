@@ -4549,7 +4549,7 @@
       },
       "tmdb_key": {
         "copy": "TMDB-Schlüssel kopieren",
-        "hint": "API-Schlüssel oder Lese-Zugriffstoken aus deinem TMDB-Konto. Schaltet die Titelsuche auf der Suchseite ein; dort eingegebene Namen werden an TMDB gesendet. Leer schaltet sie aus.",
+        "hint": "API-Schlüssel oder Lese-Zugriffstoken aus deinem TMDB-Konto. Schaltet die Titelsuche auf der Suchseite und im Stremio-Addon ein; dort eingegebene Namen werden an TMDB gesendet. Leer schaltet sie aus.",
         "label": "TMDB-Schlüssel"
       },
       "availability_read": {

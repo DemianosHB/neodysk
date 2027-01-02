@@ -13,6 +13,7 @@ use infinidysk::auth::Auth;
 use infinidysk::config::ConfigStore;
 use infinidysk::forkctx::AppForkContext;
 use infinidysk::search;
+use infinidysk::titles::Titles;
 use infinidysk_core::ItemId;
 use infinidysk_db::Db;
 use infinidysk_forkapi::search::Search;
@@ -135,6 +136,16 @@ async fn build_app_with_env(
     profiles_json: &str,
     more_env: &[(&str, &str)],
 ) -> (Router, Arc<Search>) {
+    build_app_with_titles(indexers_json, profiles_json, more_env, None).await
+}
+
+/// [`build_app_with_env`] with the TMDB client the title catalog asks.
+async fn build_app_with_titles(
+    indexers_json: &str,
+    profiles_json: &str,
+    more_env: &[(&str, &str)],
+    titles: Option<Arc<Titles>>,
+) -> (Router, Arc<Search>) {
     let path = std::env::temp_dir().join(format!("infinidysk-search-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
@@ -186,6 +197,9 @@ async fn build_app_with_env(
         Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
         notifier,
     ));
+    if let Some(titles) = titles {
+        ctx.set_titles(titles);
+    }
     let state = infinidysk_forkapi::search::build_with_service(ctx, service);
     (
         infinidysk_forkapi::search::router(Arc::clone(&state)),
@@ -1352,4 +1366,143 @@ async fn a_refused_nzb_download_marks_the_indexer_as_failing() {
         let marked = state.service.indexer_health().failing();
         assert_eq!(!marked.is_empty(), failing, "{answer}: {marked:?}");
     }
+}
+
+/// A loopback TMDB: two movies (one without a poster, one without an `IMDb` id is the
+/// third) and one series for every query.
+async fn tmdb_stub(status: StatusCode) -> Arc<Titles> {
+    use axum::routing::get;
+    let hits = r#"{"results":[
+        {"id":1,"media_type":"movie","title":"Paper Harbor","release_date":"2031-05-02","poster_path":"/abc.jpg"},
+        {"id":2,"media_type":"tv","name":"Glass Meridian","first_air_date":"2030-01-01","poster_path":"/def.jpg"},
+        {"id":3,"media_type":"movie","title":"Quiet Lantern"},
+        {"id":4,"media_type":"movie","title":"No Number","poster_path":"/ghi.jpg"}]}"#;
+    let external = |imdb: &'static str| get(move || async move { imdb });
+    let app = Router::new()
+        .route(
+            "/3/search/multi",
+            get(move || async move { (status, hits) }),
+        )
+        .route(
+            "/3/movie/1/external_ids",
+            external(r#"{"imdb_id":"tt0000001"}"#),
+        )
+        .route(
+            "/3/tv/2/external_ids",
+            external(r#"{"imdb_id":"tt0000002"}"#),
+        )
+        .route(
+            "/3/movie/3/external_ids",
+            external(r#"{"imdb_id":"tt0000003"}"#),
+        )
+        .route("/3/movie/4/external_ids", external(r#"{"imdb_id":null}"#));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Arc::new(Titles::new(
+        format!("http://{addr}/3"),
+        format!("http://{addr}/img"),
+    ))
+}
+
+async fn title_app(key: &str, status: StatusCode) -> Router {
+    let indexers = r#"[{"name":"a","url":"http://127.0.0.1:9/api","apiKey":"k","enabled":true}]"#;
+    build_app_with_titles(
+        indexers,
+        PROFILES,
+        &[("INFINIDYSK__SEARCH__TMDB_API_KEY", key)],
+        Some(tmdb_stub(status).await),
+    )
+    .await
+    .0
+}
+
+fn catalog_ids(manifest: &Value) -> Vec<(String, String)> {
+    manifest["catalogs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["type"].as_str().unwrap().to_owned(),
+                c["id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_manifest_offers_a_title_catalog_only_with_a_tmdb_key() {
+    let path = "/adapters/addon/tok/manifest.json";
+    let without = send(&title_app("", StatusCode::OK).await, "GET", path, &[]).await;
+    let pairs = |ids: &[&str]| -> Vec<(String, String)> {
+        ids.iter()
+            .flat_map(|id| ["movie", "series"].map(|t| (t.to_owned(), (*id).to_owned())))
+            .collect()
+    };
+    assert_eq!(catalog_ids(&without.json()), pairs(&["neodysk-tok"]));
+
+    let with = send(&title_app("s3cret", StatusCode::OK).await, "GET", path, &[]).await;
+    assert_eq!(
+        catalog_ids(&with.json()),
+        pairs(&["neodysk-titles-tok", "neodysk-tok"])
+    );
+    // Required, so no client shows an empty row on its home page.
+    let extra = &with.json()["catalogs"][0]["extra"];
+    assert_eq!(
+        extra,
+        &serde_json::json!([{"name":"search","isRequired":true}])
+    );
+    assert!(!with.text().contains("s3cret"));
+}
+
+#[tokio::test]
+async fn the_title_catalog_lists_titles_of_the_asked_type_with_imdb_ids() {
+    let app = title_app("s3cret", StatusCode::OK).await;
+    let path = "/adapters/addon/tok/catalog/movie/neodysk-titles-tok/search=paper.json";
+    let r = send(&app, "GET", path, &[]).await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let metas = r.json()["metas"].clone();
+    let movies = metas.as_array().unwrap();
+    // The series is left out, and so is the movie without an IMDb id.
+    assert_eq!(movies.len(), 2, "{metas}");
+    assert_eq!(movies[0]["id"], "tt0000001");
+    assert_eq!(movies[0]["type"], "movie");
+    assert_eq!(movies[0]["name"], "Paper Harbor");
+    assert_eq!(movies[0]["releaseInfo"], "2031");
+    assert_eq!(movies[0]["posterShape"], "poster");
+    assert_eq!(
+        movies[0]["poster"],
+        "https://image.tmdb.org/t/p/w342/abc.jpg"
+    );
+    assert_eq!(movies[1]["id"], "tt0000003");
+    assert!(movies[1]["poster"].as_str().unwrap().ends_with("logo.png"));
+    assert!(!r.text().contains("s3cret"));
+
+    let path = "/adapters/addon/tok/catalog/series/neodysk-titles-tok/search=glass.json";
+    let series = send(&app, "GET", path, &[]).await;
+    assert_eq!(series.json()["metas"][0]["id"], "tt0000002");
+    assert_eq!(series.json()["metas"].as_array().unwrap().len(), 1);
+
+    // No second page, and no list without a query.
+    for extras in ["search=glass&skip=1", "skip=0"] {
+        let path = format!("/adapters/addon/tok/catalog/series/neodysk-titles-tok/{extras}.json");
+        let r = send(&app, "GET", &path, &[]).await;
+        assert_eq!(r.json(), serde_json::json!({"metas": []}), "{extras}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_tmdb_key_lists_nothing_and_no_key_means_no_catalog() {
+    let path = "/adapters/addon/tok/catalog/movie/neodysk-titles-tok/search=paper.json";
+    let refused = title_app("s3cret", StatusCode::UNAUTHORIZED).await;
+    let r = send(&refused, "GET", path, &[]).await;
+    assert_eq!(r.code, StatusCode::OK);
+    assert_eq!(r.json(), serde_json::json!({"metas": []}));
+
+    let off = title_app("", StatusCode::OK).await;
+    assert_eq!(
+        send(&off, "GET", path, &[]).await.code,
+        StatusCode::NOT_FOUND
+    );
 }

@@ -1068,6 +1068,7 @@ pub async fn serve_with_primary(
     let arr_probes = Arc::new(crate::arr::Probes::default());
     fork_ctx_impl.set_arr_probes(Arc::clone(&arr_probes));
     fork_ctx_impl.set_metrics(Arc::clone(&metrics));
+    fork_ctx_impl.set_titles(Arc::clone(&titles));
     let fork_ctx = fork_ctx_impl.clone() as Arc<dyn infinidysk_forkapi::ForkContext>;
     let sab = Sab::new(sab::Parts {
         queue: Arc::clone(&queue),

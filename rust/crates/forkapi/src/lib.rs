@@ -44,6 +44,17 @@ pub mod watchtower;
 /// Boxed `Send` future so [`ForkContext`] stays object-safe (`Arc<dyn ForkContext>`).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// One movie or series of the addon's title catalog (#1378).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TitleTile {
+    /// The `tt` id a client loads the detail page and asks for streams with.
+    pub imdb_id: String,
+    pub name: String,
+    pub year: Option<i32>,
+    /// A public image URL.
+    pub poster: Option<String>,
+}
+
 /// Seam between the fork API routes and the binary's `Auth`/`ConfigStore`/`SearchService`.
 ///
 /// One instance backs all forkapi services the binary mounts; every method is
@@ -80,6 +91,18 @@ pub trait ForkContext: Send + Sync + 'static {
 
     /// Masked indexer config JSON and profile config JSON for the sync POST response.
     fn sync_payload_json(&self) -> BoxFuture<'_, (String, String)>;
+
+    /// Whether the title search has a metadata service to ask (a TMDB key is set).
+    fn titles_enabled(&self) -> BoxFuture<'_, bool>;
+
+    /// The movies (or, with `series`, the series) whose name matches `query`. Answers
+    /// within a few seconds; a failing service is logged and answers what it has.
+    fn title_search<'a>(
+        &'a self,
+        series: bool,
+        query: &'a str,
+        language: Option<&'a str>,
+    ) -> BoxFuture<'a, Vec<TitleTile>>;
 
     /// Settings slice the search routes read (indexers, default search UA, public URL).
     fn search_view(&self) -> BoxFuture<'_, SearchView>;

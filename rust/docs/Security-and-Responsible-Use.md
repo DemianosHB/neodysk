@@ -39,13 +39,14 @@ Never sent: NZB download links, indexer keys, provider user names, passwords or 
 
 ## Title search and TMDB
 
-The **Titles** mode of the Search page is off until you enter your own [TMDB](https://www.themoviedb.org/) key (`search.tmdb_api_key`). While it is on:
+The **Titles** mode of the Search page and the addon's [title catalog](Stremio-Addons#title-catalog-movies-and-series-with-posters) are off until you enter your own [TMDB](https://www.themoviedb.org/) key (`search.tmdb_api_key`). While it is on:
 
 - the server sends the name you type, and the id of the title you pick, to `api.themoviedb.org`;
-- the server loads the posters from `image.tmdb.org` and passes them on, so your browser contacts only neodysk;
+- for the Search page the server loads the posters from `image.tmdb.org` and passes them on, so your browser contacts only neodysk;
+- a name typed into a player's search goes to TMDB through the server too, from anyone who has an addon link, and the player loads those posters from `image.tmdb.org` itself, so TMDB sees the player's address;
 - the releases come from your own indexers, as for the Stremio addon.
 
-TMDB sees the server's address (or your outbound proxy's) and your key. Answers are kept in memory for ten minutes. The key is stored like other secrets, is never shown again and never appears in a log or error. Clear it to turn the feature off.
+TMDB sees the server's address (or your outbound proxy's) and your key. Answers are kept in memory for ten minutes, the `IMDb` id of a title for up to a week. The key is stored like other secrets, is never shown again and never appears in a log or error. Clear it to turn the feature off.
 
 ## HTTP security headers
 
