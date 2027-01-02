@@ -8,6 +8,7 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Json, Router, routing::get, routing::post};
+use infinidysk_core::link::Limits;
 use infinidysk_db::{AddonToken, now_ms};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -18,6 +19,13 @@ use crate::scrobble::service::Service;
 
 /// Longest label; it is a name on a page, not an identifier.
 const LABEL_MAX: usize = 100;
+
+/// Units are decimal, as everywhere on the page.
+const MB: u64 = 1_000_000;
+const GB: u64 = 1_000_000_000;
+const STREAMS_MAX: u32 = 1_000;
+const MB_PER_SEC_MAX: u32 = 100_000;
+const MONTHLY_GB_MAX: u32 = 10_000_000;
 
 /// One token as the page shows it. Never carries the token itself.
 #[derive(Serialize, ToSchema)]
@@ -35,6 +43,16 @@ pub struct AddonTokenView {
     pub created_at: i64,
     pub last_used_at: Option<i64>,
     pub revoked_at: Option<i64>,
+    /// Streams at the same time; 0 is no limit.
+    pub max_streams: u32,
+    /// Bandwidth in MB/s; 0 is no limit.
+    pub max_mb_per_sec: u32,
+    /// Data per calendar month in GB; 0 is no limit.
+    pub monthly_gb: u32,
+    /// Unix milliseconds the link ends.
+    pub expires_at: Option<i64>,
+    /// Bytes sent to players this calendar month.
+    pub used_bytes: u64,
     /// The services the link is connected to (#1381).
     pub accounts: Vec<ScrobbleLinkView>,
 }
@@ -74,6 +92,40 @@ pub struct CreateAddonToken {
     pub profile_token: String,
 }
 
+/// A link's label and limits; an omitted limit is none.
+#[derive(Deserialize, ToSchema)]
+pub struct UpdateAddonToken {
+    /// Who the token is for.
+    pub label: String,
+    #[serde(default)]
+    pub max_streams: u32,
+    #[serde(default)]
+    pub max_mb_per_sec: u32,
+    #[serde(default)]
+    pub monthly_gb: u32,
+    /// Unix milliseconds.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+}
+
+fn checked_limits(request: &UpdateAddonToken) -> Result<Limits, Fail> {
+    for (what, value, max) in [
+        ("the number of streams", request.max_streams, STREAMS_MAX),
+        ("the bandwidth", request.max_mb_per_sec, MB_PER_SEC_MAX),
+        ("the data per month", request.monthly_gb, MONTHLY_GB_MAX),
+    ] {
+        if value > max {
+            return Err(Fail::Bad(format!("{what} is at most {max}")));
+        }
+    }
+    Ok(Limits {
+        max_streams: request.max_streams,
+        max_bytes_per_sec: u64::from(request.max_mb_per_sec) * MB,
+        monthly_bytes: u64::from(request.monthly_gb) * GB,
+        expires_at: request.expires_at,
+    })
+}
+
 fn checked_label(label: &str) -> Result<String, Fail> {
     let label = label.trim();
     if label.is_empty() {
@@ -104,9 +156,20 @@ async fn profile_names(admin: &Admin) -> std::collections::HashMap<String, Strin
         .collect()
 }
 
-fn view(token: AddonToken, names: &std::collections::HashMap<String, String>) -> AddonTokenView {
+fn view(
+    token: AddonToken,
+    names: &std::collections::HashMap<String, String>,
+    used_bytes: u64,
+) -> AddonTokenView {
     let name = names.get(&token.profile_token);
+    let limits = token.limits();
+    let whole = |value: u64, unit: u64| u32::try_from(value / unit).unwrap_or(u32::MAX);
     AddonTokenView {
+        max_streams: limits.max_streams,
+        max_mb_per_sec: whole(limits.max_bytes_per_sec, MB),
+        monthly_gb: whole(limits.monthly_bytes, GB),
+        expires_at: limits.expires_at,
+        used_bytes,
         id: token.id,
         label: token.label,
         profile_missing: name.is_none(),
@@ -128,10 +191,24 @@ pub async fn get_addon_tokens(
     let names = profile_names(&admin).await;
     let tokens = admin.queue.db().addon_tokens().await?;
     let accounts = admin.queue.db().scrobble_accounts().await?;
+    // A revoked or ended link has left the meter; what it was served is in the database.
+    let meter = admin.search.access().meter();
+    let stored: std::collections::HashMap<_, _> = admin
+        .queue
+        .db()
+        .addon_usage(meter.month())
+        .await?
+        .into_iter()
+        .collect();
     let tokens = tokens
         .into_iter()
         .map(|t| {
-            let mut view = view(t, &names);
+            let used = if meter.limits(t.id).is_some() {
+                meter.used(t.id)
+            } else {
+                stored.get(&t.id).copied().unwrap_or(0)
+            };
+            let mut view = view(t, &names, used);
             view.accounts = accounts
                 .iter()
                 .filter(|a| a.token_id == view.id)
@@ -174,10 +251,29 @@ pub async fn post_addon_token(
     Ok((
         StatusCode::CREATED,
         Json(CreatedAddonToken {
-            token: view(row, &names),
+            token: view(row, &names, 0),
             secret,
         }),
     ))
+}
+
+/// Changes a usable token's label and limits; they apply to its next request.
+#[utoipa::path(put, path = "/api/v1/addon/tokens/{id}", tag = "addon",
+    params(("id" = Uuid, Path)),
+    request_body = UpdateAddonToken,
+    responses((status = 204), (status = 400, body = ApiError), (status = 404, body = ApiError)))]
+pub async fn put_addon_token(
+    State(admin): State<Arc<Admin>>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<UpdateAddonToken>,
+) -> Result<StatusCode, Fail> {
+    let label = checked_label(&request.label)?;
+    let limits = checked_limits(&request)?;
+    if admin.search.access().update(id, &label, limits).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(Fail::NotFound)
+    }
 }
 
 /// Revokes a token for good: its next request answers 404, like an unknown token. Play URLs
@@ -221,7 +317,7 @@ pub fn router() -> Router<Arc<Admin>> {
         )
         .route(
             "/api/v1/addon/tokens/{id}",
-            axum::routing::delete(delete_addon_token),
+            axum::routing::delete(delete_addon_token).put(put_addon_token),
         )
         .route(
             "/api/v1/addon/tokens/{id}/revoke",
@@ -232,6 +328,22 @@ pub fn router() -> Router<Arc<Admin>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limits_are_checked_and_decimal() {
+        let mut request = UpdateAddonToken {
+            label: "x".to_owned(),
+            max_streams: 2,
+            max_mb_per_sec: 3,
+            monthly_gb: 4,
+            expires_at: Some(5),
+        };
+        let limits = checked_limits(&request).ok().expect("in range");
+        assert_eq!(limits.max_bytes_per_sec, 3_000_000);
+        assert_eq!(limits.monthly_bytes, 4_000_000_000);
+        request.max_streams = STREAMS_MAX + 1;
+        assert!(checked_limits(&request).is_err());
+    }
 
     #[test]
     fn labels_are_trimmed_and_checked() {

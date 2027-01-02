@@ -30,6 +30,7 @@ const outcomeLabels: Record<string, MessageKey> = {
   BudgetTimeout: "watchdog.outcome.budget_timeout",
   Cancelled: "watchdog.outcome.cancelled",
   ExcludedByPattern: "watchdog.outcome.excluded_by_pattern",
+  LinkRefused: "watchdog.outcome.link_refused",
 };
 
 const outcomeTone: Record<string, Tone> = {
@@ -43,6 +44,7 @@ const outcomeTone: Record<string, Tone> = {
   BudgetTimeout: "warning",
   Cancelled: "muted",
   ExcludedByPattern: "muted",
+  LinkRefused: "warning",
 };
 
 export function Watchdog() {

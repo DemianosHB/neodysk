@@ -7,6 +7,7 @@
     "column": {
       "label": "Person",
       "last_used": "Last used",
+      "limits": "Use and limits",
       "profile": "Profile",
       "scrobble": "Scrobbling"
     },
@@ -24,12 +25,31 @@
       "body": "Create a link for each person. Their addon URL stops working the moment you revoke it, and nobody else is affected.",
       "title": "No access links yet"
     },
+    "expired": "Expired",
     "field": {
       "label": "Who is it for?",
       "profile": "Search profile"
     },
     "hint": {
       "profile": "The profile this link searches with."
+    },
+    "limits": {
+      "data": "Data per month in GB",
+      "data_value": "{{value}} GB a month",
+      "description": "Empty means no limit. A change applies to the next request. A link with a bandwidth or data limit gets no native entries, because those are not fetched through neodysk.",
+      "edit": "Edit limits",
+      "edit_named": "Edit limits of {{name}}",
+      "none": "No limits",
+      "speed": "Bandwidth in MB/s",
+      "speed_value": "{{value}} MB/s",
+      "streams": "Streams at the same time",
+      "streams_value_one": "{{count}} stream",
+      "streams_value_other": "{{count}} streams",
+      "title": "Limits for {{name}}",
+      "unlimited": "No limit",
+      "until": "Last day of the link",
+      "until_value": "until {{day}}",
+      "used": "{{bytes}} this month"
     },
     "never_used": "Never used",
     "placeholder": {
@@ -80,7 +100,8 @@
     "title": "Addon access",
     "toast": {
       "deleted": "Link deleted",
-      "revoked": "Link revoked"
+      "revoked": "Link revoked",
+      "saved": "Link saved"
     }
   },
   "addon_configure": {
@@ -5751,6 +5772,7 @@
       "cancelled": "Cancelled",
       "enqueue_failed": "Enqueue failed",
       "excluded_by_pattern": "Excluded by pattern",
+      "link_refused": "Refused by a link limit",
       "pre_verify_available": "Pre-check: available",
       "pre_verify_dead": "Pre-check: unavailable",
       "pre_verify_timeout": "Pre-check: timed out",

@@ -5680,6 +5680,7 @@
       "cancelled": "Abgebrochen",
       "enqueue_failed": "Einreihen fehlgeschlagen",
       "excluded_by_pattern": "Durch Muster ausgeschlossen",
+      "link_refused": "Durch Link-Limit abgelehnt",
       "pre_verify_available": "Vorabprüfung: verfügbar",
       "pre_verify_dead": "Vorabprüfung: nicht verfügbar",
       "pre_verify_timeout": "Vorabprüfung: Zeitüberschreitung",
@@ -6019,6 +6020,7 @@
     "column": {
       "label": "Person",
       "last_used": "Zuletzt benutzt",
+      "limits": "Verbrauch und Limits",
       "profile": "Profil",
       "scrobble": "Scrobbling"
     },
@@ -6036,12 +6038,31 @@
       "title": "Noch keine Zugangslinks",
       "body": "Erstelle für jede Person einen Link. Ihre Addon-URL funktioniert nicht mehr, sobald du sie widerrufst, und niemand sonst ist betroffen."
     },
+    "expired": "Abgelaufen",
     "field": {
       "label": "Für wen?",
       "profile": "Suchprofil"
     },
     "hint": {
       "profile": "Das Profil, mit dem dieser Link sucht."
+    },
+    "limits": {
+      "data": "Datenvolumen pro Monat in GB",
+      "data_value": "{{value}} GB pro Monat",
+      "description": "Leer bedeutet kein Limit. Eine Änderung gilt ab der nächsten Anfrage. Ein Link mit Bandbreiten- oder Datenlimit bekommt keine nativen Einträge, weil diese nicht über neodysk geladen werden.",
+      "edit": "Limits bearbeiten",
+      "edit_named": "Limits von {{name}} bearbeiten",
+      "none": "Keine Limits",
+      "speed": "Bandbreite in MB/s",
+      "speed_value": "{{value}} MB/s",
+      "streams": "Gleichzeitige Streams",
+      "streams_value_one": "{{count}} Stream",
+      "streams_value_other": "{{count}} Streams",
+      "title": "Limits für {{name}}",
+      "unlimited": "Kein Limit",
+      "until": "Letzter Tag des Links",
+      "until_value": "bis {{day}}",
+      "used": "{{bytes}} in diesem Monat"
     },
     "never_used": "Nie benutzt",
     "placeholder": {
@@ -6092,7 +6113,8 @@
     "title": "Addon-Zugang",
     "toast": {
       "revoked": "Link widerrufen",
-      "deleted": "Link gelöscht"
+      "deleted": "Link gelöscht",
+      "saved": "Link gespeichert"
     }
   },
   "watchlists": {

@@ -7,6 +7,7 @@
     "column": {
       "label": "Personne",
       "last_used": "Dernière utilisation",
+      "limits": "Consommation et limites",
       "profile": "Profil",
       "scrobble": "Scrobbling"
     },
@@ -24,12 +25,32 @@
       "body": "Créez un lien pour chaque personne. Son URL d'addon cesse de fonctionner dès que vous la révoquez, sans affecter personne d'autre.",
       "title": "Aucun lien d'accès pour le moment"
     },
+    "expired": "Expiré",
     "field": {
       "label": "Pour qui ?",
       "profile": "Profil de recherche"
     },
     "hint": {
       "profile": "Le profil avec lequel ce lien recherche."
+    },
+    "limits": {
+      "data": "Données par mois en Go",
+      "data_value": "{{value}} Go par mois",
+      "description": "Vide signifie sans limite. Un changement s'applique dès la requête suivante. Un lien avec une limite de débit ou de données n'a pas d'entrées natives, car elles ne passent pas par neodysk.",
+      "edit": "Modifier les limites",
+      "edit_named": "Modifier les limites de {{name}}",
+      "none": "Aucune limite",
+      "speed": "Débit en Mo/s",
+      "speed_value": "{{value}} Mo/s",
+      "streams": "Lectures simultanées",
+      "streams_value_many": "{{count}} lectures",
+      "streams_value_one": "{{count}} lecture",
+      "streams_value_other": "{{count}} lectures",
+      "title": "Limites pour {{name}}",
+      "unlimited": "Sans limite",
+      "until": "Dernier jour du lien",
+      "until_value": "jusqu'au {{day}}",
+      "used": "{{bytes}} ce mois-ci"
     },
     "never_used": "Jamais utilisé",
     "placeholder": {
@@ -80,7 +101,8 @@
     "title": "Accès à l'addon",
     "toast": {
       "deleted": "Lien supprimé",
-      "revoked": "Lien révoqué"
+      "revoked": "Lien révoqué",
+      "saved": "Lien enregistré"
     }
   },
   "addon_configure": {
@@ -5814,6 +5836,7 @@
       "cancelled": "Annulé",
       "enqueue_failed": "Échec de la mise en file d'attente",
       "excluded_by_pattern": "Exclu par un motif",
+      "link_refused": "Refusé par une limite du lien",
       "pre_verify_available": "Pré-vérification : disponible",
       "pre_verify_dead": "Pré-vérification : indisponible",
       "pre_verify_timeout": "Pré-vérification : délai dépassé",

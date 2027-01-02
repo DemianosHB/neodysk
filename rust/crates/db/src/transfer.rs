@@ -72,6 +72,8 @@ pub(crate) const TABLES: &[(&str, Key)] = &[
     ("nntp_tokens", Key::One("id")),
     // #794 (migration 0040): per-person access tokens of the addon and the Newznab adapter.
     ("addon_tokens", Key::One("id")),
+    // #1383 (migration 0058): bytes per access link and month.
+    ("addon_usage", Key::Two("token_id", "month")),
     // #1381 (migration 0057): the accounts playback of an access token is reported to.
     ("scrobble_accounts", Key::Two("token_id", "service")),
     ("passkeys", Key::One("id")),

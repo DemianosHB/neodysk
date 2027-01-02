@@ -24,7 +24,7 @@ use infinidysk_testkit::{
 use infinidysk_vfs::{Delivery, Node, Origin, Removal, Vfs};
 use infinidysk_webdav::{
     ALTMOUNT_RETIRED_BIT, Access, AltmountStrm, Auth, PlaybackBody, SUBTITLE_GRACE_SECS, Shutdown,
-    WebDav, WriteRejected, router, router_with_shutdown, sign_view, strm_key,
+    WebDav, WriteRejected, link_view_key, router, router_with_shutdown, sign_view, strm_key,
 };
 use sha2::{Digest as _, Sha256};
 use tower::ServiceExt;
@@ -2001,4 +2001,67 @@ async fn shutdown_interrupts_blocked_read_fence_before_and_during_stream() {
     assert_eq!(next, Some(true), "the blocked chunk ends with an error");
     assert!(vfs2.sessions().open().is_empty());
     drop(write2);
+}
+
+/// #1383: a `/view` URL made for an access link works only with that link, counts against
+/// it and ends with it.
+#[tokio::test]
+async fn a_view_url_of_an_access_link_is_held_to_its_limits() {
+    use infinidysk_core::link::{Limits, LinkMeter, Refused};
+    let data: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+    let (_server, app, file, _, vfs, _) = setup(&data).await;
+    let meter = Arc::new(LinkMeter::new(|| 202_701));
+    vfs.set_link_meter(Arc::clone(&meter));
+    let refusals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&refusals);
+    meter.on_refused(move |_, reason, name| seen.lock().unwrap().push((reason, name)));
+    let link = uuid::Uuid::new_v4();
+    let one = Limits {
+        max_streams: 1,
+        ..Limits::default()
+    };
+    meter.set_limits(link, one);
+    let id = file.id.to_string();
+    let shards: Vec<String> = id.chars().take(5).map(String::from).collect();
+    let ids = format!(".ids/{}/{id}", shards.join("/"));
+    let uri = |stream: &str| {
+        let key = link_view_key("strm", &ids, link, stream);
+        format!("/view/{ids}?downloadKey={key}&link={link}&stream={stream}")
+    };
+    let range = [("range", "bytes=0-9")];
+    let get = async |uri: String| {
+        let r = send(&app, "GET", &uri, &range, Vec::new()).await;
+        let status = r.status();
+        let body = r.into_body().collect().await.unwrap().to_bytes();
+        (status, body.to_vec())
+    };
+
+    let (status, body) = get(uri("one")).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(body, data[..10]);
+    assert_eq!(meter.used(link), 10);
+    assert_eq!(get(uri("two")).await.0, StatusCode::TOO_MANY_REQUESTS);
+    // A subtitle is not a stream.
+    assert_eq!(
+        get(uri(infinidysk_core::link::UNCOUNTED)).await.0,
+        StatusCode::PARTIAL_CONTENT
+    );
+    // The key opens nothing without the link it was made for, and the link's URL cannot
+    // be turned into another stream.
+    let key = link_view_key("strm", &ids, link, "one");
+    for bare in [
+        format!("/view/{ids}?downloadKey={key}"),
+        format!("/view/{ids}?downloadKey={key}&link={link}&stream=two"),
+    ] {
+        assert_eq!(
+            get(bare.clone()).await.0,
+            StatusCode::UNAUTHORIZED,
+            "{bare}"
+        );
+    }
+    meter.remove(link);
+    assert_eq!(get(uri("one")).await.0, StatusCode::NOT_FOUND);
+    // Each refusal of a play is reported, for the Watchdog log.
+    let reasons: Vec<Refused> = refusals.lock().unwrap().iter().map(|r| r.0).collect();
+    assert_eq!(reasons, [Refused::Streams, Refused::Gone]);
 }

@@ -30,7 +30,8 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        /** Changes a usable token's label and limits; they apply to its next request. */
+        put: operations["put_addon_token"];
         post?: never;
         /** Removes a token's row, revoked or not; a usable one stops working. */
         delete: operations["delete_addon_token"];
@@ -3415,12 +3416,32 @@ export interface components {
              * @description Unix milliseconds.
              */
             created_at: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds the link ends.
+             */
+            expires_at?: number | null;
             /** Format: uuid */
             id: string;
             /** @description Who the token is for. */
             label: string;
             /** Format: int64 */
             last_used_at?: number | null;
+            /**
+             * Format: int32
+             * @description Bandwidth in MB/s; 0 is no limit.
+             */
+            max_mb_per_sec: number;
+            /**
+             * Format: int32
+             * @description Streams at the same time; 0 is no limit.
+             */
+            max_streams: number;
+            /**
+             * Format: int32
+             * @description Data per calendar month in GB; 0 is no limit.
+             */
+            monthly_gb: number;
             /** @description The profile was removed, so the token opens nothing until the profile is back. */
             profile_missing: boolean;
             /** @description The profile's name; empty when the profile no longer exists. */
@@ -3429,6 +3450,11 @@ export interface components {
             profile_token: string;
             /** Format: int64 */
             revoked_at?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes sent to players this calendar month.
+             */
+            used_bytes: number;
         };
         AddonTokensView: {
             /** @description The services a token can be connected to, with the apps the settings name. */
@@ -10219,6 +10245,22 @@ export interface components {
             /** @description Image tag of the newer release. */
             version: string;
         };
+        /** @description A link's label and limits; an omitted limit is none. */
+        UpdateAddonToken: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            expires_at?: number | null;
+            /** @description Who the token is for. */
+            label: string;
+            /** Format: int32 */
+            max_mb_per_sec?: number;
+            /** Format: int32 */
+            max_streams?: number;
+            /** Format: int32 */
+            monthly_gb?: number;
+        };
         UpdateToken: {
             enabled: boolean;
             /** Format: int32 */
@@ -10877,6 +10919,45 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    put_addon_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAddonToken"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
