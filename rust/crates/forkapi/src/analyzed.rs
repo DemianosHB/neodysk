@@ -50,8 +50,8 @@ pub(crate) struct Analyzed {
 
 impl Analyzed {
     /// `sidecars` are the language codes of the subtitle files beside the video.
-    pub(crate) fn parse(info_json: &str, sidecars: &[String]) -> Option<Self> {
-        let info: Info = serde_json::from_str(info_json).ok()?;
+    pub(crate) fn parse(info_json: &str, sidecars: &[String]) -> serde_json::Result<Self> {
+        let info: Info = serde_json::from_str(info_json)?;
         let of_kind = |kind: &'static str| info.streams.iter().filter(move |t| t.kind == kind);
         let audio = languages(
             of_kind("audio")
@@ -80,7 +80,7 @@ impl Analyzed {
         .flatten()
         .filter(|s| !s.is_empty())
         .collect();
-        Some(Self {
+        Ok(Self {
             audio: (!audio.is_empty()).then_some(audio),
             subtitles: (!subtitles.is_empty() || !has_subtitles).then_some(subtitles),
             duration_secs: info.duration_ms.map(|ms| ms / 1000).filter(|s| *s > 0),
@@ -149,6 +149,13 @@ mod tests {
             Analyzed::parse(json, &["de".to_owned()]).unwrap().subtitles,
             Some(vec!["de".to_owned()])
         );
-        assert_eq!(Analyzed::parse("not json", &[]), None);
+        // A subtitle file without a language is there, but its language is unknown.
+        assert_eq!(
+            Analyzed::parse(json, &["und".to_owned()])
+                .unwrap()
+                .subtitles,
+            None
+        );
+        assert!(Analyzed::parse("not json", &[]).is_err());
     }
 }

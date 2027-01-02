@@ -960,9 +960,14 @@ async fn analyzed_files(
     if names.is_empty() {
         return HashMap::new();
     }
+    // The analysis only adds detail: a list without it is still right to answer.
+    let unreadable = |reason: &dyn std::fmt::Display| {
+        warn!(reason = %reason, "could not read the media analysis for the stream list");
+    };
     let history = db
         .completed_history_by_file_names(&names, None, broken)
         .await
+        .inspect_err(|e| unreadable(e))
         .unwrap_or_default();
     let mut files: Vec<(String, Item, Vec<String>)> = Vec::new();
     for entry in history {
@@ -971,7 +976,11 @@ async fn analyzed_files(
         if files.iter().any(|(n, ..)| *n == name) {
             continue;
         }
-        let items = db.history_file_items(entry.id).await.unwrap_or_default();
+        let items = db
+            .history_file_items(entry.id)
+            .await
+            .inspect_err(|e| unreadable(e))
+            .unwrap_or_default();
         let videos: Vec<&Item> = items
             .iter()
             .filter(|i| i.health_state != HealthState::Hidden && is_video_file(&i.name))
@@ -995,21 +1004,35 @@ async fn analyzed_files(
             .filter(|i| {
                 i.health_state != HealthState::Hidden
                     && infinidysk_core::subs::is_subtitle(&i.name)
-                    && (only_video || i.name.starts_with(infinidysk_core::subs::stem(&video.name)))
+                    && (only_video || is_sidecar_of(&i.name, &video.name))
             })
             .filter_map(|i| infinidysk_core::subs::parse_sidecar(&i.name).map(|(lang, _)| lang))
             .collect::<Vec<_>>();
         files.push((name, video.clone(), sidecars));
     }
     let ids: Vec<_> = files.iter().map(|(_, video, _)| video.id).collect();
-    let probes = db.media_probes(&ids).await.unwrap_or_default();
+    let probes = db
+        .media_probes(&ids)
+        .await
+        .inspect_err(|e| unreadable(e))
+        .unwrap_or_default();
     files
         .into_iter()
         .filter_map(|(name, video, sidecars)| {
             let info = probes.get(&video.id)?.info.as_deref()?;
-            Some((name, Analyzed::parse(info, &sidecars)?))
+            let found = Analyzed::parse(info, &sidecars)
+                .inspect_err(|e| unreadable(e))
+                .ok()?;
+            Some((name, found))
         })
         .collect()
+}
+
+/// Whether the subtitle file `sidecar` is named after `video`.
+fn is_sidecar_of(sidecar: &str, video: &str) -> bool {
+    sidecar
+        .strip_prefix(infinidysk_core::subs::stem(video))
+        .is_some_and(|rest| rest.starts_with('.'))
 }
 
 /// v1 `ProfileAddonFactory.CreateStream`, plus the fork's `nzbUrl` variant (#315).
@@ -6894,6 +6917,13 @@ fn is_video_file(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sidecar_of_a_pack_belongs_to_the_whole_file_name() {
+        assert!(super::is_sidecar_of("Episode 1.en.srt", "Episode 1.mkv"));
+        assert!(super::is_sidecar_of("Episode 1.srt", "Episode 1.mkv"));
+        assert!(!super::is_sidecar_of("Episode 10.en.srt", "Episode 1.mkv"));
+    }
+
     fn release(title: &str, indexer: &str) -> super::Candidate {
         super::Candidate {
             title: title.to_owned(),
