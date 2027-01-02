@@ -353,6 +353,49 @@ pub struct Rules {
     pub min_score: Option<i32>,
 }
 
+impl Hdr {
+    /// The format name; none for SDR, which is also what a name without a tag counts as.
+    #[must_use]
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::DolbyVision => Some("Dolby Vision"),
+            Self::Hdr10Plus => Some("HDR10+"),
+            Self::Hdr10 => Some("HDR10"),
+            Self::Hdr => Some("HDR"),
+            Self::Sdr => None,
+        }
+    }
+}
+
+impl Codec {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Av1 => "AV1",
+            Self::Hevc => "HEVC",
+            Self::Avc => "AVC",
+            Self::Vc1 => "VC-1",
+            Self::Mpeg2 => "MPEG-2",
+        }
+    }
+}
+
+impl Audio {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Atmos => "Atmos",
+            Self::TrueHd => "TrueHD",
+            Self::DtsHd => "DTS-HD",
+            Self::Flac => "FLAC",
+            Self::Ddp => "DD+",
+            Self::Dts => "DTS",
+            Self::Dd => "DD",
+            Self::Aac => "AAC",
+        }
+    }
+}
+
 /// What a release name is, for the size limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -455,6 +498,17 @@ fn lower(rule: &Rule<String>) -> Rule<String> {
         prefer: lower(&rule.prefer),
         exclude: lower(&rule.exclude),
     }
+}
+
+/// The release group as the name writes it.
+#[must_use]
+pub fn group_as_written(name: &str) -> Option<&str> {
+    let group = Attributes::parse(name).group?;
+    // ASCII case folding keeps byte positions.
+    let at = name
+        .to_ascii_lowercase()
+        .rfind(&group.to_ascii_lowercase())?;
+    name.get(at..at + group.len())
 }
 
 fn opt<T: Clone>(value: Option<&T>) -> Vec<T> {

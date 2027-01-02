@@ -4571,6 +4571,15 @@
       },
       "indexer": "Indexer {{name}}",
       "indexer_disabled": "disabled",
+      "labels": {
+        "description": "Stream description",
+        "empty": "Empty keeps the built-in text.",
+        "hint": "Write your own name and description for the streams in the Stremio addon. A line whose placeholders are all empty is left out.",
+        "name": "Stream name",
+        "no_resolution": "Without {resolution} in the name, players such as AIOStreams cannot read the resolution of a stream.",
+        "preview": "Preview with an invented release",
+        "title": "Stream labels"
+      },
       "manifest": "manifest",
       "no_indexers": "No indexers configured yet. Add some under the Indexers settings.",
       "placeholder": {

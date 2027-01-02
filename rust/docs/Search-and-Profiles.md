@@ -73,6 +73,12 @@ In a profile's editor, **Export rules** saves its release rules as a JSON file a
 
 Read a document's patterns before you save it: they are someone else's rules for what your searches leave out.
 
+### Stream labels
+
+A profile's editor can replace the name and the description of the streams in the Stremio addon with templates of your own; an empty template keeps the built-in text. A template is text with placeholders: `{indexer}`, `{resolution}`, `{quality}`, `{size}`, `{age}`, `{group}`, `{hdr}`, `{codec}`, `{audio}`, `{languages}`, `{state}` (ready, verified), `{score}` (pattern score) and `{release}`. There are no conditions: a line whose placeholders are all empty is left out, and a template that renders nothing falls back to the built-in text. Other placeholders are refused when you save. A name is at most 200 characters, a description 2000.
+
+Players such as AIOStreams read the resolution from the name, so keep `{resolution}` in it. A description of your own replaces the built-in one completely, including the line about what the analysis of a library file found; the native NNTP entry still gets its marker. The editor shows a preview with an invented release.
+
 ## The same release on several indexers
 
 A release that several indexers list is shown once (`search.mergeIdenticalReleases`, **Settings → Search → Merge identical releases**, on by default). Two hits are the same release when their names match apart from case and separators and their sizes are within 5 %. When both the poster and the posting time differ, they are two posts and stay apart.

@@ -4477,6 +4477,15 @@
       },
       "indexer": "Indexeur {{name}}",
       "indexer_disabled": "désactivé",
+      "labels": {
+        "description": "Description du flux",
+        "empty": "Vide, le texte intégré est conservé.",
+        "hint": "Votre propre nom et description pour les flux de l'addon Stremio. Une ligne dont tous les champs sont vides est omise.",
+        "name": "Nom du flux",
+        "no_resolution": "Sans {resolution} dans le nom, des lecteurs comme AIOStreams ne peuvent pas lire la résolution d'un flux.",
+        "preview": "Aperçu avec une release inventée",
+        "title": "Libellés des flux"
+      },
       "manifest": "manifest",
       "no_indexers": "Aucun indexeur configuré pour le moment. Ajoutez-en sous les paramètres Indexeurs.",
       "placeholder": {

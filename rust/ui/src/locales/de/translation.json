@@ -4330,6 +4330,15 @@
       },
       "indexer": "Indexer {{name}}",
       "indexer_disabled": "deaktiviert",
+      "labels": {
+        "description": "Stream-Beschreibung",
+        "empty": "Leer behält den eingebauten Text.",
+        "hint": "Eigener Name und eigene Beschreibung für die Streams im Stremio-Addon. Eine Zeile, deren Platzhalter alle leer sind, entfällt.",
+        "name": "Stream-Name",
+        "no_resolution": "Ohne {resolution} im Namen können Player wie AIOStreams die Auflösung eines Streams nicht lesen.",
+        "preview": "Vorschau mit einem erfundenen Release",
+        "title": "Stream-Beschriftungen"
+      },
       "manifest": "Manifest",
       "no_indexers": "Noch keine Indexer eingerichtet. Füge welche unter den Indexer-Einstellungen hinzu.",
       "placeholder": {
