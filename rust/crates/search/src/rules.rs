@@ -313,8 +313,9 @@ fn cache() -> MutexGuard<'static, HashMap<String, Option<Arc<regex::Regex>>>> {
 
 fn remember(pattern: &str, built: Option<Arc<regex::Regex>>) {
     let mut cache = cache();
-    // Edits leave old texts behind; starting over costs one compile per live pattern.
-    if cache.len() >= 10 * MAX_PATTERNS {
+    // Edits leave old texts behind; starting over costs one compile per live pattern. The
+    // room is for a hundred full profiles, so saved ones do not push each other out.
+    if cache.len() >= 100 * MAX_PATTERNS {
         cache.clear();
     }
     cache.insert(pattern.to_owned(), built);
@@ -463,6 +464,12 @@ fn opt<T: Clone>(value: Option<&T>) -> Vec<T> {
 impl Rules {
     /// Whether the patterns can be saved: says which one cannot and why.
     pub fn check(&self) -> Result<(), String> {
+        let min = self.min_score.unwrap_or(0);
+        if !(-MAX_SCORE..=MAX_SCORE).contains(&min) {
+            return Err(format!(
+                "the minimum score is between -{MAX_SCORE} and {MAX_SCORE}"
+            ));
+        }
         if self.patterns.len() > MAX_PATTERNS {
             return Err(format!("at most {MAX_PATTERNS} patterns"));
         }
@@ -836,6 +843,12 @@ mod tests {
             ..Rules::default()
         };
         assert!(many.check().is_err());
+        let min = |score| Rules {
+            min_score: Some(score),
+            ..Rules::default()
+        };
+        assert_eq!(min(10_000).check(), Ok(()));
+        assert!(min(10_001).check().is_err() && min(-10_001).check().is_err());
     }
 
     #[test]
