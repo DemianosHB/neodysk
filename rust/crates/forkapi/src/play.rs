@@ -1367,6 +1367,7 @@ async fn play(
         headers: &headers,
         head: method == Method::HEAD,
         label: resolved.label.as_deref(),
+        access_id: resolved.access_id,
         client: play_client(
             &headers,
             extensions
@@ -1519,6 +1520,8 @@ struct DirectReq<'a> {
     head: bool,
     /// Who the play URL's access token is for (#794); `None` on a bare profile token.
     label: Option<&'a str>,
+    /// The id of that token; only such a link's playback is ever reported (#1381).
+    access_id: Option<uuid::Uuid>,
     /// User agent and peer address, so separate players do not share read-ahead progress.
     client: String,
 }
@@ -4651,6 +4654,20 @@ async fn serve_resolved(
             report_once_played(state, session, Arc::clone(played));
         }
     }
+    // The person behind the link and the title it plays, for what is reported about it.
+    if let (Some(session), Some(access_id), Some(link)) = (&session, req.access_id, link)
+        && let Some((content_type, content_id)) = link.content_group_key.split_once(':')
+    {
+        state.ctx.playback_opened(crate::Playback {
+            access_id,
+            content_type: content_type.to_owned(),
+            content_id: content_id.to_owned(),
+            session: Arc::clone(session),
+            meta: Arc::clone(meta),
+            name: name.clone(),
+            geometry_key: geometry_key.clone(),
+        });
+    }
     if let Some(failover) = state.failover.get()
         && let (Some(session), Some(link)) = (&session, link)
     {
@@ -4938,6 +4955,27 @@ async fn index_of(vfs: &Vfs, release: &Resolved, size: u64) -> Option<Arc<timeli
         .ok()?;
     let index = timeline::build(&mut reader, size).await.ok()??;
     (!filled.load(Ordering::Relaxed)).then(|| Arc::new(index))
+}
+
+/// The runtime the container of a streamed file states, read as the file's playback reads
+/// it; `None` when it states none or a segment of it is missing.
+pub async fn container_duration(
+    vfs: &Vfs,
+    meta: &Arc<FileMeta>,
+    name: &str,
+    geometry_key: Option<&str>,
+    size: u64,
+) -> Option<u64> {
+    let filled = Arc::new(AtomicBool::new(false));
+    let observer: Report = {
+        let filled = Arc::clone(&filled);
+        Arc::new(move |_, _| filled.store(true, Ordering::Relaxed))
+    };
+    let mut reader = vfs
+        .open_unstored(meta, name, geometry_key, Some(observer))
+        .ok()?;
+    let duration = timeline::duration_ms(&mut reader, size).await.ok()??;
+    (!filled.load(Ordering::Relaxed)).then_some(duration)
 }
 
 /// Moves the pin of a play token onto the release a mid-stream failover swapped its stream

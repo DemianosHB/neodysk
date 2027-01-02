@@ -188,7 +188,16 @@ async fn build_app_with_verifier(
     Arc<PreflightCache>,
     Arc<CandidateNegativeCache>,
 ) {
-    build_app_with_segment_cache(indexer_url, profiles_json, extra_env, nntp, verifier, None).await
+    build_app_with_segment_cache(
+        indexer_url,
+        profiles_json,
+        extra_env,
+        nntp,
+        verifier,
+        None,
+        None,
+    )
+    .await
 }
 
 /// As [`build_app_with_verifier`], with `segments` as the segment cache of both the
@@ -200,6 +209,7 @@ async fn build_app_with_segment_cache(
     nntp: Arc<Client>,
     verifier: Arc<Client>,
     segments: Option<Arc<infinidysk_stream::Cache>>,
+    scrobbling: Option<infinidysk::scrobble::Scrobbling>,
 ) -> (
     Router,
     Arc<Play>,
@@ -258,6 +268,9 @@ async fn build_app_with_segment_cache(
         Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
         notifier,
     ));
+    if let Some(scrobbling) = scrobbling {
+        fork_ctx_impl.set_scrobbling(scrobbling);
+    }
     let fork_ctx = fork_ctx_impl.clone() as Arc<dyn infinidysk_forkapi::ForkContext>;
     let search_state: Arc<Search> =
         infinidysk_forkapi::search::build_with_service(Arc::clone(&fork_ctx), Arc::clone(&service));
@@ -1480,6 +1493,7 @@ async fn the_measured_first_segment_is_not_fetched_again_by_the_stream() {
         Arc::clone(&client),
         client,
         Some(segments),
+        None,
     )
     .await;
     let tokens = play.search.service.cache().add_group(
@@ -6493,4 +6507,67 @@ async fn stream_list_states_what_the_analysis_of_a_library_file_found() {
             .iter()
             .all(|s| s["behaviorHints"]["duration"].is_null())
     );
+}
+
+/// #1381: playback is reported for a person's access link, and for nothing else.
+#[tokio::test]
+async fn only_a_read_through_an_access_link_is_reported_for_scrobbling() {
+    const ARTICLE: usize = 700;
+    let corpus = Corpus::generate(43, 4, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (scrobbling, mut opened) = infinidysk::scrobble::Scrobbling::channel();
+    let (app, play, _db, _cache, _negative) = build_app_with_segment_cache(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+        Arc::new(Client::new([])),
+        None,
+        Some(scrobbling),
+    )
+    .await;
+    let (row, secret) = play
+        .search
+        .service
+        .access()
+        .create("Anna", "tok", 1)
+        .await
+        .unwrap();
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt555",
+        Timestamp::now(),
+    );
+    let url = |token: &str| format!("/api/search/{token}/play/{}.mkv", tokens[0]);
+
+    // A bare profile token is shared by several people, and a probe is no playback.
+    assert_eq!(send(&app, "GET", &url("tok"), &[]).await.code, StatusCode::OK);
+    assert_eq!(send(&app, "HEAD", &url(&secret), &[]).await.code, StatusCode::OK);
+    assert!(opened.try_recv().is_err());
+
+    let r = send(&app, "GET", &url(&secret), &[]).await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let playback = opened.try_recv().expect("reported");
+    assert_eq!(playback.access_id, row.id);
+    assert_eq!(playback.content_type, "movie");
+    assert_eq!(playback.content_id, "tt555");
+    assert_eq!(playback.session.size, data.len() as u64);
+
+    // A revoked link opens nothing, so it reports nothing.
+    play.search.service.access().revoke(row.id, 2).await.unwrap();
+    assert_eq!(
+        send(&app, "GET", &url(&secret), &[]).await.code,
+        StatusCode::NOT_FOUND
+    );
+    assert!(opened.try_recv().is_err());
 }

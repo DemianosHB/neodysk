@@ -207,6 +207,11 @@ impl Play {
         }
     }
 
+    /// Ends the play now, as at a shutdown; `None` when it is over already.
+    pub fn end(&mut self) -> Option<Event> {
+        (!self.over).then(|| self.finish())
+    }
+
     fn finish(&mut self) -> Event {
         self.over = true;
         if self.started {

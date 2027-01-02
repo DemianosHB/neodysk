@@ -961,6 +961,11 @@ pub struct Addon {
     /// per-person access tokens open them. Off by default: every existing install keeps
     /// working, and a profile token stays the way to install without creating tokens.
     pub require_access_tokens: bool,
+    /// The client id of the user's own Trakt app (#1381). With the secret it enables
+    /// connecting an access token to a Trakt account, so its playback is reported there.
+    pub trakt_client_id: String,
+    /// The client secret of that app. Masked like the other secrets.
+    pub trakt_client_secret: Secret,
 }
 
 /// v1 `warden.*` — the dead-release list (Phase 3).
@@ -3037,6 +3042,7 @@ impl Settings {
             f.url = f.url.masked();
         }
         out.search.tmdb_api_key = out.search.tmdb_api_key.masked();
+        out.addon.trakt_client_secret = out.addon.trakt_client_secret.masked();
         out.search.availability_api_key = out.search.availability_api_key.masked();
         for w in &mut out.watchlists {
             w.trakt_client_secret = w.trakt_client_secret.masked();
@@ -3171,6 +3177,9 @@ impl Settings {
         self.search
             .tmdb_api_key
             .restore(&current.search.tmdb_api_key);
+        self.addon
+            .trakt_client_secret
+            .restore(&current.addon.trakt_client_secret);
         self.search
             .availability_api_key
             .restore(&current.search.availability_api_key);

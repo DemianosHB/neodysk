@@ -30,6 +30,7 @@ const ID_SEEK_ID: u32 = 0x53AB;
 const ID_SEEK_POSITION: u32 = 0x53AC;
 const ID_INFO: u32 = 0x1549_A966;
 const ID_TIMESTAMP_SCALE: u32 = 0x2A_D7B1;
+const ID_DURATION: u32 = 0x4489;
 const ID_CUES: u32 = 0x1C53_BB6B;
 const ID_CUE_POINT: u32 = 0xBB;
 const ID_CUE_TIME: u32 = 0xB3;
@@ -343,7 +344,103 @@ fn find<'a>(list: &[([u8; 4], &'a [u8])], kind: &[u8]) -> Option<&'a [u8]> {
     list.iter().find(|(k, _)| k[..] == *kind).map(|&(_, b)| b)
 }
 
+/// The runtime the container of the `size`-byte file `source` reads states, in
+/// milliseconds: Matroska's `Info`, or MP4's `mvhd`.
+pub(crate) async fn duration_ms<R>(source: &mut R, size: u64) -> io::Result<Option<u64>>
+where
+    R: AsyncRead + AsyncSeek + Unpin,
+{
+    let head = read_at(source, 0, 12.min(size)).await?;
+    if head.len() >= 4 && head[..4] == ID_EBML.to_be_bytes() {
+        return matroska_duration(source, size).await;
+    }
+    if head.len() >= 8 && matches!(&head[4..8], b"ftyp" | b"moov" | b"free" | b"mdat" | b"wide") {
+        return mp4_duration(source, size).await;
+    }
+    Ok(None)
+}
+
+async fn matroska_duration<R>(source: &mut R, size: u64) -> io::Result<Option<u64>>
+where
+    R: AsyncRead + AsyncSeek + Unpin,
+{
+    let Some((_, Some(header), header_len)) = element_head(source, 0, size).await? else {
+        return Ok(None);
+    };
+    let segment_at = header_len + header;
+    let Some((ID_SEGMENT, _, segment_header)) = element_head(source, segment_at, size).await?
+    else {
+        return Ok(None);
+    };
+    let mut at = segment_at + segment_header;
+    while at < size {
+        let Some((id, Some(payload), head_len)) = element_head(source, at, size).await? else {
+            break;
+        };
+        match id {
+            ID_CLUSTER => break,
+            ID_INFO if payload <= MAX_INDEX_BYTES => {
+                let body = read_at(source, at + head_len, payload).await?;
+                let (mut scale, mut ticks) = (1_000_000_u64, None);
+                elements(&body, |id, data| match id {
+                    ID_TIMESTAMP_SCALE if !data.is_empty() => scale = uint(data).max(1),
+                    ID_DURATION => ticks = float(data),
+                    _ => {}
+                });
+                return Ok(ticks.and_then(|t| millis(t * scale as f64 / 1_000_000.0)));
+            }
+            _ => {}
+        }
+        at += head_len + payload;
+    }
+    Ok(None)
+}
+
+/// An EBML float: four or eight bytes, big endian.
+fn float(data: &[u8]) -> Option<f64> {
+    match data.len() {
+        4 => Some(f64::from(f32::from_be_bytes(data.try_into().ok()?))),
+        8 => Some(f64::from_be_bytes(data.try_into().ok()?)),
+        _ => None,
+    }
+}
+
+/// A duration in milliseconds, if it is a sensible one.
+fn millis(ms: f64) -> Option<u64> {
+    (ms.is_finite() && ms >= 1.0 && ms < 1e11).then(|| ms as u64)
+}
+
+async fn mp4_duration<R>(source: &mut R, size: u64) -> io::Result<Option<u64>>
+where
+    R: AsyncRead + AsyncSeek + Unpin,
+{
+    let Some(body) = mp4_moov(source, size).await? else {
+        return Ok(None);
+    };
+    let Some(mvhd) = find(&boxes(&body), b"mvhd") else {
+        return Ok(None);
+    };
+    let read = if mvhd.first() == Some(&1) {
+        be32(mvhd, 20).zip(be64(mvhd, 24))
+    } else {
+        be32(mvhd, 12).zip(be32(mvhd, 16).map(u64::from))
+    };
+    Ok(read.and_then(|(timescale, duration)| {
+        millis(duration as f64 * 1000.0 / f64::from(timescale.max(1)))
+    }))
+}
+
 async fn mp4<R>(source: &mut R, size: u64) -> io::Result<Option<SeekIndex>>
+where
+    R: AsyncRead + AsyncSeek + Unpin,
+{
+    Ok(mp4_moov(source, size)
+        .await?
+        .and_then(|body| moov(&body, size)))
+}
+
+/// The payload of the file's `moov` box.
+async fn mp4_moov<R>(source: &mut R, size: u64) -> io::Result<Option<Vec<u8>>>
 where
     R: AsyncRead + AsyncSeek + Unpin,
 {
@@ -368,7 +465,7 @@ where
                 return Ok(None);
             }
             let body = read_at(source, at + head_len, total - head_len).await?;
-            return Ok(moov(&body, size));
+            return Ok(Some(body));
         }
         at += total;
     }
@@ -609,6 +706,44 @@ mod tests {
             .map(|(&(ms, _), &p)| (ms, base + p))
             .collect();
         (file, expected)
+    }
+
+    #[tokio::test]
+    async fn the_duration_comes_from_the_matroska_info() {
+        let info = element(
+            ID_INFO,
+            &[
+                element(ID_TIMESTAMP_SCALE, &be(1_000_000)),
+                element(ID_DURATION, &5_400_000.0_f64.to_be_bytes()),
+            ]
+            .concat(),
+        );
+        let mut file = element(ID_EBML, &[]);
+        file.extend(element(ID_SEGMENT, &info));
+        assert_eq!(duration_of(&file).await, Some(5_400_000));
+        // Four-byte floats are as valid.
+        let info = element(ID_INFO, &element(ID_DURATION, &90_000.0_f32.to_be_bytes()));
+        let mut file = element(ID_EBML, &[]);
+        file.extend(element(ID_SEGMENT, &info));
+        assert_eq!(duration_of(&file).await, Some(90_000));
+    }
+
+    #[tokio::test]
+    async fn the_duration_comes_from_the_mp4_movie_header() {
+        let mvhd = full(0, &[0, 0, 1000, 7_200_000]);
+        let file = [
+            mp4_box(b"ftyp", b"isom\0\0\0\0isom"),
+            mp4_box(b"moov", &mp4_box(b"mvhd", &mvhd)),
+        ]
+        .concat();
+        assert_eq!(duration_of(&file).await, Some(7_200_000));
+        assert_eq!(duration_of(b"not a video file").await, None);
+    }
+
+    async fn duration_of(file: &[u8]) -> Option<u64> {
+        duration_ms(&mut Cursor::new(file.to_vec()), file.len() as u64)
+            .await
+            .unwrap()
     }
 
     async fn index(file: &[u8]) -> Option<SeekIndex> {

@@ -55,6 +55,19 @@ pub struct TitleTile {
     pub poster: Option<String>,
 }
 
+/// One open of a direct stream through an access link.
+pub struct Playback {
+    pub access_id: uuid::Uuid,
+    /// `movie` or `series`.
+    pub content_type: String,
+    /// The id the title was asked by, such as `tt0000001:1:2`.
+    pub content_id: String,
+    pub session: Arc<infinidysk_vfs::Session>,
+    pub meta: Arc<infinidysk_core::FileMeta>,
+    pub name: String,
+    pub geometry_key: Option<String>,
+}
+
 /// Seam between the fork API routes and the binary's `Auth`/`ConfigStore`/`SearchService`.
 ///
 /// One instance backs all forkapi services the binary mounts; every method is
@@ -62,6 +75,10 @@ pub struct TitleTile {
 /// binary-crate originals. Secrets (API keys) cross this seam in memory only
 /// and are never logged.
 pub trait ForkContext: Send + Sync + 'static {
+    /// A direct stream of a title was opened through an access link (#1381). Called once
+    /// per range request; must not wait.
+    fn playback_opened(&self, _playback: Playback) {}
+
     /// The login/SSO state the fork routes gate on (`Auth::api_key_allowed`). It stays on
     /// the seam because the binary builds it at boot, before the routers.
     fn auth(&self) -> &infinidysk_auth::Auth;

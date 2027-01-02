@@ -97,6 +97,8 @@ pub struct Resolved {
     pub profile_token: String,
     /// The label of the access token; `None` for a bare profile token.
     pub label: Option<String>,
+    /// The access token's id; `None` for a bare profile token.
+    pub access_id: Option<uuid::Uuid>,
 }
 
 /// v1 `SearchProfileService.IndexerHit`.
@@ -435,12 +437,14 @@ impl SearchService {
         let access = self.access.resolve(url_token);
         let (profile_token, label) =
             Self::pick(&*self.settings.read().await, access.as_ref(), url_token)?;
+        let access_id = access.as_ref().map(|a| a.id);
         if let Some(access) = access {
             self.access.touch(access.id);
         }
         Some(Resolved {
             profile_token,
             label,
+            access_id,
         })
     }
 
@@ -2471,12 +2475,13 @@ mod resolve_tests {
     #[tokio::test]
     async fn a_url_token_is_an_access_token_first_then_a_profile_token() {
         let service = service(false);
-        let (_, secret) = service.access().create("Anna", "shared", 1).await.unwrap();
+        let (row, secret) = service.access().create("Anna", "shared", 1).await.unwrap();
         assert_eq!(
             service.resolve(&secret).await,
             Some(Resolved {
                 profile_token: "shared".to_owned(),
-                label: Some("Anna".to_owned())
+                label: Some("Anna".to_owned()),
+                access_id: Some(row.id)
             })
         );
         // A bare profile token still works by default, with nobody to attribute it to.
@@ -2484,7 +2489,8 @@ mod resolve_tests {
             service.resolve("shared").await,
             Some(Resolved {
                 profile_token: "shared".to_owned(),
-                label: None
+                label: None,
+                access_id: None
             })
         );
         assert_eq!(service.resolve("unknown").await, None);

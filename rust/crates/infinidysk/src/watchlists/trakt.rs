@@ -123,6 +123,26 @@ impl Trakt<'_> {
         }
     }
 
+    /// Reports the playback of one title: `action` is `start` or `stop`, `body` the movie or
+    /// the show and episode with the progress. The status is the caller's to judge, with the
+    /// wait a busy service asks for.
+    pub async fn scrobble(
+        &self,
+        access_token: &str,
+        action: &str,
+        body: &Value,
+    ) -> Result<(u16, Option<u64>), SourceError> {
+        let request = self
+            .http()?
+            .post(self.url(&format!("/scrobble/{action}")))
+            .header("trakt-api-version", "2")
+            .header("trakt-api-key", self.client_id)
+            .bearer_auth(access_token)
+            .json(body);
+        let reply = http::send(request).await?;
+        Ok((reply.status.as_u16(), reply.retry_after))
+    }
+
     /// The titles of the watchlist (`list` empty or `watchlist`) or of a user list, in the
     /// order the service gives them. Anything that is not a movie or a show is left out.
     pub async fn items(
