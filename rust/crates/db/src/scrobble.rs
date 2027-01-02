@@ -84,9 +84,10 @@ impl Db {
     }
 
     /// Stores refreshed tokens on the login they were refreshed from. Writes nothing when
-    /// that login is gone or was replaced, and leaves the person's switch alone.
-    pub async fn refresh_scrobble_tokens(&self, account: &ScrobbleAccount) -> Result<(), Error> {
-        on!(self, pool => {
+    /// that login is gone or was replaced, and leaves the person's switch alone. `false`
+    /// when nothing was written.
+    pub async fn refresh_scrobble_tokens(&self, account: &ScrobbleAccount) -> Result<bool, Error> {
+        Ok(on!(self, pool => {
             sqlx::query(
                 "UPDATE scrobble_accounts SET access_token = $1, refresh_token = $2, \
                  expires_at = $3, updated_at = $4 \
@@ -100,9 +101,9 @@ impl Db {
             .bind(&account.service)
             .bind(account.connected_at)
             .execute(pool)
-            .await?;
-            Ok::<_, Error>(())
-        })
+            .await?
+            .rows_affected()
+        }) == 1)
     }
 
     /// Marks the login as refused by its service, unless it was replaced since.
@@ -235,7 +236,7 @@ mod tests {
         );
         let mut refreshed = stale.clone();
         refreshed.access_token = "a2".to_owned();
-        db.refresh_scrobble_tokens(&refreshed).await.unwrap();
+        assert!(db.refresh_scrobble_tokens(&refreshed).await.unwrap());
         db.refuse_scrobble_account(&stale, 8).await.unwrap();
         let now = db.scrobble_account(id, "trakt").await.unwrap().unwrap();
         assert_eq!(
@@ -243,7 +244,7 @@ mod tests {
             ("a2", false, true)
         );
         db.delete_scrobble_account(id, "trakt").await.unwrap();
-        db.refresh_scrobble_tokens(&refreshed).await.unwrap();
+        assert!(!db.refresh_scrobble_tokens(&refreshed).await.unwrap());
         db.refuse_scrobble_account(&stale, 9).await.unwrap();
         assert!(db.scrobble_account(id, "trakt").await.unwrap().is_none());
         assert!(

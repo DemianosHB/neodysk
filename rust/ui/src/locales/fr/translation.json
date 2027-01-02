@@ -57,6 +57,11 @@
       "mdblist_key": "Clé API MDBList",
       "privacy": "Lorsque l'option est active pour un lien, neodysk envoie à ce service les identifiants du titre et la progression de la lecture : une fois après environ deux minutes, puis à l'arrêt. Aucun nom de fichier et rien concernant les autres liens n'est envoyé. Désactivé tant qu'aucun lien n'est connecté.",
       "report_named": "Signaler la lecture de {{name}} à {{service}}",
+      "service": {
+        "mdblist": "MDBList",
+        "simkl": "Simkl",
+        "trakt": "Trakt"
+      },
       "simkl_hint": "Depuis votre propre application sur simkl.com, dans Settings, Developer. Elle doit être une application AUTH V2.",
       "simkl_id": "ID client Simkl",
       "title": "Signaler la lecture à Trakt, Simkl ou MDBList",

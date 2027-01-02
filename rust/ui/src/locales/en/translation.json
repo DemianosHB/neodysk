@@ -57,6 +57,11 @@
       "mdblist_key": "MDBList API key",
       "privacy": "When on for a link, neodysk sends that service the title's ids and how far it was played: once after about two minutes of playback and once when it stops. No file names and nothing about any other link are sent. Off until you connect a link.",
       "report_named": "Report {{name}}'s playback to {{service}}",
+      "service": {
+        "mdblist": "MDBList",
+        "simkl": "Simkl",
+        "trakt": "Trakt"
+      },
       "simkl_hint": "From your own app at simkl.com under Settings, Developer. It must be an AUTH V2 app.",
       "simkl_id": "Simkl client ID",
       "title": "Report playback to Trakt, Simkl or MDBList",

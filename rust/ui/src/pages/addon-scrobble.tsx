@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
+import type { MessageKey } from "../i18n";
 import { notAPassword, usePatchSettings, useSettings } from "../settings";
 import { Failure, Field, Status } from "../ui";
 import { Button } from "@/components/ui/button";
@@ -21,8 +22,12 @@ import { Switch } from "@/components/ui/switch";
 type Token = Schemas["AddonTokenView"];
 type Account = Schemas["ScrobbleLinkView"];
 
-/** The services a link can report to. Their names are not translated. */
-const NAMES = { trakt: "Trakt", simkl: "Simkl", mdblist: "MDBList" } as const;
+/** The services a link can report to, and their names. */
+const NAMES = {
+  trakt: "addon_access.scrobble.service.trakt",
+  simkl: "addon_access.scrobble.service.simkl",
+  mdblist: "addon_access.scrobble.service.mdblist",
+} as const satisfies Record<string, MessageKey>;
 type Service = keyof typeof NAMES;
 const SERVICES = Object.keys(NAMES) as Service[];
 
@@ -173,7 +178,7 @@ function ServiceLine({
     client.invalidateQueries({ queryKey: ["addon-tokens"] });
   const fail = (e: unknown) => toast.error((e as Error).message);
   const path = { id: token.id, service };
-  const named = { name: token.label, service: NAMES[service] };
+  const named = { name: token.label, service: t(NAMES[service]) };
   const toggle = useMutation({
     mutationFn: (enabled: boolean) =>
       body(
@@ -196,7 +201,7 @@ function ServiceLine({
   const Connect = service === "mdblist" ? KeyConnect : DeviceConnect;
   return (
     <div className="flex items-center gap-2">
-      <span className="w-16 text-xs">{NAMES[service]}</span>
+      <span className="w-16 text-xs">{t(NAMES[service])}</span>
       {account?.disconnected && (
         <Status tone="destructive" compact>
           {t("addon_access.scrobble.disconnected")}
@@ -261,7 +266,7 @@ function KeyConnect({ id, service, name, onClose }: ConnectProps) {
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["addon-tokens"] });
       toast.success(
-        t("addon_access.scrobble.done", { name, service: NAMES[service] }),
+        t("addon_access.scrobble.done", { name, service: t(NAMES[service]) }),
       );
       onClose();
     },
@@ -273,7 +278,7 @@ function KeyConnect({ id, service, name, onClose }: ConnectProps) {
           <DialogTitle>
             {t("addon_access.scrobble.connect_title", {
               name,
-              service: NAMES[service],
+              service: t(NAMES[service]),
             })}
           </DialogTitle>
           <DialogDescription>
@@ -315,7 +320,8 @@ function DeviceConnect({ id, service, name, onClose }: ConnectProps) {
   const { t } = useTranslation();
   const client = useQueryClient();
   const start = useQuery({
-    queryKey: ["addon-tokens", id, service, "connect"],
+    // Its own root: refreshing the link list must not ask for a new code.
+    queryKey: ["addon-scrobble-connect", id, service],
     queryFn: () =>
       body(
         api.POST("/api/v1/addon/tokens/{id}/{service}/connect", {
@@ -348,7 +354,7 @@ function DeviceConnect({ id, service, name, onClose }: ConnectProps) {
             toast.success(
               t("addon_access.scrobble.done", {
                 name,
-                service: NAMES[service],
+                service: t(NAMES[service]),
               }),
             );
             close.current();
@@ -366,7 +372,7 @@ function DeviceConnect({ id, service, name, onClose }: ConnectProps) {
           <DialogTitle>
             {t("addon_access.scrobble.connect_title", {
               name,
-              service: NAMES[service],
+              service: t(NAMES[service]),
             })}
           </DialogTitle>
           <DialogDescription>

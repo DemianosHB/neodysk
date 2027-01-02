@@ -127,7 +127,8 @@ impl Sender {
         let mut refreshed = false;
         if refreshable && account.expires_at.saturating_sub(now_ms()) < REFRESH_MARGIN_MS {
             match self.refresh(job.service, apps, &mut account).await {
-                Ok(()) => refreshed = true,
+                Ok(true) => refreshed = true,
+                Ok(false) => return Delivered::Skipped,
                 Err(SourceError::NeedsReconnect) => return self.disconnect(account).await,
                 // The old token may still be good for a while.
                 Err(e) => tracing::debug!(service, reason = %e, "could not refresh yet"),
@@ -145,7 +146,8 @@ impl Sender {
                 }
                 Ok((401, _)) if refreshable && !refreshed => {
                     match self.refresh(job.service, apps, &mut account).await {
-                        Ok(()) => {
+                        Ok(false) => return Delivered::Skipped,
+                        Ok(true) => {
                             refreshed = true;
                             attempt -= 1;
                             continue;
@@ -165,7 +167,12 @@ impl Sender {
                     }
                 }
                 Ok((status, _)) => {
-                    tracing::warn!(service, status, "the service refused a playback report");
+                    tracing::warn!(
+                        service,
+                        status,
+                        reason = "the service answered with an error",
+                        "the service refused a playback report"
+                    );
                     return Delivered::Failed;
                 }
                 Err(e) => {
@@ -173,7 +180,11 @@ impl Sender {
                 }
             }
             if attempt >= ATTEMPTS {
-                tracing::warn!(service, "gave up reporting a playback");
+                tracing::warn!(
+                    service,
+                    reason = "retry limit reached",
+                    "gave up reporting a playback"
+                );
                 return Delivered::Failed;
             }
             tokio::time::sleep(wait).await;
@@ -224,7 +235,7 @@ impl Sender {
         service: Service,
         apps: &Apps,
         account: &mut ScrobbleAccount,
-    ) -> Result<(), SourceError> {
+    ) -> Result<bool, SourceError> {
         let old = &account.refresh_token;
         let tokens: Tokens = match service {
             Service::Trakt => self.trakt(apps).refresh(old, now_ms()).await?,
@@ -235,10 +246,14 @@ impl Sender {
         account.refresh_token = tokens.refresh_token;
         account.expires_at = tokens.expires_at;
         account.updated_at = now_ms();
-        if let Err(e) = self.db.refresh_scrobble_tokens(account).await {
-            tracing::warn!(service = service.name(), reason = %e, "could not store the refreshed login");
+        // `false`: the login was replaced or removed meanwhile; its reports are over.
+        match self.db.refresh_scrobble_tokens(account).await {
+            Ok(written) => Ok(written),
+            Err(e) => {
+                tracing::warn!(service = service.name(), reason = %e, "could not store the refreshed login");
+                Ok(true)
+            }
         }
-        Ok(())
     }
 
     async fn disconnect(&self, account: ScrobbleAccount) -> Delivered {
