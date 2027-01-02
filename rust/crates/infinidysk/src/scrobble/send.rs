@@ -235,16 +235,14 @@ impl Sender {
         account.refresh_token = tokens.refresh_token;
         account.expires_at = tokens.expires_at;
         account.updated_at = now_ms();
-        if let Err(e) = self.db.save_scrobble_account(account).await {
+        if let Err(e) = self.db.refresh_scrobble_tokens(account).await {
             tracing::warn!(service = service.name(), reason = %e, "could not store the refreshed login");
         }
         Ok(())
     }
 
-    async fn disconnect(&self, mut account: ScrobbleAccount) -> Delivered {
-        account.disconnected = true;
-        account.updated_at = now_ms();
-        if let Err(e) = self.db.save_scrobble_account(&account).await {
+    async fn disconnect(&self, account: ScrobbleAccount) -> Delivered {
+        if let Err(e) = self.db.refuse_scrobble_account(&account, now_ms()).await {
             tracing::warn!(service = account.service, reason = %e, "could not mark the account disconnected");
         }
         tracing::warn!(
