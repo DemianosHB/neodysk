@@ -2852,6 +2852,7 @@ pub(crate) fn build_fallback_queue(
             video_codec: prefer_only(&rules.video_codec),
             audio: prefer_only(&rules.audio),
             group: prefer_only(&rules.group),
+            patterns: rules.patterns.clone(),
             ..Rules::default()
         };
         ordered = order
@@ -7975,6 +7976,30 @@ mod tests {
         let q = build_fallback_queue(&e, None, false, &[], QualitySortMode::Off, &rules);
         let urls: Vec<&str> = q.iter().map(|c| c.nzb_url.as_str()).collect();
         assert_eq!(urls, ["u1", "u3", "u4", "u2"]);
+    }
+
+    #[test]
+    fn fallback_queue_tries_higher_pattern_scores_first() {
+        let e = entry(
+            vec![
+                candidate("A", 1000, "u1"),
+                candidate("B", 900, "u2"),
+                candidate("C.goodtag", 800, "u3"),
+            ],
+            0,
+        );
+        let rules = Rules {
+            patterns: vec![infinidysk_search::rules::Pattern {
+                name: "good".to_owned(),
+                pattern: "goodtag".to_owned(),
+                score: 5,
+            }],
+            ..Rules::default()
+        };
+        let q = build_fallback_queue(&e, None, false, &[], QualitySortMode::Off, &rules);
+        let urls: Vec<&str> = q.iter().map(|c| c.nzb_url.as_str()).collect();
+        // The clicked release stays first; the rest follow the score.
+        assert_eq!(urls, ["u1", "u3", "u2"]);
     }
 
     #[test]

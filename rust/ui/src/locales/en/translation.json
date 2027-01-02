@@ -3514,6 +3514,7 @@
       "results_other": "{{name}}: {{count, number}} results ({{time}})"
     },
     "left_out": {
+      "below_score": "Pattern score {{score}} is below the minimum",
       "excluded": "{{rule}} excluded",
       "group": "Group",
       "not_required": "{{rule}} is not one the profile requires",
@@ -3533,6 +3534,7 @@
     },
     "queue": "Queue",
     "queued": "Queued",
+    "score": "Score {{score}}",
     "searching": "Searching…",
     "shown_one": "{{shown}} of {{count}} result",
     "shown_other": "{{shown}} of {{count}} results",
@@ -4600,6 +4602,19 @@
         },
         "movie_max": "Movie, at most",
         "movie_min": "Movie, at least",
+        "patterns": {
+          "add": "Add pattern",
+          "hint": "Releases whose name matches a pattern get its score; scores add up and can be negative. Regular expressions without look-around, matched without case, with underscores read as dots.",
+          "minimum": "Minimum score (empty: none)",
+          "name": "Name of pattern {{row}}",
+          "name_placeholder": "Name",
+          "pattern": "Pattern {{row}}",
+          "pattern_placeholder": "\\.remastered\\.",
+          "remove": "Remove pattern {{row}}",
+          "score": "Score of pattern {{row}}",
+          "score_placeholder": "0",
+          "title": "Name patterns"
+        },
         "per_resolution": "Most per resolution",
         "resolution": "Resolution",
         "set_one": "{{count}} set",
@@ -4615,6 +4630,7 @@
           "newest": "Newest first",
           "remove": "Remove sort step {{step}}",
           "resolution": "Resolution",
+          "score": "Pattern score",
           "smallest": "Smallest first",
           "source": "Source",
           "step": "Sort step {{step}}",

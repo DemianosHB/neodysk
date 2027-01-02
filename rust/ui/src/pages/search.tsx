@@ -73,6 +73,8 @@ function LeftOut({ results }: { results: (SearchResult & { reason: LeftOutReason
         return t("search.left_out.too_large");
       case "overLimit":
         return t("search.left_out.over_limit");
+      case "belowScore":
+        return t("search.left_out.below_score", { score: reason.score });
     }
   };
   return (
