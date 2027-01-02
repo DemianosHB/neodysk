@@ -406,8 +406,12 @@ mod tests {
         let (accounts, _db, token) = accounts(Arc::new(AtomicU16::new(200))).await;
         accounts.start(token, TRAKT, &app()).await.unwrap();
         let apps = app();
-        let dropped = tokio::time::timeout(Duration::ZERO, accounts.poll(token, TRAKT, &apps));
-        assert!(dropped.await.is_err());
+        // Polled once, which sends it off, then dropped: a timeout would race the answer.
+        tokio::select! {
+            biased;
+            answer = accounts.poll(token, TRAKT, &apps) => panic!("answered at once: {answer:?}"),
+            () = std::future::ready(()) => {}
+        }
         assert_eq!(
             accounts.poll(token, TRAKT, &apps).await.unwrap(),
             "connected"

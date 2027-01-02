@@ -5937,3 +5937,44 @@ async fn an_availability_key_is_created_once_and_kept() {
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
+
+/// After a migration adds an index, `SQLite` analyses the whole table and holds the write
+/// lock. On a large library that outlasts the busy timeout, and a startup write that times
+/// out ends the process. So the statistics are complete before startup tasks write.
+#[tokio::test]
+async fn statistics_are_refreshed_before_startup_tasks_write() {
+    use sqlx::Connection as _;
+
+    let path = std::env::temp_dir().join(format!("infinidysk-app-{}.sqlite", ItemId::new()));
+    let url = format!("sqlite:{}", path.display());
+    let db = infinidysk_db::Db::connect(&url).await.unwrap();
+    db.close().await;
+    let mut conn = sqlx::SqliteConnection::connect(&url).await.unwrap();
+    // As right after the migration, only the new index has no statistics. Every setting
+    // startup stores notes whether the index has them by then.
+    sqlx::raw_sql(
+        "ANALYZE;
+         DELETE FROM sqlite_stat1 WHERE idx = 'items_health_work';
+         CREATE TABLE seen (analyzed INTEGER NOT NULL);
+         CREATE TRIGGER note_statistics AFTER INSERT ON config BEGIN
+             INSERT INTO seen SELECT EXISTS (
+                 SELECT 1 FROM sqlite_stat1 WHERE idx = 'items_health_work');
+         END;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+
+    let (addr, cancel, server, _) = launch_at(path, None, [], false).await;
+    let (code, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let seen: Vec<i64> = sqlx::query_scalar("SELECT analyzed FROM seen")
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    assert!(!seen.is_empty(), "startup stored nothing");
+    assert!(seen.iter().all(|analyzed| *analyzed == 1), "{seen:?}");
+    conn.close().await.unwrap();
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}

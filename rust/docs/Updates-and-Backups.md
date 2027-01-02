@@ -35,6 +35,8 @@ A backup holds your settings as neodysk stores them, so **treat every backup and
 
 Your library, history and settings carry over automatically — the config directory is the source of truth.
 
+The first start after an upgrade can take longer with a large SQLite library: neodysk prepares new database indexes before it does anything else, and the web UI answers only after that. Let it finish; later starts are as fast as before.
+
 ### From 2.x to 3.x
 
 An ordinary update: back up, pull, recreate. There is no import and nothing to convert, and the image name stays the same. The major version changed because one admin API route did: `POST /api/v1/providers/{id}/speed-test` no longer accepts an empty body and needs a byte budget. Only your own scripts that call this route have to change ([API reference](API-Reference)); the web UI already does it.
