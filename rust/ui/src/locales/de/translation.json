@@ -6013,7 +6013,8 @@
     "column": {
       "label": "Person",
       "profile": "Profil",
-      "last_used": "Zuletzt benutzt"
+      "last_used": "Zuletzt benutzt",
+      "trakt": "Trakt"
     },
     "empty": {
       "title": "Noch keine Zugangslinks",
@@ -6053,6 +6054,20 @@
     "toast": {
       "revoked": "Link widerrufen",
       "deleted": "Link gelöscht"
+    },
+    "trakt": {
+      "client_hint": "Aus deiner eigenen App auf trakt.tv unter Settings, Your API apps.",
+      "client_id": "Trakt-Client-ID",
+      "client_secret": "Trakt-Client-Secret",
+      "connect": "Verbinden",
+      "connect_title": "{{name}} mit Trakt verbinden",
+      "disconnected": "Getrennt",
+      "done": "{{name}} ist mit Trakt verbunden",
+      "forget": "Trakt trennen",
+      "forget_named": "Trakt für {{name}} trennen",
+      "privacy": "Ist es für einen Link aktiv, sendet neodysk an Trakt die IDs des Titels und wie weit er abgespielt wurde: einmal nach etwa zwei Minuten Wiedergabe und einmal beim Ende. Es werden keine Dateinamen und nichts über andere Links gesendet. Aus, bis du einen Link verbindest.",
+      "report_named": "Wiedergabe von {{name}} an Trakt melden",
+      "title": "Wiedergabe an Trakt melden"
     }
   },
   "watchlists": {

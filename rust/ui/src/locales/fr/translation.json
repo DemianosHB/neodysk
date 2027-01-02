@@ -7,7 +7,8 @@
     "column": {
       "label": "Personne",
       "last_used": "Dernière utilisation",
-      "profile": "Profil"
+      "profile": "Profil",
+      "trakt": "Trakt"
     },
     "create": "Créer le lien",
     "created": "Créé {{when}}",
@@ -57,6 +58,20 @@
     "toast": {
       "deleted": "Lien supprimé",
       "revoked": "Lien révoqué"
+    },
+    "trakt": {
+      "client_hint": "Depuis votre propre application sur trakt.tv, dans Settings, Your API apps.",
+      "client_id": "ID client Trakt",
+      "client_secret": "Secret client Trakt",
+      "connect": "Connecter",
+      "connect_title": "Connecter {{name}} à Trakt",
+      "disconnected": "Déconnecté",
+      "done": "{{name}} est connecté à Trakt",
+      "forget": "Déconnecter Trakt",
+      "forget_named": "Déconnecter Trakt pour {{name}}",
+      "privacy": "Lorsque c'est activé pour un lien, neodysk envoie à Trakt les identifiants du titre et l'avancement de la lecture : une fois après environ deux minutes de lecture, puis à l'arrêt. Aucun nom de fichier ni rien concernant les autres liens n'est envoyé. Désactivé tant que vous n'avez pas connecté un lien.",
+      "report_named": "Signaler la lecture de {{name}} à Trakt",
+      "title": "Signaler la lecture à Trakt"
     }
   },
   "addon_configure": {

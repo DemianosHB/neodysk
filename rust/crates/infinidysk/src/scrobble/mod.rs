@@ -4,6 +4,8 @@
 //! ([`tracker`]) and hands what is due to another that delivers it ([`send`]). Nothing on
 //! the way of a playback waits for either.
 
+pub mod accounts;
+pub mod api;
 pub mod media;
 pub mod plays;
 pub mod send;
@@ -86,7 +88,7 @@ pub struct Parts {
     pub trakt_base: String,
 }
 
-async fn app_of(config: &RwLock<ConfigStore>) -> App {
+pub(crate) async fn app_of(config: &RwLock<ConfigStore>) -> App {
     let config = config.read().await;
     let addon = &config.settings().addon;
     App {

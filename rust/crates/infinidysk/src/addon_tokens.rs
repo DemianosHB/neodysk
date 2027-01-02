@@ -14,6 +14,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::admin::{Admin, ApiError, Fail};
+use crate::scrobble::send::TRAKT;
 
 /// Longest label; it is a name on a page, not an identifier.
 const LABEL_MAX: usize = 100;
@@ -34,11 +35,24 @@ pub struct AddonTokenView {
     pub created_at: i64,
     pub last_used_at: Option<i64>,
     pub revoked_at: Option<i64>,
+    /// The connected Trakt account (#1381); `None` while none is connected.
+    pub trakt: Option<TraktLinkView>,
+}
+
+/// What the page shows of a token's Trakt login. Never carries its tokens.
+#[derive(Serialize, ToSchema)]
+pub struct TraktLinkView {
+    /// Playback is reported while this is on.
+    pub enabled: bool,
+    /// Trakt refused the login; it has to be connected again.
+    pub disconnected: bool,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct AddonTokensView {
     pub tokens: Vec<AddonTokenView>,
+    /// A Trakt app is entered, so a token can be connected.
+    pub trakt_available: bool,
 }
 
 /// The answer to creating a token: the only time the raw value is shown.
@@ -99,6 +113,7 @@ fn view(token: AddonToken, names: &std::collections::HashMap<String, String>) ->
         created_at: token.created_at,
         last_used_at: token.last_used_at,
         revoked_at: token.revoked_at,
+        trakt: None,
     }
 }
 
@@ -110,8 +125,25 @@ pub async fn get_addon_tokens(
 ) -> Result<Json<AddonTokensView>, Fail> {
     let names = profile_names(&admin).await;
     let tokens = admin.queue.db().addon_tokens().await?;
+    let accounts = admin.queue.db().scrobble_accounts().await?;
+    let tokens = tokens
+        .into_iter()
+        .map(|t| {
+            let mut view = view(t, &names);
+            view.trakt = accounts
+                .iter()
+                .find(|a| a.token_id == view.id && a.service == TRAKT)
+                .map(|a| TraktLinkView {
+                    enabled: a.enabled,
+                    disconnected: a.disconnected,
+                });
+            view
+        })
+        .collect();
+    let trakt_available = crate::scrobble::app_of(&admin.config).await.is_set();
     Ok(Json(AddonTokensView {
-        tokens: tokens.into_iter().map(|t| view(t, &names)).collect(),
+        tokens,
+        trakt_available,
     }))
 }
 

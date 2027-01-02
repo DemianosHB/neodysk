@@ -1435,6 +1435,10 @@ pub async fn serve_with_primary(
         notifier,
         feeds: Arc::clone(&feeds),
         watchlists: Arc::clone(&watchlists),
+        scrobble: Arc::new(crate::scrobble::accounts::Accounts::new(
+            db.clone(),
+            &crate::watchlists::Endpoints::default().trakt,
+        )),
         titles,
         database: Arc::clone(&database),
         api_docs: boot.api_docs,

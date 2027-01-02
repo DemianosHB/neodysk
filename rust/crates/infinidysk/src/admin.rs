@@ -99,6 +99,8 @@ pub struct Admin {
     pub feeds: Arc<crate::feeds::Feeds>,
     /// The watchlist sync scheduler (#800).
     pub watchlists: Arc<crate::watchlists::Watchlists>,
+    /// The Trakt logins of access tokens (#1381).
+    pub scrobble: Arc<crate::scrobble::accounts::Accounts>,
     pub updates: Arc<crate::update::Updates>,
     pub database: Arc<crate::database::Migrator>,
     /// `INFINIDYSK_API_DOCS`: serve the API browser at `/api/v1/docs`.
@@ -211,6 +213,10 @@ pub struct Admin {
         crate::addon_tokens::post_addon_token,
         crate::addon_tokens::post_revoke_addon_token,
         crate::addon_tokens::delete_addon_token,
+        crate::scrobble::api::post_trakt_connect,
+        crate::scrobble::api::post_trakt_connect_poll,
+        crate::scrobble::api::put_trakt,
+        crate::scrobble::api::delete_trakt,
         crate::nntp_tokens::get_tokens,
         crate::nntp_tokens::post_token,
         crate::nntp_tokens::put_token,
@@ -513,6 +519,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .merge(crate::feeds::router())
         .merge(crate::watchlists::router())
         .merge(crate::addon_tokens::router())
+        .merge(crate::scrobble::api::router())
         .merge(crate::nntp_tokens::router())
         .merge(crate::tls::router())
         .route("/api/v1/status", get(get_status))

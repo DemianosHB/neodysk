@@ -70,6 +70,20 @@ The link has the same shape as the profile URL, with the access token (`ndaddon_
 - Existing installs need no change: profile URLs keep working until you turn on **Require access links** (`addon.require_access_tokens`). Once on, a bare profile token answers `404` as well. A tip on the Recommendations page suggests it once the first link exists.
 - A link follows its profile: when the profile is removed, the link opens nothing until a profile with that token is back.
 
+## Report playback to Trakt
+
+An access link can be connected to a Trakt account, so what that person plays through the addon shows up in their history. It is off until you connect a link. Bare profile tokens are shared by several people and are never reported.
+
+**Set up.** Create your own app at trakt.tv (**Settings → Your API apps**), enter its client ID and secret under **Settings → Extras → Profiles → Addon access**, then press **Connect** on a person's link and type the shown code at Trakt. The switch in the same row turns reporting off and on; the unplug button forgets the login. Revoking or deleting the link removes it too.
+
+**What is sent, and when.** To `api.trakt.tv` only: the title's IMDb, TMDB or TVDB id (for an episode the show's id with season and number) and a progress in percent. A start is sent after about two minutes of playback and a stop about two minutes after the player closed the stream. No file names, release names or anything about other links.
+
+**What counts as playback.** Only direct play of a movie or an episode that has an id. WebDAV, FUSE, Plex and Jellyfin reads are not reported (use their own Trakt plugins). Library scans, subtitle lookups and `HEAD` requests do not count, and one player's many range requests, reconnects and failovers are one play.
+
+**Progress is an estimate.** Players read far ahead, so neodysk takes the smaller of the position in the file and what the elapsed time allows since the last jump, using the runtime the video file states. Trakt marks a title as watched from 80 %. If the file states no runtime, nothing is marked as watched. A player that downloads the whole file at once and then plays it from its own buffer reports a low progress.
+
+If Trakt refuses the login, the link shows **Disconnected**; connect it again. A Trakt that is down or slow never delays playback; a report is tried a few times and then dropped. Anime ids (`kitsu:`, `mal:`, `anilist:`) are mapped to the show's id; a title without a mapping is not reported.
+
 ## Repeated stream requests share one search
 
 Players ask for the same stream list several times: opening the detail view, re-sorting, trying again after a failed play. A search that ran moments ago is reused instead of querying every indexer again. This keeps the indexers' API and download limits for the play click, which has to fetch the winning release's NZB.
