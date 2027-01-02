@@ -1556,8 +1556,8 @@ async fn derived(
     rules: &Rules,
 ) -> Option<Vec<Output>> {
     let outputs = Box::pin(derive::outputs(job, nzb)).await?;
-    // A disc's playlists point into several files: read the whole set.
-    if outputs.iter().any(disc::is_playlist) {
+    // A disc is judged by several of its files: read the whole set.
+    if outputs.iter().any(disc::is_disc_file) {
         return None;
     }
     let outputs = name(filter(outputs, job), release, usize::MAX).await;

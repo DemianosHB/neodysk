@@ -63,7 +63,7 @@ When a file leaves neodysk — a health check replaced it, your history was clea
 
 A run that finds more than 5% of your links dead waits for you to review the list, as does an install whose import from 1.x may have skipped files. Each listed link names the Arrs that own it and offers **Search again**: the Arr searches its monitored episodes or movie again while the link stays as it is, so nothing is removed and the replacement lands on the same path. Confirming the report instead removes the remaining links — only links and STRM files, never content — and has each Arr drop that library record and search again. If a library folder is unreadable or an Arr does not answer, the run stops without changing anything and says why.
 
-## Blu-ray folder releases
+## Disc folder releases
 
 A release that is a Blu-ray folder (`BDMV`) plays its main title: neodysk reads the disc's playlists, leaves out menus, extras and decoy lists (under 10 minutes, a clip repeated or missing) and takes the longest. It appears as one seekable `.m2ts` named after the release; the disc's other files are not listed. A series disc whose release name says the first episode (`S01E03`) lists one file per episode, numbered from there.
 
@@ -73,11 +73,13 @@ This applies to direct play and to imports in categories no Sonarr or Radarr use
 - a series disc whose release name gives a season but no first episode;
 - encrypted discs.
 
-Arr categories behave as before: Sonarr and Radarr cannot import discs, so the import fails and can be forwarded (below). DVD folders and ISO images are not handled.
+A DVD folder (`VIDEO_TS`) plays its largest title set, the `VTS_nn_1.VOB` to `VTS_nn_9.VOB` files joined into one `.mpg`; menus are left out. A DVD of a series fails, since its episodes cannot be told apart, as do encrypted (CSS) discs.
+
+Arr categories behave as before: Sonarr and Radarr cannot import discs, so the import fails and can be forwarded (below). ISO images are not handled.
 
 ## Forward unstreamable NZBs to another SABnzbd
 
-A few releases cannot be streamed: full disc images (ISO and VIDEO_TS; BDMV folders in Arr categories) and releases with no importable file. By default those fail in the history. If you run a second SABnzbd, neodysk can hand them to it instead (**Settings → Automation → Download client**, section **SABnzbd fallback**):
+A few releases cannot be streamed: full disc images (ISO; BDMV and VIDEO_TS folders in Arr categories) and releases with no importable file. By default those fail in the history. If you run a second SABnzbd, neodysk can hand them to it instead (**Settings → Automation → Download client**, section **SABnzbd fallback**):
 
 1. Enter the external SABnzbd's address and API key, pick the categories to forward (they must be categories neodysk offers), and set its completed folder twice: as the external SABnzbd reports it, and as this host sees it (a mount of the same folder).
 2. A job whose import ends as "cannot be streamed" in one of those categories is then uploaded to the external SABnzbd. Missing articles, a wrong password and corrupt archives still fail as before; they are not forwarded.

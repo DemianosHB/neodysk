@@ -7635,3 +7635,57 @@ async fn a_series_disc_publishes_numbered_episodes_or_says_why_not() {
         }
     }
 }
+
+/// A `VOB` of `sectors` program stream sectors; `flags` carries the scrambling bits.
+fn vob(sectors: usize, fill: u8, flags: u8) -> Vec<u8> {
+    let mut sector = [fill; 2048];
+    sector[..4].copy_from_slice(&[0, 0, 1, 0xBA]);
+    sector[13] = 0xF8;
+    sector[14..21].copy_from_slice(&[0, 0, 1, 0xE0, 7, 0xEC, flags]);
+    sector.repeat(sectors)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dvd_folder_imports_its_largest_title_set_as_one_file() {
+    let (menu, one, two, other) = (
+        vob(60, 1, 0x80),
+        vob(20, 2, 0x80),
+        vob(12, 3, 0x80),
+        vob(10, 4, 0x80),
+    );
+    let data = sevenzip(&[
+        ("VIDEO_TS/VIDEO_TS.IFO", b"ifo"),
+        ("VIDEO_TS/VTS_01_1.VOB", &other),
+        ("VIDEO_TS/VTS_02_0.VOB", &menu),
+        ("VIDEO_TS/VTS_02_1.VOB", &one),
+        ("VIDEO_TS/VTS_02_2.VOB", &two),
+    ]);
+    let (_server, db, history) = import_one("source.7z", &data).await;
+    assert_eq!(history.status, JobStatus::Completed, "{history:?}");
+    let published = meta(&db, "/content/tv/job/job.mpg").await.unwrap();
+    assert_eq!(read_parts(&published, &data), [one, two].concat());
+    for hidden in ["VIDEO_TS", "VTS_02_0.VOB", "VTS_01_1.VOB"] {
+        let path = format!("/content/tv/job/{hidden}");
+        assert!(db.item_by_path(&path).await.unwrap().is_none(), "{path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scrambled_or_series_dvd_fails_with_the_reason() {
+    for (flags, release, reason) in [
+        (0xB0, "job.nzb", "Encrypted discs cannot be played."),
+        (
+            0x80,
+            "pack.S01E02.nzb",
+            "The episodes of a series on DVD cannot be told apart.",
+        ),
+    ] {
+        let data = sevenzip(&[("VIDEO_TS/VTS_01_1.VOB", &vob(20, 5, flags))]);
+        let articles = post("o", "source.7z", &data, 16 << 10);
+        let xml = nzb(&[("source.7z", &articles, data.len(), 16 << 10)]);
+        let (_server, queue) = setup(articles).await;
+        let db = queue.db().clone();
+        let history = run_as(&queue, &db, release, &xml).await;
+        assert_eq!(history.fail_message.as_deref(), Some(reason));
+    }
+}

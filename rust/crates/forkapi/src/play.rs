@@ -5420,7 +5420,7 @@ async fn run_inspection(job: Inspection) -> Found {
     let disc = disc_release(&doc);
     members.extend(
         plain_videos(&doc)
-            .filter(|file| !(disc && ends_in(file.name(), "m2ts")))
+            .filter(|file| !(disc && (ends_in(file.name(), "m2ts") || ends_in(file.name(), "vob"))))
             .map(|file| (Arc::new(nzb_file_meta(file)), file.name().to_owned())),
     );
     debug!(
@@ -5549,9 +5549,12 @@ fn choose_member(members: &[Member], episode: Option<Episode>) -> Option<Member>
     choose_video(&videos, episode).map(|i| members[i].clone())
 }
 
-/// Whether the NZB posts the playlists of a Blu-ray folder as files.
+/// Whether the NZB posts the files of a disc folder: Blu-ray playlists or DVD title sets.
 fn disc_release(doc: &nzb::Nzb) -> bool {
-    doc.files.iter().any(|f| ends_in(f.name(), "mpls"))
+    doc.files.iter().any(|f| {
+        ends_in(f.name(), "mpls")
+            || ends_in(f.name(), "vob") && f.name().to_ascii_lowercase().starts_with("vts_")
+    })
 }
 
 fn ends_in(name: &str, extension: &str) -> bool {
@@ -7112,6 +7115,18 @@ mod tests {
             r#"<?xml version="1.0" encoding="UTF-8"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><head><meta type="title">release</meta></head>{body}</nzb>"#
         );
         nzb::parse(xml.as_bytes()).expect("the test NZB parses")
+    }
+
+    #[test]
+    fn posted_disc_folders_are_left_to_the_inspection() {
+        for (name, disc) in [
+            ("00800.mpls", true),
+            ("VTS_01_1.VOB", true),
+            ("a.movie.vob", false),
+            ("a.movie.mkv", false),
+        ] {
+            assert_eq!(disc_release(&nzb_of(&[(name, 1_000_000)])), disc, "{name}");
+        }
     }
 
     #[test]
