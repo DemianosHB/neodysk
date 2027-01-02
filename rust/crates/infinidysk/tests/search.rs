@@ -1506,3 +1506,78 @@ async fn a_refused_tmdb_key_lists_nothing_and_no_key_means_no_catalog() {
         StatusCode::NOT_FOUND
     );
 }
+
+/// #1382: a profile's name patterns order the Search page's results, say what matched and
+/// leave out what scores below the minimum.
+#[tokio::test]
+async fn profile_patterns_order_and_explain_the_search_results() {
+    let (addr, _t) = newznab_server(RSS).await;
+    let indexers =
+        format!(r#"[{{"name":"a","url":"http://{addr}/api","apiKey":"k","enabled":true}}]"#);
+    let search = |profiles: &'static str| {
+        let indexers = indexers.clone();
+        async move {
+            let (app, _) = build_app_with_indexers(&indexers, profiles).await;
+            let r = send(
+                &app,
+                "GET",
+                "/api/search-indexers?q=dune&apikey=sabkey&profile=p",
+                &[],
+            )
+            .await;
+            assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+            r.json()
+        }
+    };
+    let plain = search(r#"[{"token":"p","name":"P"}]"#).await;
+    let titles = |v: &Value| -> Vec<String> {
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let before = titles(&plain);
+    assert!(before.len() > 1 && plain["results"][0].get("score").is_none());
+
+    // The last release of the plain list is the one the pattern prefers.
+    let last = before.last().unwrap().clone();
+    let profiles: &'static str = Box::leak(
+        serde_json::json!([{
+            "token": "p", "name": "P",
+            "rules": {"patterns": [
+                {"name": "wanted", "pattern": format!("^{}$", regex_escape(&last)), "score": 10}
+            ]}
+        }])
+        .to_string()
+        .into_boxed_str(),
+    );
+    let scored = search(profiles).await;
+    assert_eq!(titles(&scored)[0], last);
+    assert_eq!(scored["results"][0]["score"], 10);
+    assert_eq!(
+        scored["results"][0]["matched"],
+        serde_json::json!(["wanted"])
+    );
+    assert_eq!(scored["results"][1]["score"], 0);
+
+    let minimum: &'static str = Box::leak(
+        profiles
+            .replace(r#""rules":{"#, r#""rules":{"minScore":1,"#)
+            .into_boxed_str(),
+    );
+    let only = search(minimum).await;
+    assert_eq!(titles(&only), [last]);
+    assert_eq!(only["leftOut"][0]["reason"]["rule"], "belowScore");
+}
+
+/// The characters a release name can hold that a pattern would read otherwise.
+fn regex_escape(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            let escape = "\\.+*?()|[]{}^$".contains(c);
+            escape.then_some('\\').into_iter().chain([c])
+        })
+        .collect()
+}

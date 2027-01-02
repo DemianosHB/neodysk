@@ -3523,6 +3523,7 @@
     "no_results": "Aucun résultat pour « {{query}} »",
     "placeholder": "Rechercher dans vos indexeurs…",
     "queue": "Mettre en file d'attente",
+    "score": "Score {{score}}",
     "searching": "Recherche en cours…",
     "submit": "Rechercher",
     "title": "Recherche",
@@ -3576,6 +3577,7 @@
       "confirm": "Remettre en file"
     },
     "left_out": {
+      "below_score": "Le score des motifs {{score}} est sous le minimum",
       "title_one": "{{count}} release écartée par les règles du profil",
       "title_other": "{{count}} releases écartées par les règles du profil",
       "excluded": "{{rule}} : valeur exclue",
@@ -4496,11 +4498,23 @@
         },
         "movie_max": "Film, au plus",
         "movie_min": "Film, au moins",
+        "patterns": {
+          "add": "Ajouter un motif",
+          "hint": "Les releases dont le nom correspond à un motif reçoivent son score ; les scores s'additionnent et peuvent être négatifs. Expressions régulières sans look-around, sans tenir compte de la casse, les tirets bas comptant comme des points.",
+          "minimum": "Score minimal (vide : aucun)",
+          "name": "Nom du motif {{row}}",
+          "name_placeholder": "Nom",
+          "pattern": "Motif {{row}}",
+          "remove": "Retirer le motif {{row}}",
+          "score": "Score du motif {{row}}",
+          "title": "Motifs de nom"
+        },
         "per_resolution": "Maximum par résolution",
         "resolution": "Résolution",
         "set_one": "{{count}} définie",
         "set_other": "{{count}} définies",
         "sort": {
+          "score": "Score des motifs",
           "title": "Ordre de tri",
           "hint": "Vide : le tri par qualité ci-dessus s'applique. Les releases et langues audio préférées restent en tête.",
           "resolution": "Résolution",
