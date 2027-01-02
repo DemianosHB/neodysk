@@ -91,7 +91,7 @@ function Limit({ id, label, value, onChange }: { id: string; label: string; valu
 type Pattern = NonNullable<ProfileRules["patterns"]>[number];
 
 /** A score from -10000 to 10000; an empty field is no value. */
-function Score({ id, label, value, placeholder, onChange }: { id: string; label: string; value: number | null; placeholder?: string; onChange: (value: number | null) => void }) {
+function Score({ id, label, value, placeholder, zeroIsEmpty = false, onChange }: { id: string; label: string; value: number | null; placeholder?: string; zeroIsEmpty?: boolean; onChange: (value: number | null) => void }) {
   // The text is kept, so that a lone minus sign can be typed.
   const [text, setText] = useState(value == null ? "" : String(value));
   // A value set from outside, such as loaded rules or a removed row, replaces the text.
@@ -99,7 +99,8 @@ function Score({ id, label, value, placeholder, onChange }: { id: string; label:
   if (value !== seen) {
     setSeen(value);
     const typed = text === "" || text === "-" ? null : Number(text);
-    if (typed !== value && !(typed === 0 && value === null)) setText(value == null ? "" : String(value));
+    // A pattern score of 0 is passed as no value, so a typed 0 stays.
+    if (typed !== value && !(zeroIsEmpty && typed === 0 && value === null)) setText(value == null ? "" : String(value));
   }
   return (
     <Input
@@ -134,7 +135,7 @@ function Patterns({ rules, onChange }: { rules: ProfileRules; onChange: (patch: 
           <Input className="sm:w-40" aria-label={t("settings.profiles.rules.patterns.name", { row: i + 1 })} placeholder={t("settings.profiles.rules.patterns.name_placeholder")} maxLength={100} value={p.name} onChange={(e) => edit(i, { name: e.target.value })} />
           <Input className="font-mono sm:flex-1" aria-label={t("settings.profiles.rules.patterns.pattern", { row: i + 1 })} placeholder={t("settings.profiles.rules.patterns.pattern_placeholder")} maxLength={500} value={p.pattern} onChange={(e) => edit(i, { pattern: e.target.value })} />
           <div className="sm:w-24">
-            <Score id={"prof-pattern-score-" + i} label={t("settings.profiles.rules.patterns.score", { row: i + 1 })} value={p.score === 0 ? null : p.score} placeholder={t("settings.profiles.rules.patterns.score_placeholder")} onChange={(score) => edit(i, { score: score ?? 0 })} />
+            <Score id={"prof-pattern-score-" + i} label={t("settings.profiles.rules.patterns.score", { row: i + 1 })} value={p.score === 0 ? null : p.score} zeroIsEmpty placeholder={t("settings.profiles.rules.patterns.score_placeholder")} onChange={(score) => edit(i, { score: score ?? 0 })} />
           </div>
           <IconButton
             label={t("settings.profiles.rules.patterns.remove", { row: i + 1 })}
