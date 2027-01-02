@@ -67,6 +67,7 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use crate::analyzed::Analyzed;
 use crate::availability::{self, Availability};
 use infinidysk_core::{FileMeta, JobId, NzbFile, Segment, Segments, redact};
 use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
@@ -451,6 +452,10 @@ struct StreamBehaviorHints {
     /// streams it at once.
     #[serde(skip_serializing_if = "Option::is_none")]
     cached: Option<bool>,
+    /// Length in seconds of an analyzed library file; `AIOStreams` derives the bitrate
+    /// from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -529,6 +534,13 @@ async fn stream(
         .collect();
     let base_url = search::public_base_url(&headers, &uri, configured_base_url(&settings));
     let episode = requested_episode(&state.search.service, &result.r#type, &id, &ct).await;
+    let in_library: Vec<(&str, String)> = result
+        .candidates
+        .iter()
+        .map(|c| (c.title.as_str(), search::to_nzb_file_name(&c.title)))
+        .filter(|(_, name)| ready.contains(&name.to_lowercase()))
+        .collect();
+    let analyzed = analyzed_files(&state.db, &in_library, &broken, episode).await;
     let streams: Vec<StreamItem> = result
         .candidates
         .iter()
@@ -544,6 +556,7 @@ async fn stream(
                 play_token,
                 &base_url,
                 &ready,
+                &analyzed,
                 &settings.play,
                 &state,
                 episode,
@@ -930,6 +943,98 @@ fn listed_on(candidates: &[Candidate], leader: &Candidate) -> usize {
         .len()
 }
 
+/// The media analysis of the file each library release streams for this request, keyed by
+/// its lowercased NZB file name. Releases never analyzed are absent.
+async fn analyzed_files(
+    db: &Db,
+    releases: &[(&str, String)],
+    broken: &[String],
+    episode: Option<Episode>,
+) -> HashMap<String, Analyzed> {
+    let names: Vec<String> = releases
+        .iter()
+        .map(|(_, name)| name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if names.is_empty() {
+        return HashMap::new();
+    }
+    // The analysis only adds detail: a list without it is still right to answer.
+    let unreadable = |reason: &dyn std::fmt::Display| {
+        warn!(reason = %reason, "could not read the media analysis for the stream list");
+    };
+    let history = db
+        .completed_history_by_file_names(&names, None, broken)
+        .await
+        .inspect_err(|e| unreadable(e))
+        .unwrap_or_default();
+    let mut files: Vec<(String, Item, Vec<String>)> = Vec::new();
+    for entry in history {
+        let name = entry.file_name.to_lowercase();
+        // The newest import of a release comes first, and is the one a click plays.
+        if files.iter().any(|(n, ..)| *n == name) {
+            continue;
+        }
+        let items = db
+            .history_file_items(entry.id)
+            .await
+            .inspect_err(|e| unreadable(e))
+            .unwrap_or_default();
+        let videos: Vec<&Item> = items
+            .iter()
+            .filter(|i| i.health_state != HealthState::Hidden && is_video_file(&i.name))
+            .collect();
+        let title = releases
+            .iter()
+            .find(|(_, n)| n.to_lowercase() == name)
+            .map(|(title, _)| *title);
+        let Some(video) = select_best_video(&videos, episode, title) else {
+            continue;
+        };
+        // Beside a single video every subtitle file is its own, also one in a subfolder; in
+        // a pack only those named after the episode's file.
+        let only_video = videos
+            .iter()
+            .filter(|v| !is_sample_candidate(v, &videos))
+            .count()
+            <= 1;
+        let sidecars = items
+            .iter()
+            .filter(|i| {
+                i.health_state != HealthState::Hidden
+                    && infinidysk_core::subs::is_subtitle(&i.name)
+                    && (only_video || is_sidecar_of(&i.name, &video.name))
+            })
+            .filter_map(|i| infinidysk_core::subs::parse_sidecar(&i.name).map(|(lang, _)| lang))
+            .collect::<Vec<_>>();
+        files.push((name, video.clone(), sidecars));
+    }
+    let ids: Vec<_> = files.iter().map(|(_, video, _)| video.id).collect();
+    let probes = db
+        .media_probes(&ids)
+        .await
+        .inspect_err(|e| unreadable(e))
+        .unwrap_or_default();
+    files
+        .into_iter()
+        .filter_map(|(name, video, sidecars)| {
+            let info = probes.get(&video.id)?.info.as_deref()?;
+            let found = Analyzed::parse(info, &sidecars)
+                .inspect_err(|e| unreadable(e))
+                .ok()?;
+            Some((name, found))
+        })
+        .collect()
+}
+
+/// Whether the subtitle file `sidecar` is named after `video`.
+fn is_sidecar_of(sidecar: &str, video: &str) -> bool {
+    sidecar
+        .strip_prefix(infinidysk_core::subs::stem(video))
+        .is_some_and(|rest| rest.starts_with('.'))
+}
+
 /// v1 `ProfileAddonFactory.CreateStream`, plus the fork's `nzbUrl` variant (#315).
 ///
 /// Returns the play-URL stream this app serves, and — with `play.emit-nzb-url` — a second
@@ -949,6 +1054,7 @@ fn create_streams(
     play_token: &str,
     base_url: &str,
     ready: &HashSet<String>,
+    analyzed: &HashMap<String, Analyzed>,
     play: &PlaySettings,
     state: &Play,
     episode: Option<Episode>,
@@ -961,9 +1067,16 @@ fn create_streams(
         v.sort();
         v
     };
-    let audio_languages = sorted(c.language.as_deref());
-    let subtitle_languages = sorted(c.subs.as_deref());
-    let in_library = ready.contains(&search::to_nzb_file_name(&c.title).to_lowercase());
+    let library_name = search::to_nzb_file_name(&c.title).to_lowercase();
+    let in_library = ready.contains(&library_name);
+    // What the analysis of the library file found replaces what the indexer claims.
+    let found = analyzed.get(&library_name);
+    let audio_languages = found
+        .and_then(|a| a.audio.clone())
+        .unwrap_or_else(|| sorted(c.language.as_deref()));
+    let subtitle_languages = found
+        .and_then(|a| a.subtitles.clone())
+        .unwrap_or_else(|| sorted(c.subs.as_deref()));
     let hit = state.ctx.preflight_cache_get(&c.nzb_url);
     let verified_available = c.verified_available
         || hit
@@ -991,6 +1104,7 @@ fn create_streams(
         publish_date: publish_date.clone(),
         service,
         cached: service.map(|_| in_library || verified_available),
+        duration: found.and_then(|a| a.duration_secs),
     };
     let meta = || StreamMeta {
         indexer: indexer.clone(),
@@ -1000,7 +1114,7 @@ fn create_streams(
         languages: (!audio_languages.is_empty()).then_some(audio_languages.clone()),
         subtitle_languages: (!subtitle_languages.is_empty()).then_some(subtitle_languages.clone()),
     };
-    let description = build_description(
+    let mut description = build_description(
         c,
         &indexer,
         listed_on,
@@ -1009,6 +1123,10 @@ fn create_streams(
         &audio_languages,
         &subtitle_languages,
     );
+    if let Some(summary) = found.and_then(|a| a.summary.as_deref()) {
+        description.push_str("\n🎞️ ");
+        description.push_str(summary);
+    }
     let native_label = play.emit_nzb_url.then(|| native_description(&description));
     let container = nzb_details
         .as_ref()
@@ -6799,6 +6917,13 @@ fn is_video_file(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sidecar_of_a_pack_belongs_to_the_whole_file_name() {
+        assert!(super::is_sidecar_of("Episode 1.en.srt", "Episode 1.mkv"));
+        assert!(super::is_sidecar_of("Episode 1.srt", "Episode 1.mkv"));
+        assert!(!super::is_sidecar_of("Episode 10.en.srt", "Episode 1.mkv"));
+    }
+
     fn release(title: &str, indexer: &str) -> super::Candidate {
         super::Candidate {
             title: title.to_owned(),

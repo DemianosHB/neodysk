@@ -27,6 +27,7 @@ use infinidysk_search::profile::ProfileConfig;
 use infinidysk_settings::{Play, Preflight, Watchtower};
 use infinidysk_stream::HealedGeometry;
 
+mod analyzed;
 pub mod availability;
 pub mod failover;
 pub mod healthcheck;

@@ -90,7 +90,7 @@ The stream list leaves out releases that are known to be dead, so Nuvio, AIOStre
 
 Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV-style entries, so clients can show meaningful labels and sort/filter like they do for debrid streams:
 
-- `name` (`[NZB] <indexer> · <resolution>`, e.g. `[NZB] nzbgeek · 1080p`; the resolution tier is `2160p`, `1080p`, `720p`, `576p` or `480p`, parsed from the release title, and left out when the title names none), so a client can sort and filter on quality from `name` alone like it does for debrid addons. `title`/`description`: release name, size, parsed quality (e.g. `1080p WEB-DL`), age, indexer (and [how many list it](Search-and-Profiles#the-same-release-on-several-indexers)), and `Ready`/`Verified` markers plus language flags
+- `name` (`[NZB] <indexer> · <resolution>`, e.g. `[NZB] nzbgeek · 1080p`; the resolution tier is `2160p`, `1080p`, `720p`, `576p` or `480p`, parsed from the release title, and left out when the title names none), so a client can sort and filter on quality from `name` alone like it does for debrid addons. `title`/`description`: release name, size, parsed quality (e.g. `1080p WEB-DL`), age, indexer (and [how many list it](Search-and-Profiles#the-same-release-on-several-indexers)), and `Ready`/`Verified` markers plus language flags. For an analyzed library release, see [below](#what-library-files-state)
 - `url`: the absolute play URL, ending in the release's own container (`…/adapters/addon/<token>/play/<nzbToken>.mkv`, `.mp4`, `.ts`, …) so a player that sniffs by extension picks the right demuxer; a release whose video only shows up inside an archive keeps `.mkv`
 - `nzbUrl` instead of `url`: the native variant ([native NZB streams](#native-nzb-streams-nzburl)) that a player with its own Usenet engine plays, only listed when `play.emit_nzb_url` is on
 - `fileIdx`: index of the streamed video file inside the NZB (present when the NZB is in the preflight cache, i.e. the release was preflight-verified)
@@ -99,6 +99,7 @@ Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV
 - `behaviorHints`: `filename`, `videoSize`, `bingeGroup` ([below](#same-quality-for-the-next-episode)), `notWebReady` (always `true`: the play URL serves the release's own container, mostly MKV, which is what the Stremio spec marks as not web-ready), plus the hints AIOStreams reads directly instead of guessing from the text:
   - `indexer`: the indexer that listed the release
   - `publishDate`: when it was posted (RFC 3339), so AIOStreams can filter and sort by age
+  - `duration`: the length in seconds, only for an analyzed library file; AIOStreams works out the bitrate from it
   - `service: "nzbdav"` and `cached`: AIOStreams treats the entry as an NzbDAV stream; `cached` is `true` when the release is in the library or preflight-verified, so a click streams at once. Without `service`, AIOStreams reads `[NZB]` in `name` as its own Usenet engine with nothing cached, and an "exclude uncached" setting hid every neodysk stream. The native `nzbUrl` entry carries no `service`.
 - `meta`: `indexer`, `inLibrary`, `availability` (`available` when preflight-verified), `par2` (whether the NZB carries PAR2 recovery blocks), `languages`, `subtitleLanguages`
 - `failoverId` / `extra.failoverId`: the play token, so AIOStreams can group failover entries
@@ -115,6 +116,19 @@ The shorter 16-character tokens from before the change still resolve until they 
 The same `availability` marker appears on search results (`/api/search-indexers`). Availability is derived from the preflight verifier's cache plus the NZB itself — no per-request provider probing at stream-list time.
 
 The installation stays a **custom addon**: nothing about how AIOStreams, Nuvio or Stremio install the manifest URL changes; the entries above are what AIOStreams sees and labels.
+
+### What library files state
+
+When a release is in the library and its file was analyzed by the health check's media analysis, the entry states what is in the file, not what the indexer claims:
+
+- the audio language flags and `meta.languages` come from the audio tracks (commentary tracks add nothing),
+- the `💬 Subs:` line and `meta.subtitleLanguages` come from the embedded subtitle tracks and the subtitle files beside the video; a file with neither lists none,
+- an extra line names video codec, HDR and the main audio track, for example `🎞️ HEVC · HDR · EAC3 5.1`,
+- `behaviorHints.duration` carries the length in seconds.
+
+A track without a language counts as unknown, and the indexer's claim stays. A season pack states the file of the requested episode. Building the list reads only the database.
+
+AIOStreams as a custom addon reads the language flags and the duration (checked against its source from December 2026). It does not read the subtitle or video/audio lines; those show in Nuvio and Stremio, and in AIOStreams only with "Format Passthrough" on.
 
 ### Same quality for the next episode
 
