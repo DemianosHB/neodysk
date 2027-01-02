@@ -385,11 +385,11 @@ impl Cache {
                     want.max_bytes,
                     want.max_age.as_secs(),
                     want.file_mode,
+                    want.edge_bytes,
                 )
                 .await
                 {
                     Ok(disk) => {
-                        disk.set_edge_limit(want.edge_bytes);
                         // A symlinked or relative path reopens the same instance.
                         if current.is_some_and(|current| !Arc::ptr_eq(&current, &disk)) {
                             tracing::warn!(

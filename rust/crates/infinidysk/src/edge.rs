@@ -83,6 +83,8 @@ pub struct Filler {
     pub cache: Arc<Cache>,
     pub client: Arc<Client>,
     pub gate: BenchmarkGate,
+    /// Whether a stream is open, paused players included.
+    pub playing: Box<dyn Fn() -> bool + Send + Sync>,
     pub cancel: CancellationToken,
 }
 
@@ -149,9 +151,7 @@ impl Filler {
                 return;
             }
         };
-        if articles.is_empty() {
-            return;
-        }
+        // Also for none: a replaced file leaves the class with what it had.
         self.cache
             .add_edge(file.0.as_u128(), articles.iter().map(|(id, _)| id.as_str()));
         futures_util::stream::iter(articles)
@@ -175,9 +175,10 @@ impl Filler {
             .await;
     }
 
-    /// Waits until no stream reads and no benchmark runs; `false` when shutting down.
+    /// Waits until no stream is open or reading and no benchmark runs; `false` when
+    /// shutting down.
     async fn wait_for_quiet(&self) -> bool {
-        while self.gate.is_paused() || !self.cache.stream_quiet_for(QUIET) {
+        while self.gate.is_paused() || (self.playing)() || !self.cache.stream_quiet_for(QUIET) {
             tokio::select! {
                 () = self.cancel.cancelled() => return false,
                 () = tokio::time::sleep(WAIT) => {}
@@ -353,6 +354,7 @@ mod tests {
             cache,
             client: client(server),
             gate: BenchmarkGate::new(),
+            playing: Box::new(|| false),
             cancel: CancellationToken::new(),
         };
         (filler, item.id, dir)
@@ -371,7 +373,12 @@ mod tests {
         assert!(off.cache.edge_owners().is_empty());
         std::fs::remove_dir_all(dir).ok();
 
-        let (on, file, dir) = filler(&server, 1 << 30).await;
+        let (mut on, file, dir) = filler(&server, 1 << 30).await;
+        on.playing = Box::new(|| true);
+        let waiting = tokio::time::timeout(Duration::from_millis(300), on.fill(file)).await;
+        assert!(waiting.is_err(), "an open stream holds the fill");
+        assert_eq!(server.body_commands(), 0);
+        on.playing = Box::new(|| false);
         let gate = on.gate.enter();
         let waiting = tokio::time::timeout(Duration::from_millis(300), on.fill(file)).await;
         assert!(waiting.is_err(), "a benchmark holds the fill");

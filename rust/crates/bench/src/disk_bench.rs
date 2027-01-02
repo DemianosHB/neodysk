@@ -211,6 +211,10 @@ impl Fixture {
 }
 
 async fn open(dir: &Path) -> Result<Arc<Cache>> {
+    open_with(dir, 0).await
+}
+
+async fn open_with(dir: &Path, edge_bytes: u64) -> Result<Arc<Cache>> {
     let cache = Arc::new(Cache::new(false, 0));
     cache
         .configure(&CacheConfig {
@@ -221,7 +225,7 @@ async fn open(dir: &Path) -> Result<Arc<Cache>> {
                 max_bytes: 4_000_000_000,
                 max_age: Duration::from_hours(30 * 24),
                 file_mode: None,
-                edge_bytes: 0,
+                edge_bytes,
             }),
         })
         .await;
@@ -692,13 +696,16 @@ pub(super) fn edge_open(
         for (label, warm) in [("cold edge", false), ("warm edge", true)] {
             let (mut head_ms, mut tail_ms) = (Vec::new(), Vec::new());
             for open_no in 0..OPENS {
-                let cache = open(&scratch.0.join(format!("{warm}-{open_no}"))).await?;
+                let dir = scratch.0.join(format!("{warm}-{open_no}"));
+                let cache = open_with(&dir, 1_000_000_000).await?;
                 if warm {
-                    let ids = (0..EDGE_ARTICLES)
+                    let ids: Vec<String> = (0..EDGE_ARTICLES)
                         .chain(EDGE_FILE_ARTICLES - EDGE_ARTICLES..EDGE_FILE_ARTICLES)
-                        .map(|i| format!("bench-{i:04}@loopback"));
-                    for id in ids {
-                        cache.prefetch(&fixture.client, &id, None).await?;
+                        .map(|i| format!("bench-{i:04}@loopback"))
+                        .collect();
+                    cache.add_edge(1, ids.iter().map(String::as_str));
+                    for id in &ids {
+                        cache.prefetch(&fixture.client, id, None).await?;
                     }
                     fixture.settle(&cache).await?;
                     time::sleep(Duration::from_millis(200)).await;

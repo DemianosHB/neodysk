@@ -220,6 +220,7 @@ impl Disk {
         max_bytes: u64,
         max_age_secs: u64,
         file_mode: Option<u32>,
+        edge_limit: u64,
     ) -> io::Result<Arc<Self>> {
         tokio::fs::create_dir_all(&dir).await?;
         // Resolved, so reads survive the configured symlink being removed.
@@ -228,6 +229,7 @@ impl Disk {
         if let Some(disk) = open {
             disk.set_limits(max_bytes, max_age_secs);
             disk.set_file_mode(file_mode);
+            disk.set_edge_limit(edge_limit);
             return Ok(disk);
         }
         let run = SystemTime::now()
@@ -244,13 +246,14 @@ impl Disk {
                 drop(owners);
                 disk.set_limits(max_bytes, max_age_secs);
                 disk.set_file_mode(file_mode);
+                disk.set_edge_limit(edge_limit);
                 return Ok(disk);
             }
             let disk = Arc::new(Self {
                 dir: dir.clone(),
                 max_bytes: AtomicU64::new(max_bytes),
                 max_age_secs: AtomicU64::new(max_age_secs),
-                edge_limit: AtomicU64::new(0),
+                edge_limit: AtomicU64::new(edge_limit),
                 last_playback: AtomicU64::new(0),
                 edge_saving: tokio::sync::Mutex::new(()),
                 index: Mutex::default(),
@@ -375,18 +378,37 @@ impl Disk {
         last == 0 || playback_clock() >= last.saturating_add(quiet)
     }
 
-    pub(crate) fn set_edge_limit(&self, bytes: u64) {
+    pub(crate) fn set_edge_limit(self: &Arc<Self>, bytes: u64) {
         self.edge_limit.store(bytes, Ordering::Relaxed);
+        self.trim_edge();
     }
 
-    /// Puts the articles of file `owner` in the edge class, held or not.
+    /// Evicts now when the edge class is over its budget, not at the next write or sweep.
+    fn trim_edge(self: &Arc<Self>) {
+        if self.edge_over(&self.lock()) {
+            let disk = Arc::clone(self);
+            infinidysk_nntp::spawn_named("disk-cache-edge-trim", async move {
+                disk.evict().await;
+            });
+        }
+    }
+
+    /// Makes these the edge articles of file `owner`, held or not; what it had before
+    /// leaves the class.
     pub(crate) fn add_edge(self: &Arc<Self>, owner: u128, keys: impl IntoIterator<Item = u128>) {
+        let keys: Vec<u128> = keys.into_iter().collect();
         {
             let mut index = self.lock();
+            let before = index.edge.len();
+            index.edge.retain(|_, held| *held != owner);
+            if keys.is_empty() && index.edge.len() == before {
+                return;
+            }
             index.edge.extend(keys.into_iter().map(|key| (key, owner)));
             index.recount();
         }
         self.save_edge();
+        self.trim_edge();
     }
 
     /// Takes the articles of these files out of the edge class.
@@ -758,13 +780,23 @@ async fn load_edge(disk: &Arc<Disk>) {
     let Ok(text) = tokio::fs::read_to_string(disk.dir.join(EDGE_FILE)).await else {
         return;
     };
-    let stored = text.lines().filter_map(|line| {
-        let (key, owner) = line.trim().split_once(' ')?;
-        Some((
-            u128::from_str_radix(key, 16).ok()?,
-            u128::from_str_radix(owner, 16).ok()?,
-        ))
-    });
+    let stored: Option<Vec<(u128, u128)>> = text
+        .lines()
+        .map(|line| {
+            let (key, owner) = line.split_once(' ')?;
+            Some((
+                u128::from_str_radix(key, 16).ok()?,
+                u128::from_str_radix(owner, 16).ok()?,
+            ))
+        })
+        .collect();
+    let Some(stored) = stored else {
+        tracing::debug!(
+            reason = "damaged sidecar file",
+            "edge cache class not loaded"
+        );
+        return;
+    };
     let mut index = disk.lock();
     for (key, owner) in stored {
         // What was added since the start is newer than the file.
@@ -1017,7 +1049,9 @@ mod tests {
     async fn a_replaced_file_holds_the_new_copy_and_an_old_version_is_dropped() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-replace-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !disk.stats().indexing).await;
         disk.offer("a@b", posted(5, 5), Bytes::from_static(b"wrong"));
         until(|| disk.stats().items == 1).await;
@@ -1072,7 +1106,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-touch-{}", std::process::id()));
         {
-            let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX, None)
+            let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX, None, 0)
                 .await
                 .unwrap();
             disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
@@ -1087,7 +1121,7 @@ mod tests {
             .unwrap();
 
         // A restart reads recency back from the file time, so the first hit is stale.
-        let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX, None)
+        let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX, None, 0)
             .await
             .unwrap();
         until(|| !disk.stats().indexing && disk.stats().items == 1).await;
@@ -1114,7 +1148,9 @@ mod tests {
     #[tokio::test]
     async fn the_scan_keeps_writes_in_progress() {
         let dir = std::env::temp_dir().join(format!("infinidysk-disk-scan-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         let shard = dir.join("00");
         std::fs::create_dir_all(&shard).unwrap();
         let ours = disk.tmp_path(1);
@@ -1147,7 +1183,9 @@ mod tests {
     async fn reopening_a_directory_keeps_the_live_writer_s_files() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-reopen-{}", std::process::id()));
-        let first = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let first = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !first.stats().indexing).await;
         let shard = dir.join("00");
         std::fs::create_dir_all(&shard).unwrap();
@@ -1155,7 +1193,9 @@ mod tests {
         let first_writing = first.tmp_path(1);
         std::fs::write(&first_writing, b"").unwrap();
 
-        let second = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let second = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !second.stats().indexing).await;
         assert!(first_writing.exists(), "the new scan removed a live write");
         std::fs::remove_dir_all(dir).unwrap();
@@ -1165,7 +1205,9 @@ mod tests {
     async fn a_closed_instance_s_scan_leaves_the_next_one_s_writes() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-old-scan-{}", std::process::id()));
-        let first = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let first = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !first.stats().indexing).await;
         // What a scan of `first` captured before `first` closed.
         let (first_dir, first_suffix) = (first.dir.clone(), first.tmp_suffix.clone());
@@ -1173,7 +1215,9 @@ mod tests {
         drop(first);
         until(|| closed.strong_count() == 0).await;
 
-        let second = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let second = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !second.stats().indexing).await;
         let writing = second.tmp_path(1);
         std::fs::create_dir_all(writing.parent().unwrap()).unwrap();
@@ -1195,13 +1239,13 @@ mod tests {
         let alias = base.join("alias");
         std::fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(&real, &alias).unwrap();
-        let first = Disk::open(alias.clone(), 1 << 30, 3600, None)
+        let first = Disk::open(alias.clone(), 1 << 30, 3600, None, 0)
             .await
             .unwrap();
         first.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
         until(|| first.stats().items == 1).await;
 
-        let second = Disk::open(real, 1 << 30, 3600, None).await.unwrap();
+        let second = Disk::open(real, 1 << 30, 3600, None, 0).await.unwrap();
         std::fs::remove_file(alias).unwrap();
         assert_eq!(
             second.get("a@b", None).await,
@@ -1215,7 +1259,9 @@ mod tests {
     async fn reopening_a_directory_removes_abandoned_writes() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-abandon-{}", std::process::id()));
-        let first = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let first = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !first.stats().indexing).await;
         let shard = dir.join("00");
         std::fs::create_dir_all(&shard).unwrap();
@@ -1227,7 +1273,9 @@ mod tests {
         drop(first);
         until(|| gone.strong_count() == 0).await;
 
-        let second = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let second = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !second.stats().indexing).await;
         assert!(!abandoned.exists(), "a closed run's write was kept");
         assert!(!legacy.exists(), "an earlier version's write was kept");
@@ -1238,7 +1286,9 @@ mod tests {
     async fn pinned_entries_are_exempt_from_eviction_and_survive_a_restart() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-pinned-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !disk.stats().indexing).await;
         disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
         disk.offer("c@d", posted(0, 4), Bytes::from_static(b"body"));
@@ -1262,7 +1312,9 @@ mod tests {
         let closed = Arc::downgrade(&disk);
         drop(disk);
         until(|| closed.strong_count() == 0).await;
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !disk.stats().indexing && disk.stats().items == 1).await;
         assert_eq!(disk.stats().pinned_items, 1, "the sidecar restored the pin");
         disk.set_limits(0, 3600);
@@ -1278,7 +1330,9 @@ mod tests {
     async fn unpinning_makes_an_entry_evictable_again() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-unpin-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !disk.stats().indexing).await;
         disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
         until(|| disk.stats().items == 1).await;
@@ -1298,7 +1352,7 @@ mod tests {
     #[tokio::test]
     async fn a_configured_mode_chmods_the_files_it_lands() {
         let dir = std::env::temp_dir().join(format!("infinidysk-disk-mode-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, Some(0o664))
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, Some(0o664), 0)
             .await
             .unwrap();
         let mode = |message_id: &str| {
@@ -1335,7 +1389,9 @@ mod tests {
     async fn stats_count_writes_and_evictions() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-stats-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
         for _ in 0..500 {
             let stats = disk.stats();
@@ -1391,7 +1447,9 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-edge-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !disk.stats().indexing).await;
         (disk, dir)
     }
@@ -1456,7 +1514,9 @@ mod tests {
         let reopen = async |disk: Arc<Disk>| {
             drop(disk);
             until(|| owner(&owners(), &dir.canonicalize().unwrap()).is_none()).await;
-            let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+            let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+                .await
+                .unwrap();
             until(|| !disk.stats().indexing).await;
             disk
         };

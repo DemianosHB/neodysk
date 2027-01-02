@@ -929,6 +929,10 @@ pub async fn serve_with_primary(
             cache: Arc::clone(&cache),
             client: Arc::clone(&client),
             gate: benchmark.clone(),
+            playing: {
+                let vfs = Arc::clone(&vfs);
+                Box::new(move || !vfs.sessions().open().is_empty())
+            },
             cancel: cancel.clone(),
         }
         .run(edge_rx, db.subscribe_listings()),
