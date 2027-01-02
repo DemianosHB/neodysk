@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { MessageKey } from "../i18n";
 import type { ProfileRules } from "../api/fork";
 import { Field, FieldGroup, IconButton } from "../ui";
+import { ProfileRulesShare } from "./profile-rules-share";
 import { NumberInput } from "@/components/number-input";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -164,7 +165,9 @@ function Patterns({ rules, onChange }: { rules: ProfileRules; onChange: (patch: 
 }
 
 /** The release rules of one search profile (#1256). */
-export function ProfileRulesFields({ rules, onChange }: { rules: ProfileRules; onChange: (next: ProfileRules) => void }) {
+export function ProfileRulesFields({ name, rules, onChange }: { name: string; rules: ProfileRules; onChange: (next: ProfileRules) => void }) {
+  // An import replaces the rules under the fields that keep their own text.
+  const [imports, setImports] = useState(0);
   const { t } = useTranslation();
   const set = (patch: Partial<ProfileRules>) => onChange({ ...rules, ...patch });
   const unused = SORT_KEYS.filter((k) => !rules.sortOrder.includes(k.value));
@@ -173,6 +176,14 @@ export function ProfileRulesFields({ rules, onChange }: { rules: ProfileRules; o
     <>
       <FieldGroup title={t("settings.profiles.rules.title")}>
         <p className="text-muted-foreground text-sm">{t("settings.profiles.rules.hint")}</p>
+        <ProfileRulesShare
+          name={name}
+          rules={rules}
+          onImport={(next) => {
+            onChange(next);
+            setImports((n) => n + 1);
+          }}
+        />
         {ATTRIBUTES.map((a) => {
           const rule: ValueRule = rules[a.key];
           const chosen = a.values.filter(([v]) => modeOf(rule, v) !== "any").length;
@@ -210,7 +221,7 @@ export function ProfileRulesFields({ rules, onChange }: { rules: ProfileRules; o
           </Field>
         ))}
       </FieldGroup>
-      <Patterns rules={rules} onChange={set} />
+      <Patterns key={imports} rules={rules} onChange={set} />
       <FieldGroup title={t("settings.profiles.rules.limits")}>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Limit id="prof-movie-min" label={t("settings.profiles.rules.movie_min")} value={rules.movieSize.minMb} onChange={(minMb) => set({ movieSize: { ...rules.movieSize, minMb } })} />

@@ -67,6 +67,12 @@ A profile can hold up to 100 patterns. A release whose name matches a pattern ge
 
 Patterns are regular expressions in the [syntax of the Rust `regex` crate](https://docs.rs/regex/latest/regex/#syntax): case does not matter, underscores in the name read as dots, and look-around (`(?=…)`, `(?!…)`) and back-references are not supported, which is checked when you save. A pattern is at most 500 characters. The Search page shows each release's score and the patterns that matched.
 
+#### Sharing rules
+
+In a profile's editor, **Export rules** saves its release rules as a JSON file and **Copy rules** puts the same text on the clipboard. The document holds the rules and the profile's name, never its token, its indexers or other settings. **Import rules** takes a pasted text or a file, lists what it would change, and fills the editor when you take it over; nothing is stored until you save the profile. A document with fields neodysk does not know, or from a newer version, is refused with a message. Nothing is fetched from an address.
+
+Read a document's patterns before you save it: they are someone else's rules for what your searches leave out.
+
 ## The same release on several indexers
 
 A release that several indexers list is shown once (`search.mergeIdenticalReleases`, **Settings → Search → Merge identical releases**, on by default). Two hits are the same release when their names match apart from case and separators and their sizes are within 5 %. When both the poster and the posting time differ, they are two posts and stay apart.

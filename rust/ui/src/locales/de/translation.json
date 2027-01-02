@@ -4388,6 +4388,27 @@
         "resolution": "Auflösung",
         "set_one": "{{count}} gesetzt",
         "set_other": "{{count}} gesetzt",
+        "share": {
+          "apply": "Übernehmen",
+          "changes": "Das Übernehmen von „{{name}}“ ändert diese Regeln. Gespeichert werden sie, wenn du das Profil speicherst.",
+          "choose_file": "Datei wählen",
+          "copy": "Regeln kopieren",
+          "document": "Zu importierende Regeln",
+          "download": "Regeln exportieren",
+          "episode_size": "Folgengröße",
+          "import": "Regeln importieren",
+          "import_hint": "Exportierte Regeln einfügen oder die Datei wählen.",
+          "import_title": "Regeln importieren",
+          "movie_size": "Filmgröße",
+          "problem": {
+            "fields": "Dieses Dokument enthält Felder oder Werte, die diese Version nicht kennt.",
+            "json": "Das ist kein JSON-Dokument.",
+            "kind": "Das ist kein Export von neodysk-Suchregeln.",
+            "version": "Dieser Export stammt aus einer neueren Version von neodysk."
+          },
+          "same": "Das sind die Regeln, die das Profil schon hat.",
+          "unset": "nicht gesetzt"
+        },
         "sort": {
           "score": "Muster-Punktzahl",
           "title": "Sortierreihenfolge",
