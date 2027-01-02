@@ -82,6 +82,7 @@ Each link can have its own limits, set with the gauge button on its row. All are
 | Last day of the link | From the next midnight the link answers like a revoked one and shows **Expired**. |
 
 - Refused plays appear in the **Watchdog** log with the person's name and the reason.
+- Limits hold for URLs the link gets. Before this release, subtitle URLs handed to a link carried the key that opens `/view` for every library file; someone who kept one can still use it without limits. Changing `webdav.download_key` ends that, and also breaks STRM files written with the old key.
 - A link with a bandwidth or data limit lists no native `nzbUrl` entries: Stremio fetches those itself, so neodysk could not enforce either.
 - The limits cover the addon's play URLs and the `/view` URLs they redirect to. NZB downloads and subtitles only follow the end date. WebDAV and the mount have no limits.
 - The shared profile URL stays unlimited. Turn on **Require access links** if everyone should be limited.

@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use axum::extract::Request;
 use infinidysk_core::ItemId;
+use infinidysk_core::link::Refused;
 use infinidysk_db::Db;
+use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
 use infinidysk_forkapi::sab::{self, Sab};
 use infinidysk_health::{
     Arr, CategoryMatch, CategoryRule, Health, Profile, Settings as HealthSettings, UnownedAction,
@@ -34,6 +36,7 @@ use tokio::sync::{Notify, RwLock, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use tower::Layer as _;
 use tracing::{info, warn};
+use uuid::Uuid;
 
 use crate::accounts::Accounts;
 use crate::admin::{self, Admin};
@@ -57,6 +60,53 @@ const DRAIN: Duration = Duration::from_secs(5);
 /// readers while unrelated HTTP responses keep their full drain budget.
 const SHUTDOWN_WRITE_GRACE: Duration = Duration::from_secs(2);
 /// How often what the access links used is written; a crash loses at most this much.
+/// A Watchdog row for each play `/view` refuses under an access link, at most one a minute
+/// for a link and reason: players retry.
+fn record_link_refusals(db: &Db, meter: &Arc<infinidysk_core::link::LinkMeter>) {
+    const AGAIN_AFTER: Duration = Duration::from_secs(60);
+    let db = db.clone();
+    let recent: Mutex<Vec<(Uuid, Refused, Instant)>> = Mutex::default();
+    meter.on_refused(move |link, refused, name| {
+        let now = Instant::now();
+        {
+            let mut recent = recent.lock().unwrap_or_else(PoisonError::into_inner);
+            recent.retain(|(_, _, at)| now.saturating_duration_since(*at) < AGAIN_AFTER);
+            if recent.iter().any(|(l, r, _)| (*l, *r) == (link, refused)) {
+                return;
+            }
+            recent.push((link, refused, now));
+        }
+        let db = db.clone();
+        spawn_named("link-refusal", async move {
+            let label = match db.addon_tokens().await {
+                Ok(tokens) => tokens.into_iter().find(|t| t.id == link).map(|t| t.label),
+                Err(_) => None,
+            };
+            let entry = NewWatchdogEntry {
+                click_id: Uuid::new_v4().as_simple().to_string(),
+                attempted_at: infinidysk_db::now_ms(),
+                content_type: "view".to_owned(),
+                requested_title: name.clone(),
+                candidate_title: name,
+                indexer_name: String::new(),
+                size: 0,
+                rank_index: 0,
+                result: WatchdogOutcome::LinkRefused,
+                fail_reason: Some(refused.message().to_owned()),
+                duration_ms: 0,
+                is_winner: false,
+                provider_host: None,
+                queue_item_id: None,
+                content_group_key: None,
+                client_label: label,
+            };
+            if let Err(error) = db.watchdog_record(&entry).await {
+                tracing::debug!(%error, "watchdog record failed");
+            }
+        });
+    });
+}
+
 const LINK_USAGE_EVERY: Duration = Duration::from_secs(60);
 /// How often stale query planner statistics are refreshed after the refresh at startup.
 const OPTIMIZE_EVERY: Duration = Duration::from_hours(6);
@@ -1055,6 +1105,7 @@ pub async fn serve_with_primary(
     let link_usage = Arc::clone(&search_service);
     // Reads under an access link count against its limits, on `/view` too (#1383).
     vfs.set_link_meter(Arc::clone(search_service.access().meter()));
+    record_link_refusals(&db, search_service.access().meter());
     let usage_task = {
         let search = Arc::clone(&search_service);
         let cancel = cancel.clone();

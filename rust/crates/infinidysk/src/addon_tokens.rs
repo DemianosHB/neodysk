@@ -191,10 +191,23 @@ pub async fn get_addon_tokens(
     let names = profile_names(&admin).await;
     let tokens = admin.queue.db().addon_tokens().await?;
     let accounts = admin.queue.db().scrobble_accounts().await?;
+    // A revoked or ended link has left the meter; what it was served is in the database.
+    let meter = admin.search.access().meter();
+    let stored: std::collections::HashMap<_, _> = admin
+        .queue
+        .db()
+        .addon_usage(meter.month())
+        .await?
+        .into_iter()
+        .collect();
     let tokens = tokens
         .into_iter()
         .map(|t| {
-            let used = admin.search.access().meter().used(t.id);
+            let used = if meter.limits(t.id).is_some() {
+                meter.used(t.id)
+            } else {
+                stored.get(&t.id).copied().unwrap_or(0)
+            };
             let mut view = view(t, &names, used);
             view.accounts = accounts
                 .iter()

@@ -2007,11 +2007,14 @@ async fn shutdown_interrupts_blocked_read_fence_before_and_during_stream() {
 /// it and ends with it.
 #[tokio::test]
 async fn a_view_url_of_an_access_link_is_held_to_its_limits() {
-    use infinidysk_core::link::{Limits, LinkMeter};
+    use infinidysk_core::link::{Limits, LinkMeter, Refused};
     let data: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
     let (_server, app, file, _, vfs, _) = setup(&data).await;
     let meter = Arc::new(LinkMeter::new(|| 202_701));
     vfs.set_link_meter(Arc::clone(&meter));
+    let refusals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&refusals);
+    meter.on_refused(move |_, reason, name| seen.lock().unwrap().push((reason, name)));
     let link = uuid::Uuid::new_v4();
     let one = Limits {
         max_streams: 1,
@@ -2058,4 +2061,7 @@ async fn a_view_url_of_an_access_link_is_held_to_its_limits() {
     }
     meter.remove(link);
     assert_eq!(get(uri("one")).await.0, StatusCode::NOT_FOUND);
+    // Each refusal of a play is reported, for the Watchdog log.
+    let reasons: Vec<Refused> = refusals.lock().unwrap().iter().map(|r| r.0).collect();
+    assert_eq!(reasons, [Refused::Streams, Refused::Gone]);
 }

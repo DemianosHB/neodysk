@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -104,10 +104,14 @@ pub struct Unsaved {
 }
 
 /// What every usable access link may still do and has done this month.
+/// Told of a request a link's limits turned down: link, reason and what was asked for.
+type RefusalHook = Box<dyn Fn(Uuid, Refused, String) + Send + Sync>;
+
 pub struct LinkMeter {
     links: Mutex<HashMap<Uuid, Link>>,
     /// The current calendar month, as `year * 100 + month`.
     month: Box<dyn Fn() -> i32 + Send + Sync>,
+    refusals: OnceLock<RefusalHook>,
 }
 
 impl fmt::Debug for LinkMeter {
@@ -122,11 +126,24 @@ impl LinkMeter {
         Self {
             links: Mutex::new(HashMap::new()),
             month: Box::new(month),
+            refusals: OnceLock::new(),
         }
     }
 
     fn links(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Link>> {
         self.links.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Installs the receiver of [`Self::report_refused`]; the first one stays.
+    pub fn on_refused(&self, hook: impl Fn(Uuid, Refused, String) + Send + Sync + 'static) {
+        let _ = self.refusals.set(Box::new(hook));
+    }
+
+    /// A request for `name` was refused outside the play route, which writes its own record.
+    pub fn report_refused(&self, link: Uuid, refused: Refused, name: String) {
+        if let Some(hook) = self.refusals.get() {
+            hook(link, refused, name);
+        }
     }
 
     /// The current month.
@@ -237,9 +254,9 @@ impl LinkMeter {
         })
     }
 
-    /// Counts `bytes` on their way to the player and says how long to hold them back so the
-    /// link stays within its bandwidth. All streams of a link share one bucket. `None` once
-    /// the link is gone.
+    /// Says how long to hold `bytes` back so the link stays within its bandwidth. All
+    /// streams of a link share one bucket. `None` once the link is gone or past its end
+    /// date at `now_ms`. [`Self::served`] counts the bytes once they leave.
     #[allow(
         clippy::cast_precision_loss,
         reason = "a bandwidth bucket needs no exact bytes"
@@ -248,13 +265,12 @@ impl LinkMeter {
         clippy::significant_drop_tightening,
         reason = "the lock covers the check and the change"
     )]
-    pub fn take(&self, link: Uuid, bytes: u64, now: Instant) -> Option<Duration> {
-        let month = self.month();
+    pub fn take(&self, link: Uuid, bytes: u64, now_ms: i64, now: Instant) -> Option<Duration> {
         let mut links = self.links();
         let l = links.get_mut(&link)?;
-        l.roll(month);
-        l.used = l.used.saturating_add(bytes);
-        l.unsaved = l.unsaved.saturating_add(bytes);
+        if l.limits.expires_at.is_some_and(|at| now_ms >= at) {
+            return None;
+        }
         let rate = l.limits.max_bytes_per_sec as f64;
         if rate <= 0.0 {
             return Some(Duration::ZERO);
@@ -268,6 +284,16 @@ impl LinkMeter {
         } else {
             Duration::ZERO
         })
+    }
+
+    /// Counts `bytes` on their way to the player against the link's month.
+    pub fn served(&self, link: Uuid, bytes: u64) {
+        let month = self.month();
+        if let Some(l) = self.links().get_mut(&link) {
+            l.roll(month);
+            l.used = l.used.saturating_add(bytes);
+            l.unsaved = l.unsaved.saturating_add(bytes);
+        }
     }
 
     /// Hands out the bytes to write; [`Self::give_back`] returns what could not be written.
@@ -438,7 +464,7 @@ mod tests {
         });
         let t = Instant::now();
         let running = meter.acquire(link, "a", NOW, t).unwrap();
-        assert_eq!(meter.take(link, 150, t), Some(Duration::ZERO));
+        meter.served(link, 150);
         assert_eq!(meter.acquire(link, "b", NOW, t).unwrap_err(), Refused::Data);
         assert!(meter.acquire(link, "a", NOW, t).is_ok(), "may finish");
         drop(running);
@@ -452,7 +478,7 @@ mod tests {
         let (meter, link, _) = meter(Limits::default());
         meter.load_usage(link, 202_612, 7);
         meter.load_usage(link, 202_701, 40);
-        meter.take(link, 2, Instant::now());
+        meter.served(link, 2);
         assert_eq!(meter.used(link), 42);
         let unsaved = meter.take_unsaved();
         assert_eq!((unsaved.len(), unsaved[0].bytes), (1, 2));
@@ -471,10 +497,17 @@ mod tests {
         let other = Uuid::new_v4();
         meter.set_limits(other, limits);
         let t = Instant::now() + Duration::from_secs(1);
-        assert_eq!(meter.take(link, 1_000, t), Some(Duration::ZERO), "burst");
-        assert_eq!(meter.take(link, 500, t), Some(Duration::from_millis(500)));
-        assert_eq!(meter.take(link, 500, t), Some(Duration::from_secs(1)));
-        assert_eq!(meter.take(other, 400, t), Some(Duration::ZERO));
+        assert_eq!(
+            meter.take(link, 1_000, NOW, t),
+            Some(Duration::ZERO),
+            "burst"
+        );
+        assert_eq!(
+            meter.take(link, 500, NOW, t),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(meter.take(link, 500, NOW, t), Some(Duration::from_secs(1)));
+        assert_eq!(meter.take(other, 400, NOW, t), Some(Duration::ZERO));
     }
 
     #[test]
@@ -492,7 +525,14 @@ mod tests {
             },
         );
         assert_eq!(meter.acquire(link, "a", NOW, t).unwrap_err(), Refused::Gone);
+        // A response already running ends too.
+        assert_eq!(meter.take(link, 1, NOW, t), None);
+        assert_eq!(
+            meter.used(link),
+            0,
+            "nothing counts for a chunk that never left"
+        );
         meter.remove(link);
-        assert_eq!(meter.take(link, 1, t), None);
+        assert_eq!(meter.take(link, 1, NOW, t), None);
     }
 }

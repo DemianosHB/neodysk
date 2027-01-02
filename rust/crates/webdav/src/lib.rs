@@ -211,22 +211,30 @@ pub fn metered_body(body: Body, slot: infinidysk_core::link::Slot) -> Body {
             let Some(chunk) = chunks.next().await.transpose()? else {
                 return Ok::<_, axum::Error>(None);
             };
+            let bytes = chunk.len() as u64;
             let wait = slot
                 .meter()
                 .take(
                     slot.link(),
-                    chunk.len() as u64,
+                    bytes,
+                    unix_ms(),
                     tokio::time::Instant::now().into_std(),
                 )
-                .ok_or_else(|| {
-                    axum::Error::new(std::io::Error::other("the access link was revoked"))
-                })?;
+                .ok_or_else(|| axum::Error::new(std::io::Error::other("the access link ended")))?;
             if !wait.is_zero() {
                 tokio::time::sleep(wait).await;
             }
+            // After the wait: a player that left during it got nothing.
+            slot.meter().served(slot.link(), bytes);
             Ok(Some((chunk, (chunks, slot))))
         },
     ))
+}
+
+fn unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// The answer to a request an access link may not make.
@@ -554,16 +562,18 @@ async fn view(
             if let (Some(link), Some(counted), Some(meter)) =
                 (query.link, &query.stream, dav.vfs.link_meter())
             {
-                let now_ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+                let now_ms = unix_ms();
+                let refuse = |refused| {
+                    meter.report_refused(link, refused, node.name());
+                    link_refused(refused)
+                };
                 if !meter.usable(link, now_ms) {
-                    return link_refused(Refused::Gone);
+                    return refuse(Refused::Gone);
                 }
                 if !head && counted != UNCOUNTED {
                     match meter.acquire(link, counted, now_ms, Instant::now()) {
                         Ok(taken) => slot = Some(taken),
-                        Err(refused) => return link_refused(refused),
+                        Err(refused) => return refuse(refused),
                     }
                 }
             }

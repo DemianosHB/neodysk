@@ -381,7 +381,7 @@ mod tests {
         };
         assert!(first.update(cat.id, "Cat's TV", limits).await.unwrap());
         assert_eq!(first.resolve(&c).unwrap().label, "Cat's TV");
-        first.meter().take(cat.id, 5, std::time::Instant::now());
+        first.meter().served(cat.id, 5);
         first.flush_usage().await;
         let ended = Limits {
             expires_at: Some(1),
