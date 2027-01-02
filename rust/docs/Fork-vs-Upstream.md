@@ -12,6 +12,7 @@ New feat/fix/perf commits, reverts, dependency bumps (fix(deps), chore(deps), bu
 | Web UI pages for all of the above | — | **Ported** — `rust/ui/src/pages/` |
 | Archived NZB uploads: a ZIP, RAR or 7z holding NZBs is unpacked and every NZB becomes its own queue job, named after the member | — | **New** — SAB `addfile` and `POST /api/v1/queue`, `crates/queue/src/nzb/container.rs` |
 | Forwarding NZBs that cannot be streamed (full disc images) to a second SABnzbd, with progress, delete forwarding and a read-only `/forwarded` tree | — | **New** — `sab_fallback.*`, `crates/infinidysk/src/sab_forward.rs` |
+| Playing Blu-ray folder releases (main title as one file) outside Arr categories | Largest file in direct play | **New** — `crates/queue/src/import/disc.rs` |
 | Indexer RSS/Atom feeds per category, with filters and one-click enqueue (#580) | — | **New** — `crates/indexer` `feed`, `feeds` setting, Feeds page |
 | Watchlist sync from Trakt, MDBList and Plex (#800), per-user Trakt app, preflight by default | — | **New** — `crates/infinidysk/src/watchlists`, `watchlists` setting, Watchlists page |
 | SOCKS5 outbound proxy with bypass list, for NNTP, indexer, Watchtower and NZB-fetch traffic | Provider connections only, no bypass list | **Ported** — `crates/proxy`, `proxy.socks5` / `proxy.socks5_bypass` |

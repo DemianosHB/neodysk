@@ -1,0 +1,281 @@
+//! Blu-ray folders (#1380): the main title, or the episodes of a series disc, is published
+//! as one `.m2ts` and the disc's other files are left out.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use infinidysk_core::episode::{episode_code, episode_tag, names_season};
+use infinidysk_core::mpls::{self, Playlist};
+use infinidysk_core::{FileMeta, MultipartFile};
+
+use super::{Error, Job, Output, Volume, join_all};
+use crate::names;
+
+/// The most playlists read; discs with decoys list a few hundred.
+const MAX_PLAYLISTS: usize = 2000;
+/// Bytes of the first clip read to tell whether it is scrambled.
+const PROBE: u64 = 192;
+
+fn extension(name: &str) -> Option<(&str, String)> {
+    name.rsplit_once('.')
+        .map(|(stem, ext)| (stem, ext.to_ascii_lowercase()))
+}
+
+pub(super) fn is_playlist(output: &Output) -> bool {
+    output
+        .path
+        .last()
+        .and_then(|n| extension(n))
+        .is_some_and(|(_, e)| e == "mpls")
+}
+
+fn same(path: &[String], other: &[&str]) -> bool {
+    path.len() == other.len()
+        && path
+            .iter()
+            .zip(other)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+/// Where a disc lies: the folder above `BDMV`, or the one folder of a disc posted without
+/// its tree.
+#[derive(Clone, PartialEq, Eq)]
+struct Root {
+    dirs: Vec<String>,
+    tree: bool,
+}
+
+impl Root {
+    fn of(playlist: &[String]) -> Self {
+        let dirs = &playlist[..playlist.len().saturating_sub(1)];
+        match dirs {
+            [above @ .., bdmv, list]
+                if bdmv.eq_ignore_ascii_case("BDMV") && list.eq_ignore_ascii_case("PLAYLIST") =>
+            {
+                Self {
+                    dirs: above.to_vec(),
+                    tree: true,
+                }
+            }
+            _ => Self {
+                dirs: dirs.to_vec(),
+                tree: false,
+            },
+        }
+    }
+
+    /// `path` below this root, when it is below it.
+    fn below<'a>(&self, path: &'a [String]) -> Option<&'a [String]> {
+        let (head, rest) = path.split_at_checked(self.dirs.len())?;
+        head.iter()
+            .zip(&self.dirs)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            .then_some(rest)
+    }
+
+    /// The clip number of `path`, when it is one of this disc's clips.
+    fn clip<'a>(&self, path: &'a [String]) -> Option<&'a str> {
+        let rest = self.below(path)?;
+        let (name, dirs) = rest.split_last()?;
+        let (stem, ext) = extension(name)?;
+        let stream: &[&str] = if self.tree { &["BDMV", "STREAM"] } else { &[] };
+        (ext == "m2ts" && same(dirs, stream)).then_some(stem)
+    }
+
+    /// Whether `path` is part of the disc and not to be published.
+    fn owns(&self, path: &[String]) -> bool {
+        let Some(rest) = self.below(path) else {
+            return false;
+        };
+        if self.tree {
+            rest.first().is_some_and(|d| {
+                ["BDMV", "AACS", "CERTIFICATE"]
+                    .iter()
+                    .any(|k| d.eq_ignore_ascii_case(k))
+            })
+        } else {
+            rest.len() == 1
+                && extension(&rest[0])
+                    .is_some_and(|(_, e)| ["m2ts", "mpls", "clpi", "bdmv"].contains(&e.as_str()))
+        }
+    }
+}
+
+/// `outputs` with a Blu-ray folder replaced by what to play from it. Unchanged without a
+/// usable playlist, so the largest video is still found.
+pub(super) async fn collapse(
+    job: &Arc<Job>,
+    outputs: Vec<Output>,
+    release: &str,
+) -> Result<Vec<Output>, Error> {
+    let mut roots: Vec<Root> = outputs
+        .iter()
+        .filter(|o| is_playlist(o))
+        .map(|o| Root::of(&o.path))
+        .collect();
+    // A tree also holds a backup of its playlists.
+    if roots.iter().any(|r| r.tree) {
+        roots.retain(|r| r.tree);
+    }
+    let Some(root) = roots.first().cloned() else {
+        return Ok(outputs);
+    };
+    // ponytail: one disc per release; a set of discs keeps its files.
+    if roots.iter().any(|r| *r != root) {
+        return Ok(outputs);
+    }
+    let clips: HashMap<String, usize> = outputs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| Some((root.clip(&o.path)?.to_owned(), i)))
+        .collect();
+    let sizes: HashMap<String, u64> = clips
+        .iter()
+        .map(|(clip, &i)| (clip.clone(), outputs[i].meta.size()))
+        .collect();
+    let playlists = read_playlists(job, &outputs, &root).await;
+    let Some(main) = mpls::main_title(&playlists, &sizes) else {
+        return Ok(outputs);
+    };
+
+    let first = main.items.first().and_then(|i| clips.get(&i.clip));
+    let protected = outputs.iter().any(|o| {
+        root.below(&o.path)
+            .and_then(<[String]>::first)
+            .is_some_and(|d| d.eq_ignore_ascii_case("AACS"))
+    });
+    if protected && let Some(&first) = first {
+        let volume = Volume::of("clip".to_owned(), &outputs[first].meta);
+        if scrambled(&volume.read(job, 0, PROBE).await?) {
+            return Err(Error::Unsupported(
+                "Encrypted discs cannot be played.".to_owned(),
+            ));
+        }
+    }
+
+    let stem = names::sanitize(release).unwrap_or_else(|| "disc".to_owned());
+    let mut titles: Vec<(String, &Playlist)> = vec![(format!("{stem}.m2ts"), main)];
+    if names_season(release) {
+        let episodes = mpls::episodes(&playlists, &sizes);
+        if !episodes.is_empty() {
+            let Some(tag) = episode_tag(release) else {
+                return Err(Error::Unsupported(
+                    "This disc holds several episodes and the release name does not say which \
+                     is first."
+                        .to_owned(),
+                ));
+            };
+            titles = (tag.first..)
+                .zip(episodes)
+                .map(|(n, p)| (format!("{}.m2ts", episode_code(tag.season, n)), p))
+                .collect();
+        }
+    }
+
+    let mut published = Vec::new();
+    for (name, playlist) in titles {
+        let unplayable = || {
+            Error::Unsupported(
+                "This disc splits a title into clips that cannot be played as one file.".to_owned(),
+            )
+        };
+        if !mpls::seamless(&playlist.items) {
+            return Err(unplayable());
+        }
+        let parts: Vec<&Output> = playlist
+            .items
+            .iter()
+            .filter_map(|i| clips.get(&i.clip).map(|&at| &outputs[at]))
+            .collect();
+        let (meta, origin) = joined(&parts).ok_or_else(unplayable)?;
+        published.push(Output {
+            path: vec![name],
+            meta,
+            origin,
+        });
+    }
+    published.extend(outputs.into_iter().filter(|o| !root.owns(&o.path)));
+    Ok(published)
+}
+
+async fn read_playlists(job: &Arc<Job>, outputs: &[Output], root: &Root) -> Vec<Playlist> {
+    let lists: Vec<(u32, Volume, u64)> = outputs
+        .iter()
+        .filter(|o| is_playlist(o) && Root::of(&o.path) == *root)
+        .filter_map(|o| {
+            let (stem, _) = extension(o.path.last()?)?;
+            let size = o.meta.size();
+            (size <= mpls::MAX_BYTES).then(|| {
+                (
+                    stem.parse().ok(),
+                    Volume::of(stem.to_owned(), &o.meta),
+                    size,
+                )
+            })
+        })
+        .filter_map(|(number, volume, size)| Some((number?, volume, size)))
+        .take(MAX_PLAYLISTS)
+        .collect();
+    let reads = lists.into_iter().map(|(number, volume, size)| {
+        let job = Arc::clone(job);
+        async move {
+            let data = volume.read(&job, 0, size).await.ok()?;
+            Some(Playlist {
+                number,
+                items: mpls::parse(&data)?,
+            })
+        }
+    });
+    join_all(reads).await.into_iter().flatten().collect()
+}
+
+/// Transport scrambling bits of the first packet of an `.m2ts` (4 bytes of arrival time,
+/// then the TS header).
+fn scrambled(packet: &[u8]) -> bool {
+    matches!(packet.get(4..8), Some([0x47, _, _, flags]) if flags & 0xC0 != 0)
+}
+
+/// The clips as one file: a single clip as it is, several stitched together. `None` for
+/// clips that only read on their own (compressed or encrypted members).
+fn joined(clips: &[&Output]) -> Option<(FileMeta, super::Origin)> {
+    let [first, rest @ ..] = clips else {
+        return None;
+    };
+    if rest.is_empty() {
+        return Some((first.meta.clone(), first.origin));
+    }
+    let mut parts = Vec::new();
+    for clip in clips {
+        match &clip.meta {
+            FileMeta::Nzb(_) => parts.extend(Volume::of(String::new(), &clip.meta).parts),
+            FileMeta::Multipart(m) if m.crypt.is_none() && m.unverified.is_none() => {
+                parts.extend(m.parts.clone());
+            }
+            _ => return None,
+        }
+    }
+    let meta = FileMeta::Multipart(MultipartFile {
+        parts,
+        crypt: None,
+        unverified: None,
+    });
+    Some((meta, first.origin))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_a_scrambled_packet_and_the_disc_a_file_belongs_to() {
+        assert!(scrambled(&[0, 0, 0, 0, 0x47, 0, 0, 0x90]));
+        assert!(!scrambled(&[0, 0, 0, 0, 0x47, 0, 0, 0x10]));
+        assert!(!scrambled(&[0x47]));
+        let path = |p: &str| p.split('/').map(str::to_owned).collect::<Vec<_>>();
+        let root = Root::of(&path("a/BDMV/PLAYLIST/00000.mpls"));
+        assert_eq!(root.clip(&path("a/bdmv/stream/00001.M2TS")), Some("00001"));
+        assert_eq!(root.clip(&path("a/BDMV/STREAM/SSIF/00001.ssif")), None);
+        assert!(root.owns(&path("a/BDMV/BACKUP/x.bdmv")) && root.owns(&path("a/AACS/k.inf")));
+        assert!(!root.owns(&path("a/notes.txt")) && !root.owns(&path("b/BDMV/x")));
+    }
+}
