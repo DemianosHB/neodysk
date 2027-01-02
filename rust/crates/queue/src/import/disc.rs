@@ -164,7 +164,10 @@ pub(super) async fn collapse(
     let stem = names::sanitize(release).unwrap_or_else(|| "disc".to_owned());
     let mut titles: Vec<(String, &Playlist)> = vec![(format!("{stem}.m2ts"), main)];
     if names_season(release) {
-        let Some(episodes) = mpls::series(&playlists, &sizes).filter(|_| complete) else {
+        // Numbering takes at least two titles of similar length.
+        let Some(episodes) =
+            mpls::series(&playlists, &sizes).filter(|found| complete && found.len() >= 2)
+        else {
             return Err(Error::Unsupported(
                 "The episodes on this disc cannot be told apart.".to_owned(),
             ));
@@ -175,12 +178,10 @@ pub(super) async fn collapse(
                     .to_owned(),
             ));
         };
-        if episodes.len() > 1 {
-            titles = (tag.first..)
-                .zip(episodes)
-                .map(|(n, p)| (format!("{}.m2ts", episode_code(tag.season, n)), p))
-                .collect();
-        }
+        titles = (tag.first..)
+            .zip(episodes)
+            .map(|(n, p)| (format!("{}.m2ts", episode_code(tag.season, n)), p))
+            .collect();
     }
 
     let mut published = Vec::new();

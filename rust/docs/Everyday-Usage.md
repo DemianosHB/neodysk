@@ -65,7 +65,7 @@ A run that finds more than 5% of your links dead waits for you to review the lis
 
 ## Blu-ray folder releases
 
-A release that is a Blu-ray folder (`BDMV`) plays its main title: neodysk reads the disc's playlists, leaves out menus, extras and decoy lists (under 10 minutes, a clip repeated or missing) and takes the longest. It appears as one seekable `.m2ts` named after the release; the disc's other files are not listed. A series disc whose release name says the first episode (`S01E03`) lists one file per episode, numbered from there. It fails with the reason instead when the numbering could be wrong: another title is also long enough to be an episode, a playlist misses a clip, or not every playlist can be read. With such a playlist a movie disc keeps its files as they are.
+A release that is a Blu-ray folder (`BDMV`) plays its main title: neodysk reads the disc's playlists, leaves out menus, extras and decoy lists (under 10 minutes, a clip repeated or missing) and takes the longest. It appears as one seekable `.m2ts` named after the release; the disc's other files are not listed. A series disc whose release name says the first episode (`S01E03`) lists one file per episode, numbered from there. It fails with the reason instead when the numbering could be wrong: fewer than two titles look like episodes, another title is also long enough to be one, a playlist misses a clip, or not every playlist can be read. With such a playlist a movie disc keeps its files as they are.
 
 This applies to direct play and to imports in categories no Sonarr or Radarr uses. Not supported, and failing with the reason:
 
