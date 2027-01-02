@@ -1,4 +1,4 @@
-//! Watchlist sync (#800): titles on a Trakt, Plex or `MDBList` list, or the approved requests
+//! Watchlist sync (#800): titles on a Trakt, Plex, `MDBList`, Simkl or `AniList` list, or the approved requests
 //! of an Overseerr or Jellyseerr instance (#901), are searched with a search profile and either
 //! prepared (preflight, so the addon shows them as ready) or queued.
 //!
@@ -7,6 +7,7 @@
 //! `watchlist_items`, so a title is handled once and a failed one is retried a few times
 //! with growing pauses, then given up.
 
+pub mod anilist;
 mod api;
 mod decline;
 mod hook;
@@ -15,6 +16,7 @@ pub mod item;
 pub mod mdblist;
 pub mod plex;
 pub mod seerr;
+pub mod simkl;
 pub mod trakt;
 
 use std::collections::{HashMap, HashSet};
@@ -60,6 +62,9 @@ pub struct Endpoints {
     /// Plex's discover service, which serves the watchlist.
     pub plex_discover: String,
     pub mdblist: String,
+    pub simkl: String,
+    /// `AniList`'s GraphQL endpoint.
+    pub anilist: String,
 }
 
 impl Default for Endpoints {
@@ -69,6 +74,8 @@ impl Default for Endpoints {
             plex: "https://plex.tv".to_owned(),
             plex_discover: "https://discover.provider.plex.tv".to_owned(),
             mdblist: "https://api.mdblist.com".to_owned(),
+            simkl: "https://api.simkl.com".to_owned(),
+            anilist: "https://graphql.anilist.co".to_owned(),
         }
     }
 }
@@ -112,6 +119,8 @@ struct SourceState {
     /// A service asked us to slow down until then.
     hold_until: Option<Instant>,
     device: Option<Device>,
+    /// Simkl: the list as last read, and the account's last change then.
+    simkl: Option<(String, Vec<ListItem>)>,
 }
 
 /// The scheduler and what it knows about each source.
@@ -463,6 +472,14 @@ impl Watchlists {
                 // The token does not expire; a refused one means connecting again.
                 self.plex(source).items(&auth.access_token).await
             }
+            WatchlistKind::Anilist => {
+                anilist::Anilist {
+                    base: &self.endpoints.anilist,
+                }
+                .items(&source.list)
+                .await
+            }
+            WatchlistKind::Simkl => self.fetch_simkl(source, at).await,
             WatchlistKind::Trakt => {
                 let trakt = self.trakt(source);
                 let mut auth = self
@@ -485,6 +502,58 @@ impl Watchlists {
                     other => other,
                 }
             }
+        }
+    }
+
+    /// The plan-to-watch list, read again only when the account changed since the last
+    /// run: Simkl asks clients to check that first.
+    async fn fetch_simkl(
+        &self,
+        source: &WatchlistSource,
+        at: i64,
+    ) -> Result<Vec<ListItem>, SourceError> {
+        let simkl = self.simkl(source);
+        let mut auth = self
+            .db
+            .watchlist_auth(&source.id)
+            .await
+            .map_err(|e| db_error(&e))?
+            .ok_or(SourceError::NeedsReconnect)?;
+        let mut fresh = false;
+        if auth.expires_at - trakt::REFRESH_MARGIN_MS <= at {
+            auth = self
+                .store_tokens(source, simkl.refresh(&auth.refresh_token, at).await?, at)
+                .await?;
+            fresh = true;
+        }
+        let changed = match simkl.last_activity(&auth.access_token).await {
+            // A token that ended early: one refresh, then one more try.
+            Err(SourceError::NeedsReconnect) if !fresh => {
+                auth = self
+                    .store_tokens(source, simkl.refresh(&auth.refresh_token, at).await?, at)
+                    .await?;
+                simkl.last_activity(&auth.access_token).await?
+            }
+            other => other?,
+        };
+        let seen = self
+            .lock()
+            .get(&source.id)
+            .and_then(|state| state.simkl.clone());
+        if let Some((last, items)) = seen
+            && last == changed
+        {
+            return Ok(items);
+        }
+        let items = simkl.plan_to_watch(&auth.access_token).await?;
+        self.lock().entry(source.id.clone()).or_default().simkl = Some((changed, items.clone()));
+        Ok(items)
+    }
+
+    fn simkl<'a>(&'a self, source: &'a WatchlistSource) -> simkl::Simkl<'a> {
+        simkl::Simkl {
+            base: &self.endpoints.simkl,
+            client_id: &source.simkl_client_id,
         }
     }
 
@@ -512,6 +581,15 @@ impl Watchlists {
         at: i64,
     ) -> Result<WatchlistAuthRow, SourceError> {
         let tokens = trakt.refresh(&auth.refresh_token, at).await?;
+        self.store_tokens(source, tokens, at).await
+    }
+
+    async fn store_tokens(
+        &self,
+        source: &WatchlistSource,
+        tokens: trakt::Tokens,
+        at: i64,
+    ) -> Result<WatchlistAuthRow, SourceError> {
         let stored = WatchlistAuthRow {
             access_token: tokens.access_token,
             refresh_token: tokens.refresh_token,
@@ -692,6 +770,7 @@ mod tests {
             imdb: None,
             tmdb: Some(1),
             tvdb: None,
+            anilist: None,
             request: Some(1),
             is_4k: false,
             media_id: None,

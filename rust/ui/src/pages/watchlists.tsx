@@ -45,7 +45,7 @@ const stateTone: Record<string, Tone> = {
 };
 
 /**
- * Watchlists (Trakt, Plex, MDBList) and Overseerr/Jellyseerr requests: titles are searched and
+ * Watchlists (Trakt, Plex, MDBList, Simkl, AniList) and Overseerr/Jellyseerr requests: titles are searched and
  * prepared or queued (#800, #901).
  */
 export function Watchlists() {
@@ -103,10 +103,10 @@ export function Watchlists() {
 
   const store = (next: Source) => {
     const previous = configured.find((s) => s.id === next.id && next.id !== "");
-    // The stored sign-in belongs to the Trakt app it was made with; another app needs a new one.
+    // The stored sign-in belongs to the Trakt or Simkl app it was made with; another app needs a new one.
     const reconnect =
-      previous?.kind === "trakt" &&
-      (previous.trakt_client_id !== next.trakt_client_id || previous.trakt_client_secret !== next.trakt_client_secret);
+      (previous?.kind === "trakt" && (previous.trakt_client_id !== next.trakt_client_id || previous.trakt_client_secret !== next.trakt_client_secret)) ||
+      (previous?.kind === "simkl" && previous.simkl_client_id !== next.simkl_client_id);
     save(
       previous ? configured.map((s) => (s.id === next.id ? next : s)) : [...configured, next],
       () => {
@@ -154,7 +154,7 @@ export function Watchlists() {
                     />
                     {t("watchlists.on")}
                   </label>
-                  {(view.kind === "trakt" || view.kind === "plex") &&
+                  {(view.kind === "trakt" || view.kind === "plex" || view.kind === "simkl") &&
                     (view.connected ? (
                       <Button size="sm" variant="outline" disabled={disconnect.isPending} onClick={() => disconnect.mutate(view.id)}>
                         <Unlink className="size-4" /> {t("watchlists.disconnect")}
@@ -245,7 +245,7 @@ export function Watchlists() {
         confirm={t("watchlists.remove_dialog.confirm")}
         onConfirm={() => removing !== null && save(configured.filter((s) => s.id !== removing), () => setRemoving(null))}
       />
-      {connecting && <Connect id={connecting} name={sourceOf(connecting)?.name ?? ""} plex={sourceOf(connecting)?.kind === "plex"} onClose={() => setConnecting(null)} />}
+      {connecting && <Connect id={connecting} name={sourceOf(connecting)?.name ?? ""} kind={sourceOf(connecting)?.kind ?? "trakt"} onClose={() => setConnecting(null)} />}
     </div>
   );
 }
@@ -380,6 +380,8 @@ const kindLabels = {
   mdblist: "watchlists.kind.mdblist",
   plex: "watchlists.kind.plex",
   seerr: "watchlists.kind.seerr",
+  simkl: "watchlists.kind.simkl",
+  anilist: "watchlists.kind.anilist",
 } as const satisfies Record<Source["kind"], MessageKey>;
 
 /** Where Overseerr/Jellyseerr sends its webhook, and the token it sends along. */
@@ -525,8 +527,14 @@ function Items({ id, seerr }: { id: string; seerr: boolean }) {
   );
 }
 
-/** The Trakt device flow: a code to type at Trakt, then waiting for the approval. */
-function Connect({ id, name, plex, onClose }: { id: string; name: string; plex: boolean; onClose: () => void }) {
+const connectDescriptions = {
+  trakt: "watchlists.connect_dialog.description",
+  plex: "watchlists.connect_dialog.description_plex",
+  simkl: "watchlists.connect_dialog.description_simkl",
+} as const satisfies Record<string, MessageKey>;
+
+/** A device flow or PIN: a code to type at the service, then waiting for the approval. */
+function Connect({ id, name, kind, onClose }: { id: string; name: string; kind: Source["kind"]; onClose: () => void }) {
   const { t } = useTranslation();
   const client = useQueryClient();
   const start = useQuery({
@@ -567,7 +575,7 @@ function Connect({ id, name, plex, onClose }: { id: string; name: string; plex: 
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t("watchlists.connect_dialog.title", { name })}</DialogTitle>
-          <DialogDescription>{plex ? t("watchlists.connect_dialog.description_plex") : t("watchlists.connect_dialog.description")}</DialogDescription>
+          <DialogDescription>{t(connectDescriptions[kind === "plex" || kind === "simkl" ? kind : "trakt"])}</DialogDescription>
         </DialogHeader>
         {start.isPending && <Loader2 className="text-muted-foreground mx-auto animate-spin" />}
         {start.isError && <Failure error={start.error} />}
@@ -624,12 +632,13 @@ function SourceDialog({
   const [clientSecret, setClientSecret] = useState(source?.trakt_client_secret ?? "");
   const [apiKey, setApiKey] = useState((source?.kind === "seerr" ? source.seerr_api_key : source?.mdblist_api_key) ?? "");
   const [seerrUrl, setSeerrUrl] = useState(source?.seerr_url ?? "");
+  const [simklId, setSimklId] = useState(source?.simkl_client_id ?? "");
   const [interval, setIntervalMinutes] = useState(source?.poll_interval_minutes ?? 30);
   const [limit, setLimit] = useState(source?.limit_per_run ?? 20);
   const [backlog, setBacklog] = useState(source?.backlog ?? false);
   const [declineGivenUp, setDeclineGivenUp] = useState(source?.decline_given_up ?? false);
   const [userProfiles, setUserProfiles] = useState<UserProfile[]>(source?.seerr_user_profiles ?? []);
-  const values = [kind, name, profile, profile4k, action, category, list, clientId, clientSecret, apiKey, seerrUrl, interval, limit, backlog, declineGivenUp, userProfiles];
+  const values = [kind, name, profile, profile4k, action, category, list, clientId, clientSecret, apiKey, seerrUrl, simklId, interval, limit, backlog, declineGivenUp, userProfiles];
   // The first render's values: what a dirty form is compared with.
   const [initial] = useState(() => JSON.stringify(values));
   const guard = useDiscardGuard(JSON.stringify(values) !== initial, onClose);
@@ -641,7 +650,11 @@ function SourceDialog({
       ? clientId.trim() !== "" && clientSecret.trim() !== ""
       : kind === "seerr"
         ? URL.canParse(seerrUrl.trim()) && apiKey.trim() !== ""
-        : kind === "plex" || (apiKey.trim() !== "" && list.trim() !== ""));
+        : kind === "simkl"
+          ? simklId.trim() !== ""
+          : kind === "anilist"
+            ? list.trim() !== ""
+            : kind === "plex" || (apiKey.trim() !== "" && list.trim() !== ""));
   const submit = () =>
     onSave({
       id: source?.id ?? "",
@@ -657,7 +670,8 @@ function SourceDialog({
       limit_per_run: limit,
       category: action === "enqueue" ? category || categories[0] || "" : "",
       backlog,
-      list: kind === "trakt" || kind === "mdblist" ? list.trim() : "",
+      list: kind === "trakt" || kind === "mdblist" || kind === "anilist" ? list.trim() : "",
+      simkl_client_id: kind === "simkl" ? simklId.trim() : "",
       trakt_client_id: kind === "trakt" ? clientId.trim() : "",
       trakt_client_secret: kind === "trakt" ? clientSecret.trim() : "",
       mdblist_api_key: kind === "mdblist" ? apiKey.trim() : "",
@@ -688,6 +702,8 @@ function SourceDialog({
                 <SelectItem value="trakt">{t("watchlists.kind.trakt")}</SelectItem>
                 <SelectItem value="mdblist">{t("watchlists.kind.mdblist")}</SelectItem>
                 <SelectItem value="plex">{t("watchlists.kind.plex")}</SelectItem>
+                <SelectItem value="simkl">{t("watchlists.kind.simkl")}</SelectItem>
+                <SelectItem value="anilist">{t("watchlists.kind.anilist")}</SelectItem>
                 <SelectItem value="seerr">{t("watchlists.kind.seerr")}</SelectItem>
               </SelectContent>
             </Select>
@@ -716,6 +732,14 @@ function SourceDialog({
             </>
           ) : kind === "plex" ? (
             <p className="text-muted-foreground text-sm">{t("watchlists.hint.plex")}</p>
+          ) : kind === "simkl" ? (
+            <Field id="wl-simkl-id" label={t("watchlists.field.simkl_client_id")} hint={t("watchlists.hint.simkl_app")}>
+              <Input id="wl-simkl-id" className="font-mono" value={simklId} onChange={(e) => setSimklId(e.target.value)} {...notAPassword} />
+            </Field>
+          ) : kind === "anilist" ? (
+            <Field id="wl-list" label={t("watchlists.field.anilist_user")} hint={t("watchlists.hint.anilist_user")}>
+              <Input id="wl-list" value={list} onChange={(e) => setList(e.target.value)} {...notAPassword} />
+            </Field>
           ) : kind === "seerr" ? (
             <>
               <p className="text-muted-foreground text-sm">{t("watchlists.hint.seerr")}</p>

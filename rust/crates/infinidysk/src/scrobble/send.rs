@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use super::mdblist::Mdblist;
 use super::service::{Bases, Service};
-use super::simkl::Simkl;
 use crate::watchlists::item::SourceError;
+use crate::watchlists::simkl::Simkl;
 use crate::watchlists::trakt::{REFRESH_MARGIN_MS, Tokens, Trakt};
 /// How often one report is tried.
 const ATTEMPTS: u32 = 3;

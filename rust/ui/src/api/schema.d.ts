@@ -7597,7 +7597,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2d643-1fb6-7649-9279-8c683262281b
+             * @default 01a2d654-d9ad-71b4-8ed1-83afda92d354
              */
             id: string;
             /**
@@ -10381,7 +10381,7 @@ export interface components {
          * @description Where a watchlist source reads its list from (#800).
          * @enum {string}
          */
-        WatchlistKind: "trakt" | "mdblist" | "plex" | "seerr";
+        WatchlistKind: "trakt" | "mdblist" | "plex" | "seerr" | "simkl" | "anilist";
         /** @description A list watched for titles to prepare or queue (#800). Fork-only, no v1 mapping. */
         WatchlistSource: {
             /** @default preflight */
@@ -10427,7 +10427,7 @@ export interface components {
             limit_per_run: number;
             /**
              * @description The list: Trakt `watchlist` (or empty) or a user list slug; `MDBList` `user/slug` or
-             *     a list id.
+             *     a list id; `AniList` the user name.
              * @default
              */
             list: string;
@@ -10474,6 +10474,11 @@ export interface components {
              * @default []
              */
             seerr_user_profiles: components["schemas"]["SeerrUserProfile"][];
+            /**
+             * @description Simkl: the client id of the user's own Simkl app.
+             * @default
+             */
+            simkl_client_id: string;
             /**
              * @description Trakt: the client id of the user's own Trakt app.
              * @default

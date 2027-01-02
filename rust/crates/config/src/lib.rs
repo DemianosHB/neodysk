@@ -563,6 +563,10 @@ pub enum WatchlistKind {
     /// The approved requests of an Overseerr, Jellyseerr or Seerr instance (#901), read with
     /// its API key; its webhook can wake the source between runs.
     Seerr,
+    /// The "Plan to Watch" list of a Simkl account, through the user's own Simkl app.
+    Simkl,
+    /// The public "Planning" anime list of an `AniList` user.
+    Anilist,
 }
 
 /// What a watchlist source does with each new item.
@@ -621,7 +625,7 @@ pub struct WatchlistSource {
     /// added afterwards, so connecting a long list does not start work unannounced.
     pub backlog: bool,
     /// The list: Trakt `watchlist` (or empty) or a user list slug; `MDBList` `user/slug` or
-    /// a list id.
+    /// a list id; `AniList` the user name.
     pub list: String,
     /// Trakt: the client id of the user's own Trakt app.
     pub trakt_client_id: String,
@@ -629,6 +633,8 @@ pub struct WatchlistSource {
     pub trakt_client_secret: Secret,
     /// `MDBList`: the account's API key. Masked like the other secrets.
     pub mdblist_api_key: Secret,
+    /// Simkl: the client id of the user's own Simkl app.
+    pub simkl_client_id: String,
     /// Seerr: the address of the Overseerr, Jellyseerr or Seerr instance.
     pub seerr_url: String,
     /// Seerr: its API key (Settings → General). Masked like the other secrets.
@@ -670,6 +676,7 @@ impl Default for WatchlistSource {
             trakt_client_id: String::new(),
             trakt_client_secret: Secret::default(),
             mdblist_api_key: Secret::default(),
+            simkl_client_id: String::new(),
             seerr_url: String::new(),
             seerr_api_key: Secret::default(),
             hook_token: Secret::default(),
@@ -690,6 +697,7 @@ impl WatchlistSource {
         self.trakt_client_id = self.trakt_client_id.trim().to_owned();
         self.trakt_client_secret = Secret(self.trakt_client_secret.0.trim().to_owned());
         self.mdblist_api_key = Secret(self.mdblist_api_key.0.trim().to_owned());
+        self.simkl_client_id = self.simkl_client_id.trim().to_owned();
         self.seerr_url = self.seerr_url.trim().trim_end_matches('/').to_owned();
         self.seerr_api_key = Secret(self.seerr_api_key.0.trim().to_owned());
         self.hook_token = Secret(self.hook_token.0.trim().to_owned());
@@ -796,6 +804,22 @@ impl WatchlistSource {
             }
             // Nothing to enter: the PIN login on the page does the rest.
             WatchlistKind::Plex => {}
+            WatchlistKind::Simkl => {
+                if self.simkl_client_id.is_empty() {
+                    return Err(invalid(
+                        "watchlists.simkl_client_id",
+                        "Simkl needs the client id of your own Simkl app".to_owned(),
+                    ));
+                }
+            }
+            WatchlistKind::Anilist => {
+                if self.list.is_empty() {
+                    return Err(invalid(
+                        "watchlists.list",
+                        "AniList needs the user name whose list is read".to_owned(),
+                    ));
+                }
+            }
             WatchlistKind::Mdblist => {
                 if self.mdblist_api_key.0.is_empty() {
                     return Err(invalid(

@@ -13,7 +13,7 @@ use utoipa::ToSchema;
 
 use super::item::SourceError;
 use super::plex::{self, Checked};
-use super::trakt::{Poll, Trakt};
+use super::trakt::Poll;
 use super::{DeclineError, Device, Watchlists};
 use crate::admin::{Admin, Fail};
 use crate::config::{MASK, WatchlistAction, WatchlistKind, WatchlistSource};
@@ -164,8 +164,8 @@ impl Watchlists {
                 *slot += count;
             }
             let connected = match source.kind {
-                WatchlistKind::Mdblist | WatchlistKind::Seerr => true,
-                WatchlistKind::Trakt | WatchlistKind::Plex => {
+                WatchlistKind::Mdblist | WatchlistKind::Seerr | WatchlistKind::Anilist => true,
+                WatchlistKind::Trakt | WatchlistKind::Plex | WatchlistKind::Simkl => {
                     self.db.watchlist_auth(&source.id).await?.is_some()
                 }
             };
@@ -199,7 +199,7 @@ impl Watchlists {
         Ok(out)
     }
 
-    /// Starts the login of the source: Trakt's device flow or a Plex PIN.
+    /// Starts the login of the source: Trakt's or Simkl's device flow, or a Plex PIN.
     pub async fn connect_start(
         &self,
         source: &WatchlistSource,
@@ -217,13 +217,11 @@ impl Watchlists {
                 interval: 5,
             });
         }
-        let code = Trakt {
-            base: &self.endpoints.trakt,
-            client_id: &source.trakt_client_id,
-            client_secret: &source.trakt_client_secret.0,
-        }
-        .device_code()
-        .await?;
+        let code = if source.kind == WatchlistKind::Simkl {
+            self.simkl(source).device_code(false).await?
+        } else {
+            self.trakt(source).device_code().await?
+        };
         self.lock().entry(source.id.clone()).or_default().device = Some(Device {
             code: code.device_code,
             until: Instant::now() + Duration::from_secs(code.expires_in),
@@ -236,7 +234,7 @@ impl Watchlists {
         })
     }
 
-    /// Asks Trakt whether the code was approved; on approval the login is stored.
+    /// Asks Trakt or Simkl whether the code was approved; on approval the login is stored.
     pub async fn connect_poll(
         &self,
         source: &WatchlistSource,
@@ -282,12 +280,12 @@ impl Watchlists {
                 }
             });
         }
-        let trakt = Trakt {
-            base: &self.endpoints.trakt,
-            client_id: &source.trakt_client_id,
-            client_secret: &source.trakt_client_secret.0,
+        let polled = if source.kind == WatchlistKind::Simkl {
+            self.simkl(source).poll(&code, at).await?
+        } else {
+            self.trakt(source).poll(&code, at).await?
         };
-        Ok(match trakt.poll(&code, at).await? {
+        Ok(match polled {
             Poll::Pending | Poll::SlowDown => "pending",
             Poll::Denied => {
                 self.lock().entry(source.id.clone()).or_default().device = None;
@@ -307,7 +305,12 @@ impl Watchlists {
                     .set_watchlist_auth(&source.id, &auth, at)
                     .await
                     .map_err(|e| super::db_error(&e))?;
-                self.lock().entry(source.id.clone()).or_default().device = None;
+                let mut state = self.lock();
+                let entry = state.entry(source.id.clone()).or_default();
+                entry.device = None;
+                // It may be another account now.
+                entry.simkl = None;
+                drop(state);
                 self.run_soon(&source.id);
                 "connected"
             }
@@ -367,11 +370,14 @@ fn test_target(body: &TestBody, saved: Option<&WatchlistSource>) -> Result<(Stri
 
 async fn connect_source(admin: &Admin, id: &str) -> Result<WatchlistSource, Fail> {
     let source = source(admin, id).await?;
-    if matches!(source.kind, WatchlistKind::Trakt | WatchlistKind::Plex) {
+    if matches!(
+        source.kind,
+        WatchlistKind::Trakt | WatchlistKind::Plex | WatchlistKind::Simkl
+    ) {
         Ok(source)
     } else {
         Err(Fail::Bad(
-            "Only a Trakt or Plex watchlist connects this way".to_owned(),
+            "Only a Trakt, Simkl or Plex watchlist connects this way".to_owned(),
         ))
     }
 }

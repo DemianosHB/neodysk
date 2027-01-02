@@ -11,7 +11,6 @@ pub mod media;
 pub mod plays;
 pub mod send;
 pub mod service;
-pub mod simkl;
 pub mod tracker;
 
 use std::collections::{HashMap, HashSet};

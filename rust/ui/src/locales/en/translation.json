@@ -5764,6 +5764,7 @@
       "denied": "The code was refused. Close this and try again.",
       "description": "Open the link, sign in to Trakt and enter the code. This window finishes by itself once Trakt approves it.",
       "description_plex": "Open plex.tv/link, sign in to Plex and enter the code. This window finishes by itself once Plex approves it.",
+      "description_simkl": "Open the link, sign in to Simkl and approve the code. This window finishes by itself once Simkl approves it.",
       "done": "{{name}} is connected",
       "expired": "The code ran out of time. Close this and try again.",
       "title": "Connect {{name}}",
@@ -5789,6 +5790,7 @@
     "every_other": "Every {{count}} minutes",
     "field": {
       "action": "What to do with each title",
+      "anilist_user": "AniList user name",
       "api_key": "MDBList API key",
       "backlog": "Also handle the titles already on the list",
       "backlog_requests": "Also handle the requests approved before it was added",
@@ -5805,10 +5807,12 @@
       "profile_4k": "Search profile for 4K requests",
       "seerr_api_key": "Overseerr/Jellyseerr API key",
       "seerr_url": "Overseerr/Jellyseerr address",
+      "simkl_client_id": "Simkl client ID",
       "trakt_list": "List"
     },
     "hide_titles": "Hide titles",
     "hint": {
+      "anilist_user": "The user whose Planning anime list is read. The list has to be public.",
       "backlog": "Off: only titles added after the list is first read. On: the whole list, a few titles per run.",
       "backlog_requests": "Off: only requests approved after it is first read. On: the approved requests from before too, a few per run.",
       "decline_given_up": "When no release was found after all tries, decline the request in Overseerr or Jellyseerr so the person who asked learns it. They see the decline, and neodysk cannot undo it.",
@@ -5823,6 +5827,7 @@
       "seerr": "Approved movie and series requests are searched like titles on a list: one item per movie and per requested season. Without a 4K profile, 4K requests are skipped. Its webhook can start a run as soon as a request is approved.",
       "seerr_api_key": "Settings → General → API Key in Overseerr or Jellyseerr.",
       "seerr_url": "The address neodysk reaches it at, with the port.",
+      "simkl_app": "From your own app at simkl.com under Settings, Developer (AUTH V2). After adding the watchlist, press Connect and approve the code at Simkl. The Plan to Watch list is read.",
       "trakt_app": "Register your own app at trakt.tv/oauth/applications (redirect URI urn:ietf:wg:oauth:2.0:oob) and paste its client id and secret.",
       "trakt_list": "Empty for your watchlist, or the slug of one of your lists."
     },
@@ -5838,7 +5843,7 @@
       "token_hint": "Paste the token as it is, or as Bearer followed by the token.",
       "url": "Webhook URL"
     },
-    "intro": "Titles on a Trakt, Plex or MDBList list, or the approved requests of Overseerr or Jellyseerr, are searched with a search profile, then prepared so the addon shows them as ready, or queued into the library.",
+    "intro": "Titles on a Trakt, Plex, MDBList, Simkl or AniList list, or the approved requests of Overseerr or Jellyseerr, are searched with a search profile, then prepared so the addon shows them as ready, or queued into the library.",
     "items": {
       "decline": "Decline",
       "detail": "Detail",
@@ -5848,9 +5853,11 @@
       "title": "Title"
     },
     "kind": {
+      "anilist": "AniList",
       "mdblist": "MDBList",
       "plex": "Plex",
       "seerr": "Overseerr / Jellyseerr",
+      "simkl": "Simkl",
       "trakt": "Trakt"
     },
     "last_run": "Last run {{when}}",

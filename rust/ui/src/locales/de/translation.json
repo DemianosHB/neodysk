@@ -6086,10 +6086,12 @@
       "hint": "Füge eine Trakt-, Plex- oder MDBList-Liste oder Overseerr bzw. Jellyseerr hinzu, dann werden neue Titel und Anfragen für dich gefunden."
     },
     "kind": {
-      "trakt": "Trakt",
+      "anilist": "AniList",
       "mdblist": "MDBList",
       "plex": "Plex",
-      "seerr": "Overseerr / Jellyseerr"
+      "seerr": "Overseerr / Jellyseerr",
+      "simkl": "Simkl",
+      "trakt": "Trakt"
     },
     "action": {
       "preflight": "Vorbereiten (Preflight)",
@@ -6141,55 +6143,60 @@
       "confirm": "Entfernen"
     },
     "connect_dialog": {
-      "title": "{{name}} verbinden",
-      "description": "Öffne den Link, melde dich bei Trakt an und gib den Code ein. Dieses Fenster schließt sich von selbst, sobald Trakt zugestimmt hat.",
-      "waiting": "Warte darauf, dass du den Code bestätigst…",
       "denied": "Der Code wurde abgelehnt. Schließe das Fenster und versuche es erneut.",
-      "expired": "Der Code ist abgelaufen. Schließe das Fenster und versuche es erneut.",
+      "description": "Öffne den Link, melde dich bei Trakt an und gib den Code ein. Dieses Fenster schließt sich von selbst, sobald Trakt zugestimmt hat.",
+      "description_plex": "Öffne plex.tv/link, melde dich bei Plex an und gib den Code ein. Dieses Fenster schließt sich von selbst, sobald Plex zugestimmt hat.",
+      "description_simkl": "Öffne den Link, melde dich bei Simkl an und bestätige den Code. Dieses Fenster schließt sich selbst, sobald Simkl ihn bestätigt.",
       "done": "{{name}} ist verbunden",
-      "description_plex": "Öffne plex.tv/link, melde dich bei Plex an und gib den Code ein. Dieses Fenster schließt sich von selbst, sobald Plex zugestimmt hat."
+      "expired": "Der Code ist abgelaufen. Schließe das Fenster und versuche es erneut.",
+      "title": "{{name}} verbinden",
+      "waiting": "Warte darauf, dass du den Code bestätigst…"
     },
     "add_dialog": {
       "title": "Merkliste hinzufügen",
       "description": "Neue Titel auf der Liste werden mit dem Suchprofil gefunden. Es wird nichts eingereiht, solange du diese Aktion nicht wählst."
     },
     "field": {
-      "kind": "Dienst",
-      "name": "Name",
-      "client_id": "Trakt-Client-ID",
-      "client_secret": "Trakt-Client-Secret",
-      "trakt_list": "Liste",
-      "api_key": "MDBList-API-Schlüssel",
-      "mdblist_list": "Liste",
-      "profile": "Suchprofil",
       "action": "Was mit jedem Titel geschieht",
-      "category": "Kategorie",
-      "interval": "Minuten zwischen den Läufen",
-      "limit": "Titel pro Lauf",
+      "anilist_user": "AniList-Benutzername",
+      "api_key": "MDBList-API-Schlüssel",
       "backlog": "Auch die Titel bearbeiten, die schon auf der Liste stehen",
       "backlog_requests": "Auch die Anfragen bearbeiten, die vor dem Hinzufügen genehmigt wurden",
+      "category": "Kategorie",
+      "client_id": "Trakt-Client-ID",
+      "client_secret": "Trakt-Client-Secret",
+      "decline_given_up": "Aufgegebene Anfragen ablehnen",
+      "interval": "Minuten zwischen den Läufen",
+      "kind": "Dienst",
+      "limit": "Titel pro Lauf",
+      "mdblist_list": "Liste",
+      "name": "Name",
+      "profile": "Suchprofil",
+      "profile_4k": "Suchprofil für 4K-Anfragen",
       "seerr_api_key": "Overseerr/Jellyseerr-API-Schlüssel",
       "seerr_url": "Overseerr/Jellyseerr-Adresse",
-      "profile_4k": "Suchprofil für 4K-Anfragen",
-      "decline_given_up": "Aufgegebene Anfragen ablehnen"
+      "simkl_client_id": "Simkl-Client-ID",
+      "trakt_list": "Liste"
     },
     "hint": {
-      "trakt_app": "Registriere deine eigene App unter trakt.tv/oauth/applications (Redirect-URI urn:ietf:wg:oauth:2.0:oob) und trage ihre Client-ID und das Secret ein.",
-      "trakt_list": "Leer für deine Merkliste oder der Slug einer deiner Listen.",
-      "mdblist_list": "user/name der Liste oder ihre ID.",
-      "profile": "Das Profil, dessen Indexer und Filter die Releases finden.",
-      "preflight": "Sucht und prüft die besten Releases, damit das Addon den Titel als bereit zeigt. Preflight muss eingeschaltet sein. Es wird nichts heruntergeladen.",
+      "anilist_user": "Der Benutzer, dessen Planning-Anime-Liste gelesen wird. Die Liste muss öffentlich sein.",
+      "backlog": "Aus: nur Titel, die nach dem ersten Lesen der Liste dazukommen. An: die ganze Liste, einige Titel pro Lauf.",
+      "backlog_requests": "Aus: nur Anfragen, die nach dem ersten Lesen genehmigt werden. An: auch die zuvor genehmigten Anfragen, einige pro Lauf.",
+      "decline_given_up": "Wurde nach allen Versuchen kein Release gefunden, wird die Anfrage in Overseerr oder Jellyseerr abgelehnt, damit die Person es erfährt. Sie sieht die Ablehnung, und neodysk kann sie nicht rückgängig machen.",
       "enqueue": "Reiht das beste Release in die Bibliothek ein, wie die Suchseite.",
       "interval": "Mindestens {{min}}.",
       "limit": "Verhindert, dass eine lange Liste die Indexer-Limits aufbraucht.",
-      "backlog": "Aus: nur Titel, die nach dem ersten Lesen der Liste dazukommen. An: die ganze Liste, einige Titel pro Lauf.",
+      "mdblist_list": "user/name der Liste oder ihre ID.",
       "plex": "Liest die Merkliste deines Plex-Kontos. Drücke nach dem Hinzufügen auf Verbinden und bestätige den Code unter plex.tv/link. Mehr ist nicht nötig.",
-      "backlog_requests": "Aus: nur Anfragen, die nach dem ersten Lesen genehmigt werden. An: auch die zuvor genehmigten Anfragen, einige pro Lauf.",
+      "preflight": "Sucht und prüft die besten Releases, damit das Addon den Titel als bereit zeigt. Preflight muss eingeschaltet sein. Es wird nichts heruntergeladen.",
+      "profile": "Das Profil, dessen Indexer und Filter die Releases finden.",
+      "profile_4k": "In 4K gestellte Anfragen werden mit diesem Profil gesucht. Ohne Profil werden sie übersprungen, weil das normale Profil eine 4K-Kopie nicht von einer anderen unterscheiden kann.",
       "seerr": "Genehmigte Film- und Serienanfragen werden wie Titel auf einer Liste gesucht: ein Eintrag pro Film und pro angefragter Staffel. Ohne 4K-Profil werden 4K-Anfragen übersprungen. Sein Webhook kann einen Lauf starten, sobald eine Anfrage genehmigt ist.",
       "seerr_api_key": "Einstellungen → Allgemein → API-Schlüssel in Overseerr oder Jellyseerr.",
       "seerr_url": "Die Adresse, unter der neodysk es erreicht, mit Port.",
-      "profile_4k": "In 4K gestellte Anfragen werden mit diesem Profil gesucht. Ohne Profil werden sie übersprungen, weil das normale Profil eine 4K-Kopie nicht von einer anderen unterscheiden kann.",
-      "decline_given_up": "Wurde nach allen Versuchen kein Release gefunden, wird die Anfrage in Overseerr oder Jellyseerr abgelehnt, damit die Person es erfährt. Sie sieht die Ablehnung, und neodysk kann sie nicht rückgängig machen."
+      "simkl_app": "Aus deiner eigenen App auf simkl.com unter Settings, Developer (AUTH V2). Nach dem Hinzufügen auf Verbinden drücken und den Code bei Simkl bestätigen. Gelesen wird die Liste Plan to Watch.",
+      "trakt_app": "Registriere deine eigene App unter trakt.tv/oauth/applications (Redirect-URI urn:ietf:wg:oauth:2.0:oob) und trage ihre Client-ID und das Secret ein.",
+      "trakt_list": "Leer für deine Merkliste oder der Slug einer deiner Listen."
     },
     "hook": {
       "copy_token": "Webhook-Token kopieren",
@@ -6203,7 +6210,7 @@
       "token_hint": "Füge das Token so ein, wie es ist, oder als Bearer gefolgt vom Token.",
       "url": "Webhook-URL"
     },
-    "intro": "Titel auf einer Trakt-, Plex- oder MDBList-Liste oder die genehmigten Anfragen von Overseerr oder Jellyseerr werden mit einem Suchprofil gesucht und dann vorbereitet, damit das Addon sie als bereit zeigt, oder in die Bibliothek eingereiht.",
+    "intro": "Titel auf einer Liste von Trakt, Plex, MDBList, Simkl oder AniList oder die genehmigten Anfragen von Overseerr oder Jellyseerr werden mit einem Suchprofil gesucht und dann vorbereitet, sodass das Addon sie als bereit anzeigt, oder in die Bibliothek eingereiht.",
     "test": {
       "button": "Verbindung testen",
       "failed": "Verbindung fehlgeschlagen: {{reason}}",

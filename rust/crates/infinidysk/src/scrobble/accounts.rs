@@ -10,8 +10,8 @@ use uuid::Uuid;
 use super::mdblist::Mdblist;
 use super::send::Apps;
 use super::service::{Bases, Service};
-use super::simkl::Simkl;
 use crate::watchlists::item::SourceError;
+use crate::watchlists::simkl::Simkl;
 use crate::watchlists::trakt::{DeviceCode, Poll, Trakt};
 
 /// How long a service is left alone after it asked for slower polling.
@@ -71,7 +71,7 @@ impl Accounts {
     ) -> Result<DeviceCode, SourceError> {
         let code = match service {
             Service::Trakt => self.trakt(apps).device_code().await?,
-            Service::Simkl => self.simkl(apps).device_code().await?,
+            Service::Simkl => self.simkl(apps).device_code(true).await?,
             Service::Mdblist => {
                 return Err(SourceError::Failed(
                     "MDBList is connected with an API key".to_owned(),
