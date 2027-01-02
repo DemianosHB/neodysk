@@ -6398,9 +6398,17 @@ async fn stream_list_states_what_the_analysis_of_a_library_file_found() {
     let (addr, _t) = http_server(200, RSS).await;
     let (app, _play, db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
 
+    let path = "/adapters/addon/tok/stream/movie/tt123.json";
+    // The release to put into the library: the first one the search lists.
+    let listed = send(&app, "GET", path, &[]).await.json();
+    let release = listed["streams"][0]["behaviorHints"]["filename"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
     let content = db.item_by_path("/content").await.unwrap().unwrap();
-    let dir = Item::child(&content, "Dune.1984.1080p.BluRay", ItemKind::Directory).unwrap();
-    let mut video = Item::child(&dir, "Dune.1984.1080p.BluRay.mkv", ItemKind::NzbFile).unwrap();
+    let dir = Item::child(&content, &release, ItemKind::Directory).unwrap();
+    let mut video = Item::child(&dir, &format!("{release}.mkv"), ItemKind::NzbFile).unwrap();
     let meta = FileMeta::Nzb(NzbFile {
         segments: Segments {
             items: vec![Segment {
@@ -6418,8 +6426,8 @@ async fn stream_list_states_what_the_analysis_of_a_library_file_found() {
     let history = HistoryEntry {
         id: JobId::new(),
         created_at: 1,
-        file_name: "Dune.1984.1080p.BluRay.nzb".to_owned(),
-        job_name: "Dune.1984.1080p.BluRay".to_owned(),
+        file_name: format!("{release}.nzb"),
+        job_name: release.clone(),
         category: "movie".to_owned(),
         status: JobStatus::Completed,
         total_bytes: 1000,
@@ -6460,13 +6468,7 @@ async fn stream_list_states_what_the_analysis_of_a_library_file_found() {
     .await
     .unwrap();
 
-    let r = send(
-        &app,
-        "GET",
-        "/adapters/addon/tok/stream/movie/tt123.json",
-        &[],
-    )
-    .await;
+    let r = send(&app, "GET", path, &[]).await;
     assert_eq!(r.code, StatusCode::OK, "{}", r.text());
     let streams = r.json()["streams"].as_array().unwrap().clone();
     let (ready, other): (Vec<&Value>, Vec<&Value>) = streams
