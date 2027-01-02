@@ -374,6 +374,288 @@ async fn a_plex_login_by_pin_unlocks_the_watchlist() {
     );
 }
 
+/// What the fake Simkl saw, and the account's last change.
+#[derive(Clone)]
+struct FakeSimkl {
+    activity: Arc<Mutex<String>>,
+    paths: Arc<Mutex<Vec<String>>>,
+}
+
+async fn simkl() -> (SocketAddr, FakeSimkl) {
+    use axum::Json;
+    use axum::extract::Request;
+    use axum::routing::post;
+    use serde_json::{Value, json};
+
+    async fn read(State(s): State<FakeSimkl>, request: Request) -> (StatusCode, Json<Value>) {
+        let path = request.uri().path().to_owned();
+        let bearer = request.headers().get("authorization");
+        if bearer.and_then(|v| v.to_str().ok()) != Some("Bearer sim") {
+            return (StatusCode::UNAUTHORIZED, Json(Value::Null));
+        }
+        s.paths.lock().unwrap().push(path.clone());
+        let answer = match path.as_str() {
+            "/sync/activities" => json!({"all": s.activity.lock().unwrap().clone()}),
+            "/sync/all-items/shows/plantowatch" => {
+                json!({"shows": [{"show": {"title": "S", "ids": {"tvdb": "77"}}}]})
+            }
+            "/sync/all-items/movies/plantowatch" => {
+                json!({"movies": [{"movie": {"title": "M", "ids": {"imdb": "tt0000009"}}}]})
+            }
+            "/sync/all-items/anime/plantowatch" => {
+                json!({"anime": [{"show": {"title": "A", "ids": {"anilist": "42"}}}]})
+            }
+            _ => return (StatusCode::NOT_FOUND, Json(Value::Null)),
+        };
+        (StatusCode::OK, Json(answer))
+    }
+
+    let state = FakeSimkl {
+        activity: Arc::new(Mutex::new("2027-01-01T00:00:00Z".to_owned())),
+        paths: Arc::default(),
+    };
+    let app = Router::new()
+        .route(
+            "/oauth2/device",
+            post(|body: String| async move {
+                // A list is only read.
+                assert!(!body.contains("write"), "{body}");
+                Json(json!({"device_code": "d", "user_code": "WXYZ",
+                    "verification_uri": "https://example.invalid/pin",
+                    "expires_in": 900, "interval": 5}))
+            }),
+        )
+        .route(
+            "/oauth2/token",
+            post(|| async {
+                Json(json!({"access_token": "sim", "refresh_token": "r",
+                    "expires_in": 604_800}))
+            }),
+        )
+        .fallback(read)
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (addr, state)
+}
+
+#[tokio::test]
+async fn a_simkl_list_is_read_again_only_after_the_account_changed() {
+    let (addr, fake_simkl) = simkl().await;
+    let db = db().await;
+    let lists = Arc::new(Watchlists::with_endpoints(
+        db.clone(),
+        Endpoints {
+            simkl: format!("http://{addr}"),
+            ..Endpoints::default()
+        },
+    ));
+    let src = WatchlistSource {
+        kind: WatchlistKind::Simkl,
+        simkl_client_id: "cid".to_owned(),
+        ..source(true, 20)
+    };
+    let handler = fake(Handled::Ready);
+    let cancel = CancellationToken::new();
+    assert_eq!(
+        lists.connect_start(&src).await.unwrap().verification_url,
+        "https://example.invalid/pin"
+    );
+    assert_eq!(lists.connect_poll(&src).await.unwrap(), "connected");
+    let reads = || {
+        let paths = fake_simkl.paths.lock().unwrap();
+        paths.iter().filter(|p| p.contains("all-items")).count()
+    };
+
+    for _ in 0..2 {
+        lists
+            .run_source(&src, handler.as_ref(), &cancel)
+            .await
+            .unwrap();
+    }
+    assert_eq!(reads(), 3);
+    assert_eq!(
+        states(&db).await,
+        [
+            ("anilist:42".to_owned(), "ready".to_owned()),
+            ("imdb:tt0000009".to_owned(), "ready".to_owned()),
+            ("tvdb:77".to_owned(), "ready".to_owned()),
+        ]
+    );
+
+    "2027-01-02T00:00:00Z".clone_into(&mut fake_simkl.activity.lock().unwrap());
+    lists
+        .run_source(&src, handler.as_ref(), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(reads(), 6);
+}
+
+#[tokio::test]
+async fn a_slow_down_holds_back_the_next_poll() {
+    use axum::Json;
+    use axum::routing::post;
+    use serde_json::json;
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&polls);
+    let app = Router::new()
+        .route(
+            "/oauth2/device",
+            post(|| async {
+                Json(json!({"device_code": "d", "user_code": "WXYZ",
+                    "verification_uri": "https://example.invalid/pin",
+                    "expires_in": 900, "interval": 5}))
+            }),
+        )
+        .route(
+            "/oauth2/token",
+            post(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+                async { (StatusCode::BAD_REQUEST, Json(json!({"error": "slow_down"}))) }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let lists = Watchlists::with_endpoints(
+        db().await,
+        Endpoints {
+            simkl: format!("http://{addr}"),
+            ..Endpoints::default()
+        },
+    );
+    let src = WatchlistSource {
+        kind: WatchlistKind::Simkl,
+        simkl_client_id: "cid".to_owned(),
+        ..source(true, 20)
+    };
+    lists.connect_start(&src).await.unwrap();
+    for _ in 0..3 {
+        assert_eq!(lists.connect_poll(&src).await.unwrap(), "pending");
+    }
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn overlapping_polls_ask_the_service_once() {
+    use axum::Json;
+    use axum::routing::post;
+    use serde_json::json;
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&polls);
+    let app = Router::new()
+        .route(
+            "/oauth2/device",
+            post(|| async {
+                Json(json!({"device_code": "d", "user_code": "WXYZ",
+                    "verification_uri": "https://example.invalid/pin",
+                    "expires_in": 900, "interval": 5}))
+            }),
+        )
+        .route(
+            "/oauth2/token",
+            post(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+                async {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": "authorization_pending"})),
+                    )
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let lists = Watchlists::with_endpoints(
+        db().await,
+        Endpoints {
+            simkl: format!("http://{addr}"),
+            ..Endpoints::default()
+        },
+    );
+    let src = WatchlistSource {
+        kind: WatchlistKind::Simkl,
+        simkl_client_id: "cid".to_owned(),
+        ..source(true, 20)
+    };
+    lists.connect_start(&src).await.unwrap();
+    let (a, b) = tokio::join!(lists.connect_poll(&src), lists.connect_poll(&src));
+    assert_eq!((a.unwrap(), b.unwrap()), ("pending", "pending"));
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_anilist_planning_list_needs_no_login() {
+    use axum::Json;
+    use axum::routing::post;
+    use serde_json::{Value, json};
+
+    let app = Router::new().route(
+        "/",
+        post(|Json(body): Json<Value>| async move {
+            if body["variables"]["name"] != "me" {
+                return (StatusCode::NOT_FOUND, Json(Value::Null));
+            }
+            let chunk = body["variables"]["chunk"].as_u64().unwrap_or(0);
+            let entry = |id: u64, format: &str| {
+                json!({"media": {"id": id, "format": format,
+                    "title": {"english": null, "romaji": "R"}}})
+            };
+            // The same title again on a custom list.
+            // A music video is neither a film nor a show.
+            let lists = if chunk == 1 {
+                json!([{"entries": [entry(1, "TV"), entry(3, "MUSIC")]},
+                    {"entries": [entry(1, "TV")]}])
+            } else {
+                json!([{"entries": [entry(2, "MOVIE")]}])
+            };
+            (
+                StatusCode::OK,
+                Json(json!({"data": {"MediaListCollection":
+                    {"hasNextChunk": chunk == 1, "lists": lists}}})),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let db = db().await;
+    let lists = Watchlists::with_endpoints(
+        db.clone(),
+        Endpoints {
+            anilist: format!("http://{addr}/"),
+            ..Endpoints::default()
+        },
+    );
+    let src = WatchlistSource {
+        kind: WatchlistKind::Anilist,
+        list: "me".to_owned(),
+        ..source(true, 20)
+    };
+    let handler = fake(Handled::Ready);
+    let cancel = CancellationToken::new();
+    lists
+        .run_source(&src, handler.as_ref(), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 2);
+
+    let unknown = WatchlistSource {
+        list: "nobody".to_owned(),
+        ..src
+    };
+    let error = lists
+        .run_source(&unknown, handler.as_ref(), &cancel)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("private"), "{error}");
+}
+
 /// A fake Overseerr serving `pages` of approved requests to the key `seerrkey`; records the
 /// query of every read.
 async fn seerr(pages: Vec<serde_json::Value>) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {

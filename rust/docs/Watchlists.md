@@ -1,6 +1,6 @@
 # Watchlists
 
-A watchlist watches a list you keep elsewhere, a **Trakt** watchlist or custom list, an **MDBList** list, the **Plex** watchlist of your account or the approved requests of **Overseerr or Jellyseerr**, and looks for every new title on it. You add a film or show to the list, or request it, in the service you already use; neodysk finds a release for it, so it is ready to stream when you press play. Nothing needs an Arr app.
+A watchlist watches a list you keep elsewhere, a **Trakt** watchlist or custom list, the **Simkl** plan-to-watch list, an **AniList** planning list, an **MDBList** list, the **Plex** watchlist of your account or the approved requests of **Overseerr or Jellyseerr**, and looks for every new title on it. You add a film or show to the list, or request it, in the service you already use; neodysk finds a release for it, so it is ready to stream when you press play. Nothing needs an Arr app.
 
 Watchlists are off until you add one.
 
@@ -26,6 +26,21 @@ Every person registers their own Trakt app, so neodysk ships no shared secret:
 4. Press **Connect**, open the link shown, sign in at Trakt and type the code. The window closes by itself when Trakt approves.
 
 The login is stored in neodysk's database and refreshed before it expires; **Disconnect** removes it. Leave **List** empty for your watchlist, or give the slug of one of your own lists.
+
+## Simkl
+
+Register your own app at simkl.com (**Settings → Developer**) for **AUTH V2**; only its client id is needed.
+
+1. **Watchlists → Add watchlist → Simkl**, paste the client id.
+2. Press **Connect**, open the link shown and approve the code at Simkl.
+
+The **Plan to Watch** list is read: movies, shows and anime. neodysk asks for read access only. Each run first asks Simkl when the account last changed and reads the list again only after a change. An anime is searched by its AniList id, so each season is found by itself; a series Simkl has no AniList id for is left out.
+
+## AniList
+
+**Watchlists → Add watchlist → AniList**, enter the **user name**. The user's **Planning** anime list is read; it has to be public, and there is nothing to connect. Entries are searched by their AniList id, which neodysk maps to the show or film with its external ID resolvers (they have to be on); an entry without a mapping ends up as not found.
+
+Both are tested against local fakes only, following the services' published API documentation.
 
 ## MDBList
 

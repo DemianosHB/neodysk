@@ -131,6 +131,7 @@ fn item(media: Option<Media>, row: &Value) -> Option<ListItem> {
         tvdb: number("tvdb_id")
             .or_else(|| number("tvdbid"))
             .or_else(|| nested("tvdb").and_then(Value::as_u64)),
+        anilist: None,
         request: None,
         is_4k: false,
         media_id: None,

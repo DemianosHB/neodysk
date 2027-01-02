@@ -304,6 +304,7 @@ fn request_items(request: &Value, keep_4k: bool) -> Vec<ListItem> {
         imdb: field("imdbId").and_then(Value::as_str).and_then(imdb_id),
         tmdb: number("tmdbId"),
         tvdb: number("tvdbId"),
+        anilist: None,
         request: Some(id),
         is_4k,
         media_id: number("id"),

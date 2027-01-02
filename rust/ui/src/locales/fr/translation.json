@@ -5832,6 +5832,7 @@
       "denied": "Le code a été refusé. Fermez ceci et réessayez.",
       "description": "Ouvrez le lien, connectez-vous à Trakt et saisissez le code. Cette fenêtre se termine toute seule une fois Trakt l'approuvé.",
       "description_plex": "Ouvrez plex.tv/link, connectez-vous à Plex et saisissez le code. Cette fenêtre se termine toute seule une fois Plex l'approuvé.",
+      "description_simkl": "Ouvrez le lien, connectez-vous à Simkl et validez le code. Cette fenêtre se termine d’elle-même dès que Simkl l’a validé.",
       "done": "{{name}} est connecté",
       "expired": "Le code a expiré. Fermez ceci et réessayez.",
       "title": "Connecter {{name}}",
@@ -5853,6 +5854,7 @@
     "every_other": "Toutes les {{count}} minutes",
     "field": {
       "action": "Que faire de chaque titre",
+      "anilist_user": "Nom d’utilisateur AniList",
       "api_key": "Clé API MDBList",
       "backlog": "Traiter aussi les titres déjà présents sur la liste",
       "backlog_requests": "Traiter aussi les demandes approuvées avant son ajout",
@@ -5869,10 +5871,12 @@
       "profile_4k": "Profil de recherche pour les demandes 4K",
       "seerr_api_key": "Clé API Overseerr/Jellyseerr",
       "seerr_url": "Adresse d'Overseerr/Jellyseerr",
+      "simkl_client_id": "ID client Simkl",
       "trakt_list": "Liste"
     },
     "hide_titles": "Masquer les titres",
     "hint": {
+      "anilist_user": "L’utilisateur dont la liste d’anime Planning est lue. La liste doit être publique.",
       "backlog": "Désactivé : seuls les titres ajoutés après la première lecture de la liste. Activé : toute la liste, quelques titres par exécution.",
       "backlog_requests": "Désactivé : seules les demandes approuvées après la première lecture. Activé : aussi les demandes approuvées auparavant, quelques-unes par exécution.",
       "decline_given_up": "Si aucune version n'a été trouvée après tous les essais, la demande est refusée dans Overseerr ou Jellyseerr pour que la personne le sache. Elle voit le refus, et neodysk ne peut pas l'annuler.",
@@ -5887,6 +5891,7 @@
       "seerr": "Les demandes de films et de séries approuvées sont recherchées comme les titres d'une liste : un élément par film et par saison demandée. Sans profil 4K, les demandes 4K sont ignorées. Son webhook peut lancer une exécution dès qu'une demande est approuvée.",
       "seerr_api_key": "Paramètres → Général → Clé API dans Overseerr ou Jellyseerr.",
       "seerr_url": "L'adresse à laquelle neodysk le joint, avec le port.",
+      "simkl_app": "Depuis votre propre application sur simkl.com, dans Settings, Developer (AUTH V2). Après l’ajout, appuyez sur Connecter et validez le code chez Simkl. La liste Plan to Watch est lue.",
       "trakt_app": "Enregistrez votre propre application sur trakt.tv/oauth/applications (URI de redirection urn:ietf:wg:oauth:2.0:oob) et collez son id client et son secret.",
       "trakt_list": "Vide pour votre liste de suivi, ou le slug de l'une de vos listes."
     },
@@ -5902,7 +5907,7 @@
       "token_hint": "Collez le jeton tel quel, ou sous la forme Bearer suivi du jeton.",
       "url": "URL du webhook"
     },
-    "intro": "Les titres d'une liste Trakt, Plex ou MDBList, ou les demandes approuvées d'Overseerr ou de Jellyseerr, sont recherchés avec un profil de recherche, puis préparés pour que l'addon les affiche comme prêts, ou mis en file d'attente dans la bibliothèque.",
+    "intro": "Les titres d’une liste Trakt, Plex, MDBList, Simkl ou AniList, ou les demandes approuvées d’Overseerr ou Jellyseerr, sont recherchés avec un profil de recherche, puis préparés pour que l’addon les affiche comme prêts, ou ajoutés à la bibliothèque.",
     "items": {
       "decline": "Refuser",
       "detail": "Détail",
@@ -5912,9 +5917,11 @@
       "title": "Titre"
     },
     "kind": {
+      "anilist": "AniList",
       "mdblist": "MDBList",
       "plex": "Plex",
       "seerr": "Overseerr / Jellyseerr",
+      "simkl": "Simkl",
       "trakt": "Trakt"
     },
     "last_run": "Dernière exécution {{when}}",

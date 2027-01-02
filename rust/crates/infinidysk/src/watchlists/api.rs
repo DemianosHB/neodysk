@@ -13,7 +13,7 @@ use utoipa::ToSchema;
 
 use super::item::SourceError;
 use super::plex::{self, Checked};
-use super::trakt::{Poll, Trakt};
+use super::trakt::Poll;
 use super::{DeclineError, Device, Watchlists};
 use crate::admin::{Admin, Fail};
 use crate::config::{MASK, WatchlistAction, WatchlistKind, WatchlistSource};
@@ -139,6 +139,25 @@ pub struct SeerrUsersView {
     pub users: Vec<SeerrUserView>,
 }
 
+/// The poll of one source's device login that is at the service.
+struct PollClaim<'a> {
+    lists: &'a Watchlists,
+    source: &'a str,
+}
+
+impl Drop for PollClaim<'_> {
+    fn drop(&mut self) {
+        if let Some(device) = self
+            .lists
+            .lock()
+            .get_mut(self.source)
+            .and_then(|state| state.device.as_mut())
+        {
+            device.polling = false;
+        }
+    }
+}
+
 impl Watchlists {
     /// The view of every configured source.
     pub async fn views(
@@ -164,8 +183,8 @@ impl Watchlists {
                 *slot += count;
             }
             let connected = match source.kind {
-                WatchlistKind::Mdblist | WatchlistKind::Seerr => true,
-                WatchlistKind::Trakt | WatchlistKind::Plex => {
+                WatchlistKind::Mdblist | WatchlistKind::Seerr | WatchlistKind::Anilist => true,
+                WatchlistKind::Trakt | WatchlistKind::Plex | WatchlistKind::Simkl => {
                     self.db.watchlist_auth(&source.id).await?.is_some()
                 }
             };
@@ -199,7 +218,7 @@ impl Watchlists {
         Ok(out)
     }
 
-    /// Starts the login of the source: Trakt's device flow or a Plex PIN.
+    /// Starts the login of the source: Trakt's or Simkl's device flow, or a Plex PIN.
     pub async fn connect_start(
         &self,
         source: &WatchlistSource,
@@ -209,6 +228,9 @@ impl Watchlists {
             self.lock().entry(source.id.clone()).or_default().device = Some(Device {
                 code: pin.id,
                 until: Instant::now() + Duration::from_secs(pin.expires_in),
+                not_before: Instant::now(),
+                slowed: Duration::ZERO,
+                polling: false,
             });
             return Ok(ConnectStart {
                 user_code: pin.code,
@@ -217,16 +239,17 @@ impl Watchlists {
                 interval: 5,
             });
         }
-        let code = Trakt {
-            base: &self.endpoints.trakt,
-            client_id: &source.trakt_client_id,
-            client_secret: &source.trakt_client_secret.0,
-        }
-        .device_code()
-        .await?;
+        let code = if source.kind == WatchlistKind::Simkl {
+            self.simkl(source).device_code(false).await?
+        } else {
+            self.trakt(source).device_code().await?
+        };
         self.lock().entry(source.id.clone()).or_default().device = Some(Device {
             code: code.device_code,
             until: Instant::now() + Duration::from_secs(code.expires_in),
+            not_before: Instant::now(),
+            slowed: Duration::ZERO,
+            polling: false,
         });
         Ok(ConnectStart {
             user_code: code.user_code,
@@ -236,7 +259,19 @@ impl Watchlists {
         })
     }
 
-    /// Asks Trakt whether the code was approved; on approval the login is stored.
+    /// Holds the next poll back by what the service has asked for so far, plus `more`.
+    fn pause_polls(&self, source: &str, more: Duration) {
+        if let Some(device) = self
+            .lock()
+            .get_mut(source)
+            .and_then(|state| state.device.as_mut())
+        {
+            device.slowed += more;
+            device.not_before = Instant::now() + device.slowed;
+        }
+    }
+
+    /// Asks Trakt or Simkl whether the code was approved; on approval the login is stored.
     pub async fn connect_poll(
         &self,
         source: &WatchlistSource,
@@ -244,19 +279,30 @@ impl Watchlists {
         let code = {
             let mut state = self.lock();
             let entry = state.entry(source.id.clone()).or_default();
-            let found = match &entry.device {
+            let found = match &mut entry.device {
                 None => Err("no_code"),
                 Some(device) if device.until <= Instant::now() => {
                     entry.device = None;
                     Err("expired")
                 }
-                Some(device) => Ok(device.code.clone()),
+                Some(device) if device.polling || device.not_before > Instant::now() => {
+                    Err("pending")
+                }
+                Some(device) => {
+                    device.polling = true;
+                    Ok(device.code.clone())
+                }
             };
             drop(state);
             match found {
                 Ok(code) => code,
                 Err(state) => return Ok(state),
             }
+        };
+        // Released on every way out, a dropped request included.
+        let _claim = PollClaim {
+            lists: self,
+            source: &source.id,
         };
         let at = now_ms();
         if source.kind == WatchlistKind::Plex {
@@ -282,13 +328,20 @@ impl Watchlists {
                 }
             });
         }
-        let trakt = Trakt {
-            base: &self.endpoints.trakt,
-            client_id: &source.trakt_client_id,
-            client_secret: &source.trakt_client_secret.0,
+        let polled = if source.kind == WatchlistKind::Simkl {
+            self.simkl(source).poll(&code, at).await?
+        } else {
+            self.trakt(source).poll(&code, at).await?
         };
-        Ok(match trakt.poll(&code, at).await? {
-            Poll::Pending | Poll::SlowDown => "pending",
+        Ok(match polled {
+            Poll::Pending => {
+                self.pause_polls(&source.id, Duration::ZERO);
+                "pending"
+            }
+            Poll::SlowDown => {
+                self.pause_polls(&source.id, super::SLOW_DOWN);
+                "pending"
+            }
             Poll::Denied => {
                 self.lock().entry(source.id.clone()).or_default().device = None;
                 "denied"
@@ -307,7 +360,12 @@ impl Watchlists {
                     .set_watchlist_auth(&source.id, &auth, at)
                     .await
                     .map_err(|e| super::db_error(&e))?;
-                self.lock().entry(source.id.clone()).or_default().device = None;
+                let mut state = self.lock();
+                let entry = state.entry(source.id.clone()).or_default();
+                entry.device = None;
+                // It may be another account now.
+                entry.simkl = None;
+                drop(state);
                 self.run_soon(&source.id);
                 "connected"
             }
@@ -367,11 +425,14 @@ fn test_target(body: &TestBody, saved: Option<&WatchlistSource>) -> Result<(Stri
 
 async fn connect_source(admin: &Admin, id: &str) -> Result<WatchlistSource, Fail> {
     let source = source(admin, id).await?;
-    if matches!(source.kind, WatchlistKind::Trakt | WatchlistKind::Plex) {
+    if matches!(
+        source.kind,
+        WatchlistKind::Trakt | WatchlistKind::Plex | WatchlistKind::Simkl
+    ) {
         Ok(source)
     } else {
         Err(Fail::Bad(
-            "Only a Trakt or Plex watchlist connects this way".to_owned(),
+            "Only a Trakt, Simkl or Plex watchlist connects this way".to_owned(),
         ))
     }
 }

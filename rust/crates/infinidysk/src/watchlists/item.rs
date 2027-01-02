@@ -29,6 +29,8 @@ pub struct ListItem {
     pub imdb: Option<String>,
     pub tmdb: Option<u64>,
     pub tvdb: Option<u64>,
+    /// An anime's `AniList` id.
+    pub anilist: Option<u64>,
     /// A request (Overseerr, Jellyseerr) rather than a list entry: its id keys the item, so
     /// a later request for the same title is handled too.
     pub request: Option<u64>,
@@ -47,7 +49,11 @@ impl ListItem {
     /// list gave. `None` when the list gave no id at all, which leaves nothing to search by.
     #[must_use]
     pub fn key(&self) -> Option<String> {
-        if self.imdb.is_none() && self.tmdb.is_none() && self.tvdb.is_none() {
+        if self.imdb.is_none()
+            && self.tmdb.is_none()
+            && self.tvdb.is_none()
+            && self.anilist.is_none()
+        {
             return None;
         }
         if let Some(request) = self.request {
@@ -62,7 +68,10 @@ impl ListItem {
         if let Some(tmdb) = self.tmdb {
             return Some(format!("tmdb:{}:{tmdb}", self.media.as_str()));
         }
-        self.tvdb.map(|tvdb| format!("tvdb:{tvdb}"))
+        if let Some(tvdb) = self.tvdb {
+            return Some(format!("tvdb:{tvdb}"));
+        }
+        self.anilist.map(|anilist| format!("anilist:{anilist}"))
     }
 
     /// The search requests for the item, best first: the type and id the search service
@@ -80,6 +89,9 @@ impl ListItem {
                 if let Some(tmdb) = self.tmdb {
                     out.push(("movie", format!("tmdb:{tmdb}")));
                 }
+                if let Some(anilist) = self.anilist {
+                    out.push(("movie", format!("anilist:{anilist}")));
+                }
             }
             Media::Show => {
                 let ids: Vec<String> = [
@@ -95,6 +107,10 @@ impl ListItem {
                     out.extend(ids.iter().map(|id| ("season", format!("{id}:{season}"))));
                 }
                 out.extend(ids.iter().map(|id| ("series", format!("{id}:{season}:1"))));
+                // An anime entry is one season, so its id takes the episode alone.
+                if let Some(anilist) = self.anilist {
+                    out.push(("series", format!("anilist:{anilist}:1")));
+                }
             }
         }
         out
@@ -151,6 +167,7 @@ mod tests {
             imdb: Some("tt1".to_owned()),
             tmdb: Some(2),
             tvdb: Some(3),
+            anilist: None,
             request: None,
             is_4k: false,
             media_id: None,
@@ -169,6 +186,24 @@ mod tests {
         assert_eq!(item.key().as_deref(), Some("tvdb:3"));
         item.tvdb = None;
         assert_eq!(item.key(), None);
+    }
+
+    #[test]
+    fn an_anime_with_only_an_anilist_id_is_searched_by_it() {
+        let item = ListItem {
+            imdb: None,
+            tmdb: None,
+            tvdb: None,
+            anilist: Some(9),
+            ..show()
+        };
+        assert_eq!(item.key().as_deref(), Some("anilist:9"));
+        assert_eq!(item.searches(true), [("series", "anilist:9:1".to_owned())]);
+        let movie = ListItem {
+            media: Media::Movie,
+            ..item
+        };
+        assert_eq!(movie.searches(false), [("movie", "anilist:9".to_owned())]);
     }
 
     #[test]
