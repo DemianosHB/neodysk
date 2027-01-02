@@ -1588,8 +1588,8 @@ async fn attempt(
     }
     let mut outputs = filter(outputs, job);
     let required = rules.owners.get(&category.to_lowercase());
-    // A video Arr keeps the rejection `require` makes, so it is handed on as before.
-    if !required.is_some_and(|kinds| kinds.contains(&media::Kind::Video)) {
+    // An Arr's category keeps its files, and the rejection `require` makes for video ones.
+    if required.is_none() {
         outputs = Box::pin(disc::collapse(job, outputs, release)).await?;
     }
     require(

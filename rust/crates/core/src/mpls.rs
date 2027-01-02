@@ -151,6 +151,29 @@ pub fn episodes<'a, S: BuildHasher>(
     best
 }
 
+/// The titles of a series disc, in episode order: the [`episodes`], or the main title
+/// alone. `None` when another title is long enough to be an episode too, so that numbering
+/// them could start the wrong one.
+#[must_use]
+pub fn series<'a, S: BuildHasher>(
+    playlists: &'a [Playlist],
+    clips: &HashMap<String, u64, S>,
+) -> Option<Vec<&'a Playlist>> {
+    let mut found = episodes(playlists, clips);
+    if found.is_empty() {
+        found.extend(main_title(playlists, clips));
+    }
+    let shortest = found.iter().map(|p| p.ticks()).min()?;
+    let used: HashSet<&String> = found
+        .iter()
+        .flat_map(|p| p.items.iter().map(|i| &i.clip))
+        .collect();
+    let rival = titles(playlists, clips).any(|(p, _)| {
+        p.ticks().saturating_mul(2) >= shortest && p.items.iter().all(|i| !used.contains(&i.clip))
+    });
+    (!rival).then_some(found)
+}
+
 /// A playlist file of `items` (clip number, seconds) on one timeline, for tests.
 #[doc(hidden)]
 #[must_use]
@@ -230,6 +253,31 @@ mod tests {
         let mut far = good;
         far[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
         assert_eq!(parse(&far), None);
+    }
+
+    #[test]
+    fn a_title_that_could_be_an_episode_leaves_a_series_unnumbered() {
+        let clips = clips(&[(1, 1), (2, 1), (3, 1)]);
+        let numbers = |lists: &[Playlist]| {
+            series(lists, &clips).map(|s| s.iter().map(|p| p.number).collect::<Vec<_>>())
+        };
+        // Two episodes and a short extra.
+        let extra = [
+            playlist(1, &[(1, 2700)]),
+            playlist(2, &[(2, 2600)]),
+            playlist(3, &[(3, 700)]),
+        ];
+        assert_eq!(numbers(&extra), Some(vec![1, 2]));
+        // A third title of half an episode's length, or a double-length one.
+        for odd in [1800, 5400] {
+            let lists = [
+                playlist(1, &[(1, 2700)]),
+                playlist(2, &[(2, 2600)]),
+                playlist(3, &[(3, odd)]),
+            ];
+            assert_eq!(numbers(&lists), None, "{odd}");
+        }
+        assert_eq!(numbers(&extra[..1]), Some(vec![1]));
     }
 
     #[test]
