@@ -6785,6 +6785,22 @@ export interface components {
              */
             to: string;
         };
+        /** @description A name pattern with a score (#1382): a release whose name matches gets the score. */
+        Pattern: {
+            /** @default  */
+            name: string;
+            /**
+             * @description A regular expression without look-around, matched without case on the release name
+             *     with underscores as dots.
+             * @default
+             */
+            pattern: string;
+            /**
+             * Format: int32
+             * @default 0
+             */
+            score: number;
+        };
         Paused: {
             paused: boolean;
         };
@@ -7597,7 +7613,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2d654-d9ad-71b4-8ed1-83afda92d354
+             * @default 01a2d70c-1454-7047-b070-02949e7a7455
              */
             id: string;
             /**
@@ -8730,12 +8746,23 @@ export interface components {
              */
             maxPerResolution: number;
             /**
+             * Format: int32
+             * @description Releases that score less are left out.
+             * @default null
+             */
+            minScore: number | null;
+            /**
              * @default {
              *       "maxMb": 0,
              *       "minMb": 0
              *     }
              */
             movieSize: components["schemas"]["SizeRange"];
+            /**
+             * @description Name patterns whose scores add up (#1382).
+             * @default []
+             */
+            patterns: components["schemas"]["Pattern"][];
             /**
              * @default {
              *       "exclude": [],
@@ -9678,7 +9705,7 @@ export interface components {
          * @description One step of a profile's own sort order, best first.
          * @enum {string}
          */
-        SortKey: "resolution" | "source" | "hdr" | "videoCodec" | "audio" | "size" | "smallest" | "grabs" | "age" | "group";
+        SortKey: "resolution" | "source" | "hdr" | "videoCodec" | "audio" | "size" | "smallest" | "grabs" | "age" | "group" | "score";
         Speed: {
             /** Format: int64 */
             at: number;

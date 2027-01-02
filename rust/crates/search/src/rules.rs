@@ -3,7 +3,7 @@
 //! rule changes nothing.
 
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use fancy_regex::Regex;
 use infinidysk_core::episode;
@@ -272,6 +272,60 @@ pub enum SortKey {
     Age,
     /// The preferred release groups first, in the order they are listed.
     Group,
+    /// Highest pattern score first.
+    Score,
+}
+
+/// Most patterns of one profile, and their limits.
+pub const MAX_PATTERNS: usize = 100;
+const MAX_PATTERN_LEN: usize = 500;
+const MAX_PATTERN_NAME_LEN: usize = 100;
+const MAX_SCORE: i32 = 10_000;
+/// Size limit of one compiled pattern.
+const COMPILED_LIMIT: usize = 1 << 18;
+
+/// A name pattern with a score (#1382): a release whose name matches gets the score.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Pattern {
+    pub name: String,
+    /// A regular expression without look-around, matched without case on the release name
+    /// with underscores as dots.
+    pub pattern: String,
+    pub score: i32,
+}
+
+/// `pattern` compiled, once per distinct text: profiles are cloned for every search.
+fn compiled(pattern: &str) -> Option<Arc<regex::Regex>> {
+    let found = cache().get(pattern).cloned();
+    found.unwrap_or_else(|| {
+        let built = build(pattern).ok().map(Arc::new);
+        remember(pattern, built.clone());
+        built
+    })
+}
+
+fn cache() -> MutexGuard<'static, HashMap<String, Option<Arc<regex::Regex>>>> {
+    static CACHE: LazyLock<Mutex<HashMap<String, Option<Arc<regex::Regex>>>>> =
+        LazyLock::new(Mutex::default);
+    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn remember(pattern: &str, built: Option<Arc<regex::Regex>>) {
+    let mut cache = cache();
+    // Edits leave old texts behind; starting over costs one compile per live pattern. The
+    // room is for a hundred full profiles, so saved ones do not push each other out.
+    if cache.len() >= 100 * MAX_PATTERNS {
+        cache.clear();
+    }
+    cache.insert(pattern.to_owned(), built);
+}
+
+fn build(pattern: &str) -> Result<regex::Regex, regex::Error> {
+    regex::RegexBuilder::new(pattern)
+        .case_insensitive(true)
+        .size_limit(COMPILED_LIMIT)
+        .build()
 }
 
 /// The release rules of one search profile.
@@ -291,6 +345,12 @@ pub struct Rules {
     pub sort_order: Vec<SortKey>,
     /// Most releases listed per resolution; `0` is no cap.
     pub max_per_resolution: u32,
+    /// Name patterns whose scores add up (#1382).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub patterns: Vec<Pattern>,
+    /// Releases that score less are left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_score: Option<i32>,
 }
 
 /// What a release name is, for the size limits.
@@ -342,11 +402,20 @@ pub enum Field {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(tag = "rule", rename_all = "camelCase")]
 pub enum Rejection {
-    Excluded { field: Field, value: String },
-    NotRequired { field: Field },
+    Excluded {
+        field: Field,
+        value: String,
+    },
+    NotRequired {
+        field: Field,
+    },
     TooSmall,
     TooLarge,
     OverLimit,
+    /// The pattern scores add up to less than the minimum.
+    BelowScore {
+        score: i32,
+    },
 }
 
 /// The list [`Rules::apply`] kept, and what it left out with the reason.
@@ -393,16 +462,79 @@ fn opt<T: Clone>(value: Option<&T>) -> Vec<T> {
 }
 
 impl Rules {
-    fn judge(&self, a: &Attributes, size: i64, kind: Kind) -> Option<Rejection> {
-        let by_name = check(&self.resolution, &[a.resolution], Field::Resolution)
+    /// Whether the patterns can be saved: says which one cannot and why.
+    pub fn check(&self) -> Result<(), String> {
+        let min = self.min_score.unwrap_or(0);
+        if !(-MAX_SCORE..=MAX_SCORE).contains(&min) {
+            return Err(format!(
+                "the minimum score is between -{MAX_SCORE} and {MAX_SCORE}"
+            ));
+        }
+        if self.patterns.len() > MAX_PATTERNS {
+            return Err(format!("at most {MAX_PATTERNS} patterns"));
+        }
+        for (at, p) in self.patterns.iter().enumerate() {
+            let which = at + 1;
+            if p.name.trim().is_empty() || p.name.chars().count() > MAX_PATTERN_NAME_LEN {
+                return Err(format!(
+                    "pattern {which} needs a name of at most {MAX_PATTERN_NAME_LEN} characters"
+                ));
+            }
+            if p.pattern.is_empty() || p.pattern.chars().count() > MAX_PATTERN_LEN {
+                return Err(format!(
+                    "pattern {which} needs 1 to {MAX_PATTERN_LEN} characters"
+                ));
+            }
+            if !(-MAX_SCORE..=MAX_SCORE).contains(&p.score) {
+                return Err(format!(
+                    "the score of pattern {which} is between -{MAX_SCORE} and {MAX_SCORE}"
+                ));
+            }
+            // Kept, so that no search compiles the pattern of saved settings.
+            match build(&p.pattern) {
+                Ok(built) => remember(&p.pattern, Some(Arc::new(built))),
+                Err(e) => return Err(format!("pattern {which}: {e}")),
+            }
+        }
+        Ok(())
+    }
+
+    /// The summed score of the patterns `name` matches, and their names.
+    #[must_use]
+    pub fn score(&self, name: &str) -> (i32, Vec<&str>) {
+        if self.patterns.is_empty() {
+            return (0, Vec::new());
+        }
+        let name = name.replace('_', ".");
+        let mut total = 0i32;
+        let mut matched = Vec::new();
+        for p in &self.patterns {
+            if compiled(&p.pattern).is_some_and(|re| re.is_match(&name)) {
+                total = total.saturating_add(p.score);
+                matched.push(p.name.as_str());
+            }
+        }
+        (total, matched)
+    }
+
+    fn too_low(&self, name: &str) -> Option<Rejection> {
+        let min = self.min_score?;
+        let (score, _) = self.score(name);
+        (score < min).then_some(Rejection::BelowScore { score })
+    }
+
+    fn judge(&self, name: &str, a: &Attributes, size: i64, kind: Kind) -> Option<Rejection> {
+        check(&self.resolution, &[a.resolution], Field::Resolution)
             .or_else(|| check(&self.source, &opt(a.source.as_ref()), Field::Source))
             .or_else(|| check(&self.hdr, &a.hdr, Field::Hdr))
             .or_else(|| check(&self.video_codec, &opt(a.codec.as_ref()), Field::VideoCodec))
             .or_else(|| check(&self.audio, &a.audio, Field::Audio))
-            .or_else(|| check(&lower(&self.group), &opt(a.group.as_ref()), Field::Group));
-        if by_name.is_some() {
-            return by_name;
-        }
+            .or_else(|| check(&lower(&self.group), &opt(a.group.as_ref()), Field::Group))
+            .or_else(|| self.wrong_size(size, kind))
+            .or_else(|| self.too_low(name))
+    }
+
+    fn wrong_size(&self, size: i64, kind: Kind) -> Option<Rejection> {
         let range = match kind {
             Kind::Movie => self.movie_size,
             Kind::Episode => self.episode_size,
@@ -421,7 +553,7 @@ impl Rules {
     /// Why the profile leaves this release out, if it does.
     #[must_use]
     pub fn rejects(&self, name: &str, size: i64, kind: Kind) -> Option<Rejection> {
-        self.judge(&Attributes::parse(name), size, kind)
+        self.judge(name, &Attributes::parse(name), size, kind)
     }
 
     /// Whether the rules change the order of a list.
@@ -435,11 +567,20 @@ impl Rules {
             !self.audio.prefer.is_empty(),
             !self.group.prefer.is_empty(),
         ];
-        !self.sort_order.is_empty() || prefers.contains(&true)
+        !self.sort_order.is_empty()
+            || prefers.contains(&true)
+            || self.patterns.iter().any(|p| p.score != 0)
     }
 
     /// Sort value of one release: smaller comes first.
-    fn order_key(&self, a: &Attributes, size: i64, posted: i64, grabs: i32) -> Vec<i64> {
+    fn order_key(
+        &self,
+        name: &str,
+        a: &Attributes,
+        size: i64,
+        posted: i64,
+        grabs: i32,
+    ) -> Vec<i64> {
         let matches = [
             preferred(&self.resolution, &[a.resolution]),
             preferred(&self.source, &opt(a.source.as_ref())),
@@ -449,6 +590,11 @@ impl Rules {
             preferred(&lower(&self.group), &opt(a.group.as_ref())),
         ];
         let mut key = vec![-i64::try_from(matches.iter().filter(|m| **m).count()).unwrap_or(0)];
+        let score = -i64::from(self.score(name).0);
+        // Without a step of its own, the score ranks right after the preferred values.
+        if !self.sort_order.contains(&SortKey::Score) {
+            key.push(score);
+        }
         // The enums are declared best first, so their position is the rank.
         key.extend(self.sort_order.iter().map(|step| {
             match step {
@@ -466,6 +612,7 @@ impl Rules {
                     }
                 }
                 SortKey::Grabs => -i64::from(grabs),
+                SortKey::Score => score,
                 SortKey::Age => posted.saturating_neg(),
                 SortKey::Group => a
                     .group
@@ -496,7 +643,10 @@ impl Rules {
             .into_iter()
             .filter(|item| {
                 let attributes = Attributes::parse(name(item));
-                if self.judge(&attributes, size(item), kind(item)).is_some() {
+                if self
+                    .judge(name(item), &attributes, size(item), kind(item))
+                    .is_some()
+                {
                     return false;
                 }
                 let count = per_resolution.entry(attributes.resolution).or_default();
@@ -526,7 +676,7 @@ impl Rules {
         let mut kept = Vec::new();
         for item in items {
             let attributes = Attributes::parse(name(&item));
-            match self.judge(&attributes, size(&item), kind(&item)) {
+            match self.judge(name(&item), &attributes, size(&item), kind(&item)) {
                 Some(why) => left_out.push((item, why)),
                 None => kept.push((attributes, item)),
             }
@@ -536,7 +686,7 @@ impl Rules {
                 let posted = posted(item).map_or(i64::MIN, jiff::Timestamp::as_second);
                 (
                     tier(item),
-                    self.order_key(a, size(item), posted, grabs(item)),
+                    self.order_key(name(item), a, size(item), posted, grabs(item)),
                 )
             });
         }
@@ -569,6 +719,148 @@ mod tests {
     const UHD: &str = "Title.2024.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC.TrueHD.Atmos.7.1-GRP";
     const WEB: &str = "Title.2024.1080p.WEB-DL.DDP5.1.H.264-other";
     const PLAIN: &str = "Title 2024";
+
+    fn pattern(name: &str, pattern: &str, score: i32) -> Pattern {
+        Pattern {
+            name: name.to_owned(),
+            pattern: pattern.to_owned(),
+            score,
+        }
+    }
+
+    fn order(rules: &Rules, names: &[&'static str]) -> Vec<&'static str> {
+        rules
+            .apply(
+                names.to_vec(),
+                |n| n,
+                |_| 0,
+                |_| None,
+                |n| usize::from(!n.starts_with("Warm")),
+                |_| 0,
+                |_| Kind::Movie,
+            )
+            .kept
+    }
+
+    #[test]
+    fn pattern_scores_add_up_and_order_releases() {
+        let scored = Rules {
+            patterns: vec![
+                pattern("remaster", "\\.remastered\\.", 10),
+                pattern("edition", "extended", 5),
+                pattern("bad", "badtag", -20),
+            ],
+            ..Rules::default()
+        };
+        assert_eq!(
+            scored.score("Extended_Title_REMASTERED"),
+            (5, vec!["edition"]),
+            "no dot follows the tag"
+        );
+        assert_eq!(
+            scored.score("Title_REMASTERED_Extended"),
+            (15, vec!["remaster", "edition"])
+        );
+        let names = [
+            "a.badtag",
+            "plain",
+            "also.plain",
+            "x.extended",
+            "y.remastered.z",
+            "Warm.badtag",
+        ];
+        assert_eq!(
+            order(&scored, &names),
+            [
+                "Warm.badtag",
+                "y.remastered.z",
+                "x.extended",
+                "plain",
+                "also.plain",
+                "a.badtag",
+            ]
+        );
+        // Listed as a sort step, the score ranks there and not before.
+        let later = Rules {
+            sort_order: vec![SortKey::Resolution, SortKey::Score],
+            ..scored
+        };
+        assert_eq!(
+            order(&later, &["x.720p.remastered.y", "x.1080p"]),
+            ["x.1080p", "x.720p.remastered.y"]
+        );
+    }
+
+    #[test]
+    fn a_minimum_score_leaves_releases_out_and_the_count_agrees() {
+        let rules = Rules {
+            patterns: vec![pattern("good", "goodtag", 5)],
+            min_score: Some(1),
+            ..Rules::default()
+        };
+        let names = vec!["a.goodtag", "b"];
+        let arranged = rules.apply(
+            names.clone(),
+            |n| n,
+            |_| 0,
+            |_| None,
+            |_| 0,
+            |_| 0,
+            |_| Kind::Movie,
+        );
+        assert_eq!(arranged.kept, ["a.goodtag"]);
+        assert_eq!(
+            arranged.left_out,
+            [("b", Rejection::BelowScore { score: 0 })]
+        );
+        assert_eq!(
+            rules.count_kept(names, |n| n, |_| 0, |_| Kind::Movie),
+            arranged.kept.len()
+        );
+    }
+
+    #[test]
+    fn a_pattern_that_cannot_be_used_is_refused_when_saved() {
+        let with = |p: Pattern| Rules {
+            patterns: vec![p],
+            ..Rules::default()
+        };
+        assert_eq!(with(pattern("ok", "a+b", -10_000)).check(), Ok(()));
+        let lookaround = with(pattern("x", "a(?=b)", 1)).check().unwrap_err();
+        assert!(lookaround.contains("look-around"), "{lookaround}");
+        for bad in [
+            pattern("", "a", 1),
+            pattern("x", "", 1),
+            pattern("x", "(", 1),
+            pattern("x", &"a".repeat(501), 1),
+            pattern("x", "\\w{1000}{1000}", 1),
+            pattern("x", "a", 10_001),
+        ] {
+            assert!(with(bad.clone()).check().is_err(), "{bad:?}");
+        }
+        let many = Rules {
+            patterns: vec![pattern("x", "a", 1); MAX_PATTERNS + 1],
+            ..Rules::default()
+        };
+        assert!(many.check().is_err());
+        let min = |score| Rules {
+            min_score: Some(score),
+            ..Rules::default()
+        };
+        assert_eq!(min(10_000).check(), Ok(()));
+        assert!(min(10_001).check().is_err() && min(-10_001).check().is_err());
+    }
+
+    #[test]
+    fn stored_rules_without_patterns_read_and_write_unchanged() {
+        let old = rules(r#"{"maxPerResolution":2}"#);
+        assert!(old.patterns.is_empty() && old.min_score.is_none() && !old.orders());
+        let text = serde_json::to_string(&old).expect("serializes");
+        assert!(
+            !text.contains("patterns") && !text.contains("minScore"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn a_name_states_its_attributes() {

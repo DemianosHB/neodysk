@@ -249,6 +249,8 @@ export const NO_RULES: ProfileRules = {
   movieSize: { minMb: 0, maxMb: 0 },
   episodeSize: { minMb: 0, maxMb: 0 },
   sortOrder: [],
+  patterns: [],
+  minScore: null,
   maxPerResolution: 0,
 };
 

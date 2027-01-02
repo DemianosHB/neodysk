@@ -113,6 +113,14 @@ export function ResultRows({ results, category, empty }: { results: SearchResult
                 </div>
                 <div className="mt-1 flex flex-wrap gap-1 empty:hidden">
                   {r.indexers && <Badge variant="outline">{t("search.badge.indexers", { count: r.indexers })}</Badge>}
+                  {r.score != null && (
+                    <Badge variant="outline" title={r.matched?.join(", ")}>
+                      {t("search.score", { score: r.score })}
+                    </Badge>
+                  )}
+                  {r.matched?.map((name, i) => (
+                    <Badge key={i} variant="secondary">{name}</Badge>
+                  ))}
                   {r.availability === "available" && <Badge variant="outline">{t("search.badge.available")}</Badge>}
                   {r.language && <Badge variant="outline">{t("search.badge.language", { language: r.language })}</Badge>}
                   {r.subs && <Badge variant="outline">{t("search.badge.subs", { subs: r.subs })}</Badge>}

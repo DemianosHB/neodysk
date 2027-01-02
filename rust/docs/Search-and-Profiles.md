@@ -56,9 +56,16 @@ Release rules narrow and order what a profile lists. A new profile has none and 
 - **Release groups:** the same three lists, compared without case. The group is the name's `-GROUP` ending or `[GROUP]` start.
 - **Size:** a smallest and largest size in MB (1 MB = 1,000,000 bytes), separately for movies and episodes. Season packs have no size limit, and neither has a release whose indexer reports no size.
 - **Most per resolution:** how many releases of each resolution are listed.
-- **Sort order:** resolution, source, dynamic range, codec, audio format, release group (your preferred groups, in the order you listed them), size, download count or age, in the order you add them; the best value comes first. Preferred audio languages rank first, then releases that match more **Prefer** values, then the sort order, then the quality sort.
+- **Name patterns:** your own regular expressions, each with a name and a score ([below](#name-patterns-and-scores)).
+- **Sort order:** resolution, source, dynamic range, codec, audio format, release group (your preferred groups, in the order you listed them), size, download count, age or pattern score, in the order you add them; the best value comes first. Preferred audio languages rank first, then releases that match more **Prefer** values, then the sort order, then the quality sort.
 
 The rules also decide which releases a [fallback query](#search-profiles) counts, and in which order playback tries other releases when one fails. On the Search page, releases a profile leaves out are listed under the results with the reason. Because a search result is cached for a few minutes, a changed rule can take that long to show in the addon.
+
+#### Name patterns and scores
+
+A profile can hold up to 100 patterns. A release whose name matches a pattern gets its score (-10000 to 10000), the scores of all matching patterns add up, and with a **Minimum score** releases below it are left out. Without a **Pattern score** step in the sort order, the score ranks right after the **Prefer** values.
+
+Patterns are regular expressions in the [syntax of the Rust `regex` crate](https://docs.rs/regex/latest/regex/#syntax): case does not matter, underscores in the name read as dots, and look-around (`(?=…)`, `(?!…)`) and back-references are not supported, which is checked when you save. A pattern is at most 500 characters. The Search page shows each release's score and the patterns that matched.
 
 ## The same release on several indexers
 
