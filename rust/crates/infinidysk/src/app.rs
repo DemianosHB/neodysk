@@ -101,7 +101,7 @@ fn record_link_refusals(db: &Db, meter: &Arc<infinidysk_core::link::LinkMeter>) 
                 client_label: label,
             };
             if let Err(error) = db.watchdog_record(&entry).await {
-                tracing::debug!(%error, "watchdog record failed");
+                tracing::warn!(reason = %error, "a refused access-link play was not recorded");
             }
         });
     });

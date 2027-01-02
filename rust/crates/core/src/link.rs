@@ -307,6 +307,17 @@ impl LinkMeter {
         })
     }
 
+    /// Puts back what [`Self::take`] charged for bytes that were dropped before they left.
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "one chunk is far below 2^52 bytes"
+    )]
+    pub fn refund(&self, link: Uuid, bytes: u64) {
+        if let Some(l) = self.links().get_mut(&link) {
+            l.tokens += bytes as f64;
+        }
+    }
+
     /// Counts `bytes` on their way to the player against the link's month.
     pub fn served(&self, link: Uuid, bytes: u64) {
         let month = self.month();
@@ -554,6 +565,25 @@ mod tests {
         );
         assert_eq!(meter.take(link, 500, NOW, t), Some(Duration::from_secs(1)));
         assert_eq!(meter.take(other, 400, NOW, t), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn bytes_that_were_never_sent_cost_no_bandwidth() {
+        let (meter, link, _) = meter(Limits {
+            max_bytes_per_sec: 1_000,
+            ..Limits::default()
+        });
+        let t = Instant::now() + Duration::from_secs(1);
+        assert_eq!(meter.take(link, 1_000, NOW, t), Some(Duration::ZERO));
+        assert_eq!(
+            meter.take(link, 2_000, NOW, t),
+            Some(Duration::from_secs(2))
+        );
+        meter.refund(link, 2_000);
+        assert_eq!(
+            meter.take(link, 500, NOW, t),
+            Some(Duration::from_millis(500))
+        );
     }
 
     #[test]

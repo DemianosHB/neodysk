@@ -222,7 +222,10 @@ pub fn metered_body(body: Body, slot: infinidysk_core::link::Slot) -> Body {
                 )
                 .ok_or_else(|| axum::Error::new(std::io::Error::other("the access link ended")))?;
             if !wait.is_zero() {
+                // A player that seeks or leaves drops this mid-wait.
+                let mut unsent = Unsent { slot: &slot, bytes };
                 tokio::time::sleep(wait).await;
+                unsent.bytes = 0;
                 // The link may have been revoked or have ended while the chunk waited.
                 if !slot.meter().usable(slot.link(), unix_ms()) {
                     return Err(axum::Error::new(std::io::Error::other(
@@ -235,6 +238,20 @@ pub fn metered_body(body: Body, slot: infinidysk_core::link::Slot) -> Body {
             Ok(Some((chunk, (chunks, slot))))
         },
     ))
+}
+
+/// Bandwidth charged for a chunk that is still waiting: returned if it is dropped.
+struct Unsent<'a> {
+    slot: &'a infinidysk_core::link::Slot,
+    bytes: u64,
+}
+
+impl Drop for Unsent<'_> {
+    fn drop(&mut self) {
+        if self.bytes > 0 {
+            self.slot.meter().refund(self.slot.link(), self.bytes);
+        }
+    }
 }
 
 fn unix_ms() -> i64 {
