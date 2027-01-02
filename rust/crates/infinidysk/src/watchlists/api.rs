@@ -209,6 +209,8 @@ impl Watchlists {
             self.lock().entry(source.id.clone()).or_default().device = Some(Device {
                 code: pin.id,
                 until: Instant::now() + Duration::from_secs(pin.expires_in),
+                not_before: Instant::now(),
+                slowed: Duration::ZERO,
             });
             return Ok(ConnectStart {
                 user_code: pin.code,
@@ -225,6 +227,8 @@ impl Watchlists {
         self.lock().entry(source.id.clone()).or_default().device = Some(Device {
             code: code.device_code,
             until: Instant::now() + Duration::from_secs(code.expires_in),
+            not_before: Instant::now(),
+            slowed: Duration::ZERO,
         });
         Ok(ConnectStart {
             user_code: code.user_code,
@@ -232,6 +236,18 @@ impl Watchlists {
             expires_in: code.expires_in,
             interval: code.interval,
         })
+    }
+
+    /// Holds the next poll back by what the service has asked for so far, plus `more`.
+    fn pause_polls(&self, source: &str, more: Duration) {
+        if let Some(device) = self
+            .lock()
+            .get_mut(source)
+            .and_then(|state| state.device.as_mut())
+        {
+            device.slowed += more;
+            device.not_before = Instant::now() + device.slowed;
+        }
     }
 
     /// Asks Trakt or Simkl whether the code was approved; on approval the login is stored.
@@ -248,6 +264,7 @@ impl Watchlists {
                     entry.device = None;
                     Err("expired")
                 }
+                Some(device) if device.not_before > Instant::now() => Err("pending"),
                 Some(device) => Ok(device.code.clone()),
             };
             drop(state);
@@ -286,7 +303,14 @@ impl Watchlists {
             self.trakt(source).poll(&code, at).await?
         };
         Ok(match polled {
-            Poll::Pending | Poll::SlowDown => "pending",
+            Poll::Pending => {
+                self.pause_polls(&source.id, Duration::ZERO);
+                "pending"
+            }
+            Poll::SlowDown => {
+                self.pause_polls(&source.id, super::SLOW_DOWN);
+                "pending"
+            }
             Poll::Denied => {
                 self.lock().entry(source.id.clone()).or_default().device = None;
                 "denied"

@@ -40,6 +40,8 @@ use crate::config::{WatchlistAction, WatchlistKind, WatchlistSource};
 const TICK: Duration = Duration::from_secs(30);
 /// Titles the list stopped showing are forgotten after this long.
 const KEEP_GONE: i64 = 30 * 24 * 3600 * 1000;
+/// What a `slow_down` of a device login adds to the gap between polls.
+const SLOW_DOWN: Duration = Duration::from_secs(10);
 /// A title nothing was found for is searched this often before it is given up: the second
 /// try a day later, the third two days after that.
 const NOT_FOUND_TRIES: i32 = 3;
@@ -106,6 +108,10 @@ pub trait Handler: Send + Sync {
 struct Device {
     code: String,
     until: Instant,
+    /// Polls before this answer `pending` without asking the service.
+    not_before: Instant,
+    /// Added between two polls each time the service asks for slower polling.
+    slowed: Duration,
 }
 
 #[derive(Default)]

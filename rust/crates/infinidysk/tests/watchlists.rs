@@ -493,6 +493,52 @@ async fn a_simkl_list_is_read_again_only_after_the_account_changed() {
 }
 
 #[tokio::test]
+async fn a_slow_down_holds_back_the_next_poll() {
+    use axum::Json;
+    use axum::routing::post;
+    use serde_json::json;
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&polls);
+    let app = Router::new()
+        .route(
+            "/oauth2/device",
+            post(|| async {
+                Json(json!({"device_code": "d", "user_code": "WXYZ",
+                    "verification_uri": "https://example.invalid/pin",
+                    "expires_in": 900, "interval": 5}))
+            }),
+        )
+        .route(
+            "/oauth2/token",
+            post(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+                async { (StatusCode::BAD_REQUEST, Json(json!({"error": "slow_down"}))) }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let lists = Watchlists::with_endpoints(
+        db().await,
+        Endpoints {
+            simkl: format!("http://{addr}"),
+            ..Endpoints::default()
+        },
+    );
+    let src = WatchlistSource {
+        kind: WatchlistKind::Simkl,
+        simkl_client_id: "cid".to_owned(),
+        ..source(true, 20)
+    };
+    lists.connect_start(&src).await.unwrap();
+    for _ in 0..3 {
+        assert_eq!(lists.connect_poll(&src).await.unwrap(), "pending");
+    }
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn an_anilist_planning_list_needs_no_login() {
     use axum::Json;
     use axum::routing::post;
