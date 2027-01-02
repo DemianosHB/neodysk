@@ -33,6 +33,7 @@ use crate::names::{self, Kind};
 use crate::nzb::{self, Nzb};
 
 mod derive;
+mod disc;
 mod inspect;
 
 pub use inspect::{
@@ -1555,6 +1556,10 @@ async fn derived(
     rules: &Rules,
 ) -> Option<Vec<Output>> {
     let outputs = Box::pin(derive::outputs(job, nzb)).await?;
+    // A disc's playlists point into several files: read the whole set.
+    if outputs.iter().any(disc::is_playlist) {
+        return None;
+    }
     let outputs = name(filter(outputs, job), release, usize::MAX).await;
     let required = rules.owners.get(&category.to_lowercase());
     require(&outputs, required.map_or(&[], Vec::as_slice), None).ok()?;
@@ -1581,8 +1586,12 @@ async fn attempt(
     if let Some(inner) = inner_nzb(job, &outputs).await? {
         return Ok(Imported::Nzb(inner));
     }
-    let outputs = filter(outputs, job);
+    let mut outputs = filter(outputs, job);
     let required = rules.owners.get(&category.to_lowercase());
+    // An Arr's category keeps its files, and the rejection `require` makes for video ones.
+    if required.is_none() {
+        outputs = Box::pin(disc::collapse(job, outputs, release)).await?;
+    }
     require(
         &outputs,
         required.map_or(&[], Vec::as_slice),

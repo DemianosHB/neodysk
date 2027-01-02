@@ -60,7 +60,7 @@ A compressed (LZMA/LZMA2) 7z member is decoded as it streams, holding only the d
 
 A password-protected release opens when the NZB name carries the `{{password}}` or the NZB itself carries a `<meta type="password">`; direct play and the queue import read both, the name first. With neither, direct play falls back to the queue path and the import fails with "no password could be resolved" — that is the release's missing password, not a defect.
 
-A release that is a full disc image or has no importable file is a different case: it cannot be streamed at all. With [SABnzbd fallback](Everyday-Usage#forward-unstreamable-nzbs-to-another-sabnzbd) set up for its category it goes to the external SABnzbd; otherwise it fails with that reason.
+A release that is a full disc image (ISO, DVD folder, or a [Blu-ray folder](Everyday-Usage#blu-ray-folder-releases) in an Arr category or one neodysk cannot join) or has no importable file is a different case: it cannot be streamed. With [SABnzbd fallback](Everyday-Usage#forward-unstreamable-nzbs-to-another-sabnzbd) set up for its category it goes to the external SABnzbd; otherwise it fails with that reason.
 
 ### An import fails although the release looks nearly complete
 

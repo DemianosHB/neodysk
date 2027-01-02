@@ -5329,7 +5329,8 @@ async fn pick_stream_meta(
 ) -> Option<(Arc<FileMeta>, String)> {
     let episode =
         requested_episode(&state.search.service, &entry.r#type, &entry.id, total_ct).await;
-    let plain = pick_stream_file_for(doc, episode);
+    // A disc folder is played through its playlists, which only an inspection reads.
+    let plain = pick_stream_file_for(doc, episode).filter(|_| !disc_release(doc));
     // A small video next to an archive is the packed release's sample, not the release, and
     // one tagged with another episode leaves the clicked one in the archive: inspect it.
     let in_archive = plain.is_some_and(|file| {
@@ -5608,8 +5609,16 @@ async fn run_inspection(job: Inspection) -> Found {
     }
     // A video posted beside the archive can be the release (the archive held extras) or
     // another episode of it, so it competes with the members.
+    // The clips of a disc that was collapsed were already judged by its playlists. A disc
+    // left as it was keeps them as candidates.
+    let disc = disc_release(&doc)
+        && !outputs
+            .iter()
+            .any(|o| o.path.last().is_some_and(|n| ends_in(n, "mpls")));
     members.extend(
-        plain_videos(&doc).map(|file| (Arc::new(nzb_file_meta(file)), file.name().to_owned())),
+        plain_videos(&doc)
+            .filter(|file| !(disc && ends_in(file.name(), "m2ts")))
+            .map(|file| (Arc::new(nzb_file_meta(file)), file.name().to_owned())),
     );
     debug!(
         url = %redact::credentials(&url),
@@ -5735,6 +5744,16 @@ fn choose_member(members: &[Member], episode: Option<Episode>) -> Option<Member>
         .map(|(meta, name)| (name.as_str(), meta.size()))
         .collect();
     choose_video(&videos, episode).map(|i| members[i].clone())
+}
+
+/// Whether the NZB posts the playlists of a Blu-ray folder as files.
+fn disc_release(doc: &nzb::Nzb) -> bool {
+    doc.files.iter().any(|f| ends_in(f.name(), "mpls"))
+}
+
+fn ends_in(name: &str, extension: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, e)| e.eq_ignore_ascii_case(extension))
 }
 
 /// The video-named files of an NZB that can stream as they are: PAR2 sets left out.

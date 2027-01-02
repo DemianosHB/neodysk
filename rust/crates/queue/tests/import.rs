@@ -7527,3 +7527,108 @@ async fn plain_files_without_ybegin_size_import_and_reject_missing_tail() {
         .unwrap();
     assert_eq!(item.size, Some(multi_data.len() as u64));
 }
+
+/// An `.m2ts` of `packets` packets; `flags` carries the scrambling bits.
+fn transport(packets: usize, fill: u8, flags: u8) -> Vec<u8> {
+    let mut packet = [fill; 192];
+    packet[..8].copy_from_slice(&[0, 0, 0, 0, 0x47, 0x1F, 0xFF, flags]);
+    packet.repeat(packets)
+}
+
+/// A 7z of a Blu-ray folder: a title of clips 2 then 1, and a short menu.
+fn disc(flags: u8, protected: bool) -> (Vec<u8>, Vec<u8>) {
+    let (one, two, menu) = (
+        transport(300, 1, flags),
+        transport(200, 2, flags),
+        transport(400, 3, 0x10),
+    );
+    let title = infinidysk_core::mpls::generate(&[(2, 700), (1, 800)]);
+    let short = infinidysk_core::mpls::generate(&[(3, 30)]);
+    let mut files: Vec<(&str, &[u8])> = vec![
+        ("BDMV/PLAYLIST/00000.mpls", &short),
+        ("BDMV/PLAYLIST/00800.mpls", &title),
+        ("BDMV/STREAM/00001.m2ts", &one),
+        ("BDMV/STREAM/00002.m2ts", &two),
+        ("BDMV/STREAM/00003.m2ts", &menu),
+    ];
+    if protected {
+        files.push(("AACS/Unit_Key_RO.inf", b"key"));
+    }
+    (sevenzip(&files), [two, one].concat())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blu_ray_folder_imports_its_main_title_as_one_file() {
+    let (data, title) = disc(0x10, false);
+    let (_server, db, history) = import_one("source.7z", &data).await;
+    assert_eq!(history.status, JobStatus::Completed, "{history:?}");
+    let published = meta(&db, "/content/tv/job/job.m2ts").await.unwrap();
+    assert_eq!(published.size(), title.len() as u64);
+    assert_eq!(read_parts(&published, &data), title);
+    for hidden in ["BDMV", "00001.m2ts", "00003.m2ts"] {
+        let path = format!("/content/tv/job/{hidden}");
+        assert!(db.item_by_path(&path).await.unwrap().is_none(), "{path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scrambled_disc_fails_with_the_reason() {
+    let (data, _) = disc(0x90, true);
+    let (_server, _db, history) = import_one("source.7z", &data).await;
+    assert_eq!(history.status, JobStatus::Failed);
+    assert_eq!(
+        history.fail_message.as_deref(),
+        Some("Encrypted discs cannot be played.")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_whose_timestamps_start_over_is_unsupported() {
+    let clip = |fill| transport(100, fill, 0x10);
+    let (one, two) = (clip(1), clip(2));
+    let title = infinidysk_core::mpls::generate_at(&[(1, 600, 1300), (2, 600, 1300)]);
+    let data = sevenzip(&[
+        ("BDMV/PLAYLIST/00800.mpls", &title),
+        ("BDMV/STREAM/00001.m2ts", &one),
+        ("BDMV/STREAM/00002.m2ts", &two),
+    ]);
+    let (_server, _db, history) = import_one("source.7z", &data).await;
+    assert_eq!(
+        history.fail_message.as_deref(),
+        Some("This disc splits a title into clips that cannot be played as one file.")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_series_disc_publishes_numbered_episodes_or_says_why_not() {
+    let clip = |fill| transport(100, fill, 0x10);
+    let (one, two) = (clip(1), clip(2));
+    let first = infinidysk_core::mpls::generate(&[(1, 2600)]);
+    let second = infinidysk_core::mpls::generate(&[(2, 2500)]);
+    let data = sevenzip(&[
+        ("BDMV/PLAYLIST/00001.mpls", &first),
+        ("BDMV/PLAYLIST/00002.mpls", &second),
+        ("BDMV/STREAM/00001.m2ts", &one),
+        ("BDMV/STREAM/00002.m2ts", &two),
+    ]);
+    for (release, fails) in [("pack.S02E03.nzb", false), ("pack.S02.nzb", true)] {
+        let articles = post("o", "source.7z", &data, 16 << 10);
+        let xml = nzb(&[("source.7z", &articles, data.len(), 16 << 10)]);
+        let (_server, queue) = setup(articles).await;
+        let db = queue.db().clone();
+        let history = run_as(&queue, &db, release, &xml).await;
+        if fails {
+            assert_eq!(
+                history.fail_message.as_deref(),
+                Some("This disc holds episodes and the release name does not say which is first.")
+            );
+            continue;
+        }
+        assert_eq!(history.status, JobStatus::Completed, "{history:?}");
+        for (code, clip) in [("S02E03", &one), ("S02E04", &two)] {
+            let path = format!("/content/tv/pack.S02E03/{code}.m2ts");
+            let published = meta(&db, &path).await.expect(&path);
+            assert_eq!(read_parts(&published, &data), *clip, "{code}");
+        }
+    }
+}

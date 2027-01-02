@@ -25,6 +25,10 @@ name = "archive_headers"
 path = "fuzz_targets/archive_headers.rs"
 
 [[bin]]
+name = "mpls_parse"
+path = "fuzz_targets/mpls_parse.rs"
+
+[[bin]]
 name = "par2_scan"
 path = "fuzz_targets/par2_scan.rs"
 

@@ -45,6 +45,16 @@ pub fn episode_tag(name: &str) -> Option<EpisodeTag> {
     scan(name).map(|(tag, _)| tag)
 }
 
+/// Whether a release name names a season or an episode: `S01`, `Season 2`, `S01E02`.
+#[must_use]
+pub fn names_season(name: &str) -> bool {
+    static SEASON: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(^|[. _\-\[(])(s[0-9]{1,2}|season[. _]?[0-9]{1,2})($|[. _\-\])])")
+            .expect("valid regex literal")
+    });
+    episode_tag(name).is_some() || SEASON.is_match(name)
+}
+
 /// Where one file of a season pack goes, relative to the release's own folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placement {
