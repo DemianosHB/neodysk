@@ -122,8 +122,8 @@ struct HotPath {
     segment_requests: [u64; SEGMENT_OUTCOMES.len()],
     /// Hedge races `(started, won)`.
     hedges: (u64, u64),
-    /// Disk-tier bytes `(used, pinned)` while it runs.
-    disk_cache: Option<(u64, u64)>,
+    /// Disk-tier bytes `(used, pinned, edge)` while it runs.
+    disk_cache: Option<(u64, u64, u64)>,
     /// Reads open now, indexed like [`Delivery::ALL`].
     inflight: [u64; 3],
     /// First-byte waits of finished reads: bucket counts (not cumulative) and total
@@ -1714,7 +1714,7 @@ impl Metrics {
             self.sources.client.repairs_served(),
         ];
         state.hot.hedges = (hedges_started, hedges_won);
-        state.hot.disk_cache = cache.disk.map(|d| (d.bytes, d.pinned_bytes));
+        state.hot.disk_cache = cache.disk.map(|d| (d.bytes, d.pinned_bytes, d.edge_bytes));
         state.hot.inflight = std::array::from_fn(|i| {
             u64::try_from(open.iter().filter(|s| s.delivery as usize == i).count())
                 .unwrap_or(u64::MAX)
@@ -2727,18 +2727,19 @@ fn hot_path(out: &mut String, hot: &HotPath) {
             "infinidysk_hedge_failovers_total{{result=\"{result}\"}} {n}"
         );
     }
-    if let Some((used, pinned)) = hot.disk_cache {
+    if let Some((used, pinned, edge)) = hot.disk_cache {
         family(
             out,
             "disk_cache_bytes",
             "gauge",
-            "Bytes the disk cache tier holds: used, and pinned against eviction.",
+            "Bytes the disk cache tier holds: used, pinned against eviction, and in the edge class.",
         );
         let _ = writeln!(out, "infinidysk_disk_cache_bytes{{state=\"used\"}} {used}");
         let _ = writeln!(
             out,
             "infinidysk_disk_cache_bytes{{state=\"pinned\"}} {pinned}"
         );
+        let _ = writeln!(out, "infinidysk_disk_cache_bytes{{state=\"edge\"}} {edge}");
     }
     family(
         out,
@@ -5151,7 +5152,7 @@ mod tests {
         let mut hot = HotPath {
             segment_requests: [10, 4, 2, 1, 1],
             hedges: (2, 1),
-            disk_cache: Some((4096, 512)),
+            disk_cache: Some((4096, 512, 128)),
             inflight: [1, 2, 0],
             ..HotPath::default()
         };
@@ -5199,7 +5200,8 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("infinidysk_disk_cache_bytes{state=\"pinned\"} 512"),
+            out.contains("infinidysk_disk_cache_bytes{state=\"pinned\"} 512")
+                && out.contains("infinidysk_disk_cache_bytes{state=\"edge\"} 128"),
             "{out}"
         );
         for d in Delivery::ALL {

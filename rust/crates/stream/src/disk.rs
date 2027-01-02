@@ -7,8 +7,8 @@ use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use infinidysk_core::trace::{Probe, Step};
@@ -51,6 +51,8 @@ pub const RESERVE: u64 = 1_000_000_000;
 /// Sidecar file in the cache directory listing the pinned entries' keys, one 32-digit
 /// hex key per line, so the pinned set survives restarts and the scan.
 const PINNED_FILE: &str = "pinned.idx";
+/// Sidecar of the edge class (#1379): one `<key> <owner>` line of hex numbers per article.
+const EDGE_FILE: &str = "edge.idx";
 const SWEEP_EVERY: Duration = Duration::from_secs(600);
 /// `file_mode` of an instance the settings gave no mode, which is outside every mode.
 const MODE_UNSET: u32 = u32::MAX;
@@ -78,6 +80,13 @@ pub(crate) struct Disk {
     dir: PathBuf,
     max_bytes: AtomicU64,
     max_age_secs: AtomicU64,
+    /// Budget of the edge class; `0` turns the class off.
+    edge_limit: AtomicU64,
+    /// [`playback_clock`] at the last playback read; `0` before the first.
+    last_playback: AtomicU64,
+    /// One writer of the edge sidecar at a time; `true` once the file was read back, which
+    /// has to happen before the first write.
+    edge_saving: tokio::sync::Mutex<bool>,
     index: Mutex<Index>,
     writes: mpsc::Sender<Write>,
     /// Article bytes queued in `writes`; see [`QUEUED_WRITE_BYTES`].
@@ -91,6 +100,8 @@ pub(crate) struct Disk {
     /// gives them.
     file_mode: AtomicU32,
     indexing: AtomicBool,
+    /// A write of the edge class is queued and has not yet taken its snapshot.
+    edge_save_queued: AtomicBool,
     written: AtomicU64,
     evicted: AtomicU64,
     skipped: AtomicU64,
@@ -108,6 +119,12 @@ struct Index {
     pinned: HashSet<u128>,
     /// Bytes held by pinned entries.
     pinned_bytes: u64,
+    /// The edge class: article key to the files that have it, whether or not it is held.
+    edge: HashMap<u128, Vec<u128>>,
+    /// Edge entries held now and not pinned.
+    edge_items: u64,
+    /// Bytes held by edge entries that are not pinned.
+    edge_bytes: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -118,37 +135,72 @@ struct Entry {
 }
 
 impl Index {
+    /// Adds `bytes` of `key` to the per-class totals.
+    fn count(&mut self, key: u128, bytes: u64) {
+        if self.pinned.contains(&key) {
+            self.pinned_bytes += bytes;
+        } else if self.edge.contains_key(&key) {
+            self.edge_bytes += bytes;
+            self.edge_items += 1;
+        }
+    }
+
+    fn uncount(&mut self, key: u128, bytes: u64) {
+        if self.pinned.contains(&key) {
+            self.pinned_bytes -= bytes;
+        } else if self.edge.contains_key(&key) {
+            self.edge_bytes -= bytes;
+            self.edge_items -= 1;
+        }
+    }
+
     fn insert(&mut self, key: u128, entry: Entry) {
         self.total += entry.bytes;
-        if self.pinned.contains(&key) {
-            self.pinned_bytes += entry.bytes;
-        }
+        self.count(key, entry.bytes);
         if let Some(old) = self.entries.insert(key, entry) {
             self.total -= old.bytes;
-            if self.pinned.contains(&key) {
-                self.pinned_bytes -= old.bytes;
-            }
+            self.uncount(key, old.bytes);
         }
     }
 
     fn remove(&mut self, key: u128) {
         if let Some(old) = self.entries.remove(&key) {
             self.total -= old.bytes;
-            if self.pinned.contains(&key) {
-                self.pinned_bytes -= old.bytes;
-            }
+            self.uncount(key, old.bytes);
         }
     }
 
     /// Replaces the pinned set, recounting the bytes of entries held now.
     fn set_pinned(&mut self, pinned: HashSet<u128>) {
         self.pinned = pinned;
-        self.pinned_bytes = self
-            .entries
-            .iter()
-            .filter(|(key, _)| self.pinned.contains(key))
-            .map(|(_, entry)| entry.bytes)
-            .sum();
+        self.recount();
+    }
+
+    /// Takes these files off every edge article, and out of the class the articles no
+    /// file has any more; `true` when one of them had any. The caller recounts.
+    fn drop_owners(&mut self, gone: &HashSet<u128>) -> bool {
+        let mut had = false;
+        self.edge.retain(|_, owners| {
+            let before = owners.len();
+            owners.retain(|o| !gone.contains(o));
+            had |= owners.len() < before;
+            !owners.is_empty()
+        });
+        had
+    }
+
+    fn recount(&mut self) {
+        self.pinned_bytes = 0;
+        self.edge_bytes = 0;
+        self.edge_items = 0;
+        for (key, entry) in &self.entries {
+            if self.pinned.contains(key) {
+                self.pinned_bytes += entry.bytes;
+            } else if self.edge.contains_key(key) {
+                self.edge_bytes += entry.bytes;
+                self.edge_items += 1;
+            }
+        }
     }
 }
 
@@ -174,6 +226,11 @@ pub struct DiskStats {
     /// Entries pinned against eviction, and the bytes they hold.
     pub pinned_items: u64,
     pub pinned_bytes: u64,
+    /// Entries of the edge class held now and not pinned, and their bytes.
+    pub edge_items: u64,
+    pub edge_bytes: u64,
+    /// The edge class's budget; `0` while it is off.
+    pub edge_limit: u64,
 }
 
 impl Disk {
@@ -185,6 +242,7 @@ impl Disk {
         max_bytes: u64,
         max_age_secs: u64,
         file_mode: Option<u32>,
+        edge_limit: u64,
     ) -> io::Result<Arc<Self>> {
         tokio::fs::create_dir_all(&dir).await?;
         // Resolved, so reads survive the configured symlink being removed.
@@ -193,6 +251,7 @@ impl Disk {
         if let Some(disk) = open {
             disk.set_limits(max_bytes, max_age_secs);
             disk.set_file_mode(file_mode);
+            disk.set_edge_limit(edge_limit);
             return Ok(disk);
         }
         let run = SystemTime::now()
@@ -209,12 +268,16 @@ impl Disk {
                 drop(owners);
                 disk.set_limits(max_bytes, max_age_secs);
                 disk.set_file_mode(file_mode);
+                disk.set_edge_limit(edge_limit);
                 return Ok(disk);
             }
             let disk = Arc::new(Self {
                 dir: dir.clone(),
                 max_bytes: AtomicU64::new(max_bytes),
                 max_age_secs: AtomicU64::new(max_age_secs),
+                edge_limit: AtomicU64::new(edge_limit),
+                last_playback: AtomicU64::new(0),
+                edge_saving: tokio::sync::Mutex::new(false),
                 index: Mutex::default(),
                 writes,
                 queued_bytes: Arc::new(AtomicUsize::new(0)),
@@ -223,6 +286,7 @@ impl Disk {
                 tmp_suffix,
                 file_mode: AtomicU32::new(file_mode.unwrap_or(MODE_UNSET)),
                 indexing: AtomicBool::new(true),
+                edge_save_queued: AtomicBool::new(false),
                 written: AtomicU64::new(0),
                 evicted: AtomicU64::new(0),
                 skipped: AtomicU64::new(0),
@@ -273,13 +337,15 @@ impl Disk {
     }
 
     pub(crate) fn stats(&self) -> DiskStats {
-        let (bytes, items, pinned_items, pinned_bytes) = {
+        let (bytes, items, pinned_items, pinned_bytes, edge_items, edge_bytes) = {
             let index = self.lock();
             (
                 index.total,
                 index.entries.len() as u64,
                 index.pinned.len() as u64,
                 index.pinned_bytes,
+                index.edge_items,
+                index.edge_bytes,
             )
         };
         let limit = self.max_bytes.load(Ordering::Relaxed);
@@ -299,6 +365,9 @@ impl Disk {
             failed: self.failed.load(Ordering::Relaxed),
             pinned_items,
             pinned_bytes,
+            edge_items,
+            edge_bytes,
+            edge_limit: self.edge_limit.load(Ordering::Relaxed),
         }
     }
 
@@ -309,11 +378,98 @@ impl Disk {
             let mut index = self.lock();
             index.set_pinned(pinned);
         }
+        // An unpinned article counts against the class again.
+        self.trim_edge();
         let weak = Arc::downgrade(self);
         let dir = self.dir.clone();
         infinidysk_nntp::spawn_named("disk-cache-pins", async move {
             persist_pinned(weak, dir).await;
         });
+    }
+
+    pub(crate) fn note_playback(&self) {
+        self.last_playback
+            .store(playback_clock(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn quiet_for(&self, quiet: Duration) -> bool {
+        let last = self.last_playback.load(Ordering::Relaxed);
+        let quiet = u64::try_from(quiet.as_millis()).unwrap_or(u64::MAX);
+        last == 0 || playback_clock() >= last.saturating_add(quiet)
+    }
+
+    pub(crate) fn set_edge_limit(self: &Arc<Self>, bytes: u64) {
+        self.edge_limit.store(bytes, Ordering::Relaxed);
+        self.trim_edge();
+    }
+
+    /// Evicts now when the edge class is over its budget, not at the next write or sweep.
+    fn trim_edge(self: &Arc<Self>) {
+        if self.edge_over(&self.lock()) {
+            let disk = Arc::clone(self);
+            infinidysk_nntp::spawn_named("disk-cache-edge-trim", async move {
+                disk.evict().await;
+            });
+        }
+    }
+
+    /// Makes these the edge articles of file `owner`, held or not; what it had before
+    /// leaves the class.
+    pub(crate) async fn load_edge(&self) {
+        let mut loaded = self.edge_saving.lock().await;
+        load_edge_once(self, &mut loaded).await;
+    }
+
+    pub(crate) fn add_edge(self: &Arc<Self>, owner: u128, keys: impl IntoIterator<Item = u128>) {
+        let keys: Vec<u128> = keys.into_iter().collect();
+        {
+            let mut index = self.lock();
+            let had = index.drop_owners(&HashSet::from([owner]));
+            if keys.is_empty() && !had {
+                return;
+            }
+            for key in keys {
+                let owners = index.edge.entry(key).or_default();
+                if !owners.contains(&owner) {
+                    owners.push(owner);
+                }
+            }
+            index.recount();
+        }
+        self.save_edge();
+        self.trim_edge();
+    }
+
+    /// Takes the articles of these files out of the edge class.
+    pub(crate) fn remove_edge_owners(self: &Arc<Self>, owners: &HashSet<u128>) {
+        {
+            let mut index = self.lock();
+            index.drop_owners(owners);
+            index.recount();
+        }
+        self.save_edge();
+    }
+
+    pub(crate) fn edge_owners(&self) -> HashSet<u128> {
+        self.lock().edge.values().flatten().copied().collect()
+    }
+
+    fn save_edge(self: &Arc<Self>) {
+        // A queued write has yet to look at the class, so it takes this change with it.
+        if self.edge_save_queued.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let dir = self.dir.clone();
+        infinidysk_nntp::spawn_named("disk-cache-edge", async move {
+            persist_edge(weak, dir).await;
+        });
+    }
+
+    /// Whether the edge class holds more than its budget.
+    fn edge_over(&self, index: &Index) -> bool {
+        let limit = self.edge_limit.load(Ordering::Relaxed);
+        limit > 0 && index.edge_bytes > limit
     }
 
     fn capacity(&self, held: u64) -> u64 {
@@ -442,45 +598,69 @@ impl Disk {
     }
 
     /// Deletes least recently used files until under the size limit, and any older than
-    /// the age limit. Pinned entries are exempt from both.
+    /// the age limit. Pinned entries are exempt from both. Edge entries go only when their
+    /// own budget is exceeded, or when nothing else is left to make room.
     async fn evict(&self) {
-        let oldest = now().saturating_sub(self.max_age_secs.load(Ordering::Relaxed));
-        let victims: Vec<u128> = {
-            let mut index = self.lock();
-            let capacity = self.capacity(index.total);
-            let mut entries: Vec<(u128, Entry)> =
-                index.entries.iter().map(|(k, e)| (*k, *e)).collect();
-            entries.sort_unstable_by_key(|(_, e)| e.used);
-            let target = if index.total > capacity {
-                capacity / 100 * EVICT_TO_PERCENT
-            } else {
-                u64::MAX
-            };
-            let mut total = index.total;
-            let mut victims = Vec::new();
-            for (key, entry) in entries {
-                if index.pinned.contains(&key) {
-                    continue;
-                }
-                if total > target || entry.used < oldest {
-                    total -= entry.bytes;
-                    victims.push(key);
-                } else {
-                    // Entries are oldest first: nothing evictable remains.
-                    break;
-                }
-            }
-            let before = index.total;
-            for key in &victims {
-                index.remove(*key);
-            }
-            self.evicted
-                .fetch_add(before - index.total, Ordering::Relaxed);
-            victims
-        };
+        let victims = self.choose_victims();
         for key in victims {
             let _ = tokio::fs::remove_file(self.path(key)).await;
         }
+    }
+
+    /// Takes the entries to delete out of the index.
+    fn choose_victims(&self) -> Vec<u128> {
+        let oldest = now().saturating_sub(self.max_age_secs.load(Ordering::Relaxed));
+        let mut edge_limit = self.edge_limit.load(Ordering::Relaxed);
+        let mut index = self.lock();
+        let capacity = self.capacity(index.total);
+        // Room stays for what is being played, however large the class may be.
+        edge_limit = edge_limit.min(capacity / 5 * 4);
+        let target = if index.total > capacity {
+            capacity / 100 * EVICT_TO_PERCENT
+        } else {
+            u64::MAX
+        };
+        let mut entries: Vec<(u128, Entry)> = index
+            .entries
+            .iter()
+            .filter(|(k, _)| !index.pinned.contains(k))
+            .map(|(k, e)| (*k, *e))
+            .collect();
+        entries.sort_unstable_by_key(|(_, e)| e.used);
+        let (edge, normal): (Vec<_>, Vec<_>) = entries
+            .into_iter()
+            .partition(|(k, _)| edge_limit > 0 && index.edge.contains_key(k));
+        let before = index.total;
+        let mut victims = Vec::new();
+        let mut drop = |index: &mut Index, key: u128| {
+            index.remove(key);
+            victims.push(key);
+        };
+        let mut edge = edge.into_iter();
+        // 1. The edge class over its budget.
+        if edge_limit > 0 && index.edge_bytes > edge_limit {
+            let keep = edge_limit / 100 * EVICT_TO_PERCENT;
+            while index.edge_bytes > keep {
+                let Some((key, _)) = edge.next() else { break };
+                drop(&mut index, key);
+            }
+        }
+        // 2. Everything else, by size and age.
+        for (key, entry) in normal {
+            if index.total <= target && entry.used >= oldest {
+                // Entries are oldest first: nothing evictable remains.
+                break;
+            }
+            drop(&mut index, key);
+        }
+        // 3. Still too large, so the edge class makes room too.
+        while index.total > target {
+            let Some((key, _)) = edge.next() else { break };
+            drop(&mut index, key);
+        }
+        self.evicted
+            .fetch_add(before - index.total, Ordering::Relaxed);
+        victims
     }
 }
 
@@ -505,6 +685,14 @@ pub(crate) fn key(message_id: &str) -> u128 {
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&digest[..16]);
     u128::from_be_bytes(bytes)
+}
+
+/// Milliseconds since the first call, never `0`.
+fn playback_clock() -> u64 {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    u64::try_from(START.elapsed().as_millis())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1)
 }
 
 fn now() -> u64 {
@@ -616,7 +804,85 @@ async fn scan(disk: Weak<Disk>, dir: PathBuf, ours: String) {
     }
     if let Some(disk) = disk.upgrade() {
         load_pinned(&disk).await;
+        disk.load_edge().await;
         disk.evict().await;
+    }
+}
+
+async fn load_edge_once(disk: &Disk, loaded: &mut bool) {
+    if std::mem::replace(loaded, true) {
+        return;
+    }
+    let text = match tokio::fs::read_to_string(disk.dir.join(EDGE_FILE)).await {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(reason = %error, "the edge cache list was not read back");
+            return;
+        }
+    };
+    let stored: Option<Vec<(u128, u128)>> = text
+        .lines()
+        .map(|line| {
+            let (key, owner) = line.split_once(' ')?;
+            Some((
+                u128::from_str_radix(key, 16).ok()?,
+                u128::from_str_radix(owner, 16).ok()?,
+            ))
+        })
+        .collect();
+    let Some(stored) = stored else {
+        tracing::warn!(
+            reason = "the file is damaged",
+            "the edge cache list was not read back"
+        );
+        return;
+    };
+    let mut index = disk.lock();
+    for (key, owner) in stored {
+        // A file filled since the start keeps the article along with the stored ones.
+        let owners = index.edge.entry(key).or_default();
+        if !owners.contains(&owner) {
+            owners.push(owner);
+        }
+    }
+    index.recount();
+}
+
+/// Writes the edge class to its sidecar file, renamed into place.
+async fn persist_edge(disk: Weak<Disk>, dir: PathBuf) {
+    let Some(disk) = disk.upgrade() else {
+        return;
+    };
+    let mut loaded = disk.edge_saving.lock().await;
+    load_edge_once(&disk, &mut loaded).await;
+    disk.edge_save_queued.store(false, Ordering::Release);
+    let mut keys: Vec<(u128, u128)> = {
+        let index = disk.lock();
+        index
+            .edge
+            .iter()
+            .flat_map(|(k, owners)| owners.iter().map(|o| (*k, *o)))
+            .collect()
+    };
+    keys.sort_unstable();
+    let mut text = String::new();
+    for (key, owner) in keys {
+        use std::fmt::Write as _;
+        let _ = writeln!(text, "{key:032x} {owner:032x}");
+    }
+    let tmp = dir.join(format!("{EDGE_FILE}.{}", disk.tmp_suffix));
+    let saved = match tokio::fs::write(&tmp, text).await {
+        Ok(()) => {
+            if let Some(mode) = disk.mode() {
+                let _ = tokio::fs::set_permissions(&tmp, Permissions::from_mode(mode)).await;
+            }
+            tokio::fs::rename(&tmp, dir.join(EDGE_FILE)).await
+        }
+        Err(error) => Err(error),
+    };
+    if let Err(error) = saved {
+        tracing::warn!(reason = %error, "the edge cache list was not saved");
     }
 }
 
@@ -747,12 +1013,12 @@ async fn write_behind(disk: Weak<Disk>, mut queue: mpsc::Receiver<Write>) {
             continue;
         }
         disk.written.fetch_add(bytes, Ordering::Relaxed);
-        let total = {
+        let (total, edge_over) = {
             let mut index = disk.lock();
             index.insert(key, Entry { bytes, used: now() });
-            index.total
+            (index.total, disk.edge_over(&index))
         };
-        if total > disk.capacity(total) {
+        if edge_over || total > disk.capacity(total) {
             disk.evict().await;
         }
     }
@@ -839,7 +1105,9 @@ mod tests {
     async fn a_replaced_file_holds_the_new_copy_and_an_old_version_is_dropped() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-replace-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !disk.stats().indexing).await;
         disk.offer("a@b", posted(5, 5), Bytes::from_static(b"wrong"));
         until(|| disk.stats().items == 1).await;
@@ -894,7 +1162,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-touch-{}", std::process::id()));
         {
-            let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX, None)
+            let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX, None, 0)
                 .await
                 .unwrap();
             disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
@@ -909,7 +1177,7 @@ mod tests {
             .unwrap();
 
         // A restart reads recency back from the file time, so the first hit is stale.
-        let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX, None)
+        let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX, None, 0)
             .await
             .unwrap();
         until(|| !disk.stats().indexing && disk.stats().items == 1).await;
@@ -936,7 +1204,9 @@ mod tests {
     #[tokio::test]
     async fn the_scan_keeps_writes_in_progress() {
         let dir = std::env::temp_dir().join(format!("infinidysk-disk-scan-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         let shard = dir.join("00");
         std::fs::create_dir_all(&shard).unwrap();
         let ours = disk.tmp_path(1);
@@ -969,7 +1239,9 @@ mod tests {
     async fn reopening_a_directory_keeps_the_live_writer_s_files() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-reopen-{}", std::process::id()));
-        let first = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let first = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !first.stats().indexing).await;
         let shard = dir.join("00");
         std::fs::create_dir_all(&shard).unwrap();
@@ -977,7 +1249,9 @@ mod tests {
         let first_writing = first.tmp_path(1);
         std::fs::write(&first_writing, b"").unwrap();
 
-        let second = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let second = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !second.stats().indexing).await;
         assert!(first_writing.exists(), "the new scan removed a live write");
         std::fs::remove_dir_all(dir).unwrap();
@@ -987,7 +1261,9 @@ mod tests {
     async fn a_closed_instance_s_scan_leaves_the_next_one_s_writes() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-old-scan-{}", std::process::id()));
-        let first = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let first = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !first.stats().indexing).await;
         // What a scan of `first` captured before `first` closed.
         let (first_dir, first_suffix) = (first.dir.clone(), first.tmp_suffix.clone());
@@ -995,7 +1271,9 @@ mod tests {
         drop(first);
         until(|| closed.strong_count() == 0).await;
 
-        let second = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let second = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !second.stats().indexing).await;
         let writing = second.tmp_path(1);
         std::fs::create_dir_all(writing.parent().unwrap()).unwrap();
@@ -1017,13 +1295,13 @@ mod tests {
         let alias = base.join("alias");
         std::fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(&real, &alias).unwrap();
-        let first = Disk::open(alias.clone(), 1 << 30, 3600, None)
+        let first = Disk::open(alias.clone(), 1 << 30, 3600, None, 0)
             .await
             .unwrap();
         first.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
         until(|| first.stats().items == 1).await;
 
-        let second = Disk::open(real, 1 << 30, 3600, None).await.unwrap();
+        let second = Disk::open(real, 1 << 30, 3600, None, 0).await.unwrap();
         std::fs::remove_file(alias).unwrap();
         assert_eq!(
             second.get("a@b", None).await,
@@ -1037,7 +1315,9 @@ mod tests {
     async fn reopening_a_directory_removes_abandoned_writes() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-abandon-{}", std::process::id()));
-        let first = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let first = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !first.stats().indexing).await;
         let shard = dir.join("00");
         std::fs::create_dir_all(&shard).unwrap();
@@ -1049,7 +1329,9 @@ mod tests {
         drop(first);
         until(|| gone.strong_count() == 0).await;
 
-        let second = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let second = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !second.stats().indexing).await;
         assert!(!abandoned.exists(), "a closed run's write was kept");
         assert!(!legacy.exists(), "an earlier version's write was kept");
@@ -1060,7 +1342,9 @@ mod tests {
     async fn pinned_entries_are_exempt_from_eviction_and_survive_a_restart() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-pinned-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !disk.stats().indexing).await;
         disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
         disk.offer("c@d", posted(0, 4), Bytes::from_static(b"body"));
@@ -1084,7 +1368,9 @@ mod tests {
         let closed = Arc::downgrade(&disk);
         drop(disk);
         until(|| closed.strong_count() == 0).await;
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !disk.stats().indexing && disk.stats().items == 1).await;
         assert_eq!(disk.stats().pinned_items, 1, "the sidecar restored the pin");
         disk.set_limits(0, 3600);
@@ -1100,7 +1386,9 @@ mod tests {
     async fn unpinning_makes_an_entry_evictable_again() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-unpin-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         until(|| !disk.stats().indexing).await;
         disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
         until(|| disk.stats().items == 1).await;
@@ -1120,7 +1408,7 @@ mod tests {
     #[tokio::test]
     async fn a_configured_mode_chmods_the_files_it_lands() {
         let dir = std::env::temp_dir().join(format!("infinidysk-disk-mode-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, Some(0o664))
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, Some(0o664), 0)
             .await
             .unwrap();
         let mode = |message_id: &str| {
@@ -1157,7 +1445,9 @@ mod tests {
     async fn stats_count_writes_and_evictions() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-stats-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
         disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
         for _ in 0..500 {
             let stats = disk.stats();
@@ -1178,5 +1468,163 @@ mod tests {
         drop(disk);
         until(|| closed.strong_count() == 0).await;
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    const ARTICLE: u64 = 100_000;
+
+    async fn settled(disk: &Arc<Disk>, items: u64) {
+        until(|| disk.stats().items == items).await;
+    }
+
+    /// Writes `names` oldest first, one article each.
+    async fn write(disk: &Arc<Disk>, names: &[&str]) {
+        let held = disk.stats().items;
+        for (at, name) in names.iter().enumerate() {
+            disk.offer(name, posted(0, ARTICLE), Bytes::from(vec![0; 100_000]));
+            settled(disk, held + at as u64 + 1).await;
+        }
+        // Recency is in whole seconds, so the order of these writes is set by hand.
+        let mut index = disk.lock();
+        for (at, name) in names.iter().enumerate() {
+            let used = now() - 100 + at as u64;
+            index.entries.get_mut(&key(name)).unwrap().used = used;
+        }
+    }
+
+    fn held(disk: &Disk, names: &[&str]) -> Vec<bool> {
+        let index = disk.lock();
+        names
+            .iter()
+            .map(|n| index.entries.contains_key(&key(n)))
+            .collect()
+    }
+
+    async fn open_empty(name: &str) -> (Arc<Disk>, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("infinidysk-edge-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+            .await
+            .unwrap();
+        until(|| !disk.stats().indexing).await;
+        (disk, dir)
+    }
+
+    #[tokio::test]
+    async fn eviction_takes_normal_entries_first_and_edge_entries_over_their_budget() {
+        let (disk, dir) = open_empty("order").await;
+        // Oldest first: the edge articles are the oldest of all.
+        let names = ["e1@x", "e2@x", "pn@x", "n1@x", "n2@x"];
+        write(&disk, &names).await;
+        let file = disk.stats().bytes / 5;
+        disk.set_edge_limit(file * 10);
+        disk.add_edge(1, [key("e1@x"), key("e2@x"), key("pn@x")]);
+        disk.set_pinned([key("pn@x")].into());
+        assert_eq!(
+            disk.stats().edge_items,
+            2,
+            "a pinned article counts as pinned"
+        );
+
+        // Room for four: the oldest normal entry goes, no edge entry.
+        disk.set_limits(file * 45 / 10, 3600);
+        disk.evict().await;
+        assert_eq!(held(&disk, &names), [true, true, true, false, true]);
+
+        // Room for the pin and one more: every normal entry goes first, then edge ones.
+        disk.set_limits(file * 23 / 10, 3600);
+        disk.evict().await;
+        assert_eq!(held(&disk, &names), [false, true, true, false, false]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn the_edge_class_stays_within_its_budget_and_is_spared_by_age() {
+        let (disk, dir) = open_empty("budget").await;
+        let names = ["e1@x", "e2@x", "e3@x", "ol@x"];
+        write(&disk, &names).await;
+        let file = disk.stats().bytes / 4;
+        disk.add_edge(1, [key("e1@x"), key("e2@x"), key("e3@x")]);
+        disk.set_edge_limit(file * 25 / 10);
+        // Everything is older than an age of one second.
+        disk.set_limits(1 << 30, 1);
+        disk.evict().await;
+        assert_eq!(held(&disk, &names), [false, true, true, false]);
+
+        // Off, the class is nothing special.
+        disk.set_edge_limit(0);
+        disk.evict().await;
+        assert_eq!(held(&disk, &names), [false; 4]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_full_edge_class_leaves_room_for_what_is_playing() {
+        let (disk, dir) = open_empty("room").await;
+        let names = ["e1@x", "e2@x", "e3@x", "e4@x", "n1@x"];
+        write(&disk, &names).await;
+        let file = disk.stats().bytes / 5;
+        disk.add_edge(1, [key("e1@x"), key("e2@x"), key("e3@x"), key("e4@x")]);
+        disk.set_edge_limit(file * 10);
+        disk.set_limits(file * 45 / 10, 3600);
+        disk.evict().await;
+        assert_eq!(held(&disk, &names), [false, true, true, true, true]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn an_article_of_two_files_stays_until_both_leave() {
+        let (disk, dir) = open_empty("shared").await;
+        write(&disk, &["a@x"]).await;
+        disk.add_edge(1, [key("a@x")]);
+        disk.add_edge(2, [key("a@x")]);
+        disk.remove_edge_owners(&[2].into());
+        assert_eq!(disk.stats().edge_items, 1);
+        assert_eq!(disk.edge_owners(), [1].into());
+        disk.add_edge(1, []);
+        assert_eq!(disk.stats().edge_items, 0);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn unpinning_an_edge_article_trims_the_class_at_once() {
+        let (disk, dir) = open_empty("unpin-edge").await;
+        let names = ["e1@x", "e2@x"];
+        write(&disk, &names).await;
+        let file = disk.stats().bytes / 2;
+        disk.set_pinned([key("e1@x")].into());
+        disk.add_edge(1, names.map(key));
+        disk.set_edge_limit(file * 15 / 10);
+        disk.set_pinned(HashSet::new());
+        until(|| disk.stats().items == 1).await;
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn the_edge_class_survives_a_restart_and_a_damaged_sidecar_is_ignored() {
+        let (disk, dir) = open_empty("restart").await;
+        write(&disk, &["edge@x"]).await;
+        disk.add_edge(7, [key("edge@x")]);
+        until(|| {
+            std::fs::read_to_string(dir.join(EDGE_FILE)).is_ok_and(|text| text.lines().count() == 1)
+        })
+        .await;
+        let reopen = async |disk: Arc<Disk>| {
+            drop(disk);
+            until(|| owner(&owners(), &dir.canonicalize().unwrap()).is_none()).await;
+            let disk = Disk::open(dir.clone(), 1 << 30, 3600, None, 0)
+                .await
+                .unwrap();
+            until(|| !disk.stats().indexing).await;
+            disk
+        };
+        let disk = reopen(disk).await;
+        assert_eq!(disk.edge_owners(), [7].into());
+
+        std::fs::write(dir.join(EDGE_FILE), "not a line\nzz 1\n").unwrap();
+        let disk = reopen(disk).await;
+        assert!(disk.edge_owners().is_empty());
+        assert_eq!(disk.stats().items, 1);
+        std::fs::remove_dir_all(dir).ok();
     }
 }

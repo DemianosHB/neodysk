@@ -973,12 +973,29 @@ pub async fn serve_with_primary(
             cancel.clone(),
         ),
     );
+    let (edge_tx, edge_rx) = tokio::sync::mpsc::unbounded_channel();
+    spawn_named(
+        "edge-cache",
+        crate::edge::Filler {
+            db: db.clone(),
+            cache: Arc::clone(&cache),
+            client: Arc::clone(&client),
+            gate: benchmark.clone(),
+            playing: {
+                let vfs = Arc::clone(&vfs);
+                Box::new(move || !vfs.sessions().open().is_empty())
+            },
+            cancel: cancel.clone(),
+        }
+        .run(edge_rx, db.subscribe_listings()),
+    );
     queue.set_events({
         use crate::notifications::labels;
         let notifier = Arc::clone(&notifier);
         let forwarder = Arc::clone(&forwarder);
         Arc::new(move |event| match event {
             QueueEvent::ImportCompleted {
+                files,
                 job,
                 storage,
                 details,
@@ -988,6 +1005,8 @@ pub async fn serve_with_primary(
                     notifier.note_scan_path(&storage);
                 }
                 notifier.emit_import(labels::import_line(&details), Some(job.to_string()));
+                // Closed only while shutting down.
+                edge_tx.send(files).ok();
             }
             QueueEvent::ImportFailed {
                 job,
@@ -2200,6 +2219,7 @@ fn cache_config(tuning: &Tuning, imports: &config::Imports) -> CacheConfig {
             max_bytes: u64::from(tuning.disk_cache_gb) * 1000 * MB,
             max_age: Duration::from_secs(u64::from(tuning.disk_cache_max_age_hours) * 3600),
             file_mode: imports.cache_mode(),
+            edge_bytes: u64::from(tuning.edge_cache_gb.min(tuning.disk_cache_gb)) * 1000 * MB,
         }),
     }
 }

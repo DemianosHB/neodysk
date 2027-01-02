@@ -4592,6 +4592,18 @@ export interface components {
              */
             capacity_bytes: number;
             dir: string;
+            /** Format: int64 */
+            edge_bytes: number;
+            /**
+             * Format: int64
+             * @description `performance.edge_cache_gb` in bytes; `0` while it is off.
+             */
+            edge_limit_bytes: number;
+            /**
+             * Format: int64
+             * @description Starts and ends of files the edge cache holds, and their bytes (#1379).
+             */
+            edge_segments: number;
             /**
              * Format: int64
              * @description Deleted to stay under the size limit or because they were not read in time.
@@ -6870,6 +6882,11 @@ export interface components {
              * @default null
              */
             disk_cache_max_age_hours: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            edge_cache_gb: number | null;
             /**
              * Format: int32
              * @default null
@@ -9443,6 +9460,7 @@ export interface components {
              *       "disk_cache_enabled": null,
              *       "disk_cache_gb": null,
              *       "disk_cache_max_age_hours": null,
+             *       "edge_cache_gb": null,
              *       "fuse_max_background": null,
              *       "fuse_max_readahead_kb": null,
              *       "memory_cache_enabled": null,
@@ -10211,6 +10229,8 @@ export interface components {
             disk_cache_gb: number;
             /** Format: int32 */
             disk_cache_max_age_hours: number;
+            /** Format: int32 */
+            edge_cache_gb: number;
             /** Format: int32 */
             fuse_max_background: number;
             /** Format: int32 */

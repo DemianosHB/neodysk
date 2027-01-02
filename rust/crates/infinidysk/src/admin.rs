@@ -2932,6 +2932,11 @@ struct DiskCacheStatus {
     /// Segments pinned against eviction, and the bytes they hold.
     pinned_segments: u64,
     pinned_bytes: u64,
+    /// Starts and ends of files the edge cache holds, and their bytes (#1379).
+    edge_segments: u64,
+    edge_bytes: u64,
+    /// `performance.edge_cache_gb` in bytes; `0` while it is off.
+    edge_limit_bytes: u64,
 }
 
 /// What discovery found in each enabled Arr instance: its SAB download clients, whether
@@ -3179,6 +3184,9 @@ async fn get_status(State(admin): State<Arc<Admin>>) -> Json<Status> {
             failed_writes: d.failed,
             pinned_segments: d.pinned_items,
             pinned_bytes: d.pinned_bytes,
+            edge_segments: d.edge_items,
+            edge_bytes: d.edge_bytes,
+            edge_limit_bytes: d.edge_limit,
         }),
         (None, Some((dir, reason))) => Some(DiskCacheStatus {
             dir: dir.display().to_string(),

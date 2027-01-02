@@ -296,7 +296,7 @@ async fn a_confirmed_loss_spares_what_a_library_link_leads_to() {
 /// waits for the repair. So nobody keeps one for as long as an Arr takes to answer.
 #[tokio::test]
 async fn an_arr_that_does_not_answer_holds_up_no_other_writes() {
-    let rig = Rig::new().await;
+    let rig = Box::pin(Rig::new()).await;
     rig.imported("1", 5, "/movies/a.mkv").await;
     let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let arr = Arr {
