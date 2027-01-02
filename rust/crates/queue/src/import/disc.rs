@@ -259,7 +259,11 @@ pub(super) async fn collapse(
         .iter()
         .map(|(clip, &i)| (clip.clone(), outputs[i].meta.size()))
         .collect();
-    let playlists = read_playlists(job, &outputs, &root).await?;
+    let (playlists, complete) = read_playlists(job, &outputs, &root).await?;
+    // A playlist left out could have been the main title, or an episode before these.
+    if !complete && !names_season(release) {
+        return Ok(outputs);
+    }
     let Some(main) = mpls::main_title(&playlists, &sizes) else {
         return Ok(outputs);
     };
@@ -285,7 +289,7 @@ pub(super) async fn collapse(
     let stem = names::sanitize(release).unwrap_or_else(|| "disc".to_owned());
     let mut titles: Vec<(String, &Playlist)> = vec![(format!("{stem}.m2ts"), main)];
     if names_season(release) {
-        let Some(episodes) = mpls::series(&playlists, &sizes) else {
+        let Some(episodes) = mpls::series(&playlists, &sizes).filter(|_| complete) else {
             return Err(Error::Unsupported(
                 "The episodes on this disc cannot be told apart.".to_owned(),
             ));
@@ -325,13 +329,17 @@ pub(super) async fn collapse(
     Ok(published)
 }
 
-/// The playlists that parse. A read that fails is an error: without that playlist another,
+/// The playlists that parse, and whether those are all the disc has. A read that fails is an error: without that playlist another,
 /// wrong one could look like the main title.
 async fn read_playlists(
     job: &Arc<Job>,
     outputs: &[Output],
     root: &Root,
-) -> Result<Vec<Playlist>, Error> {
+) -> Result<(Vec<Playlist>, bool), Error> {
+    let of_disc = outputs
+        .iter()
+        .filter(|o| is_playlist(o) && Root::of(&o.path) == *root)
+        .count();
     let lists: Vec<(u32, Volume, u64)> = outputs
         .iter()
         .filter(|o| is_playlist(o) && Root::of(&o.path) == *root)
@@ -357,7 +365,9 @@ async fn read_playlists(
         }
     });
     let read: Result<Vec<Option<Playlist>>, Error> = join_all(reads).await.into_iter().collect();
-    Ok(read?.into_iter().flatten().collect())
+    let read: Vec<Playlist> = read?.into_iter().flatten().collect();
+    let complete = read.len() == of_disc;
+    Ok((read, complete))
 }
 
 /// Transport scrambling bits of the first packet of an `.m2ts` (4 bytes of arrival time,
