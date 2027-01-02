@@ -1146,6 +1146,82 @@ async fn capped_results_do_not_satisfy_the_fallback_threshold() {
 }
 
 #[tokio::test]
+async fn too_few_episode_results_are_filled_with_season_packs() {
+    let (addr, requests) = serve_newznab(Arc::new(|target| {
+        let season_only =
+            query_param(target, "season").is_some() && query_param(target, "ep").is_none();
+        if season_only {
+            rss(&lit(&[
+                ("Show.S01.1080p.WEB", "http://nzb.example/pack.nzb", 10),
+                ("Show.S01E02.1080p", "http://nzb.example/other.nzb", 1),
+                ("Show.Extras.1080p", "http://nzb.example/extras.nzb", 2),
+                ("Show.S02.1080p", "http://nzb.example/s2.nzb", 3),
+            ]))
+        } else {
+            rss(&lit(&[(
+                "Show.S01E05.1080p",
+                "http://nzb.example/e5.nzb",
+                1,
+            )]))
+        }
+    }))
+    .await;
+    let search = |minimum| {
+        let mut p = profile("tok", vec![]);
+        p.tv_fallback = FallbackMode::Title;
+        p.tv_fallback_min_results = minimum;
+        let svc = service(
+            ProfileConfig { profiles: vec![p] },
+            IndexerConfig {
+                indexers: vec![indexer("a", format!("http://{addr}/api"))],
+                ..Default::default()
+            },
+            "",
+        );
+        async move {
+            let out = svc
+                .search(
+                    "tok",
+                    "series",
+                    "tt1:1:5",
+                    &query(&[
+                        ("t", "tvsearch"),
+                        ("imdbid", "1"),
+                        ("season", "1"),
+                        ("ep", "5"),
+                    ]),
+                    &CancellationToken::new(),
+                    Some("Show"),
+                    false,
+                    false,
+                )
+                .await
+                .expect("outcome");
+            let mut titles: Vec<String> = out.candidates.iter().map(|c| c.title.clone()).collect();
+            titles.sort();
+            titles
+        }
+    };
+
+    assert_eq!(search(1).await, ["Show.S01E05.1080p"]);
+    assert_eq!(
+        requests.targets().len(),
+        1,
+        "enough results: no extra request"
+    );
+
+    assert_eq!(search(2).await, ["Show.S01.1080p.WEB", "Show.S01E05.1080p"]);
+    let targets = requests.targets();
+    let season = targets.last().expect("a request");
+    assert_eq!(
+        query_param(season, "imdbid").as_deref(),
+        Some("1"),
+        "{season}"
+    );
+    assert_eq!(query_param(season, "ep"), None, "{season}");
+}
+
+#[tokio::test]
 async fn the_listed_hit_of_a_release_is_from_an_indexer_with_downloads_left() {
     let mut used_up = indexer("a", "http://127.0.0.1:1/api".into());
     used_up.download_limit = Some(1);
