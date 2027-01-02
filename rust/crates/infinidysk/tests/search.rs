@@ -1507,11 +1507,18 @@ async fn a_refused_tmdb_key_lists_nothing_and_no_key_means_no_catalog() {
     );
 }
 
+const PATTERN_RSS: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>"#,
+    r#"<item><title>Sample.Feature.2024.2160p.WEB-DL</title><guid>g1</guid><link>http://nzb.example/a.nzb</link><pubDate>Fri, 09 Jan 2026 12:00:00 +0000</pubDate><enclosure url="http://nzb.example/a.nzb" length="5000"/><newznab:attr name="grabs" value="9"/></item>"#,
+    r#"<item><title>Sample.Feature.2024.1080p.BluRay</title><guid>g2</guid><link>http://nzb.example/b.nzb</link><pubDate>Thu, 08 Jan 2026 12:00:00 +0000</pubDate><enclosure url="http://nzb.example/b.nzb" length="3000"/><newznab:attr name="grabs" value="3"/></item>"#,
+    r#"</channel></rss>"#
+);
+
 /// #1382: a profile's name patterns order the Search page's results, say what matched and
 /// leave out what scores below the minimum.
 #[tokio::test]
 async fn profile_patterns_order_and_explain_the_search_results() {
-    let (addr, _t) = newznab_server(RSS).await;
+    let (addr, _t) = newznab_server(PATTERN_RSS).await;
     let indexers =
         format!(r#"[{{"name":"a","url":"http://{addr}/api","apiKey":"k","enabled":true}}]"#);
     let search = |profiles: &'static str| {
@@ -1521,7 +1528,7 @@ async fn profile_patterns_order_and_explain_the_search_results() {
             let r = send(
                 &app,
                 "GET",
-                "/api/search-indexers?q=dune&apikey=sabkey&profile=p",
+                "/api/search-indexers?q=sample&apikey=sabkey&profile=p",
                 &[],
             )
             .await;

@@ -91,9 +91,6 @@ function Limit({ id, label, value, onChange }: { id: string; label: string; valu
 
 type Pattern = NonNullable<ProfileRules["patterns"]>[number];
 
-/** A regular expression, the same in every language. */
-const EXAMPLE_PATTERN = "\\\\.remastered\\\\.";
-
 /** A score from -10000 to 10000; an empty field is no value. */
 function Score({ id, label, value, placeholder, onChange }: { id: string; label: string; value: number | null; placeholder?: string; onChange: (value: number | null) => void }) {
   // The text is kept, so that a lone minus sign can be typed.
@@ -129,9 +126,9 @@ function Patterns({ rules, onChange }: { rules: ProfileRules; onChange: (patch: 
       {patterns.map((p, i) => (
         <div key={keys[i] ?? i} className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <Input className="sm:w-40" aria-label={t("settings.profiles.rules.patterns.name", { row: i + 1 })} placeholder={t("settings.profiles.rules.patterns.name_placeholder")} maxLength={100} value={p.name} onChange={(e) => edit(i, { name: e.target.value })} />
-          <Input className="font-mono sm:flex-1" aria-label={t("settings.profiles.rules.patterns.pattern", { row: i + 1 })} placeholder={EXAMPLE_PATTERN} maxLength={500} value={p.pattern} onChange={(e) => edit(i, { pattern: e.target.value })} />
+          <Input className="font-mono sm:flex-1" aria-label={t("settings.profiles.rules.patterns.pattern", { row: i + 1 })} placeholder={t("settings.profiles.rules.patterns.pattern_placeholder")} maxLength={500} value={p.pattern} onChange={(e) => edit(i, { pattern: e.target.value })} />
           <div className="sm:w-24">
-            <Score id={"prof-pattern-score-" + i} label={t("settings.profiles.rules.patterns.score", { row: i + 1 })} value={p.score === 0 ? null : p.score} placeholder="0" onChange={(score) => edit(i, { score: score ?? 0 })} />
+            <Score id={"prof-pattern-score-" + i} label={t("settings.profiles.rules.patterns.score", { row: i + 1 })} value={p.score === 0 ? null : p.score} placeholder={t("settings.profiles.rules.patterns.score_placeholder")} onChange={(score) => edit(i, { score: score ?? 0 })} />
           </div>
           <IconButton
             label={t("settings.profiles.rules.patterns.remove", { row: i + 1 })}

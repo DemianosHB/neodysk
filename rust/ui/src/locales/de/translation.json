@@ -4380,8 +4380,10 @@
           "name": "Name von Muster {{row}}",
           "name_placeholder": "Name",
           "pattern": "Muster {{row}}",
+          "pattern_placeholder": "\\.remastered\\.",
           "remove": "Muster {{row}} entfernen",
           "score": "Punkte von Muster {{row}}",
+          "score_placeholder": "0",
           "title": "Namensmuster"
         },
         "per_resolution": "Höchstzahl je Auflösung",
