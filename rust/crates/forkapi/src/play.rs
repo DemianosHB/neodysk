@@ -1452,8 +1452,16 @@ async fn play(
         match state.search.service.access().acquire(*id, content) {
             Ok(taken) => slot = Some(taken),
             Err(refused) => {
-                if let Some(entry) = entry {
-                    record_refusal(&state, entry, resolved.label.as_deref(), refused);
+                match entry {
+                    Some(entry) => {
+                        record_refusal(&state, entry, resolved.label.as_deref(), refused);
+                    }
+                    // Not cached any more: the refusal is still logged, by its content key.
+                    None => state.search.service.access().meter().report_refused(
+                        *id,
+                        refused,
+                        content.clone(),
+                    ),
                 }
                 return infinidysk_webdav::link_refused(refused);
             }

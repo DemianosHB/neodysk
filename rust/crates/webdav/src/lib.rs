@@ -223,6 +223,12 @@ pub fn metered_body(body: Body, slot: infinidysk_core::link::Slot) -> Body {
                 .ok_or_else(|| axum::Error::new(std::io::Error::other("the access link ended")))?;
             if !wait.is_zero() {
                 tokio::time::sleep(wait).await;
+                // The link may have been revoked or have ended while the chunk waited.
+                if !slot.meter().usable(slot.link(), unix_ms()) {
+                    return Err(axum::Error::new(std::io::Error::other(
+                        "the access link ended",
+                    )));
+                }
             }
             // After the wait: a player that left during it got nothing.
             slot.meter().served(slot.link(), bytes);

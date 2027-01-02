@@ -74,6 +74,8 @@ struct Link {
     month: i32,
     used: u64,
     unsaved: u64,
+    /// Bytes of an earlier month that are still to be written.
+    carry: Option<(i32, u64)>,
     /// The bandwidth bucket: bytes that may leave now; negative is a debt to wait out.
     tokens: f64,
     refilled: Instant,
@@ -82,6 +84,9 @@ struct Link {
 impl Link {
     fn roll(&mut self, month: i32) {
         if self.month != month {
+            if self.unsaved > 0 {
+                self.carry = Some((self.month, self.unsaved));
+            }
             (self.month, self.used, self.unsaved) = (month, 0, 0);
         }
     }
@@ -112,6 +117,8 @@ pub struct LinkMeter {
     /// The current calendar month, as `year * 100 + month`.
     month: Box<dyn Fn() -> i32 + Send + Sync>,
     refusals: OnceLock<RefusalHook>,
+    /// Unwritten bytes with no link or month to hold them any more.
+    closed: Mutex<Vec<Unsaved>>,
 }
 
 impl fmt::Debug for LinkMeter {
@@ -127,6 +134,7 @@ impl LinkMeter {
             links: Mutex::new(HashMap::new()),
             month: Box::new(month),
             refusals: OnceLock::new(),
+            closed: Mutex::default(),
         }
     }
 
@@ -164,6 +172,7 @@ impl LinkMeter {
                 month,
                 used: 0,
                 unsaved: 0,
+                carry: None,
                 tokens: 0.0,
                 refilled: Instant::now(),
             });
@@ -182,7 +191,19 @@ impl LinkMeter {
 
     /// Forgets a revoked or deleted link: its running streams end at their next chunk.
     pub fn remove(&self, link: Uuid) {
-        self.links().remove(&link);
+        let Some(l) = self.links().remove(&link) else {
+            return;
+        };
+        let pending = l
+            .carry
+            .into_iter()
+            .chain(Some((l.month, l.unsaved)).filter(|&(_, bytes)| bytes > 0));
+        self.closed()
+            .extend(pending.map(|(month, bytes)| Unsaved { link, month, bytes }));
+    }
+
+    fn closed(&self) -> std::sync::MutexGuard<'_, Vec<Unsaved>> {
+        self.closed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The link's limits; `None` for a link that is not usable.
@@ -298,22 +319,28 @@ impl LinkMeter {
 
     /// Hands out the bytes to write; [`Self::give_back`] returns what could not be written.
     pub fn take_unsaved(&self) -> Vec<Unsaved> {
-        self.links()
-            .iter_mut()
-            .filter(|(_, l)| l.unsaved > 0)
-            .map(|(link, l)| Unsaved {
-                link: *link,
-                month: l.month,
-                bytes: std::mem::take(&mut l.unsaved),
-            })
-            .collect()
+        let mut out = std::mem::take(&mut *self.closed());
+        for (&link, l) in self.links().iter_mut() {
+            if let Some((month, bytes)) = l.carry.take() {
+                out.push(Unsaved { link, month, bytes });
+            }
+            if l.unsaved > 0 {
+                out.push(Unsaved {
+                    link,
+                    month: l.month,
+                    bytes: std::mem::take(&mut l.unsaved),
+                });
+            }
+        }
+        out
     }
 
     pub fn give_back(&self, unsaved: Unsaved) {
-        if let Some(l) = self.links().get_mut(&unsaved.link)
-            && l.month == unsaved.month
-        {
-            l.unsaved = l.unsaved.saturating_add(unsaved.bytes);
+        match self.links().get_mut(&unsaved.link) {
+            Some(l) if l.month == unsaved.month => {
+                l.unsaved = l.unsaved.saturating_add(unsaved.bytes);
+            }
+            _ => self.closed().push(unsaved),
         }
     }
 }
@@ -485,6 +512,25 @@ mod tests {
         assert_eq!(meter.take_unsaved(), []);
         meter.give_back(unsaved[0]);
         assert_eq!(meter.take_unsaved()[0].bytes, 2);
+    }
+
+    #[test]
+    fn unsaved_bytes_survive_a_new_month_and_a_revocation() {
+        let (meter, link, month) = meter(Limits::default());
+        meter.served(link, 5);
+        month.store(202_702, Ordering::Relaxed);
+        meter.served(link, 7);
+        meter.remove(link);
+        let unsaved = meter.take_unsaved();
+        assert_eq!(
+            unsaved
+                .iter()
+                .map(|u| (u.month, u.bytes))
+                .collect::<Vec<_>>(),
+            [(202_701, 5), (202_702, 7)]
+        );
+        meter.give_back(unsaved[0]);
+        assert_eq!(meter.take_unsaved(), [unsaved[0]]);
     }
 
     #[test]
