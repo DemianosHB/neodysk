@@ -380,8 +380,9 @@ Needs the `par2-bucket` experiment ([Configuration → Experiments](Configuratio
 | Key | Default | Environment variable | What it does | More |
 |---|---|---|---|---|
 | `addon.require_access_tokens` | Off | `INFINIDYSK__ADDON__REQUIRE_ACCESS_TOKENS` | Refuse the shared profile token in addon, Newznab and play URLs, so only personal access links open them. Turn it on once every person has their own link. | [Stremio Addons](Stremio-Addons#personal-access-links-one-url-per-person) |
-| `addon.trakt_client_id` | empty | `INFINIDYSK__ADDON__TRAKT_CLIENT_ID` | Client ID of your own Trakt app. With the secret, an access link can be connected to a Trakt account and its playback is reported there. Empty turns it off. | [Stremio Addons](Stremio-Addons#report-playback-to-trakt) |
-| `addon.trakt_client_secret` | empty | `INFINIDYSK__ADDON__TRAKT_CLIENT_SECRET` | The secret of that app. Masked like the other secrets. | [Stremio Addons](Stremio-Addons#report-playback-to-trakt) |
+| `addon.trakt_client_id` | empty | `INFINIDYSK__ADDON__TRAKT_CLIENT_ID` | Client ID of your own Trakt app. With the secret, an access link can be connected to a Trakt account and its playback is reported there. Empty turns it off. | [Stremio Addons](Stremio-Addons#report-playback-to-trakt-simkl-or-mdblist) |
+| `addon.trakt_client_secret` | empty | `INFINIDYSK__ADDON__TRAKT_CLIENT_SECRET` | The secret of that app. Masked like the other secrets. | [Stremio Addons](Stremio-Addons#report-playback-to-trakt-simkl-or-mdblist) |
+| `addon.simkl_client_id` | empty | `INFINIDYSK__ADDON__SIMKL_CLIENT_ID` | Client ID of your own Simkl app (AUTH V2). With it, an access link can be connected to a Simkl account and its playback is reported there. Empty turns it off. | [Stremio Addons](Stremio-Addons#report-playback-to-trakt-simkl-or-mdblist) |
 
 ## `warden`
 

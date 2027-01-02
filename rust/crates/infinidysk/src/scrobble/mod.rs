@@ -6,9 +6,12 @@
 
 pub mod accounts;
 pub mod api;
+pub mod mdblist;
 pub mod media;
 pub mod plays;
 pub mod send;
+pub mod service;
+pub mod simkl;
 pub mod tracker;
 
 use std::collections::{HashMap, HashSet};
@@ -25,7 +28,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::ConfigStore;
 use plays::Sample;
-use send::{App, Job, Sender, TRAKT};
+use send::{App, Apps, Job, Sender};
+use service::{Bases, Service};
 use tracker::{Key, Source, Tracker};
 
 /// How often the plays are looked at.
@@ -54,10 +58,7 @@ impl Scrobbling {
     /// Takes note of an open without waiting.
     pub fn opened(&self, playback: Playback) {
         if self.tx.try_send(playback).is_err() {
-            tracing::debug!(
-                service = TRAKT,
-                "too many plays to follow; one was left out"
-            );
+            tracing::debug!("too many plays to follow; one was left out");
         }
     }
 }
@@ -87,27 +88,53 @@ pub struct Parts {
     pub config: Arc<RwLock<ConfigStore>>,
     pub search: Arc<SearchService>,
     pub vfs: Arc<Vfs>,
-    /// The address of Trakt's API.
-    pub trakt_base: String,
+    /// The addresses of the services' APIs.
+    pub bases: Bases,
 }
 
-pub(crate) async fn app_of(config: &RwLock<ConfigStore>) -> App {
+/// The services this link reports to, each with the login it has now.
+async fn logins(
+    db: &Db,
+    config: &RwLock<ConfigStore>,
+    access_id: uuid::Uuid,
+) -> Vec<(Service, i64)> {
+    let apps = apps_of(config).await;
+    let mut logins = Vec::new();
+    for service in Service::ALL.into_iter().filter(|s| apps.has(*s)) {
+        match db.scrobble_account(access_id, service.name()).await {
+            Ok(Some(a)) if a.enabled && !a.disconnected => {
+                logins.push((service, a.connected_at));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(service = service.name(), reason = %e, "could not read the scrobble account");
+            }
+        }
+    }
+    logins
+}
+
+/// The apps of the settings.
+pub(crate) async fn apps_of(config: &RwLock<ConfigStore>) -> Apps {
     let addon = config.read().await.settings().addon.clone();
-    App {
-        client_id: addon.trakt_client_id.trim().to_owned(),
-        client_secret: addon.trakt_client_secret.0.trim().to_owned(),
+    Apps {
+        trakt: App {
+            client_id: addon.trakt_client_id.trim().to_owned(),
+            client_secret: addon.trakt_client_secret.0.trim().to_owned(),
+        },
+        simkl_client_id: addon.simkl_client_id.trim().to_owned(),
     }
 }
 
 /// Follows the opens until `cancel`, then sends the stops of what is still playing.
 pub async fn run(parts: Parts, mut rx: mpsc::Receiver<Playback>, cancel: CancellationToken) {
     let (outbox, mut due) = mpsc::channel::<Job>(OUTBOX);
-    let sender = Sender::new(parts.db.clone(), &parts.trakt_base);
+    let sender = Sender::new(parts.db.clone(), &parts.bases);
     let config = Arc::clone(&parts.config);
     let delivery = tokio::spawn(async move {
         while let Some(job) = due.recv().await {
-            let app = app_of(&config).await;
-            sender.deliver(&job, &app).await;
+            let apps = apps_of(&config).await;
+            sender.deliver(&job, &apps).await;
         }
     });
 
@@ -139,8 +166,7 @@ pub async fn run(parts: Parts, mut rx: mpsc::Receiver<Playback>, cancel: Cancell
     if tokio::time::timeout(DRAIN, &mut delivery).await.is_err() {
         delivery.abort();
         tracing::warn!(
-            service = TRAKT,
-            reason = "the service did not answer in time",
+            reason = "a service did not answer in time",
             "some playback reports were not sent before the shutdown"
         );
     }
@@ -149,8 +175,8 @@ pub async fn run(parts: Parts, mut rx: mpsc::Receiver<Playback>, cancel: Cancell
 struct Follow {
     parts: Parts,
     tracker: Tracker,
-    /// What each play is reported as, and under which login it began.
-    media: HashMap<Key, (Value, i64)>,
+    /// What each play is reported as, and the logins it began under.
+    media: HashMap<Key, (Value, Vec<(Service, i64)>)>,
     durations: mpsc::Sender<(Key, Option<u64>)>,
     outbox: mpsc::Sender<Job>,
 }
@@ -171,17 +197,10 @@ impl Follow {
     /// Whether this is a play to follow: its person connected an account and the title has
     /// an id. Starts looking for its runtime.
     async fn begin(&mut self, key: &Key, playback: &Playback, cancel: &CancellationToken) -> bool {
-        if !app_of(&self.parts.config).await.is_set() {
+        let logins = logins(&self.parts.db, &self.parts.config, key.access_id).await;
+        if logins.is_empty() {
             return false;
         }
-        let connected_at = match self.parts.db.scrobble_account(key.access_id, TRAKT).await {
-            Ok(Some(account)) if account.enabled && !account.disconnected => account.connected_at,
-            Ok(_) => return false,
-            Err(e) => {
-                tracing::warn!(service = TRAKT, reason = %e, "could not read the scrobble account");
-                return false;
-            }
-        };
         let Some(media) = media::resolve(
             &self.parts.search,
             &playback.content_type,
@@ -190,10 +209,10 @@ impl Follow {
         )
         .await
         else {
-            tracing::debug!(service = TRAKT, "no id to report this title by");
+            tracing::debug!("no id to report this title by");
             return false;
         };
-        self.media.insert(key.clone(), (media, connected_at));
+        self.media.insert(key.clone(), (media, logins));
         let (vfs, meta, name, geometry_key, size) = (
             Arc::clone(&self.parts.vfs),
             Arc::clone(&playback.meta),
@@ -222,22 +241,25 @@ impl Follow {
                 access_id: due.access_id,
                 content: due.content,
             };
-            let Some((media, connected_at)) = self.media.get(&key) else {
+            let Some((media, logins)) = self.media.get(&key) else {
                 continue;
             };
-            let job = Job {
-                token_id: due.access_id,
-                connected_at: *connected_at,
-                action: due.action,
-                media: media.clone(),
-                progress: due.progress,
-            };
-            if self.outbox.try_send(job).is_err() {
-                tracing::warn!(
-                    service = TRAKT,
-                    reason = "too many reports are waiting",
-                    "a playback report was dropped"
-                );
+            for &(service, connected_at) in logins {
+                let job = Job {
+                    token_id: due.access_id,
+                    service,
+                    connected_at,
+                    action: due.action,
+                    media: media.clone(),
+                    progress: due.progress,
+                };
+                if self.outbox.try_send(job).is_err() {
+                    tracing::warn!(
+                        service = service.name(),
+                        reason = "too many reports are waiting",
+                        "a playback report was dropped"
+                    );
+                }
             }
         }
         let live: HashSet<Key> = self

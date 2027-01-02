@@ -10,7 +10,7 @@
 mod api;
 mod decline;
 mod hook;
-mod http;
+pub(crate) mod http;
 pub mod item;
 pub mod mdblist;
 pub mod plex;

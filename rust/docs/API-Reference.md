@@ -48,7 +48,7 @@ See [Connect Arr apps](Connect-Arr-Apps).
 | HTTPS certificate | `/tls`, `/tls/certificate` |
 | Indexer feeds | `/feeds`, `/feeds/matches`, `/feeds/{guid}/enqueue` |
 | Watchlists | `/watchlists`, `/watchlists/test` (POST), `/watchlists/seerr-users` (POST), `/watchlists/{id}/run`, `/watchlists/{id}/items`, `/watchlists/{id}/retry`, `/watchlists/{id}/decline` (POST), `/watchlists/{id}/connect` (POST, DELETE), `/watchlists/{id}/connect/poll`; `/watchlists/{id}/hook` (Overseerr/Jellyseerr webhook, token instead of the admin key) |
-| Addon access tokens | `/addon/tokens` (GET list, POST create; the secret is returned once), `/addon/tokens/{id}/revoke`, `/addon/tokens/{id}` (DELETE); Trakt login of a token (#1381): `/addon/tokens/{id}/trakt/connect` and `/connect/poll` (POST), `/addon/tokens/{id}/trakt` (PUT `{"enabled"}`, DELETE) |
+| Addon access tokens | `/addon/tokens` (GET list, POST create; the secret is returned once), `/addon/tokens/{id}/revoke`, `/addon/tokens/{id}` (DELETE); scrobble logins of a token (#1381), `{service}` being `trakt`, `simkl` or `mdblist`: `/addon/tokens/{id}/{service}/connect` and `/connect/poll` (POST, Trakt and Simkl), `/addon/tokens/{id}/mdblist/key` (POST `{"api_key"}`), `/addon/tokens/{id}/{service}` (PUT `{"enabled"}`, DELETE) |
 | NNTP tokens | `/nntp/tokens`, `/nntp/tokens/{id}`, `/nntp/tokens/{id}/revoke` |
 | Notifications | `/notifications`, `/notifications/test`, `/notifications/media-servers/test` |
 | Sessions, traces, reads | `/sessions`, `/sessions/{id}`, `/playback` (who is watching now, as the configured Plex, Jellyfin and Emby servers report it), `/cold-starts`, `/traces`, `/traces/{id}`, `/traces/{id}/export`, `/reads`, `/tracing`, `/logs`, `/performance` |

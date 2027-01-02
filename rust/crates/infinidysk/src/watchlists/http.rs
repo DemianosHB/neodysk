@@ -10,7 +10,7 @@ const MAX_BODY: u64 = 8 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A client for `host`, honouring the process-wide proxy setting.
-pub(super) fn client(host: &str) -> Result<reqwest::Client, SourceError> {
+pub(crate) fn client(host: &str) -> Result<reqwest::Client, SourceError> {
     infinidysk_http::client(&infinidysk_http::Options {
         host,
         skip_tls_verification: false,
@@ -21,14 +21,14 @@ pub(super) fn client(host: &str) -> Result<reqwest::Client, SourceError> {
 }
 
 /// The host of a base URL, for the proxy route.
-pub(super) fn host_of(base: &str) -> String {
+pub(crate) fn host_of(base: &str) -> String {
     reqwest::Url::parse(base)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .unwrap_or_default()
 }
 
-pub(super) struct Reply {
+pub(crate) struct Reply {
     pub status: StatusCode,
     pub body: Vec<u8>,
     pub retry_after: Option<u64>,
@@ -36,7 +36,7 @@ pub(super) struct Reply {
 
 /// Sends the request. A transport failure says only that; the URL and the key never
 /// reach the message.
-pub(super) async fn send(request: RequestBuilder) -> Result<Reply, SourceError> {
+pub(crate) async fn send(request: RequestBuilder) -> Result<Reply, SourceError> {
     let response = request
         .timeout(TIMEOUT)
         .send()
@@ -59,7 +59,7 @@ pub(super) async fn send(request: RequestBuilder) -> Result<Reply, SourceError> 
 }
 
 /// Maps a status that is not a success to the error the loop acts on.
-pub(super) fn refusal(reply: &Reply, what: &str) -> SourceError {
+pub(crate) fn refusal(reply: &Reply, what: &str) -> SourceError {
     match reply.status.as_u16() {
         401 | 403 => SourceError::NeedsReconnect,
         429 => SourceError::RateLimited(reply.retry_after.unwrap_or(60).clamp(1, 3600)),

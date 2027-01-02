@@ -5996,26 +5996,26 @@
     "unnamed": "Unbenannter Server"
   },
   "addon_access": {
-    "title": "Addon-Zugang",
-    "description": "Ein Addon-Link pro Person. Widerrufst du einen Link, verliert nur diese Person den Zugang; alle anderen funktionieren weiter.",
     "add": "Link hinzufügen",
-    "create": "Link erstellen",
-    "require": "Zugangslinks verlangen",
-    "require_hint": "Lehnt die gemeinsamen Profil-Links ab, sodass nur persönliche Zugangslinks das Addon öffnen. Aktiviere das, sobald alle ihren eigenen Link haben.",
-    "revoked": "Widerrufen",
-    "created": "Erstellt {{when}}",
-    "never_used": "Nie benutzt",
-    "profile_missing": "Profil entfernt",
-    "revoke": "Widerrufen",
-    "revoke_named": "{{name}} widerrufen",
-    "delete": "Löschen",
-    "delete_named": "{{name}} löschen",
+    "add_dialog": {
+      "description": "Erstellt eine Addon-URL für eine Person. Suchen und Wiedergaben darüber erscheinen unter diesem Namen."
+    },
     "column": {
       "label": "Person",
-      "profile": "Profil",
       "last_used": "Zuletzt benutzt",
-      "trakt": "Trakt"
+      "profile": "Profil",
+      "scrobble": "Scrobbling"
     },
+    "create": "Link erstellen",
+    "created": "Erstellt {{when}}",
+    "delete": "Löschen",
+    "delete_dialog": {
+      "title": "Diesen Link löschen?",
+      "message": "Entfernt den Link von {{name}} aus der Liste. Ein widerrufener Link ist ohnehin schon unbrauchbar.",
+      "confirm": "Löschen"
+    },
+    "delete_named": "{{name}} löschen",
+    "description": "Ein Addon-Link pro Person. Widerrufst du einen Link, verliert nur diese Person den Zugang; alle anderen funktionieren weiter.",
     "empty": {
       "title": "Noch keine Zugangslinks",
       "body": "Erstelle für jede Person einen Link. Ihre Addon-URL funktioniert nicht mehr, sobald du sie widerrufst, und niemand sonst ist betroffen."
@@ -6024,24 +6024,41 @@
       "label": "Für wen?",
       "profile": "Suchprofil"
     },
-    "placeholder": {
-      "label": "z. B. Anna"
-    },
     "hint": {
       "profile": "Das Profil, mit dem dieser Link sucht."
     },
-    "add_dialog": {
-      "description": "Erstellt eine Addon-URL für eine Person. Suchen und Wiedergaben darüber erscheinen unter diesem Namen."
+    "never_used": "Nie benutzt",
+    "placeholder": {
+      "label": "z. B. Anna"
     },
+    "profile_missing": "Profil entfernt",
+    "require": "Zugangslinks verlangen",
+    "require_hint": "Lehnt die gemeinsamen Profil-Links ab, sodass nur persönliche Zugangslinks das Addon öffnen. Aktiviere das, sobald alle ihren eigenen Link haben.",
+    "revoke": "Widerrufen",
     "revoke_dialog": {
       "title": "Diesen Link widerrufen?",
       "message": "Der Addon-Link von {{name}} funktioniert sofort nicht mehr, auch bereits ausgegebene Wiedergabe-Links nicht. Andere Links sind nicht betroffen.",
       "confirm": "Widerrufen"
     },
-    "delete_dialog": {
-      "title": "Diesen Link löschen?",
-      "message": "Entfernt den Link von {{name}} aus der Liste. Ein widerrufener Link ist ohnehin schon unbrauchbar.",
-      "confirm": "Löschen"
+    "revoke_named": "{{name}} widerrufen",
+    "revoked": "Widerrufen",
+    "scrobble": {
+      "connect": "Verbinden",
+      "connect_title": "{{name}} mit {{service}} verbinden",
+      "disconnected": "Getrennt",
+      "done": "{{name}} ist mit {{service}} verbunden",
+      "forget": "{{service}} trennen",
+      "forget_named": "{{service}} für {{name}} trennen",
+      "mdblist_hint": "Dein eigener Schlüssel von mdblist.com unter Preferences, API Access.",
+      "mdblist_key": "MDBList-API-Schlüssel",
+      "privacy": "Wenn für einen Link aktiviert, sendet neodysk diesem Dienst die IDs des Titels und wie weit er abgespielt wurde: einmal nach etwa zwei Minuten Wiedergabe und einmal beim Stoppen. Es werden keine Dateinamen und nichts über andere Links gesendet. Aus, bis du einen Link verbindest.",
+      "report_named": "Wiedergabe von {{name}} an {{service}} melden",
+      "simkl_hint": "Aus deiner eigenen App auf simkl.com unter Settings, Developer. Es muss eine AUTH-V2-App sein.",
+      "simkl_id": "Simkl-Client-ID",
+      "title": "Wiedergabe an Trakt, Simkl oder MDBList melden",
+      "trakt_hint": "Aus deiner eigenen App auf trakt.tv unter Settings, Your API apps.",
+      "trakt_id": "Trakt-Client-ID",
+      "trakt_secret": "Trakt-Client-Secret"
     },
     "secret": {
       "title": "Addon-Link erstellt",
@@ -6051,23 +6068,10 @@
       "copy": "URL kopieren",
       "done": "Fertig"
     },
+    "title": "Addon-Zugang",
     "toast": {
       "revoked": "Link widerrufen",
       "deleted": "Link gelöscht"
-    },
-    "trakt": {
-      "client_hint": "Aus deiner eigenen App auf trakt.tv unter Settings, Your API apps.",
-      "client_id": "Trakt-Client-ID",
-      "client_secret": "Trakt-Client-Secret",
-      "connect": "Verbinden",
-      "connect_title": "{{name}} mit Trakt verbinden",
-      "disconnected": "Getrennt",
-      "done": "{{name}} ist mit Trakt verbunden",
-      "forget": "Trakt trennen",
-      "forget_named": "Trakt für {{name}} trennen",
-      "privacy": "Ist es für einen Link aktiv, sendet neodysk an Trakt die IDs des Titels und wie weit er abgespielt wurde: einmal nach etwa zwei Minuten Wiedergabe und einmal beim Ende. Es werden keine Dateinamen und nichts über andere Links gesendet. Aus, bis du einen Link verbindest.",
-      "report_named": "Wiedergabe von {{name}} an Trakt melden",
-      "title": "Wiedergabe an Trakt melden"
     }
   },
   "watchlists": {

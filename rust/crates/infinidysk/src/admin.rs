@@ -99,7 +99,7 @@ pub struct Admin {
     pub feeds: Arc<crate::feeds::Feeds>,
     /// The watchlist sync scheduler (#800).
     pub watchlists: Arc<crate::watchlists::Watchlists>,
-    /// The Trakt logins of access tokens (#1381).
+    /// The scrobble logins of access tokens (#1381).
     pub scrobble: Arc<crate::scrobble::accounts::Accounts>,
     pub updates: Arc<crate::update::Updates>,
     pub database: Arc<crate::database::Migrator>,
@@ -213,10 +213,11 @@ pub struct Admin {
         crate::addon_tokens::post_addon_token,
         crate::addon_tokens::post_revoke_addon_token,
         crate::addon_tokens::delete_addon_token,
-        crate::scrobble::api::post_trakt_connect,
-        crate::scrobble::api::post_trakt_connect_poll,
-        crate::scrobble::api::put_trakt,
-        crate::scrobble::api::delete_trakt,
+        crate::scrobble::api::post_scrobble_connect,
+        crate::scrobble::api::post_scrobble_connect_poll,
+        crate::scrobble::api::post_scrobble_key,
+        crate::scrobble::api::put_scrobble,
+        crate::scrobble::api::delete_scrobble,
         crate::nntp_tokens::get_tokens,
         crate::nntp_tokens::post_token,
         crate::nntp_tokens::put_token,

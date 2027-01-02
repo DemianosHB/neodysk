@@ -8,7 +8,7 @@
       "label": "Personne",
       "last_used": "Dernière utilisation",
       "profile": "Profil",
-      "trakt": "Trakt"
+      "scrobble": "Scrobbling"
     },
     "create": "Créer le lien",
     "created": "Créé {{when}}",
@@ -46,6 +46,24 @@
     },
     "revoke_named": "Révoquer {{name}}",
     "revoked": "Révoqué",
+    "scrobble": {
+      "connect": "Connecter",
+      "connect_title": "Connecter {{name}} à {{service}}",
+      "disconnected": "Déconnecté",
+      "done": "{{name}} est connecté à {{service}}",
+      "forget": "Déconnecter {{service}}",
+      "forget_named": "Déconnecter {{service}} pour {{name}}",
+      "mdblist_hint": "Votre propre clé depuis mdblist.com, dans Preferences, API Access.",
+      "mdblist_key": "Clé API MDBList",
+      "privacy": "Lorsque l'option est active pour un lien, neodysk envoie à ce service les identifiants du titre et la progression de la lecture : une fois après environ deux minutes, puis à l'arrêt. Aucun nom de fichier et rien concernant les autres liens n'est envoyé. Désactivé tant qu'aucun lien n'est connecté.",
+      "report_named": "Signaler la lecture de {{name}} à {{service}}",
+      "simkl_hint": "Depuis votre propre application sur simkl.com, dans Settings, Developer. Elle doit être une application AUTH V2.",
+      "simkl_id": "ID client Simkl",
+      "title": "Signaler la lecture à Trakt, Simkl ou MDBList",
+      "trakt_hint": "Depuis votre propre application sur trakt.tv, dans Settings, Your API apps.",
+      "trakt_id": "ID client Trakt",
+      "trakt_secret": "Secret client Trakt"
+    },
     "secret": {
       "copy": "Copier l'URL",
       "description": "Ajoutez cette URL à Stremio pour cette personne.",
@@ -58,20 +76,6 @@
     "toast": {
       "deleted": "Lien supprimé",
       "revoked": "Lien révoqué"
-    },
-    "trakt": {
-      "client_hint": "Depuis votre propre application sur trakt.tv, dans Settings, Your API apps.",
-      "client_id": "ID client Trakt",
-      "client_secret": "Secret client Trakt",
-      "connect": "Connecter",
-      "connect_title": "Connecter {{name}} à Trakt",
-      "disconnected": "Déconnecté",
-      "done": "{{name}} est connecté à Trakt",
-      "forget": "Déconnecter Trakt",
-      "forget_named": "Déconnecter Trakt pour {{name}}",
-      "privacy": "Lorsque c'est activé pour un lien, neodysk envoie à Trakt les identifiants du titre et l'avancement de la lecture : une fois après environ deux minutes de lecture, puis à l'arrêt. Aucun nom de fichier ni rien concernant les autres liens n'est envoyé. Désactivé tant que vous n'avez pas connecté un lien.",
-      "report_named": "Signaler la lecture de {{name}} à Trakt",
-      "title": "Signaler la lecture à Trakt"
     }
   },
   "addon_configure": {

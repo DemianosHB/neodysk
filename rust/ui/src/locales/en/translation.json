@@ -8,7 +8,7 @@
       "label": "Person",
       "last_used": "Last used",
       "profile": "Profile",
-      "trakt": "Trakt"
+      "scrobble": "Scrobbling"
     },
     "create": "Create link",
     "created": "Created {{when}}",
@@ -46,6 +46,24 @@
     },
     "revoke_named": "Revoke {{name}}",
     "revoked": "Revoked",
+    "scrobble": {
+      "connect": "Connect",
+      "connect_title": "Connect {{name}} to {{service}}",
+      "disconnected": "Disconnected",
+      "done": "{{name}} is connected to {{service}}",
+      "forget": "Disconnect {{service}}",
+      "forget_named": "Disconnect {{service}} for {{name}}",
+      "mdblist_hint": "Your own key from mdblist.com under Preferences, API Access.",
+      "mdblist_key": "MDBList API key",
+      "privacy": "When on for a link, neodysk sends that service the title's ids and how far it was played: once after about two minutes of playback and once when it stops. No file names and nothing about any other link are sent. Off until you connect a link.",
+      "report_named": "Report {{name}}'s playback to {{service}}",
+      "simkl_hint": "From your own app at simkl.com under Settings, Developer. It must be an AUTH V2 app.",
+      "simkl_id": "Simkl client ID",
+      "title": "Report playback to Trakt, Simkl or MDBList",
+      "trakt_hint": "From your own app at trakt.tv under Settings, Your API apps.",
+      "trakt_id": "Trakt client ID",
+      "trakt_secret": "Trakt client secret"
+    },
     "secret": {
       "copy": "Copy URL",
       "description": "Add this URL to Stremio for this person.",
@@ -58,20 +76,6 @@
     "toast": {
       "deleted": "Link deleted",
       "revoked": "Link revoked"
-    },
-    "trakt": {
-      "client_hint": "From your own app at trakt.tv under Settings, Your API apps.",
-      "client_id": "Trakt client ID",
-      "client_secret": "Trakt client secret",
-      "connect": "Connect",
-      "connect_title": "Connect {{name}} to Trakt",
-      "disconnected": "Disconnected",
-      "done": "{{name}} is connected to Trakt",
-      "forget": "Disconnect Trakt",
-      "forget_named": "Disconnect Trakt for {{name}}",
-      "privacy": "When on for a link, neodysk sends Trakt the title's ids and how far it was played: once after about two minutes of playback and once when it stops. No file names and nothing about any other link are sent. Off until you connect a link.",
-      "report_named": "Report {{name}}'s playback to Trakt",
-      "title": "Report playback to Trakt"
     }
   },
   "addon_configure": {
