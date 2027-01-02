@@ -95,6 +95,13 @@ type Pattern = NonNullable<ProfileRules["patterns"]>[number];
 function Score({ id, label, value, placeholder, onChange }: { id: string; label: string; value: number | null; placeholder?: string; onChange: (value: number | null) => void }) {
   // The text is kept, so that a lone minus sign can be typed.
   const [text, setText] = useState(value == null ? "" : String(value));
+  // A value set from outside, such as loaded rules or a removed row, replaces the text.
+  const [seen, setSeen] = useState(value);
+  if (value !== seen) {
+    setSeen(value);
+    const typed = text === "" || text === "-" ? null : Number(text);
+    if (typed !== value && !(typed === 0 && value === null)) setText(value == null ? "" : String(value));
+  }
   return (
     <Input
       id={id}
