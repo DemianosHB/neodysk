@@ -7620,10 +7620,7 @@ async fn a_series_disc_publishes_numbered_episodes_or_says_why_not() {
         if fails {
             assert_eq!(
                 history.fail_message.as_deref(),
-                Some(
-                    "This disc holds several episodes and the release name does not say which \
-                     is first."
-                )
+                Some("This disc holds episodes and the release name does not say which is first.")
             );
             continue;
         }

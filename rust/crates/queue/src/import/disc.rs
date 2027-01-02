@@ -14,8 +14,9 @@ use crate::names;
 
 /// The most playlists read; discs with decoys list a few hundred.
 const MAX_PLAYLISTS: usize = 2000;
-/// Bytes of the first clip read to tell whether it is scrambled.
-const PROBE: u64 = 192;
+/// Bytes of the first clip read to tell whether it is scrambled: 512 packets.
+const PROBE: u64 = 512 * PACKET as u64;
+const PACKET: usize = 192;
 
 fn extension(name: &str) -> Option<(&str, String)> {
     name.rsplit_once('.')
@@ -245,7 +246,7 @@ pub(super) async fn collapse(
     let Some(root) = roots.first().cloned() else {
         return Box::pin(dvd(job, outputs, release)).await;
     };
-    // ponytail: one disc per release; a set of discs keeps its files.
+    // ponytail (#353): one disc per release; a set of discs keeps its files.
     if roots.iter().any(|r| *r != root) {
         return Ok(outputs);
     }
@@ -258,7 +259,7 @@ pub(super) async fn collapse(
         .iter()
         .map(|(clip, &i)| (clip.clone(), outputs[i].meta.size()))
         .collect();
-    let playlists = read_playlists(job, &outputs, &root).await;
+    let playlists = read_playlists(job, &outputs, &root).await?;
     let Some(main) = mpls::main_title(&playlists, &sizes) else {
         return Ok(outputs);
     };
@@ -271,7 +272,10 @@ pub(super) async fn collapse(
     });
     if protected && let Some(&first) = first {
         let volume = Volume::of("clip".to_owned(), &outputs[first].meta);
-        if scrambled(&volume.read(job, 0, PROBE).await?) {
+        let data = volume
+            .read(job, 0, PROBE.min(outputs[first].meta.size()))
+            .await?;
+        if data.chunks(PACKET).any(scrambled) {
             return Err(Error::Unsupported(
                 "Encrypted discs cannot be played.".to_owned(),
             ));
@@ -281,15 +285,18 @@ pub(super) async fn collapse(
     let stem = names::sanitize(release).unwrap_or_else(|| "disc".to_owned());
     let mut titles: Vec<(String, &Playlist)> = vec![(format!("{stem}.m2ts"), main)];
     if names_season(release) {
-        let episodes = mpls::episodes(&playlists, &sizes);
-        if !episodes.is_empty() {
-            let Some(tag) = episode_tag(release) else {
-                return Err(Error::Unsupported(
-                    "This disc holds several episodes and the release name does not say which \
-                     is first."
-                        .to_owned(),
-                ));
-            };
+        let Some(episodes) = mpls::series(&playlists, &sizes) else {
+            return Err(Error::Unsupported(
+                "The episodes on this disc cannot be told apart.".to_owned(),
+            ));
+        };
+        let Some(tag) = episode_tag(release) else {
+            return Err(Error::Unsupported(
+                "This disc holds episodes and the release name does not say which is first."
+                    .to_owned(),
+            ));
+        };
+        if episodes.len() > 1 {
             titles = (tag.first..)
                 .zip(episodes)
                 .map(|(n, p)| (format!("{}.m2ts", episode_code(tag.season, n)), p))
@@ -318,7 +325,13 @@ pub(super) async fn collapse(
     Ok(published)
 }
 
-async fn read_playlists(job: &Arc<Job>, outputs: &[Output], root: &Root) -> Vec<Playlist> {
+/// The playlists that parse. A read that fails is an error: without that playlist another,
+/// wrong one could look like the main title.
+async fn read_playlists(
+    job: &Arc<Job>,
+    outputs: &[Output],
+    root: &Root,
+) -> Result<Vec<Playlist>, Error> {
     let lists: Vec<(u32, Volume, u64)> = outputs
         .iter()
         .filter(|o| is_playlist(o) && Root::of(&o.path) == *root)
@@ -339,14 +352,12 @@ async fn read_playlists(job: &Arc<Job>, outputs: &[Output], root: &Root) -> Vec<
     let reads = lists.into_iter().map(|(number, volume, size)| {
         let job = Arc::clone(job);
         async move {
-            let data = volume.read(&job, 0, size).await.ok()?;
-            Some(Playlist {
-                number,
-                items: mpls::parse(&data)?,
-            })
+            let data = volume.read(&job, 0, size).await?;
+            Ok(mpls::parse(&data).map(|items| Playlist { number, items }))
         }
     });
-    join_all(reads).await.into_iter().flatten().collect()
+    let read: Result<Vec<Option<Playlist>>, Error> = join_all(reads).await.into_iter().collect();
+    Ok(read?.into_iter().flatten().collect())
 }
 
 /// Transport scrambling bits of the first packet of an `.m2ts` (4 bytes of arrival time,

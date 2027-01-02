@@ -70,7 +70,7 @@ A release that is a Blu-ray folder (`BDMV`) plays its main title: neodysk reads 
 This applies to direct play and to imports in categories no Sonarr or Radarr uses. Not supported, and failing with the reason:
 
 - a title split into several clips whose timestamps start over, because players could not seek past the first one;
-- a series disc whose release name gives a season but no first episode;
+- a series disc whose release name gives a season but no first episode, or that has a further title long enough to be an episode, so that numbering could start the wrong one;
 - encrypted discs.
 
 A DVD folder (`VIDEO_TS`) plays its largest title set, the `VTS_nn_1.VOB` to `VTS_nn_9.VOB` files joined into one `.mpg`; menus are left out. A DVD of a series fails, since its episodes cannot be told apart, as do encrypted (CSS) discs.

@@ -5416,8 +5416,12 @@ async fn run_inspection(job: Inspection) -> Found {
     }
     // A video posted beside the archive can be the release (the archive held extras) or
     // another episode of it, so it competes with the members.
-    // The clips of a disc were already judged by its playlists.
-    let disc = disc_release(&doc);
+    // The clips of a disc that was collapsed were already judged by its playlists. A disc
+    // left as it was keeps them as candidates.
+    let disc = disc_release(&doc)
+        && !outputs
+            .iter()
+            .any(|o| o.path.last().is_some_and(|n| ends_in(n, "mpls")));
     members.extend(
         plain_videos(&doc)
             .filter(|file| !(disc && (ends_in(file.name(), "m2ts") || ends_in(file.name(), "vob"))))
