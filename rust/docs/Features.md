@@ -28,6 +28,7 @@ Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com
 - Reader-only NNTP listener for external clients such as SABnzbd and NZBGet (#570): scoped, revocable tokens, `STARTTLS` with the shared certificate, articles fetched live through your providers — Settings → Extras → NNTP access
 - Indexer RSS/Atom feeds per category with include/exclude filters and one-click enqueue (#580) — Feeds page; see [Indexer feeds](Indexer-Feeds)
 - Watchlist sync (#800): titles on a Trakt, Simkl, AniList, MDBList or Plex watchlist are searched and prepared with preflight (or queued on request), each only once — Watchlists page; see [Watchlists](Watchlists)
+- Limits per person (#1383): each access link can have a number of streams at the same time, a bandwidth, data per month and a last day; see [Stremio Addons](Stremio-Addons#limits-per-link)
 - Scrobbling (#1381): playback through a person's access link is reported to their Trakt, Simkl or MDBList account, off until connected; see [Stremio Addons](Stremio-Addons#report-playback-to-trakt-simkl-or-mdblist)
 - Outbound notifications to Discord, Slack, Telegram, Pushover, Gotify, ntfy or any webhook (health, repair, watchtower, import events) — Settings → Extras → Notifications
 - Library scan on Plex, Jellyfin and Emby after an import (#568): everything at most once per server in 10 minutes, or — per server — only the imported folder within 30 seconds (#801). Settings → Extras → Notifications → Media servers

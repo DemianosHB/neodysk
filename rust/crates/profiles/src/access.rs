@@ -8,9 +8,10 @@
 //! drops the entry at once.
 
 use std::collections::HashMap;
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
+use infinidysk_core::link::{Limits, LinkMeter, Slot};
 use infinidysk_db::{AddonToken, Db, hash_nntp_token};
 use uuid::Uuid;
 
@@ -40,8 +41,15 @@ fn new_secret() -> String {
     )
 }
 
-#[derive(Default)]
+/// The calendar month in the server's time zone, as `year * 100 + month`.
+fn current_month() -> i32 {
+    let today = jiff::tz::TimeZone::system().to_datetime(jiff::Timestamp::now());
+    i32::from(today.year()) * 100 + i32::from(today.month())
+}
+
 pub struct AccessTokens {
+    /// Limits and use of the links (#1383); shared with what serves their bytes.
+    meter: Arc<LinkMeter>,
     /// Usable tokens by the hash of their raw value.
     by_hash: RwLock<HashMap<String, Access>>,
     /// When each token's use was last written, to cap the writes.
@@ -50,10 +58,31 @@ pub struct AccessTokens {
     db: RwLock<Option<Db>>,
 }
 
+impl Default for AccessTokens {
+    fn default() -> Self {
+        Self::with_meter(Arc::new(LinkMeter::new(current_month)))
+    }
+}
+
 impl AccessTokens {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[must_use]
+    pub fn with_meter(meter: Arc<LinkMeter>) -> Self {
+        Self {
+            meter,
+            by_hash: RwLock::default(),
+            touched: RwLock::default(),
+            db: RwLock::default(),
+        }
+    }
+
+    #[must_use]
+    pub const fn meter(&self) -> &Arc<LinkMeter> {
+        &self.meter
     }
 
     pub fn set_db(&self, db: Db) {
@@ -87,6 +116,7 @@ impl AccessTokens {
         };
         let mut loaded = 0;
         for row in rows.into_iter().filter(AddonToken::usable) {
+            self.meter.set_limits(row.id, row.limits());
             self.insert(
                 row.token_hash,
                 Access {
@@ -97,6 +127,15 @@ impl AccessTokens {
             );
             loaded += 1;
         }
+        let month = self.meter.month();
+        match db.addon_usage(month).await {
+            Ok(usage) => {
+                for (id, bytes) in usage {
+                    self.meter.load_usage(id, month, bytes);
+                }
+            }
+            Err(e) => tracing::warn!(reason = %e, "could not load what the access links used"),
+        }
         loaded
     }
 
@@ -106,11 +145,17 @@ impl AccessTokens {
         if !raw.starts_with(PREFIX) {
             return None;
         }
-        self.by_hash
+        let access = self
+            .by_hash
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&hash_nntp_token(raw))
-            .cloned()
+            .cloned()?;
+        // Past its end date a link answers like a revoked one.
+        let expires_at = self.meter.limits(access.id)?.expires_at;
+        expires_at
+            .is_none_or(|at| jiff::Timestamp::now().as_millisecond() < at)
+            .then_some(access)
     }
 
     /// Whether any usable access token exists, for the recommendation.
@@ -137,6 +182,7 @@ impl AccessTokens {
             db.create_addon_token(id, label, profile_token, &hash, now_ms)
                 .await?;
         }
+        self.meter.set_limits(id, Limits::default());
         self.insert(
             hash.clone(),
             Access {
@@ -153,11 +199,69 @@ impl AccessTokens {
             created_at: now_ms,
             last_used_at: None,
             revoked_at: None,
+            max_streams: 0,
+            max_bytes_per_sec: 0,
+            monthly_bytes: 0,
+            expires_at: None,
         };
         Ok((row, secret))
     }
 
+    /// Changes a usable link's label and limits; they apply to its next request. `false`
+    /// when there is no such link.
+    pub async fn update(
+        &self,
+        id: Uuid,
+        label: &str,
+        limits: Limits,
+    ) -> Result<bool, infinidysk_db::Error> {
+        let stored = match self.db() {
+            Some(db) => db.update_addon_token(id, label, limits).await?,
+            None => self.meter.limits(id).is_some(),
+        };
+        if !stored {
+            return Ok(false);
+        }
+        self.meter.set_limits(id, limits);
+        for access in self
+            .by_hash
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values_mut()
+            .filter(|a| a.id == id)
+        {
+            label.clone_into(&mut access.label);
+        }
+        Ok(true)
+    }
+
+    /// A place for one request of `content` on a link; see [`LinkMeter::acquire`].
+    pub fn acquire(&self, id: Uuid, content: &str) -> Result<Slot, infinidysk_core::link::Refused> {
+        self.meter.acquire(
+            id,
+            &infinidysk_core::link::stream_id(content),
+            jiff::Timestamp::now().as_millisecond(),
+            std::time::Instant::now(),
+        )
+    }
+
+    /// Writes what the links used since the last call. What cannot be written is kept for
+    /// the next one.
+    pub async fn flush_usage(&self) {
+        let Some(db) = self.db() else { return };
+        for unsaved in self.meter.take_unsaved() {
+            if let Err(e) = db
+                .add_addon_usage(unsaved.link, unsaved.month, unsaved.bytes)
+                .await
+            {
+                tracing::warn!(reason = %e, "could not save what an access link used");
+                self.meter.give_back(unsaved);
+            }
+        }
+    }
+
     fn forget(&self, id: Uuid) {
+        self.meter.remove(id);
         self.by_hash
             .write()
             .unwrap_or_else(PoisonError::into_inner)
@@ -270,9 +374,28 @@ mod tests {
         let (_, b) = first.create("Ben", "prof", 2).await.unwrap();
         assert!(first.revoke(anna.id, 3).await.unwrap());
 
+        let (cat, c) = first.create("Cat", "prof", 3).await.unwrap();
+        let limits = Limits {
+            max_streams: 2,
+            ..Limits::default()
+        };
+        assert!(first.update(cat.id, "Cat's TV", limits).await.unwrap());
+        assert_eq!(first.resolve(&c).unwrap().label, "Cat's TV");
+        first.meter().take(cat.id, 5, std::time::Instant::now());
+        first.flush_usage().await;
+        let ended = Limits {
+            expires_at: Some(1),
+            ..limits
+        };
+        assert!(first.update(cat.id, "Cat's TV", ended).await.unwrap());
+        assert!(first.resolve(&c).is_none(), "ended like a revoked one");
+
         let restarted = AccessTokens::new();
         restarted.set_db(db);
-        assert_eq!(restarted.hydrate().await, 1);
+        assert_eq!(restarted.hydrate().await, 2);
+        assert!(restarted.resolve(&c).is_none());
+        assert_eq!(restarted.meter().limits(cat.id).unwrap().max_streams, 2);
+        assert_eq!(restarted.meter().used(cat.id), 5);
         assert!(restarted.resolve(&a).is_none());
         assert!(restarted.resolve(&b).is_some());
     }

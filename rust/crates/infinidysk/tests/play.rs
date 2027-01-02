@@ -6582,3 +6582,155 @@ async fn only_a_read_through_an_access_link_is_reported_for_scrobbling() {
     );
     assert!(opened.try_recv().is_err());
 }
+
+/// #1383: a link limited to one stream plays and seeks its release, is refused a second one
+/// before anything is fetched, and the refusal shows in the Watchdog log.
+#[tokio::test]
+async fn a_link_limited_to_one_stream_cannot_start_a_second_one() {
+    const ARTICLE: usize = 700;
+    let data = Corpus::generate(43, 4, ARTICLE).data.clone();
+    let articles = post("rel", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let access = play.search.service.access();
+    let (anna, secret) = access.create("Anna", "tok", 1).await.unwrap();
+    let one = infinidysk_core::link::Limits {
+        max_streams: 1,
+        ..infinidysk_core::link::Limits::default()
+    };
+    assert!(access.update(anna.id, "Anna", one).await.unwrap());
+    let group = |url: String, id: &str| {
+        play.search.service.cache().add_group(
+            vec![candidate(
+                "<release-name>",
+                &url,
+                i64::try_from(data.len()).unwrap(),
+            )],
+            "movie",
+            "tok",
+            id,
+            Timestamp::now(),
+        )
+    };
+    let first = group(format!("http://{nzb_addr}/rel.nzb"), "tt1");
+    // Nothing listens there: a fetch would answer 502, a refusal answers before it.
+    let second = group("http://127.0.0.1:9/other.nzb".to_owned(), "tt2");
+    let uri = |token: &str| format!("/adapters/addon/{secret}/play/{token}.mkv");
+
+    let r = send(&app, "GET", &uri(&first[0]), &[]).await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.body, data);
+    let seek = send(&app, "GET", &uri(&first[0]), &[("range", "bytes=10-19")]).await;
+    assert_eq!(seek.code, StatusCode::PARTIAL_CONTENT, "{}", seek.text());
+    assert_eq!(seek.body, data[10..20].to_vec());
+    assert_eq!(access.meter().used(anna.id), data.len() as u64 + 10);
+
+    let refused = send(&app, "GET", &uri(&second[0]), &[]).await;
+    assert_eq!(
+        refused.code,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        refused.text()
+    );
+    assert!(refused.headers.contains_key(header::RETRY_AFTER));
+    // The shared profile token stays unlimited.
+    let r = send(
+        &app,
+        "GET",
+        &format!("/adapters/addon/tok/play/{}.mkv", first[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK);
+    let mut row = None;
+    for _ in 0..100 {
+        row =
+            db.watchdog_list(10).await.unwrap().into_iter().find(|e| {
+                e.result == infinidysk_db::watchdog::WatchdogOutcome::LinkRefused.as_i16()
+            });
+        if row.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let row = row.expect("the refusal is logged");
+    assert_eq!(row.client_label.as_deref(), Some("Anna"));
+    assert!(row.fail_reason.is_some_and(|r| r.contains("streams")));
+}
+
+/// #1383: a library item is handed to an access link as a `/view` URL that only works for
+/// that link, never with the key every item shares.
+#[tokio::test]
+async fn a_library_redirect_of_an_access_link_keeps_the_link() {
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, play, db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
+    let content = db.item_by_path("/content").await.unwrap().unwrap();
+    let dir = Item::child(&content, "release-name", ItemKind::Directory).unwrap();
+    let mut video = Item::child(&dir, "release-name.mkv", ItemKind::NzbFile).unwrap();
+    video.size = Some(5_000_000_000);
+    let history = HistoryEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: "release-name.nzb".to_owned(),
+        job_name: "release-name".to_owned(),
+        category: "movie".to_owned(),
+        status: JobStatus::Completed,
+        total_bytes: 5_000_000_000,
+        download_seconds: 60,
+        fail_message: None,
+        download_dir: Some(dir.id),
+        nzb_blob: None,
+        storage: None,
+        indexer_name: None,
+        external_id: None,
+    };
+    db.add_history(&history, &[dir, video], &[]).await.unwrap();
+    let (anna, secret) = play
+        .search
+        .service
+        .access()
+        .create("Anna", "tok", 1)
+        .await
+        .unwrap();
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "release-name",
+            "http://127.0.0.1:9/rel.nzb",
+            5_000_000_000,
+        )],
+        "movie",
+        "tok",
+        "tt9",
+        Timestamp::now(),
+    );
+    for method in ["GET", "HEAD"] {
+        let r = send(
+            &app,
+            method,
+            &format!("/adapters/addon/{secret}/play/{}.mkv", tokens[0]),
+            &[],
+        )
+        .await;
+        assert_eq!(r.code, StatusCode::FOUND, "{}", r.text());
+        let location = r.headers[header::LOCATION].to_str().unwrap();
+        let path = video_ids_path(&db, location).await;
+        let stream = infinidysk_core::link::stream_id("movie:tt9");
+        let key = infinidysk_webdav::link_view_key(&strm_secret(), &path, anna.id, &stream);
+        assert_eq!(
+            location,
+            format!(
+                "/view/{path}?downloadKey={key}&link={}&stream={stream}&extension=mkv",
+                anna.id
+            ),
+            "{method}"
+        );
+    }
+}

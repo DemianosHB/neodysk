@@ -29,8 +29,9 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
-use futures_util::{Stream, stream};
+use futures_util::{Stream, StreamExt as _, stream};
 use hmac::{Hmac, KeyInit as _, Mac as _};
+use infinidysk_core::link::{Refused, UNCOUNTED};
 use infinidysk_core::secret::same;
 use infinidysk_core::throttle::SharedThrottle;
 use infinidysk_core::wait::{age, now_ns};
@@ -192,6 +193,52 @@ fn view_mac(key: &str, path: &str, expires: u64) -> Hmac<Sha256> {
         Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("HMAC accepts keys of any length");
     mac.update(format!("view\0{expires}\0{}", normalize(path)).as_bytes());
     mac
+}
+
+/// The `downloadKey` of a `/view/<path>` URL handed to one access link (#1383): it opens
+/// only with the `link` and `stream` it was made for, so its limits cannot be stripped off.
+pub fn link_view_key(key: &str, path: &str, link: uuid::Uuid, stream: &str) -> String {
+    strm_key(key, &format!("link\0{link}\0{stream}\0{}", normalize(path)))
+}
+
+/// `body` as the access link of `slot` may receive it: counted, held to the link's
+/// bandwidth, and ended once the link is revoked. The slot is freed with the body.
+pub fn metered_body(body: Body, slot: infinidysk_core::link::Slot) -> Body {
+    let chunks = body.into_data_stream();
+    Body::from_stream(stream::try_unfold(
+        (chunks, slot),
+        |(mut chunks, slot)| async move {
+            let Some(chunk) = chunks.next().await.transpose()? else {
+                return Ok::<_, axum::Error>(None);
+            };
+            let wait = slot
+                .meter()
+                .take(
+                    slot.link(),
+                    chunk.len() as u64,
+                    tokio::time::Instant::now().into_std(),
+                )
+                .ok_or_else(|| {
+                    axum::Error::new(std::io::Error::other("the access link was revoked"))
+                })?;
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
+            Ok(Some((chunk, (chunks, slot))))
+        },
+    ))
+}
+
+/// The answer to a request an access link may not make.
+pub fn link_refused(refused: Refused) -> Response {
+    if refused == Refused::Gone {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mut response = (StatusCode::TOO_MANY_REQUESTS, refused.message()).into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
+    response
 }
 
 /// The `downloadKey` of a STRM URL for `path` (`.ids/…`, no leading slash):
@@ -435,6 +482,10 @@ struct ViewQuery {
     token: Option<String>,
     /// Tags the read so a player can find its own session.
     player: Option<String>,
+    /// The access link the URL was handed to, and the stream it counts as; see
+    /// [`link_view_key`].
+    link: Option<uuid::Uuid>,
+    stream: Option<String>,
 }
 
 async fn view(
@@ -459,16 +510,25 @@ async fn view(
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        matches!(
-            (&access.download_key, &query.download_key),
-            (Some(want), Some(got)) if same(want.as_bytes(), got.as_bytes())
-        ) || matches!(
-            (&access.link_key, &query.token),
-            (Some(key), Some(token)) if verify_view(key, path, token, now)
-        ) || query
-            .download_key
-            .as_deref()
-            .is_some_and(|got| strm_allowed(&access, path, got))
+        if let (Some(link), Some(counted)) = (query.link, &query.stream) {
+            let key = access.strm_key.as_ref().or(access.download_key.as_ref());
+            matches!(
+                (key, &query.download_key),
+                (Some(key), Some(got))
+                    if same(link_view_key(key, path, link, counted).as_bytes(), got.as_bytes())
+            )
+        } else {
+            matches!(
+                (&access.download_key, &query.download_key),
+                (Some(want), Some(got)) if same(want.as_bytes(), got.as_bytes())
+            ) || matches!(
+                (&access.link_key, &query.token),
+                (Some(key), Some(token)) if verify_view(key, path, token, now)
+            ) || query
+                .download_key
+                .as_deref()
+                .is_some_and(|got| strm_allowed(&access, path, got))
+        }
     };
     if !allowed {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -489,7 +549,25 @@ async fn view(
                 client,
                 player,
             };
-            get(
+            // A read for an access link counts against it; a probe serves no bytes.
+            let mut slot = None;
+            if let (Some(link), Some(counted), Some(meter)) =
+                (query.link, &query.stream, dav.vfs.link_meter())
+            {
+                let now_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+                if !meter.usable(link, now_ms) {
+                    return link_refused(Refused::Gone);
+                }
+                if !head && counted != UNCOUNTED {
+                    match meter.acquire(link, counted, now_ms, Instant::now()) {
+                        Ok(taken) => slot = Some(taken),
+                        Err(refused) => return link_refused(refused),
+                    }
+                }
+            }
+            let response = get(
                 &dav.vfs,
                 &node,
                 &headers,
@@ -499,7 +577,17 @@ async fn view(
                 dav.subtitle_grace(),
                 &state.shutdown,
             )
-            .await
+            .await;
+            match slot {
+                Some(slot) if response.status().is_success() => {
+                    response.map(|body| metered_body(body, slot))
+                }
+                Some(slot) => {
+                    slot.discard();
+                    response
+                }
+                None => response,
+            }
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => failed(&error),

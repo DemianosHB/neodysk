@@ -211,6 +211,7 @@ pub struct Admin {
         crate::watchlists::post_watchlist_hook,
         crate::addon_tokens::get_addon_tokens,
         crate::addon_tokens::post_addon_token,
+        crate::addon_tokens::put_addon_token,
         crate::addon_tokens::post_revoke_addon_token,
         crate::addon_tokens::delete_addon_token,
         crate::scrobble::api::post_scrobble_connect,

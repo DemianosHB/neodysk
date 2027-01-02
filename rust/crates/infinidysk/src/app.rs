@@ -56,6 +56,8 @@ const DRAIN: Duration = Duration::from_secs(5);
 /// cut, leaving room inside [`DRAIN`] for the cut playback connections to drop their
 /// readers while unrelated HTTP responses keep their full drain budget.
 const SHUTDOWN_WRITE_GRACE: Duration = Duration::from_secs(2);
+/// How often what the access links used is written; a crash loses at most this much.
+const LINK_USAGE_EVERY: Duration = Duration::from_secs(60);
 /// How often stale query planner statistics are refreshed after the refresh at startup.
 const OPTIMIZE_EVERY: Duration = Duration::from_hours(6);
 /// Where infinidysk keeps its files when `INFINIDYSK_CONFIG_DIR` is unset: the image's volume.
@@ -1050,6 +1052,23 @@ pub async fn serve_with_primary(
         Span::new().hours(i64::from(settings.play.resolution_cache_ttl_hours())),
     );
     let (hits, groups, selections) = search_service.hydrate_persistence().await;
+    let link_usage = Arc::clone(&search_service);
+    // Reads under an access link count against its limits, on `/view` too (#1383).
+    vfs.set_link_meter(Arc::clone(search_service.access().meter()));
+    let usage_task = {
+        let search = Arc::clone(&search_service);
+        let cancel = cancel.clone();
+        spawn_named("link-usage", async move {
+            let mut tick = tokio::time::interval(LINK_USAGE_EVERY);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    _ = tick.tick() => search.access().flush_usage().await,
+                }
+            }
+        })
+    };
     info!(
         hits,
         groups, selections, "hydrated persisted search state after start"
@@ -1611,6 +1630,9 @@ pub async fn serve_with_primary(
         saver.finish(DRAIN).await;
     }
     let _ = scrobble_task.await;
+    let _ = usage_task.await;
+    // The server has stopped: what the access links used since the last tick.
+    link_usage.access().flush_usage().await;
     let _ = metrics_task.await;
     let _ = quota_task.await;
     #[cfg(target_os = "linux")]

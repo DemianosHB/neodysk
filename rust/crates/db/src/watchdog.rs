@@ -20,6 +20,8 @@ pub enum WatchdogOutcome {
     ExcludedByPattern = 8,
     /// Fork `play.stream-mode = direct`: the winner was streamed on demand, not queued.
     Streamed = 9,
+    /// An access link's limits refused the play (#1383).
+    LinkRefused = 10,
 }
 
 impl WatchdogOutcome {
@@ -40,6 +42,7 @@ impl WatchdogOutcome {
             7 => Self::BudgetTimeout,
             8 => Self::ExcludedByPattern,
             9 => Self::Streamed,
+            10 => Self::LinkRefused,
             _ => Self::PreVerifyAvailable,
         }
     }
@@ -57,6 +60,7 @@ impl WatchdogOutcome {
             Self::BudgetTimeout => "BudgetTimeout",
             Self::ExcludedByPattern => "ExcludedByPattern",
             Self::Streamed => "Streamed",
+            Self::LinkRefused => "LinkRefused",
         }
     }
 }
