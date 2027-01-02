@@ -56,7 +56,7 @@ const DRAIN: Duration = Duration::from_secs(5);
 /// cut, leaving room inside [`DRAIN`] for the cut playback connections to drop their
 /// readers while unrelated HTTP responses keep their full drain budget.
 const SHUTDOWN_WRITE_GRACE: Duration = Duration::from_secs(2);
-/// How often stale query planner statistics are refreshed, starting at startup.
+/// How often stale query planner statistics are refreshed after the refresh at startup.
 const OPTIMIZE_EVERY: Duration = Duration::from_hours(6);
 /// Where infinidysk keeps its files when `INFINIDYSK_CONFIG_DIR` is unset: the image's volume.
 const DEFAULT_HOME: &str = "/config";
@@ -400,6 +400,16 @@ pub async fn serve_with_primary(
         db.close().await;
         return Ok(Exit::Stopped);
     }
+    // After a migration adds an index, SQLite analyses the whole table here and holds the
+    // write lock. On a large library that outlasts `BUSY_TIMEOUT`, and a startup write
+    // that times out ends the process. So nothing else may write until it is done.
+    if let Err(error) = db.optimize().await {
+        warn!(reason = %error, "could not refresh database statistics");
+    }
+    if cancel.is_cancelled() {
+        db.close().await;
+        return Ok(Exit::Stopped);
+    }
     // Boxed: the import server is a second axum wiring future, and `serve` holds the whole
     // settings snapshot across its awaits. Keeping it inline pushed `serve` over clippy's
     // `large_futures` limit; the box costs one allocation per boot.
@@ -525,7 +535,9 @@ pub async fn serve_with_primary(
         let db = db.clone();
         let cancel = cancel.clone();
         spawn_named("db-optimize", async move {
-            let mut tick = tokio::time::interval(OPTIMIZE_EVERY);
+            // Startup has just refreshed them, so the first time is later.
+            let first = tokio::time::Instant::now() + OPTIMIZE_EVERY;
+            let mut tick = tokio::time::interval_at(first, OPTIMIZE_EVERY);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
