@@ -6734,3 +6734,107 @@ async fn a_library_redirect_of_an_access_link_keeps_the_link() {
         );
     }
 }
+
+/// Direct play of a Blu-ray folder (#1380): a title of clips 2 then 1, and a longer clip
+/// that no playlist worth playing uses.
+async fn check_disc_play(packed: bool) {
+    const ARTICLE: usize = 700;
+    let transport = |packets: usize, fill: u8| {
+        let mut packet = [fill; 192];
+        packet[..8].copy_from_slice(&[0, 0, 0, 0, 0x47, 0x1F, 0xFF, 0x10]);
+        packet.repeat(packets)
+    };
+    let (one, two, extra) = (transport(20, 1), transport(12, 2), transport(60, 3));
+    let title = [two.clone(), one.clone()].concat();
+    let playlist = infinidysk_core::mpls::generate(&[(2, 700), (1, 800)]);
+    let menu = infinidysk_core::mpls::generate(&[(3, 30)]);
+    let files: [(&str, &[u8]); 5] = [
+        ("PLAYLIST/00000.mpls", &menu),
+        ("PLAYLIST/00800.mpls", &playlist),
+        ("STREAM/00001.m2ts", &one),
+        ("STREAM/00002.m2ts", &two),
+        ("STREAM/00003.m2ts", &extra),
+    ];
+    // Posted as files the disc has no folders; packed it keeps its tree.
+    let posted: Vec<(String, Vec<u8>)> = if packed {
+        let names: Vec<String> = files.iter().map(|(n, _)| format!("BDMV/{n}")).collect();
+        let chunks: Vec<RarChunk> = names
+            .iter()
+            .zip(&files)
+            .map(|(name, (_, data))| RarChunk {
+                name,
+                total: data.len() as u64,
+                data,
+                split_before: false,
+                split_after: false,
+            })
+            .collect();
+        vec![("x.part01.rar".to_owned(), rar5_volume(0, true, &chunks))]
+    } else {
+        files
+            .iter()
+            .map(|(name, data)| {
+                let (_, file) = name.rsplit_once('/').unwrap();
+                (file.to_owned(), data.to_vec())
+            })
+            .collect()
+    };
+    let mut articles = Vec::new();
+    let mut listed = Vec::new();
+    for (i, (name, data)) in posted.iter().enumerate() {
+        let post = post(&format!("disc{i}"), name, data, ARTICLE);
+        articles.extend(post.clone());
+        listed.push((format!("{name} yEnc"), post, data.len()));
+    }
+    let server = LoopbackServer::start(articles).await.unwrap();
+    let xml = nzb_xml_multi(
+        &listed
+            .iter()
+            .map(|(s, a, l)| (s.as_str(), a.as_slice(), ARTICLE, *l))
+            .collect::<Vec<_>>(),
+    );
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            i64::try_from(title.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt558",
+        Timestamp::now(),
+    );
+    let url = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    let r = send(&app, "GET", &url, &[]).await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.body, title, "packed: {packed}");
+    // Across the join, and to the end.
+    let join = two.len();
+    for (from, to) in [
+        (join - 100, join + 100),
+        (title.len() - 50, title.len() - 1),
+    ] {
+        let range = format!("bytes={from}-{to}");
+        let r = send(&app, "GET", &url, &[("range", &range)]).await;
+        assert_eq!(r.code, StatusCode::PARTIAL_CONTENT, "{}", r.text());
+        assert_eq!(r.body, title[from..=to], "{range}, packed: {packed}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_play_joins_the_main_title_of_posted_disc_files() {
+    check_disc_play(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_play_joins_the_main_title_of_a_packed_disc_folder() {
+    check_disc_play(true).await;
+}

@@ -135,14 +135,14 @@ Local checks verify the change. PR CI verifies the workspace.
 
 ### Fuzzing
 
-The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, NZB archives, indexer XML, yEnc, NNTP article bodies, archive headers, damaged Matroska files) have cargo-fuzz targets in `fuzz/`, a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
+The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, NZB archives, indexer XML, yEnc, NNTP article bodies, archive headers, damaged Matroska files, Blu-ray playlists) have cargo-fuzz targets in `fuzz/`, a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
 
 ```sh
 cd rust/fuzz
 cargo +nightly fuzz run nzb_parse -- -max_total_time=60   # any target works
 ```
 
-Targets: `nzb_parse`, `nzb_bz2`, `nzb_container` (archived NZB uploads), `indexer_xml`, `yenc_decode`, `nntp_body` (the NNTP body framer, whole input vs. every chunking must give the same outcome), `nntp_listener_cmd` (the NNTP listener's command parser: no panic, accepted message ids are valid, padding with spaces changes nothing), `archive_sniff`, `archive_headers` (RAR4/RAR5/7z, whole input vs. windowed reads must agree), `nested_archive` (crafted member-path trees: the depth cap and the cycle guard hold), `par2_scan` and `par2_packets` (PAR2 packet scanning, chunked vs. whole reads, repair setup), and `mkv_voids` (the Matroska gap planner: no panic, a plan is as long as its gap). Under `cfg(fuzzing)` the archive crate's `crc_ok` accepts every checksum, so mutations reach the parser logic behind header CRCs; it is compiled out of normal builds. The seed corpus lives in `fuzz/corpus/` (kept byte-exact by `.gitattributes`, each seed under 16 KB); commit new interesting inputs there. PR CI only builds the targets (`.github/workflows/rust-fuzz-build.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer.
+Targets: `nzb_parse`, `nzb_bz2`, `nzb_container` (archived NZB uploads), `indexer_xml`, `yenc_decode`, `nntp_body` (the NNTP body framer, whole input vs. every chunking must give the same outcome), `nntp_listener_cmd` (the NNTP listener's command parser: no panic, accepted message ids are valid, padding with spaces changes nothing), `archive_sniff`, `archive_headers` (RAR4/RAR5/7z, whole input vs. windowed reads must agree), `nested_archive` (crafted member-path trees: the depth cap and the cycle guard hold), `par2_scan` and `par2_packets` (PAR2 packet scanning, chunked vs. whole reads, repair setup), `mpls_parse` (Blu-ray playlists and the title choice: no panic), and `mkv_voids` (the Matroska gap planner: no panic, a plan is as long as its gap). Under `cfg(fuzzing)` the archive crate's `crc_ok` accepts every checksum, so mutations reach the parser logic behind header CRCs; it is compiled out of normal builds. The seed corpus lives in `fuzz/corpus/` (kept byte-exact by `.gitattributes`, each seed under 16 KB); commit new interesting inputs there. PR CI only builds the targets (`.github/workflows/rust-fuzz-build.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer.
 
 ## Never write media titles
 

@@ -10,6 +10,7 @@ pub mod matroska;
 pub mod media;
 mod meta;
 pub mod mkv_voids;
+pub mod mpls;
 pub mod name;
 pub mod password;
 pub mod proxy;
