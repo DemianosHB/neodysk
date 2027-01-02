@@ -97,8 +97,10 @@ impl Root {
             })
         } else {
             rest.len() == 1
-                && extension(&rest[0])
-                    .is_some_and(|(_, e)| ["m2ts", "mpls", "clpi", "bdmv"].contains(&e.as_str()))
+                && extension(&rest[0]).is_some_and(|(_, e)| {
+                    ["m2ts", "mpls", "clpi", "bdmv", "bdjo", "jar", "inf", "crt"]
+                        .contains(&e.as_str())
+                })
         }
     }
 }
@@ -274,7 +276,10 @@ pub(super) async fn collapse(
             .and_then(<[String]>::first)
             .is_some_and(|d| d.eq_ignore_ascii_case("AACS"))
     });
-    if protected && let Some(&first) = first {
+    // Posted without its folders, a disc shows no `AACS`, so the clip is always read.
+    if (protected || !root.tree)
+        && let Some(&first) = first
+    {
         let volume = Volume::of("clip".to_owned(), &outputs[first].meta);
         let data = volume
             .read(job, 0, PROBE.min(outputs[first].meta.size()))
