@@ -6389,3 +6389,106 @@ async fn copies_are_listed_apart_when_merging_is_off() {
         list.text()
     );
 }
+
+#[tokio::test]
+async fn stream_list_states_what_the_analysis_of_a_library_file_found() {
+    use infinidysk_core::{BlobId, blob};
+    use infinidysk_db::{ProbeAttempt, ProbeOutcome};
+
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, _play, db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
+
+    let content = db.item_by_path("/content").await.unwrap().unwrap();
+    let dir = Item::child(&content, "Dune.1984.1080p.BluRay", ItemKind::Directory).unwrap();
+    let mut video = Item::child(&dir, "Dune.1984.1080p.BluRay.mkv", ItemKind::NzbFile).unwrap();
+    let meta = FileMeta::Nzb(NzbFile {
+        segments: Segments {
+            items: vec![Segment {
+                id: "a@test".to_owned(),
+                size: 1000,
+                fallbacks: Vec::new(),
+            }],
+            ..Segments::default()
+        },
+        proof: None,
+    });
+    let blob_id = BlobId::new();
+    video.size = Some(meta.size());
+    video.meta_blob = Some(blob_id);
+    let history = HistoryEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: "Dune.1984.1080p.BluRay.nzb".to_owned(),
+        job_name: "Dune.1984.1080p.BluRay".to_owned(),
+        category: "movie".to_owned(),
+        status: JobStatus::Completed,
+        total_bytes: 1000,
+        download_seconds: 1,
+        fail_message: None,
+        download_dir: Some(dir.id),
+        nzb_blob: None,
+        storage: None,
+        indexer_name: None,
+        external_id: None,
+    };
+    db.add_history(
+        &history,
+        &[dir, video.clone()],
+        &[(blob_id, &blob::encode_meta(&meta).unwrap())],
+    )
+    .await
+    .unwrap();
+    let info = r#"{"v":1,"container":"matroska,webm","duration_ms":8100500,"streams":[
+        {"kind":"video","codec":"hevc","hdr":"pq"},
+        {"kind":"audio","codec":"eac3","channels":6,"language":"ger","default":true},
+        {"kind":"audio","codec":"aac","channels":2,"language":"eng"},
+        {"kind":"audio","codec":"aac","channels":2,"language":"fre","title":"Director Commentary"},
+        {"kind":"audio","codec":"aac","channels":2,"language":"und"},
+        {"kind":"subtitle","codec":"subrip","language":"eng"}
+    ]}"#;
+    db.request_media_probe(video.id, 1).await.unwrap();
+    db.finish_media_probe(
+        video.id,
+        1,
+        &ProbeAttempt {
+            at: 2,
+            outcome: ProbeOutcome::Discovered,
+            reason: None,
+            info: Some(info),
+        },
+    )
+    .await
+    .unwrap();
+
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/tt123.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let streams = r.json()["streams"].as_array().unwrap().clone();
+    let (ready, other): (Vec<&Value>, Vec<&Value>) = streams
+        .iter()
+        .partition(|s| s["meta"]["inLibrary"] == Value::Bool(true));
+    let ready = ready[0];
+    assert_eq!(ready["meta"]["languages"], serde_json::json!(["de", "en"]));
+    assert_eq!(
+        ready["meta"]["subtitleLanguages"],
+        serde_json::json!(["en"])
+    );
+    assert_eq!(ready["behaviorHints"]["duration"], 8100);
+    let description = ready["description"].as_str().unwrap();
+    assert!(description.contains("🇩🇪 🇬🇧"), "{description}");
+    assert!(description.contains("💬 Subs: en"), "{description}");
+    assert!(
+        description.contains("🎞️ HEVC · HDR · EAC3 5.1"),
+        "{description}"
+    );
+    assert!(
+        other
+            .iter()
+            .all(|s| s["behaviorHints"]["duration"].is_null())
+    );
+}
